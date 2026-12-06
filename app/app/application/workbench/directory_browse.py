@@ -79,6 +79,7 @@ async def browse(registry, subject, scene, query):
                     latest=scene == "owned",
                     public=scene == "planning",
                     eligible=eligible,
+                    exclude_variants=True,
                 )
             if scene == "owned":
                 more = len(rows) == 100
@@ -112,6 +113,7 @@ async def browse(registry, subject, scene, query):
                 terms=terms,
                 identities_only=True,
                 eligible=[r.model_dump(mode="json") for r in chosen],
+                exclude_variants=True,
             )
             entries = []
             for row in ordered:
@@ -131,6 +133,7 @@ async def browse(registry, subject, scene, query):
                 public=scene != "owned",
                 terms=terms,
                 eligible=[r.model_dump(mode="json") for r in chosen],
+                exclude_variants=True,
             )
             if chosen
             else []
@@ -139,6 +142,10 @@ async def browse(registry, subject, scene, query):
         ref = MethodRef.model_validate(registry.reference(row))
         row["category"] = chosen[ref]
         row["usable"] = installations.get(ref, True)
+    if query.kind == "tool" and rows:
+        await registry.attach_tool_intake_modes(
+            owner, subject, rows, public=scene != "owned"
+        )
     return {
         "items": rows,
         "total": len(chosen),
@@ -172,7 +179,13 @@ async def _current_page(registry, subject, owner, query, saved, categories, term
     async with registry.repo.transaction():
         rows = (
             await registry.repo.registry_method_candidates(
-                owner, query.limit, 0, public=True, terms=terms, eligible=raw
+                owner,
+                query.limit,
+                0,
+                public=True,
+                terms=terms,
+                eligible=raw,
+                exclude_variants=True,
             )
             if refs
             else []
@@ -185,11 +198,14 @@ async def _current_page(registry, subject, owner, query, saved, categories, term
     if set(by_ref) != set(refs):
         return None
     total = saved["total"]
+    items = [
+        {**by_ref[r], "category": item["category"], "usable": True}
+        for r, item in zip(refs, entries, strict=True)
+    ]
+    if query.kind == "tool" and items:
+        await registry.attach_tool_intake_modes(owner, subject, items, public=True)
     return {
-        "items": [
-            {**by_ref[r], "category": item["category"], "usable": True}
-            for r, item in zip(refs, entries, strict=True)
-        ],
+        "items": items,
         "total": total,
         "categories": [
             {**c, "count": saved["counts"].get(c["code"], 0)} for c in categories

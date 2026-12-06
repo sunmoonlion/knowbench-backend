@@ -7,6 +7,7 @@ import re
 from collections.abc import Mapping
 from functools import cache
 from typing import Annotated, Any, Literal, Protocol
+from uuid import UUID
 
 from pydantic import Field, model_validator
 from pydantic.json_schema import SkipJsonSchema
@@ -191,6 +192,9 @@ class SelectionCandidate(Strict):
     declaration: CapabilityDeclaration
     inputs: dict[Name, ValueSlot]
     outputs: dict[Name, ValueSlot]
+    preferred_upstream_ids: tuple[UUID, ...] = Field(
+        default=(), max_length=32, exclude_if=lambda v: not v
+    )
     reachability: (
         Literal["direct_deliverable", "upstream_producer", "available"] | None
     ) = Field(default=None, exclude_if=lambda v: v is None)
@@ -239,12 +243,13 @@ def annotate_catalog_reachability(
     methods: Mapping[str, SelectionCandidate],
     target_domain_ids: tuple[str, ...],
 ) -> tuple[dict[str, SelectionCandidate], list[str]]:
-    """5ms deterministic reverse-hypergraph reachability over semantic domain_ids."""
+    """Deterministic reverse-hypergraph reachability over semantic domain_ids & supply edges."""
     if not target_domain_ids:
         return dict(methods), list(methods.keys())[:12]
     targets = [{"domain_id": d} for d in target_domain_ids]
     direct: set[str] = set()
     needed_upstream: list[dict[str, str]] = []
+    preferred_method_ids: set[UUID] = set()
     for alias, cand in methods.items():
         if any(
             slot_meaning_compatible(slot.meaning, t)
@@ -252,20 +257,45 @@ def annotate_catalog_reachability(
             for t in targets
         ):
             direct.add(alias)
+            preferred_method_ids.update(cand.preferred_upstream_ids)
             for in_slot in cand.inputs.values():
                 if "domain_id" in in_slot.meaning:
                     needed_upstream.append(dict(in_slot.meaning))
+                if in_slot.source_policy:
+                    preferred_method_ids.update(
+                        in_slot.source_policy.allowed_method_ids
+                    )
+    upstream_priority: list[str] = []
     upstream: set[str] = set()
-    if needed_upstream:
+    # Two-hop upstream closure supports 2-step supply chains (e.g. read -> standardize -> Q01).
+    for _hop in range(2):
+        newly_added: list[str] = []
         for alias, cand in methods.items():
-            if alias in direct:
+            if alias in direct or alias in upstream:
                 continue
-            if any(
+            is_pref = cand.reference.method_id in preferred_method_ids
+            matches_meaning = bool(needed_upstream) and any(
                 slot_meaning_compatible(slot.meaning, req)
                 for slot in cand.outputs.values()
                 for req in needed_upstream
-            ):
+            )
+            if is_pref or matches_meaning:
                 upstream.add(alias)
+                newly_added.append(alias)
+                if is_pref:
+                    upstream_priority.append(alias)
+        if not newly_added:
+            break
+        for alias in newly_added:
+            cand = methods[alias]
+            preferred_method_ids.update(cand.preferred_upstream_ids)
+            for in_slot in cand.inputs.values():
+                if "domain_id" in in_slot.meaning:
+                    needed_upstream.append(dict(in_slot.meaning))
+                if in_slot.source_policy:
+                    preferred_method_ids.update(
+                        in_slot.source_policy.allowed_method_ids
+                    )
     annotated: dict[str, SelectionCandidate] = {}
     ranked: list[str] = []
     for alias, cand in methods.items():
@@ -275,10 +305,15 @@ def annotate_catalog_reachability(
             else ("upstream_producer" if alias in upstream else "available")
         )
         annotated[alias] = cand.model_copy(update={"reachability": tag})
-    for group in (direct, upstream):
-        for alias in methods:
-            if alias in group and alias not in ranked:
-                ranked.append(alias)
+    for alias in methods:
+        if alias in direct and alias not in ranked:
+            ranked.append(alias)
+    for alias in upstream_priority:
+        if alias not in ranked:
+            ranked.append(alias)
+    for alias in methods:
+        if alias in upstream and alias not in ranked:
+            ranked.append(alias)
     for alias in methods:
         if alias not in ranked:
             ranked.append(alias)

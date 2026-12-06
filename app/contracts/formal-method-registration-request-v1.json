@@ -652,6 +652,17 @@
           "minItems": 1,
           "title": "Allowed Callers",
           "type": "array"
+        },
+        "variant": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MethodVariantBinding"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -1117,6 +1128,48 @@
         "on_failure"
       ],
       "title": "MethodStep",
+      "type": "object"
+    },
+    "MethodVariantBinding": {
+      "additionalProperties": false,
+      "description": "First-class wire binding linking a thin expert wrapper to its parent tool.",
+      "properties": {
+        "variant_of": {
+          "$ref": "#/$defs/MethodRef"
+        },
+        "variant_kind": {
+          "enum": [
+            "direct",
+            "supply"
+          ],
+          "title": "Variant Kind",
+          "type": "string"
+        },
+        "label": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Label",
+          "type": "string"
+        },
+        "supply_recipe": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SupplyRecipeSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "variant_of",
+        "variant_kind",
+        "label"
+      ],
+      "title": "MethodVariantBinding",
       "type": "object"
     },
     "NumericIdentityCheck": {
@@ -1625,6 +1678,82 @@
       "title": "SkillDeliveryTerms",
       "type": "object"
     },
+    "SlotSourcePolicy": {
+      "additionalProperties": false,
+      "description": "Provenance constraint on how a slot value may be supplied in consumer runs.",
+      "properties": {
+        "mode": {
+          "default": "any",
+          "enum": [
+            "any",
+            "verified_step",
+            "pinned_material_lineage"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "allowed_method_ids": {
+          "default": [],
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Allowed Method Ids",
+          "type": "array"
+        }
+      },
+      "title": "SlotSourcePolicy",
+      "type": "object"
+    },
+    "SlotSupplyBinding": {
+      "additionalProperties": false,
+      "description": "One upstream supply step inside a tool's supply variant recipe.",
+      "properties": {
+        "step_id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Step Id",
+          "type": "string"
+        },
+        "provider": {
+          "$ref": "#/$defs/MethodRef"
+        },
+        "inputs": {
+          "maxProperties": 100,
+          "patternProperties": {
+            "^[A-Za-z][A-Za-z0-9_-]{0,63}$": {
+              "discriminator": {
+                "mapping": {
+                  "caller": "#/$defs/CallerValue",
+                  "literal": "#/$defs/LiteralValue",
+                  "step": "#/$defs/StepValue"
+                },
+                "propertyName": "source"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/CallerValue"
+                },
+                {
+                  "$ref": "#/$defs/LiteralValue"
+                },
+                {
+                  "$ref": "#/$defs/StepValue"
+                }
+              ]
+            }
+          },
+          "title": "Inputs",
+          "type": "object"
+        }
+      },
+      "required": [
+        "step_id",
+        "provider"
+      ],
+      "title": "SlotSupplyBinding",
+      "type": "object"
+    },
     "SourcedCitationCheck": {
       "additionalProperties": false,
       "properties": {
@@ -1748,6 +1877,76 @@
         "output"
       ],
       "title": "StepValue",
+      "type": "object"
+    },
+    "SupplyRecipeSpec": {
+      "additionalProperties": false,
+      "description": "Deterministic multi-slot or inlined-chain supply recipe for a tool variant.",
+      "properties": {
+        "supply_steps": {
+          "items": {
+            "$ref": "#/$defs/SlotSupplyBinding"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "title": "Supply Steps",
+          "type": "array"
+        },
+        "slot_map": {
+          "maxProperties": 100,
+          "minProperties": 1,
+          "patternProperties": {
+            "^[A-Za-z][A-Za-z0-9_-]{0,63}$": {
+              "$ref": "#/$defs/SupplyTargetPort"
+            }
+          },
+          "title": "Slot Map",
+          "type": "object"
+        },
+        "inlined_chain": {
+          "default": false,
+          "title": "Inlined Chain",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "supply_steps",
+        "slot_map"
+      ],
+      "title": "SupplyRecipeSpec",
+      "type": "object"
+    },
+    "SupplyTargetPort": {
+      "additionalProperties": false,
+      "description": "Mapping from one target tool input slot to a supply step's output port.",
+      "properties": {
+        "step_id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Step Id",
+          "type": "string"
+        },
+        "output": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Output",
+          "type": "string"
+        },
+        "lens": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectionLens"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "step_id",
+        "output"
+      ],
+      "title": "SupplyTargetPort",
       "type": "object"
     },
     "ToolProcedure": {
@@ -1979,6 +2178,17 @@
           ],
           "title": "On Missing",
           "type": "string"
+        },
+        "source_policy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SlotSourcePolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [

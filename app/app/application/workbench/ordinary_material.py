@@ -101,7 +101,9 @@ def material_inputs(graph, bindings):
     return values, pins, issues
 
 
-async def read_source_and_quote(methods, owner, subject, leaf, values):
+async def read_source_and_quote(
+    methods, owner, subject, leaf, values, *, root_ref=None, temporary=False
+):
     impl = leaf.definition.procedure.implementation
     identity = SourceIdentity(
         kind=impl.kind,
@@ -110,7 +112,14 @@ async def read_source_and_quote(methods, owner, subject, leaf, values):
         digest=impl.digest,
         version=impl.version,
     )
-    license = methods.source_licenses.executable(subject, identity, now=methods.now())
+    source_owner, source_subject = await methods.registry.leaf_source_authority(
+        owner, subject, root_ref, leaf.reference, impl, temporary=temporary
+    )
+    license = (
+        methods.source_licenses.executable(source_subject, identity, now=methods.now())
+        if source_subject
+        else None
+    )
     if not license:
         raise CapabilityError("Missing consumer execution license")
     source = FormalMethodSource(
@@ -119,7 +128,7 @@ async def read_source_and_quote(methods, owner, subject, leaf, values):
         asset_revision=None,
         license_basis=license.basis,
     )
-    asset = await methods.registry.execution_asset(owner, source)
+    asset = await methods.registry.execution_asset(source_owner, source)
     tool = registration(source, descriptor(asset["function"]))
     policy = methods.operations.formal_policy(tool)
     needs = leaf.definition.access_requirements

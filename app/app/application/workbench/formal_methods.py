@@ -429,7 +429,14 @@ class FormalMethods:
         )
 
     async def _compile(
-        self, owner: str, method_id, definition, *, documents=None, grants=None
+        self,
+        owner: str,
+        method_id,
+        definition,
+        *,
+        documents=None,
+        grants=None,
+        variant=None,
     ):
         resolved: dict = {}
 
@@ -454,12 +461,16 @@ class FormalMethods:
                     )
                     if documents is not None:
                         documents.append(frozen)
-                    resolved[key] = FrozenMethod(ref, frozen.draft.definition)
+                    resolved[key] = FrozenMethod(
+                        ref,
+                        frozen.draft.definition,
+                        is_variant=bool(frozen.draft.variant),
+                    )
                     await collect(frozen.draft.definition, (*path, ref.method_id))
 
         await collect(definition)
         try:
-            return compile_method(method_id, definition, resolved)
+            return compile_method(method_id, definition, resolved, variant=variant)
         except ValueError as exc:
             raise CapabilityError(str(exc)) from exc
 
@@ -480,7 +491,11 @@ class FormalMethods:
             and source.kind
             in ("registered_script", "registered_instruction", "service_function")
         ):
-            if not frozen.validation.execution or frozen.validation.uncovered:
+            if (
+                not frozen.validation.execution
+                or not (GOVERNANCE_CHECKS <= set(frozen.validation.checks))
+                or not frozen.validation.execution.covers_callers(("host",))
+            ):
                 raise Forbidden(
                     "Internal private leaf lacks complete execution validation"
                 )
@@ -629,7 +644,11 @@ class FormalMethods:
                 raise Forbidden("Different frozen version")
             documents = [root]
             await self._compile(
-                owner, reference.method_id, root.draft.definition, documents=documents
+                owner,
+                reference.method_id,
+                root.draft.definition,
+                documents=documents,
+                variant=root.draft.variant,
             )
             locks = []
             selected = None
@@ -684,15 +703,119 @@ class FormalMethods:
                     implementation_kind,
                 )
                 from app.domain.workbench.formal_method_generated import (
+                    build_public_intake_mode,
                     extract_public_contract,
                 )
 
                 result["method_kind"] = implementation_kind(
                     root.draft.definition.procedure.kind
                 )
+                if root.draft.variant is not None:
+                    result["variant"] = root.draft.variant.model_dump(mode="json")
+                intake_modes = []
+                variant_receipts = []
+                if (
+                    market
+                    and skill is None
+                    and root.draft.variant is None
+                    and root.draft.definition.procedure.kind == "direct"
+                ):
+                    v_rows = await self.repo.formal_variants_of_method(
+                        owner,
+                        str(reference.method_id),
+                        reference.version,
+                        public_only=True,
+                    )
+                    for v_row in v_rows:
+                        v_root = FrozenFormalMethod.model_validate(v_row["document"])
+                        if (
+                            v_root.owner_subject != subject
+                            or v_root.draft.variant is None
+                            or v_root.draft.variant.variant_of != reference
+                        ):
+                            continue
+                        v_docs = [v_root]
+                        await self._compile(
+                            owner,
+                            v_root.reference.method_id,
+                            v_root.draft.definition,
+                            documents=v_docs,
+                            variant=v_root.draft.variant,
+                        )
+                        for v_method in sorted(
+                            v_docs,
+                            key=lambda m: str(m.draft.source.asset_id)
+                            if m.draft.source
+                            else "",
+                        ):
+                            if v_method.owner_subject != subject:
+                                raise Forbidden(
+                                    "Variant dependency is owned by another author"
+                                )
+                            await self.check_delivery_source(
+                                owner,
+                                v_method,
+                                market=True,
+                                internal_dependency=(
+                                    v_method.reference != v_root.reference
+                                ),
+                            )
+                        v_locks = [
+                            {
+                                "reference": m.reference.model_dump(mode="json"),
+                                "source_digest": m.draft.source.fingerprint()
+                                if m.draft.source
+                                else None,
+                            }
+                            for m in sorted(
+                                v_docs,
+                                key=lambda m: (
+                                    m.reference.method_id,
+                                    m.reference.version,
+                                ),
+                            )
+                        ]
+                        v_decl = v_root.draft.definition.capability_declaration
+                        v_vb = v_root.draft.variant
+                        intake_modes.append(
+                            build_public_intake_mode(
+                                v_root.reference,
+                                v_root.draft.definition,
+                                variant_kind=v_vb.variant_kind,
+                                label=v_vb.label,
+                            )
+                        )
+                        variant_receipts.append(
+                            {
+                                "reference": v_root.reference.model_dump(mode="json"),
+                                "delivery_digest": "sha256:" + digest(v_locks),
+                                "title": v_decl.title,
+                                "purpose": v_decl.purpose,
+                                "method_kind": "expert",
+                                "public_contract": extract_public_contract(
+                                    v_root.draft.definition
+                                ).model_dump(mode="json"),
+                                "variant": v_vb.model_dump(mode="json"),
+                                "skill_dependencies": [
+                                    {
+                                        "method": m.reference.model_dump(mode="json"),
+                                        "version": m.draft.source.version,
+                                        "manifest_digest": m.draft.source.digest,
+                                        "terms": m.draft.source.delivery_terms.model_dump(
+                                            mode="json"
+                                        ),
+                                    }
+                                    for m in v_docs
+                                    if m.draft.source and m.draft.source.delivery_terms
+                                ],
+                            }
+                        )
                 result["public_contract"] = extract_public_contract(
-                    root.draft.definition
+                    root.draft.definition,
+                    intake_modes=tuple(intake_modes),
                 ).model_dump(mode="json")
+                if variant_receipts:
+                    result["variants"] = variant_receipts
             if skill is not None:
                 if not market or selected is None or not selected.delivery_terms:
                     raise NotFound("Skill is not part of the frozen method")
@@ -743,7 +866,11 @@ class FormalMethods:
                 owner, request.owner_subject, request.draft.source
             )
             compilation = await self._compile(
-                owner, request.method_id, request.draft.definition, grants=grants
+                owner,
+                request.method_id,
+                request.draft.definition,
+                grants=grants,
+                variant=request.draft.variant,
             )
             if set(request.dependencies) != set(compilation.dependencies):
                 raise CapabilityError("Validation must include every frozen candidate")
@@ -936,6 +1063,7 @@ class FormalMethods:
                 frozen.reference.method_id,
                 frozen.draft.definition,
                 grants=grants,
+                variant=frozen.draft.variant,
             )
             if set(compilation.dependencies) != set(frozen.validation.dependencies):
                 raise Forbidden("Frozen dependencies differ from validation")

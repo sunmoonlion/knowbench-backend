@@ -17,11 +17,13 @@ from app.domain.workbench.formal_method_plan_generated import (
     BatchItem,
     BatchRows,
     InvalidObjectList,
+    SlotSourcePolicyError,
     UnmatchedCandidate,
     expand_unique_plan,
     review_group,
     select_plan,
     unique_plan,
+    verify_plan_source_policies,
 )
 from app.domain.workbench.method_authorization import (
     METHOD_SCOPE_HOURS,
@@ -30,7 +32,9 @@ from app.domain.workbench.method_authorization import (
 from app.domain.workbench.tool_registry import connection_registration
 
 
-async def fixed_graph(registry, owner, selected, definition, values):
+async def fixed_graph(
+    registry, owner, selected, definition, values, *, temporary: bool = False
+):
     try:
         definition = select_plan(definition, values)
     except InvalidObjectList:
@@ -57,7 +61,9 @@ async def fixed_graph(registry, owner, selected, definition, values):
                 break
             if root in needed or len(needed) + len(resolved) > 1000:
                 return None, "unsupported_graph"
-            found = await registry.planning_definitions(owner, needed)
+            found = await registry.closure_definitions(
+                owner, root, needed, temporary=temporary
+            )
             if found.keys() != needed:
                 return None, "dependency_unavailable"
             resolved.update(found)
@@ -185,6 +191,8 @@ async def execution_preview(
     service,
     owner,
     subject,
+    *,
+    temporary: bool = False,
 ):
     from app.application.workbench.ordinary_material import (
         material_inputs,
@@ -196,9 +204,18 @@ async def execution_preview(
     methods = service.formal_registry.methods
     operations = methods.operations
     local_sources = {}
+    root_ref = MethodRef.model_validate(selected)
 
     def issue(code, path=(), slot=None):
         issues.append({"code": code, "path": list(path), "slot": slot})
+
+    if graph is not None:
+        try:
+            verify_plan_source_policies(
+                definition, graph, reject_root_constrained_inputs=True
+            )
+        except SlotSourcePolicyError as exc:
+            issue("slot_source_policy_required", slot=exc.slot)
 
     for name, slot in slots.items():
         if name not in bindings["values"] and (
@@ -255,7 +272,13 @@ async def execution_preview(
         elif node.path in pins:
             try:
                 local_sources[node.path], quote = await read_source_and_quote(
-                    methods, owner, subject, node, values
+                    methods,
+                    owner,
+                    subject,
+                    node,
+                    values,
+                    root_ref=root_ref,
+                    temporary=temporary,
                 )
             except CapabilityError:
                 issue("operation_unverified", node.path)
@@ -287,6 +310,8 @@ async def execution_preview(
                         if reviewing and review_edge
                         else None,
                         producer=bool(review_edge and role in review_edge.producers),
+                        root_ref=root_ref,
+                        temporary=temporary,
                     )
                 except (WorkbenchError, ValueError):
                     issue("local_tool_unavailable", node.path)

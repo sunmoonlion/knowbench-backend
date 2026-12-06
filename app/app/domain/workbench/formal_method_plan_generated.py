@@ -39,6 +39,7 @@ from app.domain.workbench.formal_method_generated import (
     ResourceValue,
     ReviewPhaseStep,
     SchemaRangeCheck,
+    SlotSourcePolicy,
     SourcedCitationCheck,
     StepInput,
     StepValue,
@@ -46,6 +47,7 @@ from app.domain.workbench.formal_method_generated import (
     ValueSlot,
     VerifiedArtifactGuard,
     apply_projection_lens,
+    is_material_read_implementation,
 )
 
 
@@ -510,7 +512,7 @@ def expand_unique_plan(
         )
 
     kind, nodes, depth, expansions, steps = visit(root_method_id, definition, (), ())
-    return ExpandedPlan(
+    expanded = ExpandedPlan(
         tuple(nodes),
         tuple(
             references[key]
@@ -521,6 +523,188 @@ def expand_unique_plan(
         expansions,
         steps,
     )
+    verify_plan_source_policies(
+        definition, expanded, reject_root_constrained_inputs=False
+    )
+    return expanded
+
+
+class SlotSourcePolicyError(ValueError):
+    """Raised when an input slot violates its declared SlotSourcePolicy."""
+
+    def __init__(self, slot: str, mode: str, message: str | None = None):
+        self.slot = slot
+        self.mode = mode
+        super().__init__(
+            message
+            or f"Input slot '{slot}' requires {mode} provenance and cannot accept unverified caller values"
+        )
+
+
+def verify_plan_source_policies(
+    root_definition: FormalMethodDefinition,
+    expanded: ExpandedPlan,
+    *,
+    reject_root_constrained_inputs: bool = False,
+) -> None:
+    """Statically verify SlotSourcePolicy across an expanded plan."""
+    if reject_root_constrained_inputs:
+        for slot_name, entry in root_definition.interfaces()["inputs"].items():
+            slot = ValueSlot.model_validate(entry["slot"])
+            if slot.source_policy and slot.source_policy.mode != "any":
+                raise SlotSourcePolicyError(slot_name, slot.source_policy.mode)
+
+    nodes_by_path: dict[tuple[str, ...], PlanNode] = {n.path: n for n in expanded.nodes}
+
+    def node_output_has_material_lineage(
+        target_node: PlanNode,
+        out_port: str,
+        seen: frozenset[tuple[tuple[str, ...], str]],
+    ) -> bool:
+        state_key = (target_node.path, out_port)
+        if state_key in seen:
+            return False
+        next_seen = seen | {state_key}
+        proc = target_node.definition.procedure
+        if isinstance(proc, ToolProcedure):
+            if is_material_read_implementation(proc.implementation):
+                mat_in = target_node.step.inputs.get("material_id")
+                return mat_in is None or not isinstance(mat_in.binding, LiteralValue)
+            declared = (
+                target_node.step.declared_inputs
+                if isinstance(target_node.step, ReviewPhaseStep)
+                else target_node.step.inputs
+            )
+            return any(
+                binding_has_material_lineage(target_node.parent_path, sub_in, next_seen)
+                for sub_in in declared.values()
+            )
+        exp = proc.exports.get(out_port)
+        if exp is None:
+            return False
+        child_node = nodes_by_path.get((*target_node.path, exp.step))
+        if child_node is None:
+            return False
+        return node_output_has_material_lineage(child_node, exp.output, next_seen)
+
+    def binding_has_material_lineage(
+        scope_path: tuple[str, ...],
+        step_in: StepInput,
+        seen: frozenset[tuple[tuple[str, ...], str]],
+    ) -> bool:
+        b = step_in.binding
+        if isinstance(b, CallerValue):
+            if scope_path:
+                parent_node = nodes_by_path[scope_path]
+                parent_declared = (
+                    parent_node.step.declared_inputs
+                    if isinstance(parent_node.step, ReviewPhaseStep)
+                    else parent_node.step.inputs
+                )
+                if b.name in parent_declared:
+                    return binding_has_material_lineage(
+                        parent_node.parent_path, parent_declared[b.name], seen
+                    )
+            if reject_root_constrained_inputs:
+                return False
+            exposed = b.caller_slot or step_in.slot
+            return bool(
+                exposed.source_policy
+                and exposed.source_policy.mode == "pinned_material_lineage"
+            )
+        if isinstance(b, StepValue):
+            edges = [(b.step, b.output)]
+        elif isinstance(b, CollectPack):
+            edges = [(m.step, m.output) for m in b.items]
+        elif isinstance(b, BatchRows):
+            edges = [(k, b.output) for k, _ in b.members]
+        elif isinstance(b, ObjectRows):
+            edges = [(b.step, b.output)]
+        else:
+            return False
+        for pred_step, pred_out in edges:
+            pred_node = nodes_by_path.get((*scope_path, pred_step))
+            if pred_node is None or not node_output_has_material_lineage(
+                pred_node, pred_out, seen
+            ):
+                return False
+        return bool(edges)
+
+    for node in expanded.nodes:
+        declared = (
+            node.step.declared_inputs
+            if isinstance(node.step, ReviewPhaseStep)
+            else node.step.inputs
+        )
+        for in_name, entry in node.definition.interfaces()["inputs"].items():
+            raw_policy = entry["slot"].get("source_policy")
+            if not raw_policy:
+                continue
+            policy = SlotSourcePolicy.model_validate(raw_policy)
+            if policy.mode == "any":
+                continue
+            step_in = declared.get(in_name)
+            if step_in is None:
+                continue
+            b = step_in.binding
+            if isinstance(b, CallerValue):
+                cur_scope = node.parent_path
+                cur_in = step_in
+                while cur_scope and isinstance(cur_in.binding, CallerValue):
+                    p_node = nodes_by_path[cur_scope]
+                    p_decl = (
+                        p_node.step.declared_inputs
+                        if isinstance(p_node.step, ReviewPhaseStep)
+                        else p_node.step.inputs
+                    )
+                    if cur_in.binding.name not in p_decl:
+                        break
+                    cur_in = p_decl[cur_in.binding.name]
+                    cur_scope = p_node.parent_path
+                if isinstance(cur_in.binding, CallerValue):
+                    if reject_root_constrained_inputs:
+                        raise SlotSourcePolicyError(in_name, policy.mode)
+                    continue
+                b = cur_in.binding
+                check_scope = cur_scope
+                check_in = cur_in
+            else:
+                check_scope = node.parent_path
+                check_in = step_in
+
+            if isinstance(b, StepValue):
+                edges = [(b.step, b.output)]
+            elif isinstance(b, CollectPack):
+                edges = [(m.step, m.output) for m in b.items]
+            elif isinstance(b, BatchRows):
+                edges = [(k, b.output) for k, _ in b.members]
+            elif isinstance(b, ObjectRows):
+                edges = [(b.step, b.output)]
+            else:
+                raise SlotSourcePolicyError(
+                    in_name,
+                    policy.mode,
+                    f"Slot '{in_name}' requires {policy.mode} and cannot bind {b.source}",
+                )
+            allowed = set(policy.allowed_method_ids)
+            for pred_step, _ in edges:
+                pred_node = nodes_by_path.get((*check_scope, pred_step))
+                if pred_node is None:
+                    raise SlotSourcePolicyError(in_name, policy.mode)
+                if allowed and pred_node.reference.method_id not in allowed:
+                    raise SlotSourcePolicyError(
+                        in_name,
+                        policy.mode,
+                        f"Slot '{in_name}' producer {pred_node.reference.method_id} is outside allowed_method_ids",
+                    )
+            if policy.mode == "pinned_material_lineage" and not (
+                binding_has_material_lineage(check_scope, check_in, frozenset())
+            ):
+                raise SlotSourcePolicyError(
+                    in_name,
+                    policy.mode,
+                    f"Slot '{in_name}' lacks pinned KnowBase material lineage",
+                )
 
 
 def verify_envelope_graph(

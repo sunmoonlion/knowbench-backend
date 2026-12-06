@@ -242,13 +242,14 @@ async def prepare(
         )
     if "values" not in bindings:
         bindings = {**bindings, "values": {}}
+    is_temp = bool(temporary and temporary["local_root"])
     if preview_revision is not None:
         if not saved or saved["revision"] != preview_revision:
             raise StaleStateVersion("Save and review the current preparation first")
         from app.application.workbench.formal_expert_preview import fixed_graph
 
         graph, graph_issue = await fixed_graph(
-            registry, owner, selected, definition, bindings["values"]
+            registry, owner, selected, definition, bindings["values"], temporary=is_temp
         )
     materials = bindings["materials"]
     user_token = await token() if materials or browse else None
@@ -361,6 +362,7 @@ async def prepare(
                 service,
                 owner,
                 subject,
+                temporary=is_temp,
             )
             sources, unavailable = execution_sources(
                 graph, preview, subject, assets, registry.methods, local_sources
@@ -381,10 +383,19 @@ async def prepare(
                     or submission.preview_digest != preview["preview_digest"]
                 ):
                     raise StaleStateVersion("Execution scope changed or is incomplete")
+                root_ref = MethodRef.model_validate(selected)
                 expected = {node.reference: node.definition for node in graph.nodes}
-                if not temporary or not temporary["local_root"]:
-                    expected[MethodRef.model_validate(selected)] = definition
-                if await registry.local_definitions(owner, set(expected)) != expected:
+                if not is_temp:
+                    expected[root_ref] = definition
+                live = await registry.closure_definitions(
+                    owner,
+                    root_ref,
+                    set(expected),
+                    temporary=is_temp,
+                    local_only=True,
+                    locked=True,
+                )
+                if live != expected:
                     raise StaleStateVersion("Method registration changed since preview")
                 return await confirm_execution(
                     repo,
@@ -395,7 +406,7 @@ async def prepare(
                     graph,
                     preview,
                     sources,
-                    temporary=bool(temporary and temporary["local_root"]),
+                    temporary=is_temp,
                     envelope_approved=bool(submission.accept_envelope),
                 )
             return preview

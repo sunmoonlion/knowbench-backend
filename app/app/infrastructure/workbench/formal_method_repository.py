@@ -269,6 +269,8 @@ class FormalMethodRepositoryMixin:
         identities_only=False,
         definitions=False,
         eligible=None,
+        exclude_variants=False,
+        include_variant_meta=False,
     ):
         # All metadata is projected from the admitted document. Public rows are
         # internal candidates until the market has confirmed the consumer's rights.
@@ -278,9 +280,16 @@ class FormalMethodRepositoryMixin:
             if reference
             else ""
         )
+        variant_filter = (
+            "AND (document#>'{draft,variant}' IS NULL OR jsonb_typeof(document#>'{draft,variant}') = 'null')"
+            if exclude_variants
+            else ""
+        )
         columns = "method_id,latest_version,digest"
         if not identities_only:
             columns += ",created_at,method_kind,title,summary"
+        if include_variant_meta:
+            columns += ",variant"
         if reference or definitions:
             columns += ",definition"
         grant_filter = (
@@ -328,8 +337,10 @@ class FormalMethodRepositoryMixin:
             document#>>'{{draft,definition,capability_declaration,title}}' AS title,
             left(document#>>'{{draft,definition,capability_declaration,purpose}}',500) AS summary,
             document#>'{{draft,definition}}' AS definition,
+            CASE WHEN jsonb_typeof(document#>'{{draft,variant}}') = 'object'
+                 THEN document#>'{{draft,variant}}' ELSE NULL END AS variant,
             capability_terms
-          FROM workbench_formal_methods WHERE caller='knowlab' {pin} {grant_filter} {installation_filter}
+          FROM workbench_formal_methods WHERE caller='knowlab' {pin} {variant_filter} {grant_filter} {installation_filter}
             AND document#>>'{{reference,digest}}' = digest
             AND document#>>'{{reference,method_id}}' = method_id::text
             AND document#>>'{{reference,version}}' = version::text
@@ -387,7 +398,9 @@ class FormalMethodRepositoryMixin:
                    document#>>'{draft,source,entry}' AS source_entry,
                    document#>>'{draft,source,kind}' AS source_kind,
                    document#>>'{draft,source,digest}' AS source_digest,
-                   document#>'{validation,dependencies}' AS dependencies
+                   document#>'{validation,dependencies}' AS dependencies,
+                   CASE WHEN jsonb_typeof(document#>'{draft,variant}') = 'object'
+                        THEN document#>'{draft,variant}' ELSE NULL END AS variant
             FROM workbench_formal_methods WHERE owner_actor_id=:owner ORDER BY title,method_id,version DESC
         """),
             params,
@@ -596,6 +609,125 @@ class FormalMethodRepositoryMixin:
             .first()
         )
         return dict(row) if row else None
+
+    async def formal_method_by_pin(
+        self, owner: str, reference, *, public: bool = False
+    ):
+        row = (
+            (
+                await self.session.execute(
+                    text("""
+            SELECT * FROM workbench_formal_methods
+            WHERE caller='knowlab'
+              AND method_id=:id AND version=:v AND digest=:d
+              AND document#>>'{reference,digest}' = digest
+              AND document#>>'{reference,method_id}' = method_id::text
+              AND document#>>'{reference,version}' = version::text
+              AND (owner_actor_id=:o OR (:public AND document->>'visibility'='public'))
+            ORDER BY (owner_actor_id=:o) DESC
+            LIMIT 1
+        """),
+                    {
+                        "o": owner,
+                        "id": str(reference.method_id),
+                        "v": int(reference.version),
+                        "d": str(reference.digest),
+                        "public": public,
+                    },
+                )
+            )
+            .mappings()
+            .first()
+        )
+        return dict(row) if row else None
+
+    async def publisher_closure_methods(self, publisher_actor: str, references):
+        if not references:
+            return []
+        rows = await self.session.execute(
+            text("""
+            SELECT m.* FROM workbench_formal_methods m
+            JOIN jsonb_to_recordset(CAST(:refs AS jsonb))
+              AS r(method_id uuid, version int, digest text)
+              ON (m.method_id, m.version, m.digest) = (r.method_id, r.version, r.digest)
+            WHERE m.caller='knowlab'
+              AND m.owner_actor_id=:owner
+              AND m.document#>>'{reference,digest}' = m.digest
+              AND m.document#>>'{reference,method_id}' = m.method_id::text
+              AND m.document#>>'{reference,version}' = m.version::text
+        """),
+            {
+                "owner": publisher_actor,
+                "refs": json.dumps([r.model_dump(mode="json") for r in references]),
+            },
+        )
+        return [dict(row) for row in rows.mappings()]
+
+    async def formal_variants_of_method(
+        self,
+        owner: str,
+        method_id: str,
+        version: int,
+        *,
+        public_only: bool = False,
+    ):
+        visibility_clause = (
+            "AND document->>'visibility'='public'" if public_only else ""
+        )
+        rows = await self.session.execute(
+            text(f"""
+            SELECT * FROM workbench_formal_methods
+            WHERE caller='knowlab'
+              AND owner_actor_id=:owner
+              AND jsonb_typeof(document#>'{{draft,variant}}') = 'object'
+              AND document#>>'{{draft,variant,variant_of,method_id}}' = :mid
+              AND (document#>>'{{draft,variant,variant_of,version}}')::int = :ver
+              {visibility_clause}
+            ORDER BY
+              CASE document#>>'{{draft,variant,variant_kind}}'
+                WHEN 'direct' THEN 0 ELSE 1 END,
+              method_id, version DESC
+        """),
+            {"owner": owner, "mid": str(method_id), "ver": int(version)},
+        )
+        return [dict(row) for row in rows.mappings()]
+
+    async def variants_of_parent_refs(
+        self, owner: str, parent_refs, *, public: bool = False
+    ):
+        if not parent_refs:
+            return []
+        rows = await self.session.execute(
+            text("""
+            SELECT m.* FROM workbench_formal_methods m
+            JOIN jsonb_to_recordset(CAST(:parents AS jsonb))
+              AS p(method_id text, version int, digest text)
+              ON (
+                m.document#>>'{draft,variant,variant_of,method_id}',
+                (m.document#>>'{draft,variant,variant_of,version}')::int,
+                m.document#>>'{draft,variant,variant_of,digest}'
+              ) = (p.method_id, p.version, p.digest)
+            WHERE m.caller='knowlab'
+              AND jsonb_typeof(m.document#>'{draft,variant}') = 'object'
+              AND (m.owner_actor_id=:owner OR (:public AND m.document->>'visibility'='public'))
+            ORDER BY m.method_id, m.version DESC
+        """),
+            {
+                "owner": owner,
+                "public": public,
+                "parents": json.dumps(
+                    [
+                        {
+                            "method_id": str(r.method_id),
+                            "version": int(r.version),
+                            "digest": str(r.digest),
+                        }
+                        for r in parent_refs
+                    ]
+                ),
+            },
+        )
+        return [dict(row) for row in rows.mappings()]
 
     async def insert_formal_method(self, record: dict[str, Any]):
         row = (

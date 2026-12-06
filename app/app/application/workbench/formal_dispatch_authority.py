@@ -86,7 +86,11 @@ async def check_formal_dispatch(svc, owner, call, intent, *, grants=None):
     current = MethodAuthorization.model_validate(raw)
     now = datetime.now(UTC)
     origin = call["id"] if host else call["parent_call_id"]
-    grant_id = digest([origin, call["digest"]])
+    grant_id = (
+        digest([origin, call["digest"], intent["envelope_approval_ref"]])
+        if intent.get("envelope_approval_ref")
+        else digest([origin, call["digest"]])
+    )
     grant = next((g for g in current.grants if g.grant_id == grant_id), None)
     if (
         not grant

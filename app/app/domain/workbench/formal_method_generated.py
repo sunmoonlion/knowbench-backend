@@ -230,12 +230,70 @@ class CapabilityDeclaration(Strict):
         return self
 
 
+_SOURCE_POLICY_RANK: dict[str, int] = {
+    "any": 0,
+    "verified_step": 1,
+    "pinned_material_lineage": 2,
+}
+
+
+class SlotSourcePolicy(Strict):
+    """Provenance constraint on how a slot value may be supplied in consumer runs."""
+
+    mode: Literal["any", "verified_step", "pinned_material_lineage"] = "any"
+    allowed_method_ids: tuple[UUID, ...] = Field(
+        default=(), max_length=32, exclude_if=lambda value: not value
+    )
+
+    @model_validator(mode="after")
+    def valid_policy(self):
+        if len(set(self.allowed_method_ids)) != len(self.allowed_method_ids):
+            raise ValueError("Duplicate allowed_method_ids in SlotSourcePolicy")
+        if self.mode == "any" and self.allowed_method_ids:
+            raise ValueError(
+                "allowed_method_ids requires verified_step or pinned_material_lineage"
+            )
+        return self
+
+
+def source_policy_covers(
+    exposed: SlotSourcePolicy | None, required: SlotSourcePolicy | None
+) -> bool:
+    """Return True when an outer exposed caller slot preserves a child slot's policy."""
+    if required is None or required.mode == "any":
+        return True
+    if exposed is None or exposed.mode == "any":
+        return False
+    if _SOURCE_POLICY_RANK[exposed.mode] < _SOURCE_POLICY_RANK[required.mode]:
+        return False
+    if required.allowed_method_ids:
+        return bool(exposed.allowed_method_ids) and set(
+            exposed.allowed_method_ids
+        ).issubset(required.allowed_method_ids)
+    return True
+
+
+def is_material_read_implementation(implementation: ImplementationRef) -> bool:
+    """Return True iff implementation is the canonical KnowBase material read leaf."""
+    return (
+        implementation.kind == "service_function"
+        and implementation.source == "knowbase"
+        and implementation.entry == "read_method_input"
+    )
+
+
 class ValueSlot(Strict):
     description: Text
     schema_: dict[str, Any] = Field(alias="schema")
     required: bool = Field(strict=True)
     meaning: dict[Name, Text] = Field(max_length=20)
     on_missing: Literal["pause", "fail", "omit"]
+    source_policy: SlotSourcePolicy | None = Field(
+        default=None,
+        exclude_if=lambda value: (
+            value is None or (value.mode == "any" and not value.allowed_method_ids)
+        ),
+    )
 
     def accepts(self, value: Any) -> bool:
         try:
@@ -513,6 +571,76 @@ InputSource = Annotated[
 class StepInput(Strict):
     slot: ValueSlot
     binding: InputSource
+
+
+SupplyInputSource = Annotated[
+    CallerValue | LiteralValue | StepValue,
+    Field(discriminator="source"),
+]
+
+
+class SlotSupplyBinding(Strict):
+    """One upstream supply step inside a tool's supply variant recipe."""
+
+    step_id: Name
+    provider: MethodRef
+    inputs: dict[Name, SupplyInputSource] = Field(default_factory=dict, max_length=100)
+
+
+class SupplyTargetPort(Strict):
+    """Mapping from one target tool input slot to a supply step's output port."""
+
+    step_id: Name
+    output: Name
+    lens: ProjectionLens | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+
+class SupplyRecipeSpec(Strict):
+    """Deterministic multi-slot or inlined-chain supply recipe for a tool variant."""
+
+    supply_steps: tuple[SlotSupplyBinding, ...] = Field(min_length=1, max_length=16)
+    slot_map: dict[Name, SupplyTargetPort] = Field(min_length=1, max_length=100)
+    inlined_chain: bool = Field(default=False, exclude_if=lambda value: not value)
+
+    @model_validator(mode="after")
+    def valid_recipe(self):
+        seen_ids: set[str] = set()
+        for step in self.supply_steps:
+            if step.step_id in seen_ids or step.step_id == "target_tool":
+                raise ValueError("Duplicate or reserved supply step_id")
+            for inp in step.inputs.values():
+                if isinstance(inp, StepValue) and inp.step not in seen_ids:
+                    raise ValueError(
+                        "Supply step StepValue must reference an earlier supply step"
+                    )
+            seen_ids.add(step.step_id)
+        for target_slot, port in self.slot_map.items():
+            if port.step_id not in seen_ids:
+                raise ValueError(
+                    f"Supply slot_map for {target_slot} references unknown step {port.step_id}"
+                )
+        return self
+
+
+class MethodVariantBinding(Strict):
+    """First-class wire binding linking a thin expert wrapper to its parent tool."""
+
+    variant_of: MethodRef
+    variant_kind: Literal["direct", "supply"]
+    label: Text
+    supply_recipe: SupplyRecipeSpec | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def valid_variant(self):
+        if (self.variant_kind == "supply") != (self.supply_recipe is not None):
+            raise ValueError(
+                "supply_recipe is required if and only if variant_kind == 'supply'"
+            )
+        return self
 
 
 class CandidateCase(Strict):
@@ -1340,6 +1468,9 @@ class MethodDraftV2(Strict):
     ) = Field(default=None, exclude_if=lambda value: value is None)
     validation_rules: tuple[ValidationRule, ...] = Field(default=(), max_length=100)
     approval_rules: tuple[ApprovalRule, ...] = Field(default=(), max_length=100)
+    variant: MethodVariantBinding | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     unconfirmed_paths: tuple[str, ...] = Field(
         default=(), max_length=200, exclude_if=lambda value: not value
     )
@@ -1353,6 +1484,11 @@ class MethodDraftV2(Strict):
             )
         if self.procedure is None:
             raise ValueError("Element 3 procedure is required before freezing")
+        if self.variant is not None and (
+            self.method_kind != "expert"
+            or not isinstance(self.procedure, Orchestration)
+        ):
+            raise ValueError("A method variant draft must be an expert orchestration")
         promises = {d.promise_id: d.summary for d in self.expected_deliverables}
         conditions = {
             d.promise_id: PromiseCondition(
@@ -1729,6 +1865,9 @@ class PublicSlotSummary(Strict):
     domain_label: str | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    source_policy_mode: Literal["verified_step", "pinned_material_lineage"] | None = (
+        Field(default=None, exclude_if=lambda value: value is None)
+    )
 
 
 class PublicAccessSummary(Strict):
@@ -1736,6 +1875,21 @@ class PublicAccessSummary(Strict):
     operations: tuple[Name, ...]
     required_when: Literal["always", "when_selected"] = "always"
     approval_scope: Literal["envelope", "per_action"] = "envelope"
+
+
+class PublicIntakeMode(Strict):
+    """Market & workbench entry mode summary for a tool's frozen invocation variant."""
+
+    variant_kind: Literal["direct", "supply"]
+    label: Text
+    reference: MethodRef
+    listing_id: UUID | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    applies_when: tuple[Text, ...]
+    public_inputs: tuple[PublicSlotSummary, ...]
+    access_summary: tuple[PublicAccessSummary, ...] = ()
+    per_action_approval_count: int = 0
 
 
 class PublicMethodContract(Strict):
@@ -1757,10 +1911,15 @@ class PublicMethodContract(Strict):
     has_blind_review: bool = False
     per_action_approval_count: int = 0
     domain_tags: tuple[str, ...] = ()
+    intake_modes: tuple[PublicIntakeMode, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
 
 
 def extract_public_contract(
     definition: FormalMethodDefinition,
+    *,
+    intake_modes: tuple[PublicIntakeMode, ...] = (),
 ) -> PublicMethodContract:
     """Project a frozen definition into a market-safe PublicMethodContract."""
     views = definition.interfaces()
@@ -1786,6 +1945,14 @@ def extract_public_contract(
                 if is_output
                 else bool(entry.get("required_by"))
             )
+            raw_policy = slot.get("source_policy")
+            policy_mode = (
+                raw_policy.get("mode")
+                if isinstance(raw_policy, Mapping)
+                and raw_policy.get("mode")
+                in ("verified_step", "pinned_material_lineage")
+                else None
+            )
             items.append(
                 PublicSlotSummary(
                     name=name,
@@ -1794,6 +1961,7 @@ def extract_public_contract(
                     schema_type=str(slot["schema"].get("type") or "any"),
                     domain_id=dom if isinstance(dom, str) else None,
                     domain_label=label,
+                    source_policy_mode=policy_mode,
                 )
             )
         return tuple(items)
@@ -1844,4 +2012,27 @@ def extract_public_contract(
         has_blind_review=has_blind,
         per_action_approval_count=len(per_action_reqs),
         domain_tags=tuple(domain_tags),
+        intake_modes=intake_modes,
+    )
+
+
+def build_public_intake_mode(
+    reference: MethodRef,
+    definition: FormalMethodDefinition,
+    *,
+    variant_kind: Literal["direct", "supply"],
+    label: str,
+    listing_id: UUID | None = None,
+) -> PublicIntakeMode:
+    """Summarize one frozen direct/supply invocation variant for a parent tool card."""
+    projected = extract_public_contract(definition)
+    return PublicIntakeMode(
+        variant_kind=variant_kind,
+        label=label,
+        reference=reference,
+        listing_id=listing_id,
+        applies_when=projected.applies_when,
+        public_inputs=projected.public_inputs,
+        access_summary=projected.access_summary,
+        per_action_approval_count=projected.per_action_approval_count,
     )

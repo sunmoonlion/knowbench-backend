@@ -55,26 +55,68 @@ class SceneRegistry:
                 license_basis="owner",
             )
         else:
-            asset = await self.repo.capability_asset(
-                owner, str(UUID(impl.source.removeprefix("skill:"))), lock=True
-            )
-            if asset["kind"] != "skill":
-                raise CapabilityError("This installed Skill is unavailable")
-            source = next(
-                (
-                    s
-                    for s in self.methods._sources(
-                        asset, subject, now=self.methods.now()
-                    )
-                    if all(
-                        getattr(impl, k) == getattr(s, k)
-                        for k in ("kind", "source", "version", "entry", "digest")
-                    )
-                ),
-                None,
-            )
-            if source is None:
-                raise CapabilityError("The selected Skill entry has changed")
+            from app.domain.workbench.errors import NotFound
+
+            try:
+                asset = await self.repo.capability_asset(
+                    owner, str(UUID(impl.source.removeprefix("skill:"))), lock=True
+                )
+            except NotFound:
+                asset = None
+            if asset is not None:
+                if asset["kind"] != "skill":
+                    raise CapabilityError("This installed Skill is unavailable")
+                source = next(
+                    (
+                        s
+                        for s in self.methods._sources(
+                            asset, subject, now=self.methods.now()
+                        )
+                        if all(
+                            getattr(impl, k) == getattr(s, k)
+                            for k in ("kind", "source", "version", "entry", "digest")
+                        )
+                    ),
+                    None,
+                )
+                if source is None:
+                    raise CapabilityError("The selected Skill entry has changed")
+            else:
+                matches = []
+                now = self.methods.now()
+                for cand in await self.repo.capability_assets(owner):
+                    if cand["kind"] != "skill" or cand["status"] != "active":
+                        continue
+                    for s in self.methods._sources(cand, subject, now=now):
+                        if (
+                            s.license_basis != "pending"
+                            and (s.kind, s.version, s.digest, s.entry)
+                            == (impl.kind, impl.version, impl.digest, impl.entry)
+                            and s.source == "skill:" + str(s.asset_id)
+                        ):
+                            matches.append((cand["id"], s))
+                if len(matches) != 1:
+                    raise CapabilityError("This installed Skill is unavailable")
+                locked_asset = await self.repo.capability_asset(
+                    owner, str(matches[0][0]), lock=True
+                )
+                if (
+                    locked_asset["kind"] != "skill"
+                    or locked_asset["status"] != "active"
+                ):
+                    raise CapabilityError("This installed Skill is unavailable")
+                source = next(
+                    (
+                        s
+                        for s in self.methods._sources(
+                            locked_asset, subject, now=self.methods.now()
+                        )
+                        if s == matches[0][1]
+                    ),
+                    None,
+                )
+                if source is None:
+                    raise CapabilityError("The selected Skill entry has changed")
         if source.license_basis == "pending" or not await self.methods._source(
             owner, subject, source
         ):
@@ -219,10 +261,19 @@ class SceneRegistry:
             else None,
             terms=terms,
             topic_refs=topics,
+            exclude_variants=references is None,
         )
 
     async def planning_versions(
-        self, owner, limit, offset, *, query=None, locked=False
+        self,
+        owner,
+        limit,
+        offset,
+        *,
+        query=None,
+        locked=False,
+        exclude_variants=False,
+        include_variant_meta=False,
     ):
         terms = (
             search_terms(query.question, query.goal or "")
@@ -230,6 +281,11 @@ class SceneRegistry:
             else []
         )
         experts_only = bool(query and query.stage == "expert")
+        hide_variants = bool(
+            exclude_variants
+            or (query and query.stage in ("directory", "composition"))
+        )
+        attach_modes = bool(not locked and query and query.stage == "directory")
         async with self.repo.transaction(independent=not locked):
             subject = await self.repo.subject_of_actor(owner)
             if not subject or self.market is None:
@@ -248,6 +304,8 @@ class SceneRegistry:
                     public=True,
                     experts_only=experts_only,
                     eligible=[r.model_dump(mode="json") for r in refs],
+                    exclude_variants=hide_variants,
+                    include_variant_meta=include_variant_meta,
                 )
             cursor = (
                 offset + limit
@@ -256,7 +314,10 @@ class SceneRegistry:
                 if more
                 else None
             )
-            return {"items": rows[:limit], "next": cursor}
+            items = rows[:limit]
+            if attach_modes:
+                await self.attach_tool_intake_modes(owner, subject, items, public=True)
+            return {"items": items, "next": cursor}
 
         topics = [] if experts_only else await self.category_matches(subject, terms)
         refs, more = await self.market.planning_window(subject, 0, 100)
@@ -276,6 +337,8 @@ class SceneRegistry:
                         terms=terms,
                         topic_refs=topics,
                         matching=True,
+                        exclude_variants=hide_variants,
+                        include_variant_meta=include_variant_meta,
                     )
                 if not batch:
                     break
@@ -309,6 +372,8 @@ class SceneRegistry:
                         public=True,
                         experts_only=experts_only,
                         eligible=[r.model_dump(mode="json") for r in refs],
+                        exclude_variants=hide_variants,
+                        include_variant_meta=include_variant_meta,
                     )
                 result.extend(extras[skip : skip + limit + 1 - len(result)])
                 skip = max(0, skip - len(extras))
@@ -329,6 +394,8 @@ class SceneRegistry:
                 terms=terms,
                 topic_refs=topics,
                 eligible=[r.model_dump(mode="json") for r in refs],
+                exclude_variants=hide_variants,
+                include_variant_meta=include_variant_meta,
             )
         return {
             "items": rows[:limit],
@@ -397,6 +464,200 @@ class SceneRegistry:
             owner, reference, experts_only=experts_only
         )
         return self.public_declaration(reference, definition)
+
+    async def public_root_publisher(self, owner: str, root_ref: MethodRef):
+        """Return (publisher_actor, root_frozen) if root_ref is a public registered method."""
+        row = await self.repo.formal_method_by_pin(owner, root_ref, public=True)
+        if row is None:
+            return None
+        frozen = FrozenFormalMethod.model_validate(row["document"])
+        if frozen.reference != root_ref or frozen.visibility != "public":
+            return None
+        return str(row["owner_actor_id"]), frozen
+
+    async def closure_definitions(
+        self,
+        owner: str,
+        root_ref: MethodRef,
+        references,
+        *,
+        temporary: bool = False,
+        prechecked_root: bool = False,
+        local_only: bool = False,
+        locked: bool = False,
+    ):
+        """Resolve consumer dependencies: public roots bind their publisher's verified closure."""
+        from app.domain.workbench.errors import WorkbenchError
+
+        requested = set(references)
+        if not requested:
+            return {}
+        if temporary:
+            return (
+                await self.local_definitions(owner, requested)
+                if local_only
+                else await self.planning_definitions(owner, requested, locked=locked)
+            )
+        async with self.repo.transaction(independent=not locked):
+            pub_info = await self.public_root_publisher(owner, root_ref)
+        if pub_info is None:
+            return (
+                await self.local_definitions(owner, requested)
+                if local_only
+                else await self.planning_definitions(owner, requested, locked=locked)
+            )
+        if not prechecked_root and not local_only:
+            root_ok = await self.planning_definitions(
+                owner, [root_ref], experts_only=True, locked=locked
+            )
+            if root_ref not in root_ok:
+                return {}
+        publisher_actor, root_frozen = pub_info
+        async with self.repo.transaction():
+            rows = await self.repo.publisher_closure_methods(
+                publisher_actor, requested
+            )
+            result = {}
+            for row in rows:
+                frozen = FrozenFormalMethod.model_validate(row["document"])
+                if (
+                    frozen.owner_subject != root_frozen.owner_subject
+                    or frozen.reference not in requested
+                    or frozen.draft.definition.digest() != frozen.reference.digest
+                    or "host" not in frozen.draft.allowed_callers
+                ):
+                    continue
+                try:
+                    await self.methods.check_delivery_source(
+                        publisher_actor,
+                        frozen,
+                        market=True,
+                        internal_dependency=(frozen.reference != root_ref),
+                    )
+                except WorkbenchError:
+                    continue
+                result[frozen.reference] = frozen.draft.definition
+            return result
+
+    async def leaf_source_authority(
+        self,
+        owner: str,
+        subject: str | None,
+        root_ref: MethodRef | None,
+        leaf_ref: MethodRef | None,
+        impl_or_source,
+        *,
+        temporary: bool = False,
+    ) -> tuple[str, str | None]:
+        """Return (source_owner_actor, source_subject) for read-only leaf source lookup."""
+        from app.domain.workbench.errors import WorkbenchError
+
+        if (
+            temporary
+            or root_ref is None
+            or leaf_ref is None
+            or impl_or_source is None
+            or impl_or_source.kind
+            not in (
+                "registered_script",
+                "registered_instruction",
+                "service_function",
+            )
+        ):
+            return owner, subject
+        pub_info = await self.public_root_publisher(owner, root_ref)
+        if pub_info is None:
+            return owner, subject
+        publisher_actor, root_frozen = pub_info
+        if publisher_actor == owner:
+            return owner, subject
+        rows = await self.repo.publisher_closure_methods(publisher_actor, [leaf_ref])
+        if len(rows) != 1:
+            return owner, subject
+        leaf_frozen = FrozenFormalMethod.model_validate(rows[0]["document"])
+        if leaf_frozen.owner_subject != root_frozen.owner_subject:
+            return owner, subject
+        try:
+            await self.methods.check_delivery_source(
+                publisher_actor,
+                leaf_frozen,
+                market=True,
+                internal_dependency=(leaf_ref != root_ref),
+            )
+        except WorkbenchError:
+            return owner, subject
+        return publisher_actor, root_frozen.owner_subject
+
+    async def attach_tool_intake_modes(
+        self, owner: str, subject: str | None, rows: list[dict], *, public: bool = True
+    ) -> list[dict]:
+        """Attach eligible co-listed variant intake modes onto pure tool rows."""
+        tool_refs = [
+            MethodRef.model_validate(self.reference(r))
+            for r in rows
+            if r.get("method_kind") == "tool"
+        ]
+        if not tool_refs:
+            return rows
+        async with self.repo.transaction():
+            vrows = await self.repo.variants_of_parent_refs(
+                owner, tool_refs, public=public
+            )
+        if not vrows:
+            return rows
+        parsed: list[FrozenFormalMethod] = []
+        for vrow in vrows:
+            try:
+                vf = FrozenFormalMethod.model_validate(vrow["document"])
+            except ValueError:
+                continue
+            if (
+                vf.draft.variant is None
+                or vf.draft.definition.digest() != vf.reference.digest
+            ):
+                continue
+            parsed.append(vf)
+        if not parsed:
+            return rows
+        if public and self.market is not None and subject:
+            allowed = await self.market.planning_formal_refs(
+                subject, [vf.reference.model_dump(mode="json") for vf in parsed]
+            )
+            parsed = [vf for vf in parsed if vf.reference in allowed]
+        by_parent: dict[MethodRef, list[FrozenFormalMethod]] = {}
+        for vf in parsed:
+            assert vf.draft.variant is not None
+            by_parent.setdefault(vf.draft.variant.variant_of, []).append(vf)
+        for parent_ref, group in by_parent.items():
+            group.sort(
+                key=lambda vf: (
+                    0
+                    if vf.draft.variant and vf.draft.variant.variant_kind == "direct"
+                    else 1,
+                    vf.draft.variant.label if vf.draft.variant else "",
+                    str(vf.reference.method_id),
+                    -vf.reference.version,
+                )
+            )
+        for r in rows:
+            if r.get("method_kind") != "tool":
+                continue
+            ref = MethodRef.model_validate(self.reference(r))
+            group = by_parent.get(ref)
+            if group:
+                r["intake_modes"] = [
+                    {
+                        "variant_kind": vf.draft.variant.variant_kind,
+                        "label": vf.draft.variant.label,
+                        "reference": vf.reference.model_dump(mode="json"),
+                        "public_inputs": sorted(
+                            vf.draft.definition.interfaces()["inputs"].keys()
+                        ),
+                    }
+                    for vf in group
+                    if vf.draft.variant is not None
+                ]
+        return rows
 
     @staticmethod
     def public_declaration(reference, definition):
@@ -491,10 +752,19 @@ class SceneRegistry:
                 from app.domain.workbench.ordinary_expert import ConsumerPlan
 
                 plan = ConsumerPlan.model_validate(task["pack_snapshot"])
-                refs = [d.reference for d in plan.dependencies]
-                if not plan.temporary:
-                    refs.append(plan.reference)
-                subject = await self.repo.subject_of_actor(str(task["owner_actor_id"]))
+                actor_id = str(task["owner_actor_id"])
+                pub_info = (
+                    None
+                    if plan.temporary
+                    else await self.public_root_publisher(actor_id, plan.reference)
+                )
+                if pub_info is not None:
+                    refs = [plan.reference]
+                else:
+                    refs = [d.reference for d in plan.dependencies]
+                    if not plan.temporary:
+                        refs.append(plan.reference)
+                subject = await self.repo.subject_of_actor(actor_id)
             else:
                 refs = []
             if not refs and not (task.get("pack_snapshot") or {}).get("bindings"):

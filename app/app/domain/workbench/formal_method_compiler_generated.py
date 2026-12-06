@@ -5,18 +5,42 @@ The caller supplies owner-visible, admitted records from the repository. This
 compiler proves structural consistency, not incubation approval or use rights.
 """
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 from app.domain.workbench.formal_method_generated import (
+    DOMAIN_ID_RE,
+    ApprovalRule,
+    CallerValue,
+    CollectionCoverageCheck,
+    CollectPack,
+    ExpectedDeliverableSpec,
+    Export,
     FormalMethodDefinition,
     LiteralValue,
+    MethodDraftV2,
     MethodRef,
+    MethodStep,
+    MethodVariantBinding,
+    NumericIdentityCheck,
+    ObjectRows,
     Orchestration,
+    SlotSourcePolicy,
+    SlotSupplyBinding,
+    SourcedCitationCheck,
+    StepInput,
+    StepValue,
+    SupplyInputSource,
+    SupplyRecipeSpec,
     ToolProcedure,
+    ValueSlot,
+    is_material_read_implementation,
     slot_meaning_compatible,
+    source_policy_covers,
 )
+from app.domain.workbench.method_capabilities import AccessRequirement
 
 Kind = Literal["tool", "expert"]
 
@@ -29,6 +53,7 @@ def implementation_kind(implementation: Literal["direct", "orchestration"]) -> K
 class FrozenMethod:
     reference: MethodRef
     definition: FormalMethodDefinition
+    is_variant: bool = False
 
 
 @dataclass(frozen=True)
@@ -56,6 +81,7 @@ def compile_method(
     *,
     max_depth: int = 16,
     max_expansions: int = 1000,
+    variant: MethodVariantBinding | None = None,
 ) -> MethodCompilation:
     count = 0
 
@@ -69,6 +95,7 @@ def compile_method(
         if isinstance(current.procedure, ToolProcedure):
             return 1, 1, 0
         depth, expansions, steps = 1, 1, len(current.procedure.steps)
+        steps_by_id = {s.id: s for s in current.procedure.steps}
         for step in current.procedure.steps:
             branch_depth = branch_expansions = branch_steps = 0
             for ref in step.candidates:
@@ -79,13 +106,19 @@ def compile_method(
                     or child.definition.digest() != ref.digest
                 ):
                     raise ValueError("Missing or changed frozen method dependency")
+                if child.is_variant:
+                    raise ValueError(
+                        "Derived invocation variants cannot be referenced as orchestration steps"
+                    )
                 child_depth, child_expansions, child_steps = visit(
                     ref.method_id, child.definition, (*path, mid)
                 )
                 branch_depth = max(branch_depth, child_depth)
                 branch_expansions = max(branch_expansions, child_expansions)
                 branch_steps = max(branch_steps, child_steps)
-                _step_interface(step, child.definition.interfaces())
+                child_interfaces = child.definition.interfaces()
+                _step_interface(step, child_interfaces)
+                _step_source_policies(step, child_interfaces, steps_by_id, resolved)
                 _permission_ceiling(
                     current, child.definition, conditional=not step.always_required
                 )
@@ -104,6 +137,8 @@ def compile_method(
     required_depth, required_expansions, required_steps = visit(
         method_id, definition, ()
     )
+    if variant is not None:
+        _validate_compiled_variant(definition, variant, resolved)
     refs = {}
     if isinstance(definition.procedure, Orchestration):
         for step in definition.procedure.steps:
@@ -203,3 +238,659 @@ def _permission_ceiling(parent, child, *, conditional: bool = False):
 
         if not any(covers(ceiling) for ceiling in parent.access_requirements):
             raise ValueError("A candidate's permissions exceed the parent declaration")
+
+
+def _validate_compiled_variant(
+    definition: FormalMethodDefinition,
+    variant: MethodVariantBinding,
+    resolved: Mapping[tuple[UUID, int], FrozenMethod],
+) -> None:
+    if not isinstance(definition.procedure, Orchestration):
+        raise ValueError("A method variant must be an orchestration")
+    target = resolved.get((variant.variant_of.method_id, variant.variant_of.version))
+    if (
+        target is None
+        or target.reference != variant.variant_of
+        or target.is_variant
+        or not isinstance(target.definition.procedure, ToolProcedure)
+    ):
+        raise ValueError("Method variant must target an admitted pure tool version")
+    if variant.supply_recipe is not None and variant.supply_recipe.inlined_chain:
+        for spec in variant.supply_recipe.supply_steps:
+            prov = resolved.get((spec.provider.method_id, spec.provider.version))
+            if (
+                prov is None
+                or prov.is_variant
+                or not isinstance(prov.definition.procedure, ToolProcedure)
+            ):
+                raise ValueError(
+                    "Inlined supply chain steps must all be pure tool methods"
+                )
+
+
+def _step_source_policies(
+    step: MethodStep,
+    interface: Mapping[str, Any],
+    steps_by_id: Mapping[str, MethodStep],
+    resolved: Mapping[tuple[UUID, int], FrozenMethod],
+) -> None:
+    from app.domain.workbench.formal_method_generated import ReviewPhaseStep
+
+    declared = (
+        step.declared_inputs if isinstance(step, ReviewPhaseStep) else step.inputs
+    )
+    inputs = interface["inputs"]
+    for name, item in declared.items():
+        raw_policy = inputs[name]["slot"].get("source_policy")
+        if not raw_policy:
+            continue
+        policy = SlotSourcePolicy.model_validate(raw_policy)
+        if policy.mode == "any":
+            continue
+        binding = item.binding
+        if isinstance(binding, CallerValue):
+            exposed = binding.caller_slot or item.slot
+            if not source_policy_covers(exposed.source_policy, policy):
+                raise ValueError(
+                    f"Caller binding for slot '{name}' cannot strip or weaken SlotSourcePolicy"
+                )
+            continue
+        if isinstance(binding, StepValue):
+            upstream_edges = [(binding.step, binding.output)]
+        elif isinstance(binding, CollectPack):
+            upstream_edges = [(m.step, m.output) for m in binding.items]
+        elif isinstance(binding, ObjectRows):
+            upstream_edges = [(binding.step, binding.output)]
+        else:
+            raise ValueError(
+                f"Step '{step.id}' input '{name}' requires {policy.mode} and cannot bind {binding.source}"
+            )
+        allowed = set(policy.allowed_method_ids)
+        for pred_id, pred_out in upstream_edges:
+            pred_step = steps_by_id[pred_id]
+            for cand_ref in pred_step.candidates:
+                if allowed and cand_ref.method_id not in allowed:
+                    raise ValueError(
+                        f"Step '{step.id}' input '{name}' producer {cand_ref.method_id} is outside allowed_method_ids"
+                    )
+                if policy.mode == "pinned_material_lineage" and not (
+                    _step_output_has_material_lineage(
+                        pred_step, cand_ref, pred_out, steps_by_id, resolved
+                    )
+                ):
+                    raise ValueError(
+                        f"Step '{step.id}' input '{name}' lacks pinned KnowBase material lineage"
+                    )
+
+
+def _step_output_has_material_lineage(
+    cur_step: MethodStep,
+    cand_ref: MethodRef,
+    out_port: str,
+    scope_steps: Mapping[str, MethodStep],
+    resolved: Mapping[tuple[UUID, int], FrozenMethod],
+    *,
+    caller_lineage_slots: frozenset[str] = frozenset(),
+) -> bool:
+    cand_def = resolved[(cand_ref.method_id, cand_ref.version)].definition
+    if isinstance(cand_def.procedure, ToolProcedure):
+        if is_material_read_implementation(cand_def.procedure.implementation):
+            mat_in = cur_step.inputs.get("material_id")
+            return mat_in is None or not isinstance(mat_in.binding, LiteralValue)
+        for sub_in in cur_step.inputs.values():
+            if _binding_has_material_lineage(
+                sub_in, scope_steps, resolved, caller_lineage_slots
+            ):
+                return True
+        return False
+
+    inner_proc = cand_def.procedure
+    exp = inner_proc.exports.get(out_port)
+    if exp is None:
+        return False
+    child_caller_lineage: set[str] = set()
+    for in_name, sub_in in cur_step.inputs.items():
+        if _binding_has_material_lineage(
+            sub_in, scope_steps, resolved, caller_lineage_slots
+        ):
+            child_caller_lineage.add(in_name)
+    inner_steps = {s.id: s for s in inner_proc.steps}
+    inner_target = inner_steps[exp.step]
+    return all(
+        _step_output_has_material_lineage(
+            inner_target,
+            inner_cand,
+            exp.output,
+            inner_steps,
+            resolved,
+            caller_lineage_slots=frozenset(child_caller_lineage),
+        )
+        for inner_cand in inner_target.candidates
+    )
+
+
+def _binding_has_material_lineage(
+    sub_in: StepInput,
+    scope_steps: Mapping[str, MethodStep],
+    resolved: Mapping[tuple[UUID, int], FrozenMethod],
+    caller_lineage_slots: frozenset[str],
+) -> bool:
+    b = sub_in.binding
+    if isinstance(b, CallerValue):
+        if b.name in caller_lineage_slots:
+            return True
+        exposed = b.caller_slot or sub_in.slot
+        return bool(
+            exposed.source_policy
+            and exposed.source_policy.mode == "pinned_material_lineage"
+        )
+    if isinstance(b, StepValue):
+        edges = [(b.step, b.output)]
+    elif isinstance(b, CollectPack):
+        edges = [(m.step, m.output) for m in b.items]
+    elif isinstance(b, ObjectRows):
+        edges = [(b.step, b.output)]
+    else:
+        return False
+    for p_id, p_out in edges:
+        p_step = scope_steps[p_id]
+        if not all(
+            _step_output_has_material_lineage(
+                p_step,
+                c_ref,
+                p_out,
+                scope_steps,
+                resolved,
+                caller_lineage_slots=caller_lineage_slots,
+            )
+            for c_ref in p_step.candidates
+        ):
+            return False
+    return bool(edges)
+
+
+def _rollup_step_permissions(
+    steps: Sequence[MethodStep],
+    resolved: Mapping[tuple[UUID, int], FrozenMethod],
+    *,
+    base_access: Sequence[AccessRequirement] = (),
+    base_approvals: Sequence[ApprovalRule] = (),
+) -> tuple[tuple[AccessRequirement, ...], tuple[ApprovalRule, ...]]:
+    permissions: dict[str, AccessRequirement] = {
+        r.requirement_id: r for r in base_access
+    }
+    approvals: list[ApprovalRule] = list(base_approvals)
+    for step in steps:
+        for ref in step.candidates:
+            child = resolved[(ref.method_id, ref.version)].definition
+            req_id_map: dict[str, str] = {}
+            for req in child.access_requirements:
+                target_id = req.requirement_id
+                effective_req = (
+                    req.model_copy(update={"required_when": "when_selected"})
+                    if not step.always_required and req.required_when == "always"
+                    else req
+                )
+                if target_id in permissions and permissions[target_id] != effective_req:
+                    target_id = f"{step.id}__{req.requirement_id}"[:64]
+                    effective_req = effective_req.model_copy(
+                        update={
+                            "requirement_id": target_id,
+                            "origin_steps": (step.id,),
+                        }
+                    )
+                permissions[target_id] = effective_req
+                req_id_map[req.requirement_id] = target_id
+            for rule in child.what_requires_approval:
+                mapped_id = req_id_map.get(rule.requirement_id, rule.requirement_id)
+                mapped_rule = (
+                    rule.model_copy(update={"requirement_id": mapped_id})
+                    if mapped_id != rule.requirement_id
+                    else rule
+                )
+                if mapped_rule not in approvals:
+                    approvals.append(mapped_rule)
+    return tuple(permissions.values()), tuple(approvals)
+
+
+def _build_supply_method_step(
+    spec: SlotSupplyBinding,
+    resolved_providers: Mapping[tuple[UUID, int], FrozenMethod],
+) -> tuple[MethodStep, SlotSupplyBinding]:
+    prov = resolved_providers.get((spec.provider.method_id, spec.provider.version))
+    if prov is None or prov.reference != spec.provider:
+        raise ValueError(f"Missing frozen supply provider for step '{spec.step_id}'")
+    if prov.is_variant:
+        raise ValueError("A derived invocation variant cannot act as a supply provider")
+    iface = prov.definition.interfaces()
+    in_iface = iface["inputs"]
+    unknown = set(spec.inputs) - set(in_iface)
+    if unknown:
+        raise ValueError(
+            f"Supply step '{spec.step_id}' binds unknown input(s): {sorted(unknown)}"
+        )
+    normalized_inputs: dict[str, SupplyInputSource] = {}
+    step_inputs: dict[str, StepInput] = {}
+    deps: list[str] = []
+    for in_name, entry in in_iface.items():
+        slot_obj = ValueSlot.model_validate(entry["slot"])
+        bind_src = spec.inputs.get(in_name)
+        if bind_src is None:
+            if entry["required_by"]:
+                bind_src = CallerValue(source="caller", name=in_name)
+            else:
+                continue
+        if isinstance(bind_src, StepValue) and bind_src.step not in deps:
+            deps.append(bind_src.step)
+        normalized_inputs[in_name] = bind_src
+        step_inputs[in_name] = StepInput(slot=slot_obj, binding=bind_src)
+    step_outputs = {
+        out_name: ValueSlot.model_validate(out_entry["slot"])
+        for out_name, out_entry in iface["outputs"].items()
+    }
+    built_step = MethodStep(
+        id=spec.step_id,
+        candidates=(spec.provider,),
+        select_when="always",
+        required_when="always",
+        always_required=True,
+        depends_on=tuple(deps),
+        inputs=step_inputs,
+        outputs=step_outputs,
+        on_failure="fail",
+    )
+    normalized_spec = SlotSupplyBinding(
+        step_id=spec.step_id,
+        provider=spec.provider,
+        inputs=normalized_inputs,
+    )
+    return built_step, normalized_spec
+
+
+def _rule_references_internalized_slots(rule, internalized: set[str]) -> bool:
+    for chk in rule.v0_checks:
+        if (
+            isinstance(chk, SourcedCitationCheck)
+            and chk.material_input_slot in internalized
+        ):
+            return True
+        if (
+            isinstance(chk, CollectionCoverageCheck)
+            and chk.expected_keys_input_slot in internalized
+        ):
+            return True
+        if isinstance(chk, NumericIdentityCheck):
+            for ptr in (chk.lhs_pointer, chk.rhs_pointer):
+                if any(
+                    ptr == f"/inputs/{slot}" or ptr.startswith(f"/inputs/{slot}/")
+                    for slot in internalized
+                ):
+                    return True
+    return False
+
+
+def synthesize_variant_draft(
+    parent_ref: MethodRef,
+    parent_def: FormalMethodDefinition,
+    *,
+    variant_kind: Literal["direct", "supply"],
+    label: str,
+    supply_recipe: SupplyRecipeSpec | None = None,
+    resolved_providers: Mapping[tuple[UUID, int], FrozenMethod] | None = None,
+    applies_when: tuple[str, ...] | None = None,
+    title: str | None = None,
+    confirm_declaration: bool = False,
+    variant_method_id: UUID | None = None,
+) -> MethodDraftV2:
+    """Synthesize a C-L1 studio draft for a tool's direct or supply invocation variant."""
+    from uuid import uuid4
+
+    if not isinstance(parent_def.procedure, ToolProcedure):
+        raise ValueError("Only pure tool methods can spawn invocation variants")
+    if (variant_kind == "supply") != (supply_recipe is not None):
+        raise ValueError(
+            "supply_recipe is required if and only if variant_kind == 'supply'"
+        )
+    providers = dict(resolved_providers or {})
+    parent_frozen = FrozenMethod(parent_ref, parent_def, is_variant=False)
+    all_resolved: dict[tuple[UUID, int], FrozenMethod] = {
+        **providers,
+        (parent_ref.method_id, parent_ref.version): parent_frozen,
+    }
+
+    steps: list[MethodStep] = []
+    normalized_recipe: SupplyRecipeSpec | None = None
+    internalized: set[str] = set()
+
+    if variant_kind == "direct":
+        for slot_name, slot in parent_def.procedure.inputs.items():
+            if slot.source_policy and slot.source_policy.mode != "any":
+                raise ValueError(
+                    f"Tool input '{slot_name}' requires {slot.source_policy.mode}; cannot synthesize direct variant"
+                )
+        target_step = MethodStep(
+            id="target_tool",
+            candidates=(parent_ref,),
+            select_when="always",
+            required_when="always",
+            always_required=True,
+            depends_on=(),
+            inputs={
+                name: StepInput(
+                    slot=slot, binding=CallerValue(source="caller", name=name)
+                )
+                for name, slot in parent_def.procedure.inputs.items()
+            },
+            outputs=dict(parent_def.procedure.outputs),
+            on_failure="fail",
+        )
+        steps.append(target_step)
+    else:
+        assert supply_recipe is not None
+        if not set(supply_recipe.slot_map).issubset(parent_def.procedure.inputs):
+            raise ValueError(
+                "Supply slot_map references an unknown input slot on target tool"
+            )
+        internalized = set(supply_recipe.slot_map)
+        norm_specs: list[SlotSupplyBinding] = []
+        for spec in supply_recipe.supply_steps:
+            if supply_recipe.inlined_chain:
+                prov = providers.get((spec.provider.method_id, spec.provider.version))
+                if prov is None or not isinstance(
+                    prov.definition.procedure, ToolProcedure
+                ):
+                    raise ValueError(
+                        "Inlined supply chain steps must all be pure tool methods"
+                    )
+            built_step, norm_spec = _build_supply_method_step(spec, providers)
+            steps.append(built_step)
+            norm_specs.append(norm_spec)
+        target_deps: list[str] = []
+        target_inputs: dict[str, StepInput] = {}
+        for name, slot in parent_def.procedure.inputs.items():
+            if name in supply_recipe.slot_map:
+                port = supply_recipe.slot_map[name]
+                if port.step_id not in target_deps:
+                    target_deps.append(port.step_id)
+                target_inputs[name] = StepInput(
+                    slot=slot,
+                    binding=StepValue(
+                        source="step",
+                        step=port.step_id,
+                        output=port.output,
+                        lens=port.lens,
+                    ),
+                )
+            else:
+                target_inputs[name] = StepInput(
+                    slot=slot,
+                    binding=CallerValue(source="caller", name=name),
+                )
+        needed_steps = set(target_deps)
+        by_id = {s.id: s for s in steps}
+        for s in reversed(steps):
+            if s.id not in needed_steps:
+                raise ValueError(
+                    f"Supply step '{s.id}' does not feed any target tool input"
+                )
+            needed_steps.update(s.depends_on)
+        _ = by_id
+        target_step = MethodStep(
+            id="target_tool",
+            candidates=(parent_ref,),
+            select_when="always",
+            required_when="always",
+            always_required=True,
+            depends_on=tuple(target_deps),
+            inputs=target_inputs,
+            outputs=dict(parent_def.procedure.outputs),
+            on_failure="fail",
+        )
+        steps.append(target_step)
+        normalized_recipe = SupplyRecipeSpec(
+            supply_steps=tuple(norm_specs),
+            slot_map=dict(supply_recipe.slot_map),
+            inlined_chain=supply_recipe.inlined_chain,
+        )
+
+    exports = {
+        out_name: Export(
+            step="target_tool", output=out_name, always_present=slot.required
+        )
+        for out_name, slot in parent_def.procedure.outputs.items()
+    }
+    orchestration = Orchestration(
+        kind="orchestration",
+        instructions=(
+            f"执行 {parent_def.capability_declaration.title}（{label}）"
+            if variant_kind == "direct"
+            else f"按受控供数链取数后执行 {parent_def.capability_declaration.title}（{label}）"
+        ),
+        steps=tuple(steps),
+        exports=exports,
+        max_depth=16,
+        max_expansions=1000,
+        max_steps=100,
+        max_replans=0,
+    )
+    access_ceiling, approval_rules = _rollup_step_permissions(steps, all_resolved)
+    variant_binding = MethodVariantBinding(
+        variant_of=parent_ref,
+        variant_kind=variant_kind,
+        label=label,
+        supply_recipe=normalized_recipe,
+    )
+
+    decl = parent_def.capability_declaration
+    rules_by_promise = {r.promise_id: r for r in parent_def.how_to_validate}
+    expected_specs: list[ExpectedDeliverableSpec] = []
+    unconfirmed: list[str] = []
+    chosen_applies = (
+        tuple(applies_when) if applies_when is not None else decl.applies_when
+    )
+    if not confirm_declaration:
+        for idx in range(len(chosen_applies)):
+            unconfirmed.append(f"capability.applies_when/{idx}")
+
+    safe_conditions = {}
+    for promise_id, summary in decl.promises.items():
+        rule = rules_by_promise[promise_id]
+        first_out_slot = parent_def.procedure.outputs[rule.outputs[0]]
+        dom = first_out_slot.meaning.get("domain_id", "core.record.object")
+        if not DOMAIN_ID_RE.fullmatch(dom):
+            dom = "core.record.object"
+        cond = decl.conditions.get(promise_id)
+        if cond is not None:
+            hint = cond.input_slots[0] if cond.input_slots else None
+            if set(cond.input_slots) & internalized or len(cond.input_slots) > 1:
+                unconfirmed.append(f"capability.promises/{promise_id}")
+            else:
+                safe_conditions[promise_id] = cond
+            expected_specs.append(
+                ExpectedDeliverableSpec(
+                    promise_id=promise_id,
+                    summary=summary,
+                    expected_domain_id=dom,
+                    expected_schema=first_out_slot.schema_,
+                    delivery_mode="conditional",
+                    condition_input_hint=hint,
+                    condition_description=cond.when,
+                )
+            )
+        else:
+            expected_specs.append(
+                ExpectedDeliverableSpec(
+                    promise_id=promise_id,
+                    summary=summary,
+                    expected_domain_id=dom,
+                    expected_schema=first_out_slot.schema_,
+                )
+            )
+        if _rule_references_internalized_slots(rule, internalized):
+            unconfirmed.append(f"validation.rules/{promise_id}")
+
+    # Statically compile a probe definition immediately to catch schema/meaning/source_policy mismatches.
+    probe_def = FormalMethodDefinition(
+        contract="knowlab/formal-method/v1",
+        capability_declaration=decl.model_copy(
+            update={
+                "title": (title or f"{decl.title} · {label}")[:200],
+                "applies_when": chosen_applies,
+                "conditions": safe_conditions,
+            }
+        ),
+        access_requirements=access_ceiling,
+        procedure=orchestration,
+        how_to_validate=parent_def.how_to_validate,
+        what_requires_approval=approval_rules,
+    )
+    compiled = compile_method(
+        variant_method_id or uuid4(),
+        probe_def,
+        all_resolved,
+        variant=variant_binding,
+    )
+    tightened_proc = orchestration.model_copy(
+        update={
+            "max_depth": max(2, min(16, compiled.required_depth)),
+            "max_steps": max(16, min(1000, compiled.required_steps)),
+            "max_expansions": max(32, min(1000, compiled.required_expansions)),
+        }
+    )
+
+    return MethodDraftV2(
+        archetype_id="S2" if variant_kind == "supply" else "S1",
+        method_kind="expert",
+        title=(title or f"{decl.title} · {label}")[:200],
+        purpose=decl.purpose,
+        applies_when=chosen_applies,
+        excludes=decl.excludes,
+        expected_deliverables=tuple(expected_specs),
+        access_ceiling=access_ceiling,
+        procedure=tightened_proc,
+        validation_rules=parent_def.how_to_validate,
+        approval_rules=approval_rules,
+        variant=variant_binding,
+        unconfirmed_paths=tuple(dict.fromkeys(unconfirmed)),
+    )
+
+
+def inject_shared_supply_steps(
+    draft: MethodDraftV2,
+    *,
+    target_step_ids: Sequence[str],
+    supply_recipe: SupplyRecipeSpec,
+    resolved_providers: Mapping[tuple[UUID, int], FrozenMethod],
+    shared_prefix: str = "shared_supply",
+) -> MethodDraftV2:
+    """Insert or reuse one shared upstream supply sequence in an expert orchestration."""
+    if draft.variant is not None:
+        raise ValueError("Cannot inject shared supply into a method variant draft")
+    if not isinstance(draft.procedure, Orchestration):
+        raise ValueError("Shared supply injection requires an expert orchestration")
+    if not target_step_ids:
+        raise ValueError("Select at least one target step to bind shared supply")
+    existing_steps = list(draft.procedure.steps)
+    by_id = {s.id: s for s in existing_steps}
+    missing_targets = [sid for sid in target_step_ids if sid not in by_id]
+    if missing_targets:
+        raise ValueError(f"Unknown target step(s): {missing_targets}")
+
+    used_ids = {s.id for s in existing_steps}
+    step_id_map: dict[str, str] = {}
+    new_supply_steps: list[MethodStep] = []
+
+    for spec in supply_recipe.supply_steps:
+        remapped_inputs: dict[str, SupplyInputSource] = {}
+        for k, v in spec.inputs.items():
+            if isinstance(v, StepValue) and v.step in step_id_map:
+                remapped_inputs[k] = v.model_copy(update={"step": step_id_map[v.step]})
+            else:
+                remapped_inputs[k] = v
+        remapped_spec = SlotSupplyBinding(
+            step_id=spec.step_id,
+            provider=spec.provider,
+            inputs=remapped_inputs,
+        )
+        candidate_step, normalized_spec = _build_supply_method_step(
+            remapped_spec, resolved_providers
+        )
+        reused = next(
+            (
+                s
+                for s in [*existing_steps, *new_supply_steps]
+                if len(s.candidates) == 1
+                and s.candidates[0] == normalized_spec.provider
+                and s.always_required
+                and {k: v.binding for k, v in s.inputs.items()}
+                == dict(normalized_spec.inputs)
+            ),
+            None,
+        )
+        if reused is not None:
+            step_id_map[spec.step_id] = reused.id
+            continue
+        chosen_id = spec.step_id
+        if chosen_id in used_ids:
+            base = f"{shared_prefix}_{spec.step_id}"[:56]
+            chosen_id = base
+            counter = 2
+            while chosen_id in used_ids:
+                chosen_id = f"{base}_{counter}"[:64]
+                counter += 1
+        used_ids.add(chosen_id)
+        step_id_map[spec.step_id] = chosen_id
+        new_supply_steps.append(candidate_step.model_copy(update={"id": chosen_id}))
+
+    target_set = set(target_step_ids)
+    rewired_existing: list[MethodStep] = []
+    bound_count = 0
+    for step in existing_steps:
+        if step.id not in target_set:
+            rewired_existing.append(step)
+            continue
+        new_inputs = dict(step.inputs)
+        new_deps = list(step.depends_on)
+        for slot_name, port in supply_recipe.slot_map.items():
+            if slot_name not in new_inputs:
+                continue
+            mapped_sid = step_id_map[port.step_id]
+            if mapped_sid not in new_deps:
+                new_deps.append(mapped_sid)
+            new_inputs[slot_name] = new_inputs[slot_name].model_copy(
+                update={
+                    "binding": StepValue(
+                        source="step",
+                        step=mapped_sid,
+                        output=port.output,
+                        lens=port.lens,
+                    )
+                }
+            )
+            bound_count += 1
+        rewired_existing.append(
+            step.model_copy(
+                update={"depends_on": tuple(new_deps), "inputs": new_inputs}
+            )
+        )
+    if bound_count == 0:
+        raise ValueError(
+            "None of the selected target steps expose slots matching supply_recipe.slot_map"
+        )
+
+    combined_steps = (*new_supply_steps, *rewired_existing)
+    next_proc = draft.procedure.model_copy(update={"steps": combined_steps})
+    Orchestration.model_validate(next_proc.model_dump(mode="json", by_alias=True))
+    access_ceiling, approval_rules = _rollup_step_permissions(
+        new_supply_steps,
+        resolved_providers,
+        base_access=draft.access_ceiling,
+        base_approvals=draft.approval_rules,
+    )
+    return draft.model_copy(
+        update={
+            "procedure": next_proc,
+            "access_ceiling": access_ceiling,
+            "approval_rules": approval_rules,
+        }
+    )

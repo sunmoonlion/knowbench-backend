@@ -65,6 +65,7 @@ class FormalRegistration(Strict):
     source_digest: str | None
     source_entry: str | None
     dependencies: tuple[MethodRef, ...]
+    variant: dict[str, object] | None = None
 
 
 class InstallationSummary(Strict):

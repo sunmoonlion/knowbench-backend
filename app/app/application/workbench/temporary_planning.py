@@ -114,6 +114,33 @@ def page_refs(registry, page):
 
 async def describe(registry, owner, pins):
     definitions = await registry.planning_definitions(owner, pins)
+    preferred_by_ref: dict[MethodRef, list[str]] = {}
+    if definitions:
+        from app.domain.workbench.formal_method_admission_generated import (
+            FrozenFormalMethod,
+        )
+
+        async with registry.repo.transaction():
+            variant_rows = await registry.repo.variants_of_parent_refs(
+                owner, list(definitions.keys()), public=True
+            )
+        for row in variant_rows:
+            try:
+                frozen = FrozenFormalMethod.model_validate(row["document"])
+            except ValueError:
+                continue
+            vmeta = frozen.draft.variant
+            if (
+                vmeta is None
+                or vmeta.variant_kind != "supply"
+                or vmeta.supply_recipe is None
+            ):
+                continue
+            bucket = preferred_by_ref.setdefault(vmeta.variant_of, [])
+            for step in vmeta.supply_recipe.supply_steps:
+                mid = str(step.provider.method_id)
+                if mid not in bucket:
+                    bucket.append(mid)
     entries = []
     for ref in pins:
         if ref not in definitions:
@@ -135,6 +162,8 @@ async def describe(registry, owner, pins):
                 in ("registered_instruction", "skill_instruction")
             ),
         )
+        if ref in preferred_by_ref:
+            entry["preferred_upstream_ids"] = preferred_by_ref[ref]
         entries.append(entry)
     return entries
 
@@ -145,7 +174,11 @@ async def catalog(
     trace = list(previous["trace"]) if previous else []
     if not previous:
         page = await registry.planning_versions(
-            owner, limit, 0, query=PlanningQuery(stage="directory")
+            owner,
+            limit,
+            0,
+            query=PlanningQuery(stage="directory"),
+            exclude_variants=True,
         )
         trace.append({"by": "host", "stage": "directory", "next": page["next"]})
         if page["next"] is None and mode != "goal":

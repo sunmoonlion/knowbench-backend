@@ -56,7 +56,13 @@ def _rank_by_target_domains(
     targets = [{"domain_id": d} for d in target_domain_ids if d]
     if not targets:
         return {}, list(methods.keys())[:12]
+    by_method_id: dict[str, list[str]] = {}
+    for alias, cand in methods.items():
+        mid = str((cand.get("reference") or {}).get("method_id") or "")
+        if mid:
+            by_method_id.setdefault(mid, []).append(alias)
     direct: set[str] = set()
+    preferred: set[str] = set()
     needed_upstream: list[dict[str, str]] = []
     for alias, cand in methods.items():
         outputs = cand.get("outputs") or {}
@@ -67,22 +73,40 @@ def _rank_by_target_domains(
             for t in targets
         ):
             direct.add(alias)
+            for pref_mid in cand.get("preferred_upstream_ids") or ():
+                for pref_alias in by_method_id.get(str(pref_mid), ()):
+                    if pref_alias not in direct:
+                        preferred.add(pref_alias)
             for in_slot in inputs.values():
                 meaning = in_slot.get("meaning") or {}
                 if "domain_id" in meaning:
                     needed_upstream.append(dict(meaning))
-    upstream: set[str] = set()
-    if needed_upstream:
+    upstream: set[str] = set(preferred)
+    frontier_reqs = list(needed_upstream)
+    for pref_alias in list(preferred):
+        for in_slot in (methods[pref_alias].get("inputs") or {}).values():
+            meaning = in_slot.get("meaning") or {}
+            if "domain_id" in meaning:
+                frontier_reqs.append(dict(meaning))
+    for _ in range(2):
+        if not frontier_reqs:
+            break
+        next_reqs: list[dict[str, str]] = []
         for alias, cand in methods.items():
-            if alias in direct:
+            if alias in direct or alias in upstream:
                 continue
             outputs = cand.get("outputs") or {}
             if any(
                 slot_meaning_compatible(slot.get("meaning") or {}, req)
                 for slot in outputs.values()
-                for req in needed_upstream
+                for req in frontier_reqs
             ):
                 upstream.add(alias)
+                for in_slot in (cand.get("inputs") or {}).values():
+                    meaning = in_slot.get("meaning") or {}
+                    if "domain_id" in meaning:
+                        next_reqs.append(dict(meaning))
+        frontier_reqs = next_reqs
     reachability: dict[str, str] = {}
     for alias in methods:
         reachability[alias] = (
@@ -91,7 +115,7 @@ def _rank_by_target_domains(
             else ("upstream_producer" if alias in upstream else "available")
         )
     ranked: list[str] = []
-    for group in (direct, upstream):
+    for group in (direct, preferred, upstream):
         for alias in methods:
             if alias in group and alias not in ranked:
                 ranked.append(alias)

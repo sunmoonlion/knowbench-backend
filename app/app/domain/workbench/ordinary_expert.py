@@ -70,6 +70,7 @@ class ConsumerPlan(Strict):
         )
         from app.domain.workbench.formal_method_plan_generated import (
             validate_plan_inputs,
+            verify_plan_source_policies,
         )
 
         if (
@@ -128,6 +129,9 @@ class ConsumerPlan(Strict):
         if self.materials.keys() != reads:
             raise ValueError("Material selections must match the frozen read steps")
         validate_plan_inputs(invocation_definition(self), self.arguments)
+        verify_plan_source_policies(
+            invocation_definition(self), graph, reject_root_constrained_inputs=True
+        )
         return self
 
     @property

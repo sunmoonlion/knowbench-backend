@@ -323,10 +323,24 @@ class FormalHostCalls:
                 raise CapabilityError(
                     "Model probe limits or permissions differ from its test"
                 )
-        if not await self.capabilities.formal_sources._source(owner, subject, source):
+        source_owner, source_subject = (
+            await self.capabilities.formal_sources.registry.leaf_source_authority(
+                owner,
+                subject,
+                snapshot.reference,
+                frozen.reference,
+                source,
+                temporary=snapshot.temporary,
+            )
+            if isinstance(snapshot, ConsumerPlan) and frozen is not None
+            else (owner, subject)
+        )
+        if not await self.capabilities.formal_sources._source(
+            source_owner, source_subject, source
+        ):
             raise CapabilityError("Source execution rights have not been verified")
         asset = await self.capabilities.formal_sources.registry.execution_asset(
-            owner, source
+            source_owner, source
         )
         registration = live_registration(draft, asset)
         policy = self.capabilities.operations.formal_policy(registration)

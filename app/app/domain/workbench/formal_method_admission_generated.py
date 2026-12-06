@@ -13,9 +13,13 @@ from uuid import UUID
 from pydantic import Field, model_validator
 
 from app.domain.workbench.formal_method_generated import (
+    CallerValue,
     Digest,
     FormalMethodDefinition,
     MethodRef,
+    MethodVariantBinding,
+    Orchestration,
+    StepValue,
     Strict,
     Text,
     ToolProcedure,
@@ -160,12 +164,19 @@ class FormalMethodDraft(Strict):
     definition: FormalMethodDefinition
     source: FormalMethodSource | None
     allowed_callers: tuple[Caller, ...] = Field(min_length=1, max_length=2)
+    variant: MethodVariantBinding | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def binding(self):
         if len(set(self.allowed_callers)) != len(self.allowed_callers):
             raise ValueError("Duplicate allowed caller")
         if isinstance(self.definition.procedure, ToolProcedure):
+            if self.variant is not None:
+                raise ValueError(
+                    "A method variant must be compiled as an orchestration"
+                )
             if self.source is None:
                 raise ValueError("A direct method must pin its implementation source")
             impl = self.definition.procedure.implementation
@@ -178,7 +189,81 @@ class FormalMethodDraft(Strict):
             raise ValueError(
                 "Orchestration uses frozen dependencies, not an implementation"
             )
+        if self.variant is not None:
+            self._validate_variant_topology()
         return self
+
+    def _validate_variant_topology(self) -> None:
+        assert self.variant is not None
+        proc = self.definition.procedure
+        if not isinstance(proc, Orchestration) or self.allowed_callers != ("host",):
+            raise ValueError(
+                "Invocation variants require host-only fixed orchestration"
+            )
+        if (
+            proc.collaboration
+            or proc.has_candidate_choice
+            or proc.object_batch
+            or proc.has_step_batch
+            or proc.has_artifact_guard
+            or proc.max_replans != 0
+            or any(
+                not s.always_required
+                or len(s.candidates) != 1
+                or s.on_failure != "fail"
+                for s in proc.steps
+            )
+        ):
+            raise ValueError("Invocation variants must use deterministic fixed steps")
+        target_step = proc.steps[-1]
+        if target_step.candidates != (self.variant.variant_of,):
+            raise ValueError("Variant terminal step must pin variant_of exactly")
+        if any(exp.step != target_step.id for exp in proc.exports.values()):
+            raise ValueError("Variant exports must come from its target tool step")
+        if self.variant.variant_kind == "direct":
+            if len(proc.steps) != 1 or target_step.depends_on:
+                raise ValueError(
+                    "Direct variant must contain only the target tool step"
+                )
+            for inp in target_step.inputs.values():
+                if not isinstance(inp.binding, CallerValue):
+                    raise ValueError(
+                        "Direct variant inputs must pass through from caller"
+                    )
+                if inp.slot.source_policy and inp.slot.source_policy.mode != "any":
+                    raise ValueError(
+                        "Direct variant cannot expose provenance-constrained tool slots"
+                    )
+            return
+        recipe = self.variant.supply_recipe
+        assert recipe is not None
+        if len(proc.steps) != len(recipe.supply_steps) + 1:
+            raise ValueError("Supply variant steps do not match supply_recipe")
+        for spec, step in zip(recipe.supply_steps, proc.steps[:-1], strict=True):
+            if step.id != spec.step_id or step.candidates != (spec.provider,):
+                raise ValueError(
+                    "Supply variant step differs from supply_recipe provider"
+                )
+            if {k: v.binding for k, v in step.inputs.items()} != dict(spec.inputs):
+                raise ValueError("Supply variant step inputs differ from supply_recipe")
+        if not set(recipe.slot_map).issubset(target_step.inputs):
+            raise ValueError(
+                "Supply slot_map names an absent input on the target tool step"
+            )
+        for name, inp in target_step.inputs.items():
+            if name in recipe.slot_map:
+                port = recipe.slot_map[name]
+                expected = StepValue(
+                    source="step", step=port.step_id, output=port.output, lens=port.lens
+                )
+                if inp.binding != expected:
+                    raise ValueError(
+                        f"Target slot {name} binding differs from supply_recipe"
+                    )
+            elif not isinstance(inp.binding, CallerValue):
+                raise ValueError(
+                    f"Unsupplied target slot {name} must pass through from caller"
+                )
 
 
 class UncoveredScenario(Strict):

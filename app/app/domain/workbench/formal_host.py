@@ -72,11 +72,15 @@ def validate_host_call(task: dict, attempt: dict, call: dict) -> None:
             raise CapabilityError("Formal step index is invalid")
         step = steps[index]
         frozen = dependency_for_step(snapshot, step)
-        source, slot, method_id = (
-            snapshot.execution_source(frozen),
-            execution_slot(snapshot, index),
-            str(frozen.reference.method_id),
+        from app.domain.workbench.ordinary_expert import ConsumerPlan
+
+        slot = execution_slot(snapshot, index)
+        source = (
+            snapshot.execution_source(frozen, slot)
+            if isinstance(snapshot, ConsumerPlan)
+            else snapshot.execution_source(frozen)
         )
+        method_id = str(frozen.reference.method_id)
         arguments_digest = refs.get("arguments_digest")
         if (
             refs.get("kind") != "formal_orchestration_step"

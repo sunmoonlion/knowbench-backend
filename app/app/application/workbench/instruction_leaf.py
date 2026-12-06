@@ -29,7 +29,12 @@ from app.domain.workbench.tool_registry import ToolRegistration
 
 async def leaf_input(svc, owner, task, attempt, snapshot, frozen, child, arguments):
     formal, repo = svc.formal, svc.repo
-    source = frozen.draft.source
+    slot = execution_slot(snapshot, int(task["current_step"]))
+    source = (
+        snapshot.execution_source(frozen, slot)
+        if isinstance(snapshot, ConsumerPlan)
+        else snapshot.execution_source(frozen)
+    )
     subject = await repo.subject_of_actor(owner)
     procedure = frozen.draft.definition.procedure
     if (
@@ -50,7 +55,21 @@ async def leaf_input(svc, owner, task, attempt, snapshot, frozen, child, argumen
         raise CapabilityError(
             "A fixed instruction step needs an owned, licensed single-turn method"
         )
-    asset, entry = await formal.instruction_source(owner, subject, source)
+    source_owner, source_subject = (
+        await formal.registry.leaf_source_authority(
+            owner,
+            subject,
+            snapshot.reference,
+            frozen.reference,
+            source,
+            temporary=snapshot.temporary,
+        )
+        if isinstance(snapshot, ConsumerPlan)
+        else (owner, subject)
+    )
+    asset, entry = await formal.instruction_source(
+        source_owner, source_subject, source
+    )
     active_step = expanded_plan(snapshot).leaf_nodes[int(task["current_step"])].step
     slots = phase_inputs(frozen, active_step)
     job = instruction_job(
@@ -69,7 +88,7 @@ async def leaf_input(svc, owner, task, attempt, snapshot, frozen, child, argumen
     if quote != attempt["refs"].get("instruction_quote"):
         raise CapabilityError("Instruction route differs from the reserved tariff")
     registration, requirement, operation = leaf_operation(
-        frozen, arguments, quote, digest(job), step=active_step
+        frozen, arguments, quote, digest(job), step=active_step, source_override=source
     )
     binding = await planned_read(
         repo,
@@ -174,9 +193,11 @@ def phase_inputs(frozen, step):
     return frozen.draft.definition.procedure.inputs
 
 
-def leaf_operation(frozen, arguments, quote, job_digest, *, step=None):
+def leaf_operation(
+    frozen, arguments, quote, job_digest, *, step=None, source_override=None
+):
     slots = phase_inputs(frozen, step)
-    source = frozen.draft.source
+    source = source_override or frozen.draft.source
     requirement = AccessRequirement.model_validate(
         {
             "requirement_id": "model_request",
@@ -285,7 +306,12 @@ async def approved_leaf(svc, owner, task, caller, *, grants=None):
     job, asset, quote, registration, requirement, operation, binding = await leaf_input(
         svc, owner, task, attempt, snapshot, frozen, child, arguments
     )
-    source = frozen.draft.source
+    slot = execution_slot(snapshot, int(task["current_step"]))
+    source = (
+        snapshot.execution_source(frozen, slot)
+        if isinstance(snapshot, ConsumerPlan)
+        else snapshot.execution_source(frozen)
+    )
     assert source is not None  # leaf_input verified the exact instruction source.
     intent = call["detail"]
     interaction = await repo.get_interaction(str(call["interaction_id"]))

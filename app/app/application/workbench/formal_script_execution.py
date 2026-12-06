@@ -20,28 +20,55 @@ async def dispatch(svc, owner, call, intent, asset):
     host = intent["formal_host"]
     try:
         await svc._check_before_send(owner, call, intent)
-        task = await repo.get_task(host["task_id"], owner_actor_id=owner)
-        snapshot = host_snapshot(task)
-        draft = snapshot.draft
-        bound_source = None
-        if snapshot.dependencies:
-            step = execution_steps(snapshot)[int(task["current_step"])]
-            leaf = dependency_for_step(snapshot, step)
-            draft = leaf.draft
-            bound_source = snapshot.execution_source(leaf)
-        source = bound_source or draft.source
-        if source is not None and source.kind == "registered_script":
-            from app.domain.workbench.source_tasks import script_input
+        async with repo.transaction():
+            task = await repo.get_task(host["task_id"], owner_actor_id=owner)
+            snapshot = host_snapshot(task)
+            draft = snapshot.draft
+            bound_source = None
+            leaf = None
+            if snapshot.dependencies:
+                from app.domain.workbench.formal_execution import execution_slot
+                from app.domain.workbench.ordinary_expert import ConsumerPlan
 
-            revision = await svc.formal_sources.registry.check_direct_source(
-                owner, source
-            )
-            payload = script_input(revision, revision.content, intent["arguments"])
-        else:
-            resources = await repo.skill_package_files(owner, asset["id"])
-            payload = method_script_input(
-                asset, draft, intent["arguments"], resources, bound_source=bound_source
-            )
+                step = execution_steps(snapshot)[int(task["current_step"])]
+                leaf = dependency_for_step(snapshot, step)
+                draft = leaf.draft
+                slot = execution_slot(snapshot, int(task["current_step"]))
+                bound_source = (
+                    snapshot.execution_source(leaf, slot)
+                    if isinstance(snapshot, ConsumerPlan)
+                    else snapshot.execution_source(leaf)
+                )
+            source = bound_source or draft.source
+            if source is not None and source.kind == "registered_script":
+                from app.domain.workbench.ordinary_expert import ConsumerPlan
+                from app.domain.workbench.source_tasks import script_input
+
+                source_owner, _ = (
+                    await svc.formal_sources.registry.leaf_source_authority(
+                        owner,
+                        None,
+                        snapshot.reference,
+                        leaf.reference,
+                        source,
+                        temporary=snapshot.temporary,
+                    )
+                    if isinstance(snapshot, ConsumerPlan) and leaf is not None
+                    else (owner, None)
+                )
+                revision = await svc.formal_sources.registry.check_direct_source(
+                    source_owner, source
+                )
+                payload = script_input(revision, revision.content, intent["arguments"])
+            else:
+                resources = await repo.skill_package_files(owner, asset["id"])
+                payload = method_script_input(
+                    asset,
+                    draft,
+                    intent["arguments"],
+                    resources,
+                    bound_source=bound_source,
+                )
     except Exception:
         await settle(
             repo,

@@ -54,23 +54,44 @@ async def confirm_execution(
     temporary=False,
     envelope_approved=False,
 ):
+    from uuid import UUID
+
     methods = {}
     slot_sources = {}
     nested = graph.depth > 2
     for node in graph.nodes:
         source_for_node = sources[node.path] if node.kind == "tool" else None
+        draft_source = source_for_node
+        cross_account_skill = False
+        if node.kind == "tool" and source_for_node is not None:
+            impl_source = node.definition.procedure.implementation.source
+            if source_for_node.source != impl_source and impl_source.startswith(
+                "skill:"
+            ):
+                cross_account_skill = True
+                draft_source = source_for_node.model_copy(
+                    update={
+                        "source": impl_source,
+                        "asset_id": UUID(impl_source.removeprefix("skill:")),
+                    }
+                )
         method = ConsumerMethod(
             reference=node.reference,
             draft=FormalMethodDraft(
                 definition=node.definition,
-                source=source_for_node,
+                source=draft_source,
                 allowed_callers=("host",),
             ),
         )
+        if cross_account_skill:
+            slot_sources[plan_slot(node.path, nested=nested)] = source_for_node
         if node.reference in methods:
             if (
                 node.kind == "tool"
-                and methods[node.reference].draft.source != source_for_node
+                and (
+                    methods[node.reference].draft.source != draft_source
+                    or cross_account_skill
+                )
             ):
                 slot_sources[plan_slot(node.path, nested=nested)] = source_for_node
             elif methods[node.reference] != method:
@@ -210,6 +231,25 @@ async def check_execution(methods, owner, task, plan, grants):
     else:
         expected[plan.reference] = plan.draft.definition
     allowed = (grants or {}).get("ordinary_refs", set())
+    pub_info = (
+        None
+        if plan.temporary
+        else await methods.registry.public_root_publisher(owner, plan.reference)
+    )
+    if pub_info is not None:
+        if plan.reference not in allowed:
+            raise CapabilityError("Ordinary method use qualification changed")
+        live = await methods.registry.closure_definitions(
+            owner,
+            plan.reference,
+            set(expected),
+            temporary=False,
+            local_only=True,
+            locked=True,
+        )
+        if live != expected:
+            raise CapabilityError("A confirmed method registration changed")
+        return
     if set(expected) != allowed:
         raise CapabilityError("Ordinary method use qualification changed")
     live = await methods.registry.local_definitions(owner, allowed)

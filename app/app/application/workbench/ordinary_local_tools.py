@@ -82,11 +82,18 @@ async def local_tool_quote(
     reviewer=False,
     requirement=None,
     producer=False,
+    root_ref=None,
+    temporary=False,
 ):
     methods = service.formal_registry.methods
     proc = node.definition.procedure
     impl = proc.implementation
-    source = await methods.registry.local_tool_source(owner, subject, impl)
+    source_owner, source_subject = await methods.registry.leaf_source_authority(
+        owner, subject, root_ref, node.reference, impl, temporary=temporary
+    )
+    source = await methods.registry.local_tool_source(
+        source_owner, source_subject, impl
+    )
     fields = sorted(values.keys() | pending.keys())
     if source.is_instruction:
         if (
@@ -96,7 +103,7 @@ async def local_tool_quote(
             or impl.requirement_ids
         ):
             raise CapabilityError("Only a single isolated inference is supported")
-        await methods.instruction_source(owner, subject, source)
+        await methods.instruction_source(source_owner, source_subject, source)
         svc = await service.instruction_service(methods, owner)
         session = await methods.repo.get_session(
             str(task["session_id"]), owner_actor_id=owner
@@ -120,8 +127,20 @@ async def local_tool_quote(
             **({"family": route["family"]} if route.get("family") else {}),
             **({"credential_id": route["credential_id"]} if reviewer else {}),
         }
+    from uuid import UUID
+
+    reg_source = (
+        source.model_copy(
+            update={
+                "source": impl.source,
+                "asset_id": UUID(impl.source.removeprefix("skill:")),
+            }
+        )
+        if source.source != impl.source and impl.source.startswith("skill:")
+        else source
+    )
     draft = FormalMethodDraft(
-        definition=node.definition, source=source, allowed_callers=("host",)
+        definition=node.definition, source=reg_source, allowed_callers=("host",)
     )
     policy = methods.operations.formal_policy(script_registration(draft))
     requirements = node.definition.access_requirements

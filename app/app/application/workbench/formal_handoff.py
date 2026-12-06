@@ -109,6 +109,33 @@ async def transfer(service, owner, task_id, command):
             not attachment or attachment["sketch_digest"] != command.plan_digest
         ):
             raise StaleStateVersion("The saved plan differs from the approved proposal")
+        target_ref = command.reference
+        effective_gap = command.gap
+        if command.reference is not None:
+            from app.domain.workbench.formal_method_admission_generated import (
+                FrozenFormalMethod,
+            )
+
+            vrow = await repo.formal_method_by_pin(
+                owner, command.reference, public=True
+            )
+            if vrow is not None:
+                try:
+                    vfrozen = FrozenFormalMethod.model_validate(vrow["document"])
+                except ValueError:
+                    vfrozen = None
+                if vfrozen is not None and vfrozen.draft.variant is not None:
+                    vmeta = vfrozen.draft.variant
+                    target_ref = vmeta.variant_of
+                    prefix = (
+                        f"[触发入口形态: {vmeta.label} "
+                        f"({command.reference.method_id}@v{command.reference.version})]\n"
+                    )
+                    effective_gap = (prefix + command.gap)[:2000]
+        cmd_json = command.model_dump(mode="json", exclude={"plan_digest"})
+        if target_ref is not None:
+            cmd_json["reference"] = target_ref.model_dump(mode="json")
+        cmd_json["gap"] = effective_gap
         payload = {
             "contract": "knowlab/formal-handoff/v2",
             "owner_subject": subject,
@@ -116,7 +143,7 @@ async def transfer(service, owner, task_id, command):
             "task_id": task_id,
             "key": "knowbench:formal-handoff:" + task_id,
             "question": given["text"],
-            **command.model_dump(mode="json", exclude={"plan_digest"}),
+            **cmd_json,
             **({"suggested_plan": attachment} if attachment else {}),
         }
         prior = await repo.latest_task_payload(task_id, INTENT)
@@ -141,13 +168,14 @@ async def transfer(service, owner, task_id, command):
     try:
         mode = remote["handoff"]
         if mode not in (
-            {"new"} if not command.reference else {"author_revision", "user_demand"}
+            {"new"} if not target_ref else {"author_revision", "user_demand"}
         ):
             raise ValueError("Unexpected handoff mode")
         if mode == "author_revision" and (
-            UUID(remote["studio_method_id"]) != command.reference.method_id
+            target_ref is None
+            or UUID(remote["studio_method_id"]) != target_ref.method_id
             or type(remote["next_version"]) is not int
-            or remote["next_version"] <= command.reference.version
+            or remote["next_version"] <= target_ref.version
         ):
             raise ValueError("Unexpected method revision")
         receipt = {
