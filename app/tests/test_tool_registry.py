@@ -217,3 +217,30 @@ def test_formal_versions_and_installed_bindings_cannot_swap_namespaces():
     ]:
         with pytest.raises(CapabilityError):
             check_session_entry(wrong_key, entry, probe=False)
+
+
+@pytest.mark.parametrize(
+    ("admission", "message"),
+    [
+        (False, "rate limit exceeded; retry later"),
+        (None, "tool rate limiter unavailable; retry later"),
+    ],
+)
+async def test_tool_limit_errors_stop_before_dispatch(monkeypatch, admission, message):
+    monkeypatch.setattr(
+        "app.interfaces.mcp.workbench_mcp.allow_tool_call",
+        AsyncMock(return_value=admission),
+    )
+    result = await handle(
+        None,
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "list_library", "arguments": {}},
+        },
+        owner="fixture",
+        per_minute=2,
+    )
+    assert result["result"]["isError"]
+    assert result["result"]["content"][0]["text"] == message

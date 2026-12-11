@@ -102,3 +102,25 @@ def test_runtime_acl_allows_the_recorded_commands():
     text = _ACL.read_text()
     for command in ("+incr", "+expire", "+multi", "+exec"):
         assert command in text
+
+
+async def test_records_window_rechecks_after_conflict_and_keeps_only_live_calls(
+    monkeypatch,
+):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from redis.exceptions import WatchError
+
+    pipe = MagicMock()
+    pipe.__aenter__.return_value = pipe
+    pipe.watch = AsyncMock()
+    pipe.get = AsyncMock(side_effect=["1000", "1000 2000", "2000 61000"])
+    pipe.execute = AsyncMock(side_effect=[WatchError(), [True]])
+    redis = MagicMock()
+    redis.pipeline.return_value = pipe
+    monkeypatch.setattr(agent_limiter.time, "time_ns", lambda: 61000 * 1_000_000)
+    assert await agent_limiter.allow_records_call(redis, "fixture", 2)
+    assert pipe.set.call_args.args[1] == "2000 61000"
+    assert pipe.set.call_args.kwargs == {"px": 60000}
+    assert not await agent_limiter.allow_records_call(redis, "fixture", 2)
+    assert pipe.execute.await_count == 2
