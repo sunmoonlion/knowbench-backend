@@ -6,6 +6,39 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 
 
+def tool_approval_question(params):
+    """Codex sends a marked, empty form for an individual MCP tool invocation."""
+    meta = params.get("_meta")
+    if not (
+        params.get("mode") == "form"
+        and params.get("requestedSchema") == {"type": "object", "properties": {}}
+        and isinstance(meta, dict)
+        and meta.get("codex_approval_kind") == "mcp_tool_call"
+        and params.get("serverName") == "sunmoon_workbench"
+        and isinstance(meta.get("tool_name"), str)
+        and meta["tool_name"].isidentifier()
+        and isinstance(params.get("message"), str)
+        and params["message"].strip()
+    ):
+        return None
+    return {
+        "id": "tool_approval",
+        "header": "工具调用确认",
+        "question": f"工作台工具 {meta['tool_name']} 请求执行一次。{params['message']}",
+        "options": [
+            {"label": "拒绝", "description": "取消本次调用"},
+            {"label": "仅允许这一次", "description": "只授权当前请求"},
+        ],
+        "isOther": False,
+    }
+
+
+def tool_approval_reply(answers):
+    if answers == {"answers": {"tool_approval": {"answers": ["仅允许这一次"]}}}:
+        return {"action": "accept", "content": {}}
+    return {"action": "decline"}
+
+
 def form_questions(schema):
     if not isinstance(schema, dict) or schema.get("type") != "object":
         return []

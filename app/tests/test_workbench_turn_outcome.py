@@ -216,3 +216,33 @@ def test_mcp_form_uses_the_selected_values():
     assert form_reply(schema, {"answers": {"publish": {"answers": []}}}) == {
         "action": "decline"
     }
+
+
+def test_marked_tool_approval_requires_an_explicit_single_use_answer():
+    from app.domain.workbench.elicitation import (
+        tool_approval_question,
+        tool_approval_reply,
+    )
+
+    params = {
+        "serverName": "sunmoon_workbench",
+        "mode": "form",
+        "requestedSchema": {"type": "object", "properties": {}},
+        "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_name": "list_library"},
+        "message": "List the current library?",
+    }
+    question = tool_approval_question(params)
+    assert "list_library" in question["question"]
+    assert [o["label"] for o in question["options"]] == ["拒绝", "仅允许这一次"]
+    for change in ({"_meta": {}}, {"serverName": "another"}, {"mode": "url"}):
+        assert tool_approval_question({**params, **change}) is None
+    for choice in ([], ["拒绝"], ["always"]):
+        assert tool_approval_reply(
+            {"answers": {"tool_approval": {"answers": choice}}}
+        ) == {"action": "decline"}
+    assert tool_approval_reply(
+        {"answers": {"tool_approval": {"answers": ["仅允许这一次"]}}}
+    ) == {
+        "action": "accept",
+        "content": {},
+    }

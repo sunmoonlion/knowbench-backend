@@ -1484,7 +1484,25 @@ class SandboxLink:
                 await client.respond(rid, {"action": "decline"})
                 return
         log.info("MCP elicitation received sandbox=%s", self.sandbox_id)
-        from app.domain.workbench.elicitation import form_questions, form_reply
+        from app.domain.workbench.elicitation import (
+            form_questions,
+            form_reply,
+            tool_approval_question,
+            tool_approval_reply,
+        )
+
+        question = tool_approval_question(params)
+        if question and session:
+            if (
+                not params.get("turnId")
+                or self.active_turns.get(thread_id) != params["turnId"]
+            ):
+                await client.respond(rid, {"action": "decline"})
+                return
+            answers = await self._user_answers(rid, {**params, "questions": [question]})
+            if answers is not None:
+                await client.respond(rid, tool_approval_reply(answers))
+            return
 
         schema = params.get("requestedSchema")
         questions = form_questions(schema) if mode == "form" and session else []
