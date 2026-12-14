@@ -122,9 +122,46 @@ async def test_empty_intake_temporary_plan_runs_only_after_confirmation(
         async with db() as s:
             repo = WorkbenchRepository(s)
             attempts = await repo.list_attempts(tid)
+            # A new planning Task continues the work. The final deterministic
+            # call retains the link, without creating another AI attempt.
+            planning_id = a.json()["planning_task"]
+            planning = (await repo.latest_task_payload(planning_id, "task/received"))[
+                "agent_dispatch"
+            ]
+            origin = (
+                await repo.latest_task_payload(planning["work_id"], "agent/assigned")
+            )["agent_dispatch"]
+            execution = (await repo.latest_task_payload(tid, "task/received"))[
+                "agent_dispatch"
+            ]
+            intake = (
+                await repo.latest_task_payload(planning["work_id"], "task/received")
+            )["agent_dispatch"]
+            assert intake["work_id"] == planning["work_id"]
+            assert "ai_role" not in intake and "participant_id" not in intake
+            assert "ai_role" not in planning and "ai_role" not in execution
+            rounds = await repo.list_attempts(planning_id)
+            assert rounds
+            for attempt in rounds:
+                dispatch = attempt["refs"]["agent_dispatch"]
+                assert dispatch["participant_id"] == planning["participant_id"]
+                assert dispatch["ai_role"] == "planner"
+            assert (
+                planning["participant_id"]
+                == origin["participant_id"]
+                == execution["participant_id"]
+            )
+            assert planning["work_id"] == execution["work_id"]
+            assert all(
+                "agent_dispatch" not in step["refs"]
+                and step["refs"]["ai_role"] == "not_required"
+                for step in attempts
+            )
             calls = [
-                await repo.capability_call(ctx.owner, a["refs"]["capability_call_id"])
-                for a in attempts
+                await repo.capability_call(
+                    ctx.owner, step["refs"]["capability_call_id"]
+                )
+                for step in attempts
             ]
         assert len(calls) == 1 and not ctx.remote.calls
         res = await client.post(

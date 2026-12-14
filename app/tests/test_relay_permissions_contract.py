@@ -14,6 +14,6 @@ def test_provider_contract_lock():
     if platform.is_dir():
         provider = (
             platform
-            / "infrastructure/applications/component-images/relay/local-permission-v1.json"
+            / "infrastructure/build/component-images/relay/local-permission-v1.json"
         )
         assert json.loads(provider.read_text()) == lock["contract"]

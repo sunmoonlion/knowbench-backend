@@ -45,7 +45,7 @@ async def after_comparison(
         accepted_outputs,
     )
 
-    _, artifacts = await accepted_outputs(
+    _, artifacts, _ = await accepted_outputs(
         repo, task, snapshot, int(task["current_step"]) + 1
     )
     iteration = step.iteration + 1
@@ -203,7 +203,7 @@ async def resolve_decision(led, task, interaction, response):
         or task["pack_digest"] != subject["snapshot_digest"]
     ):
         raise InteractionRejected("Review the current decision and its exact evidence")
-    accepted, artifacts = await accepted_outputs(
+    accepted, artifacts, _ = await accepted_outputs(
         repo, task, snapshot, int(task["current_step"]) + 1
     )
     if artifacts != subject["artifacts"]:

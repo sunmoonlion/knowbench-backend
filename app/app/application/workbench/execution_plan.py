@@ -16,6 +16,7 @@ from app.application.workbench.plan_receipts import (
     read_plan,
     read_plan_version,
 )
+from app.domain.workbench.ai_roles import ROLES
 from app.domain.workbench.errors import (
     MethodInputInvalidated,
     MethodPlanInvalid,
@@ -339,6 +340,8 @@ async def open_method_step(
         opened = await ledger.open_attempt(
             task_id,
             step_id=step.step_id,
+            human_role=step.human_role,
+            ai_role=ROLES[step.ai_role],
             step_version=step.step_version,
             reserve=Decimal(step.reserve),
             input_artifact_versions=refs,

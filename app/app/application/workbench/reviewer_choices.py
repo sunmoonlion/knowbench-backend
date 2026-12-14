@@ -39,13 +39,10 @@ class ReviewerChoices:
         sandbox=None,
         producer_route=None,
     ):
-        prefs = await repo.get_prefs(owner)
         preference = await repo.reviewer_preference(owner)
         try:
             default = RouteKey(provider=self.default_provider, model=self.default_model)
-            producer = RouteKey(
-                provider=default.provider, model=prefs.get("model") or default.model
-            )
+            producer = default
         except ValidationError:
             default = producer = None
         if producer_route is not None:

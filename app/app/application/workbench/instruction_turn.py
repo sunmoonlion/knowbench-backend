@@ -7,7 +7,7 @@ from app.application.ports.workbench import AppServerConnection
 from app.application.workbench.turn import merge_turn_messages
 from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.formal_model import PROBE_PASSIVE_ITEMS
-from app.domain.workbench.instruction_requests import INSTRUCTION_GUIDANCE
+from app.domain.workbench.instruction_requests import instruction_guidance
 from app.domain.workbench.skill_execution import unique_output_object
 
 
@@ -102,7 +102,7 @@ async def run_instruction_turn(
                 "model": model,
                 "modelProvider": "instruction",
                 "allowProviderModelFallback": False,
-                "baseInstructions": INSTRUCTION_GUIDANCE,
+                "baseInstructions": instruction_guidance(job),
             },
         )
         thread_id = opened["thread"]["id"]

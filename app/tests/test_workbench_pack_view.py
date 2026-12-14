@@ -288,6 +288,8 @@ def test_same_named_intermediate_uses_different_source_in_preview():
 
     steps = tuple(
         StepContract(
+            human_role="not_required",
+            ai_role="executor",
             step_id=name,
             title=name,
             method_text="copy",

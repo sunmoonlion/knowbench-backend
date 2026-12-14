@@ -8,6 +8,7 @@ from test_workbench_ledger_db import OWNER, handover, seed
 from test_workbench_ledger_db import db as db
 
 from app.application.workbench.ledger import Ledger
+from app.domain.workbench.ai_roles import NO_AI
 from app.domain.workbench.errors import BudgetExhausted, IdempotencyConflict
 from app.domain.workbench.models import InteractionPrompt
 from app.domain.workbench.states import AttemptState, TaskState, WaitingReason
@@ -26,7 +27,12 @@ async def pending(db):
         await led.transition(task, TaskState.QUEUED)
         attempt = (
             await led.open_attempt(
-                task, step_id="one", step_version="1", reserve=Decimal("6")
+                task,
+                human_role="not_required",
+                ai_role=NO_AI,
+                step_id="one",
+                step_version="1",
+                reserve=Decimal("6"),
             )
         )["attempt_id"]
         await led.attempt_transition(attempt, AttemptState.RUNNING)
@@ -55,7 +61,12 @@ async def test_unreported_usage_keeps_own_reservation_and_blocks_overspend(db):
         assert (await repo.get_task(task))["budget"]["reserved"] == "6"
         with pytest.raises(BudgetExhausted):
             await led.open_attempt(
-                task, step_id="two", step_version="1", reserve=Decimal("5")
+                task,
+                human_role="not_required",
+                ai_role=NO_AI,
+                step_id="two",
+                step_version="1",
+                reserve=Decimal("5"),
             )
         events = await repo.list_events(session_id=sid)
         closed = [e for e in events if e["type"] == "attempt/state"][-1]
@@ -73,7 +84,12 @@ async def test_final_receipt_is_exact_and_idempotent_without_releasing_other_att
         led = Ledger(repo)
         next_attempt = (
             await led.open_attempt(
-                task, step_id="two", step_version="1", reserve=Decimal("4")
+                task,
+                human_role="not_required",
+                ai_role=NO_AI,
+                step_id="two",
+                step_version="1",
+                reserve=Decimal("4"),
             )
         )["attempt_id"]
         with pytest.raises(IdempotencyConflict):
@@ -117,7 +133,12 @@ async def test_partial_current_attempt_consumption_cannot_take_another_pending_r
         led = Ledger(repo)
         second = (
             await led.open_attempt(
-                task, step_id="two", step_version="1", reserve=Decimal("4")
+                task,
+                human_role="not_required",
+                ai_role=NO_AI,
+                step_id="two",
+                step_version="1",
+                reserve=Decimal("4"),
             )
         )["attempt_id"]
         await led.attempt_transition(second, AttemptState.RUNNING)
@@ -140,7 +161,12 @@ async def test_partial_report_above_original_reserve_cannot_leave_spendable_budg
         led = Ledger(repo)
         second = (
             await led.open_attempt(
-                task, step_id="two", step_version="1", reserve=Decimal("4")
+                task,
+                human_role="not_required",
+                ai_role=NO_AI,
+                step_id="two",
+                step_version="1",
+                reserve=Decimal("4"),
             )
         )["attempt_id"]
         await led.attempt_transition(second, AttemptState.RUNNING)
@@ -156,7 +182,12 @@ async def test_partial_report_above_original_reserve_cannot_leave_spendable_budg
         assert Decimal(budget["used"]) == 0
         with pytest.raises(BudgetExhausted):
             await led.open_attempt(
-                task, step_id="three", step_version="1", reserve=Decimal("1")
+                task,
+                human_role="not_required",
+                ai_role=NO_AI,
+                step_id="three",
+                step_version="1",
+                reserve=Decimal("1"),
             )
 
 
@@ -171,6 +202,8 @@ async def test_revocation_cancel_and_unattended_close_preserve_unknown_usage(
         second = (
             await led.open_attempt(
                 task,
+                human_role="not_required",
+                ai_role=NO_AI,
                 step_id="two",
                 step_version="1",
                 reserve=Decimal("4"),
@@ -239,6 +272,8 @@ async def test_only_explicit_not_started_evidence_releases_an_unbound_hold(db):
         second = (
             await led.open_attempt(
                 task,
+                human_role="not_required",
+                ai_role=NO_AI,
                 step_id="two",
                 step_version="1",
                 reserve=Decimal("4"),

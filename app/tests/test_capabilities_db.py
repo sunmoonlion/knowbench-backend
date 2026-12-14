@@ -583,7 +583,7 @@ async def test_new_runner_closes_persisted_scope_without_in_memory_scope(
     runner = build_runner(
         db, publisher=RedisPublisher(None, "test"), runner_id="restarted-runner"
     )
-    link = SandboxLink(runner, {"id": sandbox_id})
+    link = SandboxLink(runner, {"id": sandbox_id, "owner_actor_id": OWNER})
     assert link.capability_scopes == {}
     if event == "completed":
         await link.on_notification(

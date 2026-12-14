@@ -167,6 +167,8 @@ def validation_body():
                     },
                     "instructions": "Produce the declared summary only",
                     "stop_conditions": ["Missing source text"],
+                    "human_role": "not_required",
+                    "ai_role": "executor",
                     "max_model_turns": 1,
                 },
                 "how_to_validate": [

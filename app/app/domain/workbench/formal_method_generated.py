@@ -464,10 +464,14 @@ class ToolProcedure(Strict):
     outputs: dict[Name, ValueSlot] = Field(min_length=1, max_length=100)
     instructions: Text
     stop_conditions: tuple[Text, ...] = Field(min_length=1, max_length=30)
+    human_role: Literal["not_required"]
+    ai_role: Literal["executor", "not_required"]
     max_model_turns: int = Field(strict=True, ge=0, le=100)
 
     @model_validator(mode="after")
     def bounded_inference(self):
+        if self.ai_role != ("executor" if self.max_model_turns else "not_required"):
+            raise ValueError("The procedure duty must match the implementation")
         if (
             self.implementation.kind in ("skill_instruction", "registered_instruction")
         ) != (self.max_model_turns > 0):
@@ -619,7 +623,8 @@ class SupplyRecipeSpec(Strict):
         for target_slot, port in self.slot_map.items():
             if port.step_id not in seen_ids:
                 raise ValueError(
-                    f"Supply slot_map for {target_slot} references unknown step {port.step_id}"
+                    f"Supply slot_map for {target_slot} references "
+                    f"unknown step {port.step_id}"
                 )
         return self
 
@@ -1407,11 +1412,18 @@ class FormalMethodDefinition(Strict):
         return self.model_dump(mode="json", by_alias=True)
 
     def digest(self) -> str:
+        # These two mandatory, validated labels encode no independent choice in
+        # v1. The hashed implementation and turn count uniquely determine both.
+        # A future selectable duty must be included in a new digest version.
+        document = self.document()
+        if isinstance(self.procedure, ToolProcedure):
+            document["procedure"].pop("human_role")
+            document["procedure"].pop("ai_role")
         return (
             "sha256:"
             + hashlib.sha256(
                 json.dumps(
-                    self.document(),
+                    document,
                     ensure_ascii=False,
                     sort_keys=True,
                     separators=(",", ":"),
@@ -1909,6 +1921,9 @@ class PublicMethodContract(Strict):
     access_summary: tuple[PublicAccessSummary, ...] = ()
     v0_check_kinds: tuple[str, ...] = ()
     has_blind_review: bool = False
+    review_requirement: (
+        Literal["isolated_reviewer", "different_model_family"] | None
+    ) = Field(default=None, exclude_if=lambda value: value is None)
     per_action_approval_count: int = 0
     domain_tags: tuple[str, ...] = ()
     intake_modes: tuple[PublicIntakeMode, ...] = Field(
@@ -1987,13 +2002,16 @@ def extract_public_contract(
             chk.kind for rule in definition.how_to_validate for chk in rule.v0_checks
         )
     )
-    has_blind = bool(
-        isinstance(definition.procedure, Orchestration)
-        and (
-            definition.procedure.collaboration
-            or any(isinstance(s, ReviewPhaseStep) for s in definition.procedure.steps)
+    review_duties = set()
+    has_blind = False
+    if isinstance(definition.procedure, Orchestration):
+        for role in (definition.procedure.collaboration or {}).values():
+            review_duties.update(role.review_requirements.values())
+            has_blind |= role.comparison is not None
+        has_blind |= any(
+            isinstance(step, ReviewPhaseStep) and step.phase == "blind"
+            for step in definition.procedure.steps
         )
-    )
     decl = definition.capability_declaration
     return PublicMethodContract(
         method_kind="tool"
@@ -2010,6 +2028,13 @@ def extract_public_contract(
         access_summary=access_items,
         v0_check_kinds=v0_kinds,
         has_blind_review=has_blind,
+        review_requirement=(
+            "different_model_family"
+            if "different_model_family" in review_duties
+            else "isolated_reviewer"
+            if review_duties
+            else None
+        ),
         per_action_approval_count=len(per_action_reqs),
         domain_tags=tuple(domain_tags),
         intake_modes=intake_modes,

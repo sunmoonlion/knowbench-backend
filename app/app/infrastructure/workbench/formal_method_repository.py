@@ -6,6 +6,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.application.workbench import collaboration_runtime
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
 from app.domain.workbench.native_registry import NATIVE_ACTIONS
 
@@ -34,9 +35,13 @@ class FormalMethodRepositoryMixin:
             text("""SELECT t.id FROM workbench_tasks t JOIN workbench_sessions s
             ON s.id=t.session_id AND s.active_task_id=t.id
             WHERE t.pack_source='registry-source' AND s.sandbox_id=ANY(CAST(:sandboxes AS uuid[]))
+            AND s.agent_target=ANY(:targets)
             AND t.state IN ('RECEIVED','VALIDATING','QUEUED','RUNNING')
             AND NOT ((t.original_input->'client_context') ? 'queued_behind')"""),
-            {"sandboxes": list(sandbox_ids)},
+            {
+                "sandboxes": list(sandbox_ids),
+                "targets": list(collaboration_runtime.runtime.targets),
+            },
         )
         return [str(task_id) for task_id in rows]
 

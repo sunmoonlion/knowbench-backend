@@ -6,12 +6,19 @@ from decimal import Decimal
 
 from pydantic import ConfigDict, StrictInt
 
+from app.domain.workbench.ai_roles import instruction_role
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.formal_slot_schema import slot_object_schema
 from app.domain.workbench.pricing import Price, PriceList, Usage, cost_of
 from app.domain.workbench.provider_url import validate_provider_base_url
 
-INSTRUCTION_GUIDANCE = "Apply the supplied skill to the arguments and return the requested structured result."
+
+def instruction_guidance(job):
+    role = instruction_role(job["input"].get("phase"))
+    return (
+        role.instruction
+        + " Apply the supplied skill to the arguments and return the requested structured result."
+    )
 
 
 @dataclass(frozen=True)
@@ -159,7 +166,7 @@ def leaf_responses_body(job, model, limit):
             {
                 "role": "developer",
                 "type": "message",
-                "content": [{"type": "input_text", "text": INSTRUCTION_GUIDANCE}],
+                "content": [{"type": "input_text", "text": instruction_guidance(job)}],
             },
             {
                 "role": "user",

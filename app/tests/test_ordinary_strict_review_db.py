@@ -193,6 +193,29 @@ async def wire(
     s.wire["text"]["format"]["schema"] = job["output_schema"]
     s.wire["model"] = quote["model"]
     s.units.reported_model = "unapproved-model" if bad_receipt else quote["model"]
+    async with db() as session:
+        row = await WorkbenchRepository(session).get_attempt(attempt)
+        dispatch = row["refs"]["agent_dispatch"]
+        review = phase in ("blind", "comparison", "join")
+        assert dispatch["ai_role"] == ("reviewer" if review else "executor")
+        expected_phase = {"join": "review", "producer": None, "independent": None}.get(
+            phase, phase
+        )
+        assert dispatch.get("role_phase") == expected_phase
+        previous = [
+            a["refs"]["agent_dispatch"]
+            for a in await WorkbenchRepository(session).list_attempts(task)
+            if str(a["id"]) != str(attempt)
+        ]
+        if previous:
+            first = previous[0]["participant_id"]
+            if review or phase == "independent":
+                assert dispatch["participant_id"] != first
+            if phase == "revision":
+                assert dispatch["participant_id"] == first
+            if phase == "comparison":
+                blind = next(a for a in previous if a.get("role_phase") == "blind")
+                assert blind["participant_id"] == dispatch["participant_id"]
     args = job["input"]["arguments"]
     if phase in ("producer", "revision"):
         if phase == "revision":
@@ -225,6 +248,12 @@ async def wire(
         s.units.result = {"summary": "ready", "needs_rework": needs_rework}
     await s.driver.drive(task, leaf_attempt_id=attempt)
     assert s.provider_requests[-1]["model"] == quote["model"]
+    from app.domain.workbench.ai_roles import resolve_role
+
+    duty = resolve_role(dispatch["ai_role"], dispatch["role_version"])
+    assert s.provider_requests[-1]["input"][0]["content"][0]["text"].startswith(
+        duty.instruction
+    )
 
 
 @pytest.mark.parametrize(

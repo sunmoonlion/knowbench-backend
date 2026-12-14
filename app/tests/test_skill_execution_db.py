@@ -14,6 +14,7 @@ from test_workbench_ledger_db import OWNER, seed
 from test_workbench_ledger_db import db as db
 from tool_invocation_support import ObservedCapabilityTransport, request_call
 
+from app.domain.workbench.ai_roles import NO_AI
 from app.domain.workbench.capabilities import (
     ActionDecision,
     AssetAction,
@@ -106,7 +107,11 @@ async def setup(db, *, method=False):
             await led.transition(task_id, TaskState.VALIDATING)
             await led.transition(task_id, TaskState.QUEUED)
             await led.open_attempt(
-                task_id, step_id=pack["workflow"][0]["step_id"], step_version="1"
+                task_id,
+                human_role="not_required",
+                ai_role=NO_AI,
+                step_id=pack["workflow"][0]["step_id"],
+                step_version="1",
             )
         prepared = await svc.prepare(
             OWNER, sid, scene="method" if method else "conversation"

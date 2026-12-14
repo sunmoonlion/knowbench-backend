@@ -14,6 +14,7 @@ from decimal import Decimal
 from typing import Any
 
 from app.application.ports.workbench import WorkbenchStore
+from app.application.workbench import collaboration_runtime
 from app.application.workbench.catalog import (
     SNAPSHOT_SOURCES,
     PinnedPack,
@@ -23,6 +24,7 @@ from app.application.workbench.catalog import (
     require_dynamic_owner,
     retired_fixed_task,
 )
+from app.domain.workbench.ai_roles import ExecutionDuty
 from app.domain.workbench.errors import (
     BudgetExhausted,
     DataChoiceInvalid,
@@ -188,6 +190,7 @@ class Ledger:
         pins: list[dict[str, Any]] | None = None,
         resolution: dict[str, Any] | None = None,
         task_requirements: TaskRequirements | None = None,
+        continuation_of: str | None = None,
     ) -> dict[str, Any]:
         """F-INTAKE-01/02、F-ADMIT-01、F-WHEEL-01：幂等建单、首事件、wheel=runtime，同一提交。
 
@@ -331,55 +334,54 @@ class Ledger:
             client_context = dict(req.client_context)
             if queued_behind:
                 client_context["queued_behind"] = queued_behind
-            await self.repo.insert_task(
-                {
-                    "id": task_id,
-                    "session_id": req.session_id,
-                    "owner_actor_id": owner_actor_id,
-                    "tenant": tenant,
-                    "idempotency_key": req.idempotency_key,
-                    "request_digest": digest,
-                    "profile_id": req.profile_id,
-                    "profile_version": pinned.version
-                    if isinstance(
-                        pinned, (PinnedFormalMethod, SourceTask, ConsumerPlan)
-                    )
-                    else pinned.pack.version
-                    if pinned
-                    else (
-                        req.profile_version
-                        or profile_version
-                        or current_pack_version(req.profile_id)
+            task = {
+                "id": task_id,
+                "session_id": req.session_id,
+                "owner_actor_id": owner_actor_id,
+                "tenant": tenant,
+                "idempotency_key": req.idempotency_key,
+                "request_digest": digest,
+                "profile_id": req.profile_id,
+                "profile_version": pinned.version
+                if isinstance(pinned, (PinnedFormalMethod, SourceTask, ConsumerPlan))
+                else pinned.pack.version
+                if pinned
+                else (
+                    req.profile_version
+                    or profile_version
+                    or current_pack_version(req.profile_id)
+                ),
+                **(pinned.task_columns() if pinned else {}),
+                "expert_pack_version": expert_pack_version,
+                "original_input": {
+                    "input": req.original_input,
+                    "attachments": req.attachments,
+                    "client_context": client_context,
+                    **(
+                        {"task_requirements_origin": "author_request"}
+                        if author_request
+                        else {}
                     ),
-                    **(pinned.task_columns() if pinned else {}),
-                    "expert_pack_version": expert_pack_version,
-                    "original_input": {
-                        "input": req.original_input,
-                        "attachments": req.attachments,
-                        "client_context": client_context,
-                        **(
-                            {"task_requirements_origin": "author_request"}
-                            if author_request
-                            else {}
-                        ),
-                        **(
-                            {
-                                "task_requirements": task_requirements.model_dump(
-                                    mode="json"
-                                )
-                            }
-                            if task_requirements
-                            else {}
-                        ),
-                    },
-                    "thread_id": session["thread_id"],
-                    "environment_id": str(session["environment_id"]),
-                    "project_root": session["project_root"],
-                    "project_id": str(session["project_id"]),
-                    "state": TaskState.RECEIVED,
-                    "budget": budget.as_json(),
-                }
+                    **(
+                        {"task_requirements": task_requirements.model_dump(mode="json")}
+                        if task_requirements
+                        else {}
+                    ),
+                },
+                "thread_id": session["thread_id"],
+                "environment_id": str(session["environment_id"]),
+                "project_root": session["project_root"],
+                "project_id": str(session["project_id"]),
+                "state": TaskState.RECEIVED,
+                "budget": budget.as_json(),
+            }
+            assignment = await collaboration_runtime.runtime.admit_task(
+                self.repo,
+                task,
+                continuation_of=continuation_of,
+                target=session["agent_target"],
             )
+            await self.repo.insert_task(task)
             if pins:
                 await self.repo.pin_task_data(task_id, pins)
             if resolution is not None:
@@ -395,6 +397,9 @@ class Ledger:
                 kind="task",
                 event_type="task/received",
                 payload={
+                    "human_role": "per_step",
+                    "ai_role": "per_step",
+                    "agent_dispatch": assignment.record(),
                     "task_id": task_id,
                     "profile_id": req.profile_id,
                     "budget": budget.as_json(),
@@ -1168,6 +1173,8 @@ class Ledger:
         step_id: str | None,
         step_version: str | None,
         role: AttemptRole = AttemptRole.execute,
+        human_role: str,
+        ai_role: ExecutionDuty,
         input_artifact_versions: list | None = None,
         reserve: Decimal = Decimal("0"),
         meta: dict | None = None,
@@ -1194,6 +1201,24 @@ class Ledger:
             # The transaction may have started while a previous driver still held
             # the task lock. Use the same clock as started_at/ended_at after admission.
             created_at = datetime.now(UTC)
+            if meta and {
+                "agent_dispatch",
+                "human_role",
+                "ai_role",
+                "role_version",
+                "planned_model",
+            }.intersection(meta):
+                raise StaleStateVersion(
+                    "Assignment belongs to the collaboration runtime"
+                )
+            assignment = await collaboration_runtime.runtime.attempt_assignment(
+                self.repo,
+                task,
+                role,
+                meta or {},
+                human_role=human_role,
+                ai_role=ai_role,
+            )
             await self.repo.insert_attempt(
                 {
                     "id": attempt_id,
@@ -1213,7 +1238,7 @@ class Ledger:
                     "budget_allocated": {"amount": str(reserve)},
                     "budget_consumed": {},
                     "output_artifacts": [],
-                    "refs": meta or {},
+                    "refs": {**(meta or {}), **assignment},
                     "codex_version": (meta or {}).get("codex_version"),
                     "agent_version": (meta or {}).get("agent_version"),
                     "model": (meta or {}).get("model"),
@@ -1243,7 +1268,12 @@ class Ledger:
                 session_id=str(task["session_id"]),
                 kind="task",
                 event_type="attempt/opened",
-                payload={"attempt_id": attempt_id, "step_id": step_id, "role": role},
+                payload={
+                    "attempt_id": attempt_id,
+                    "step_id": step_id,
+                    "role": role,
+                    **assignment,
+                },
                 task_id=task_id,
                 attempt_id=attempt_id,
             )

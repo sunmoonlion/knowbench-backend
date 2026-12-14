@@ -138,7 +138,38 @@ async def test_provision_flow(make_client, db):  # noqa: F811
     assert (
         await http.post(
             "/api/workbench/credentials",
-            json={"provider": "kimi", "api_key": "sk-live-key-1234567890"},
+            json={
+                "provider": "kimi",
+                "api_key": "sk-live-key-1234567890",
+                "model_names": ["kimi-k3"],
+            },
+        )
+    ).status_code == 201
+    selected = (await http.get("/api/workbench/credentials")).json()["credentials"][0][
+        "id"
+    ]
+    assert (
+        await http.put(
+            "/api/workbench/prefs",
+            json={
+                "role_bindings": {
+                    "interactor": {
+                        "credential_id": selected,
+                        "provider": "kimi",
+                        "model": "kimi-k3",
+                    }
+                }
+            },
+        )
+    ).status_code == 200
+    assert (
+        await http.post(
+            "/api/workbench/credentials",
+            json={
+                "provider": "kimi",
+                "api_key": "second-connection-only",
+                "model_names": ["kimi-k3"],
+            },
         )
     ).status_code == 201
     concurrent = await asyncio.gather(
@@ -156,10 +187,7 @@ async def test_provision_flow(make_client, db):  # noqa: F811
     assert body["app_server_url"].startswith("ws://sandbox-" + relay_user)
     assert "app_server_token" not in body and "sk-live" not in r.text
     spec = fake_api.specs[0]
-    assert (
-        spec["model_credential_id"]
-        == (await http.get("/api/workbench/credentials")).json()["credentials"][0]["id"]
-    )
+    assert spec["model_credential_id"] == selected
     assert "agent_token_expires_at" not in spec
     assert "identity_revision" not in spec
     assert (

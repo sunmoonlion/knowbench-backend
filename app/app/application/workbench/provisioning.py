@@ -203,7 +203,7 @@ class SandboxProvisioning:
         live = await self.provisioner.status(row["relay_user"])
         sandbox_rolled = False
         if live.get("status") not in (None, "absent", "deleted"):
-            credential = await self.repo.active_credential(owner)
+            credential = await self._sandbox_credential(owner)
             if credential is not None:
                 await self._upsert_sandbox(owner, row, sandbox_token, credential)
                 sandbox_rolled = True
@@ -245,6 +245,24 @@ class SandboxProvisioning:
                 "sandbox capacity is full, please try again later"
             )
 
+    async def _sandbox_credential(self, owner):
+        # A sandbox carries one key. Do not replace an explicit choice just
+        # because a different connection was registered more recently.
+        pins = (await self.repo.get_prefs(owner))["role_bindings"]
+        credentials = {p["credential_id"] for p in pins.values()}
+        if len(credentials) > 1:
+            raise NoCredential("当前沙箱只支持一条模型连接，请核对各角色的账号。")
+        selected = next(iter(credentials), None)
+        if selected is None:
+            current = await self.repo.current_sandbox(owner)
+            if current and current.get("model_credential_id"):
+                mounted = await self.repo.active_credential(
+                    owner, credential_id=str(current["model_credential_id"])
+                )
+                if mounted:
+                    return mounted
+        return await self.repo.active_credential(owner, credential_id=selected)
+
     async def _upsert_sandbox(
         self,
         owner: str,
@@ -281,6 +299,7 @@ class SandboxProvisioning:
                 owner_actor_id=owner,
                 app_server_url=result["app_server_url"],
                 token_ref="inline:" + result["app_server_token"],
+                model_credential_id=str(credential["id"]),
                 codex_version=self.codex_version,
                 relay_user=identity["relay_user"],
                 status=result.get("status", "starting"),
@@ -294,7 +313,7 @@ class SandboxProvisioning:
             return await self._provision(owner)
 
     async def _provision(self, owner: str) -> dict[str, Any]:
-        credential = await self.repo.active_credential(owner)
+        credential = await self._sandbox_credential(owner)
         if credential is None:
             raise NoCredential("register a model key in settings first")
         await self._check_capacity(owner)

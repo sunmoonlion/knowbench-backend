@@ -169,7 +169,11 @@ async def test_admin_business_routes_accept_the_admin_roles(
     [
         (("admin",), (), None),  # 全部
         (("operator",), (), {"knowbench:admin"}),  # 只有基本权限
-        (("operator",), ("knowbench:release",), {"knowbench:admin", "knowbench:release"}),
+        (
+            ("operator",),
+            ("knowbench:release",),
+            {"knowbench:admin", "knowbench:release"},
+        ),
         (("editor",), (), set()),
         ((), ("knowbench:admin",), {"knowbench:admin"}),
     ],
@@ -319,3 +323,42 @@ async def test_unknown_api_returns_stable_error_envelope() -> None:
     assert response.json()["status"] == 404
     assert response.json()["code"] == "not_found"
     assert response.json()["instance"] == "/api/not-found"
+
+
+async def test_staff_operations_does_not_inherit_method_access(monkeypatch):
+    base = session("admin", "knowbench:admin")
+    jobs = ["knowbench.operations"]
+
+    async def refresh(browser, _):
+        return browser.model_copy(
+            update={
+                "principal": browser.principal.model_copy(
+                    update={"roles": tuple(jobs), "scopes": frozenset()}
+                )
+            }
+        )
+
+    monkeypatch.setattr(
+        auth_middleware, "admin_auth_service", FakeAuthService({"s": base})
+    )
+    monkeypatch.setattr(
+        auth_middleware,
+        "_settings",
+        settings.model_copy(update={"casdoor_organization": "sunmoon-staff"}),
+    )
+    monkeypatch.setattr(auth_middleware, "live_staff", refresh)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        client.cookies.set("sunmoonai_knowbench_admin_sid", "s")
+        headers = {
+            "Origin": settings.browser_profile("admin").frontend_origins[0],
+            "X-CSRF-Token": base.csrf_token,
+        }
+        ping = "/api/admin/v1/diagnostics/tasks/ping"
+        assert (await client.post(ping, headers=headers)).status_code == 503
+        assert (
+            await client.get("/api/admin/v1/method-skill-center/functions")
+        ).status_code == 403
+        jobs[:] = ["knowbench.integration"]
+        assert (await client.post(ping, headers=headers)).status_code == 403

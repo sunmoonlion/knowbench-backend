@@ -16,6 +16,7 @@ from test_workbench_ledger_db import db as db
 
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.method_plans import read_plan
+from app.domain.workbench.ai_roles import NO_AI
 from app.domain.workbench.errors import (
     BudgetExhausted,
     IdempotencyConflict,
@@ -284,7 +285,13 @@ async def test_running_attempt_prevents_new_planner_and_late_acceptance(db):
     async with db() as session:
         repo = WorkbenchRepository(session)
         led = Ledger(repo)
-        await led.open_attempt(tid, step_id="inspect_1", step_version="1")
+        await led.open_attempt(
+            tid,
+            human_role="not_required",
+            ai_role=NO_AI,
+            step_id="inspect_1",
+            step_version="1",
+        )
         row = await repo.get_task(tid)
         with pytest.raises(MethodPlanInvalid, match="idle"):
             await led.open_method_plan(tid, expected_version=row["state_version"])

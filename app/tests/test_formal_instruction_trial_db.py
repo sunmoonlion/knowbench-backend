@@ -484,6 +484,8 @@ async def fixed_instruction_plan(db, decision, *, registered=False, independent=
         message = s.wire["input"][0]["content"][0]
         job = json.loads(message["text"])
         job["arguments"] = subject["arguments"]
+        if independent and index:
+            job["phase"] = "review"
         message["text"] = json.dumps(job)
         if independent:
             s.units.thread = "author-trial-" + str(index)

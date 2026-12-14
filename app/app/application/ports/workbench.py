@@ -373,6 +373,7 @@ class WorkbenchStore(Protocol):
         sandbox_id: str,
         project_root: str | None,
         thread_settings: dict,
+        agent_target: str,
         kind: str = "work",
         project_id: str | None = None,
         title: str | None = None,
@@ -655,8 +656,9 @@ class WorkbenchStore(Protocol):
         owner_actor_id: str,
         *,
         model: str | None,
-        approval_policy: str,
+        approval_policy: str | None,
         mcp_sources: dict[str, bool] | None = None,
+        role_bindings: dict[str, Any] | None = None,
     ) -> dict[str, Any]: ...
 
     async def add_credential(
@@ -668,6 +670,8 @@ class WorkbenchStore(Protocol):
         ciphertext: str,
         hint: str,
         base_url: str | None = None,
+        connection_name: str | None = None,
+        model_names: list[str] | None = None,
     ) -> dict[str, Any]: ...
 
     async def list_credentials(self, owner_actor_id: str) -> list[dict[str, Any]]: ...
@@ -768,6 +772,7 @@ class WorkbenchStore(Protocol):
         codex_version: str | None,
         relay_user: str,
         status: str,
+        model_credential_id: str | None = None,
     ) -> str: ...
 
     async def set_sandbox_status(
@@ -779,7 +784,9 @@ class WorkbenchStore(Protocol):
         previous: str | None = None,
     ) -> None: ...
 
-    async def active_credential(self, owner_actor_id: str) -> dict[str, Any] | None: ...
+    async def active_credential(
+        self, owner_actor_id: str, *, credential_id: str | None = None
+    ) -> dict[str, Any] | None: ...
 
     async def ledger_append(
         self,
@@ -858,7 +865,9 @@ class WorkbenchStore(Protocol):
         """续本 runner 的租约；返回仍归本 runner 的沙箱 id（丢了的就不在里面）。"""
         ...
 
-    async def sandbox_held(self, sandbox_id: str) -> bool:
+    async def sandbox_held(
+        self, sandbox_id: str, *, runner_id: str | None = None
+    ) -> bool:
         """这个沙箱现在有没有 runner 握着（租约没过期）。给页面一个真的「没有掉线」的信号。"""
         ...
 

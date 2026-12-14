@@ -47,6 +47,10 @@ class Registry:
 
     public_declaration = staticmethod(SceneRegistry.public_declaration)
 
+    async def closure_definitions(self, owner, root, references, *, temporary):
+        assert root in self.entries and not temporary
+        return await self.planning_definitions(owner, references)
+
     async def planning_definitions(self, owner, references):
         assert owner == self.owner
         return {r: self.dependencies[r] for r in references if r in self.dependencies}

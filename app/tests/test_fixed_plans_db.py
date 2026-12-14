@@ -14,6 +14,7 @@ from app.application.workbench.fixed_plans import (
 )
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.plan_receipts import read_plan
+from app.domain.workbench.ai_roles import NO_AI
 from app.domain.workbench.errors import MethodPlanInvalid
 from app.domain.workbench.fixed_plan import fixed_plan
 from app.domain.workbench.method_plan import PLAN_ARTIFACT
@@ -68,7 +69,12 @@ async def test_a_task_already_on_the_old_path_is_not_repinned(db):
         async with db() as s:
             repo = WorkbenchRepository(s)
             await Ledger(repo).open_attempt(
-                tid, step_id="plan", step_version="1", reserve=Decimal("0.05")
+                tid,
+                human_role="not_required",
+                ai_role=NO_AI,
+                step_id="plan",
+                step_version="1",
+                reserve=Decimal("0.05"),
             )
             task = await repo.get_task(tid)
             assert (

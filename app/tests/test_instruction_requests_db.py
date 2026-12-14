@@ -15,6 +15,7 @@ from app.application.workbench.formal_methods import FormalMethods
 from app.application.workbench.instruction_evidence import instruction_charge
 from app.application.workbench.instruction_requests import InstructionRequests
 from app.application.workbench.ledger import Ledger
+from app.domain.workbench.ai_roles import NO_AI
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.errors import BudgetExhausted, IdempotencyConflict, NotFound
 from app.domain.workbench.formal_execution import (
@@ -351,7 +352,12 @@ async def test_late_instruction_debit_matches_its_attempt_among_sibling_charges(
         await ledger.attempt_transition(instruction, AttemptState.FAILED)
         sibling = (
             await ledger.open_attempt(
-                task_id, step_id="other", step_version="v1", reserve=Decimal("0.01")
+                task_id,
+                human_role="not_required",
+                ai_role=NO_AI,
+                step_id="other",
+                step_version="v1",
+                reserve=Decimal("0.01"),
             )
         )["attempt_id"]
         await ledger.attempt_transition(sibling, AttemptState.RUNNING)

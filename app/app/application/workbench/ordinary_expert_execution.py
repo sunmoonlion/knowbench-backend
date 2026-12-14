@@ -86,12 +86,9 @@ async def confirm_execution(
         if cross_account_skill:
             slot_sources[plan_slot(node.path, nested=nested)] = source_for_node
         if node.reference in methods:
-            if (
-                node.kind == "tool"
-                and (
-                    methods[node.reference].draft.source != draft_source
-                    or cross_account_skill
-                )
+            if node.kind == "tool" and (
+                methods[node.reference].draft.source != draft_source
+                or cross_account_skill
             ):
                 slot_sources[plan_slot(node.path, nested=nested)] = source_for_node
             elif methods[node.reference] != method:
@@ -138,6 +135,7 @@ async def confirm_execution(
         ),
         owner_actor_id=owner,
         snapshot=plan,
+        continuation_of=str(task["id"]),
     )
     receipt = {
         "task_id": str(result["task_id"]),

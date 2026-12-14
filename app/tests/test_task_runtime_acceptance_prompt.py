@@ -18,6 +18,8 @@ def test_initial_prompt_contains_exact_frozen_rules_without_mutating_them():
         ),
     )
     step = StepContract(
+        human_role="not_required",
+        ai_role="executor",
         step_id="check",
         title="Check",
         method_text="Author method",
@@ -41,6 +43,8 @@ def test_missing_brace_feedback_reaches_rework_and_coverage_still_enforced():
         kind="covers", path="comparisons", field="conclusion", source="up.claims"
     )
     step = StepContract(
+        human_role="not_required",
+        ai_role="executor",
         step_id="check",
         title="Check",
         method_text="Author method",
@@ -64,6 +68,8 @@ def test_missing_brace_feedback_reaches_rework_and_coverage_still_enforced():
 
 def test_data_execution_batches_complete_inputs_without_weakening_author_rules():
     step = StepContract(
+        human_role="not_required",
+        ai_role="executor",
         step_id="check",
         title="Check",
         method_text="A-(L+E); missing inputs remain unverified; tolerance 1 yuan",

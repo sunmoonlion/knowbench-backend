@@ -268,6 +268,14 @@ async def test_prefs_flow_into_new_sessions(make_client):
     http = make_client(A)
     r = await http.get("/api/workbench/prefs")
     assert r.status_code == 200 and r.json()["approval_policy"] == "on-request"
+    bindings = r.json()["role_models"]
+    assert len({r["ai_role"] for r in bindings}) == len(bindings) == 6
+    assert all(r["provider"] == "kimi" and r["model"] == "kimi-k3" for r in bindings)
+    assert all(
+        set(r) == {"provider", "model", "ai_role", "role_version"} for r in bindings
+    )
+    for bad in ({"model": "not-enabled"}, {"role_models": bindings}):
+        assert (await http.put("/api/workbench/prefs", json=bad)).status_code == 422
     r = await http.put(
         "/api/workbench/prefs", json={"model": "kimi-k3", "approval_policy": "never"}
     )
@@ -497,3 +505,71 @@ async def test_an_offline_computer_can_be_removed_but_a_connected_one_cannot(
     assert (
         await make_client(B).delete(f"/api/workbench/environments/{env}")
     ).status_code == 404
+
+
+async def test_role_binding_is_scoped_to_one_named_connection_and_model(make_client):
+    from cryptography.fernet import Fernet
+
+    from app.interfaces.endpoints.workbench_routes import credential_cipher
+
+    http = make_client(A)
+    cipher = Fernet(Fernet.generate_key())
+    http._transport.app.dependency_overrides[credential_cipher] = lambda: cipher
+    pins = []
+    for name in ("personal", "project"):
+        r = await http.post(
+            "/api/workbench/credentials",
+            json={
+                "provider": "kimi",
+                "api_key": "secret-for-" + name,
+                "connection_name": name,
+                "model_names": ["kimi-k3", "second-model"],
+                "base_url": "https://models.example.com/v1",
+            },
+        )
+        assert r.status_code == 201
+        pins.append(
+            {"provider": "kimi", "credential_id": r.json()["id"], "model": "kimi-k3"}
+        )
+    url = "/api/workbench/prefs"
+    view = (await http.get(url)).json()
+    assert len(view["model_options"]) == 4
+    pin = pins[1]
+    change = {"role_bindings": {"executor": pin}, "approval_policy": "never"}
+    saved = await http.put(url, json=change)
+    assert saved.status_code == 200
+    assert "secret-for" not in saved.text and "https://" not in saved.text
+    roles = {b["ai_role"]: b for b in saved.json()["role_models"]}
+    assert roles["executor"]["credential_id"] == pin["credential_id"]
+    assert roles["executor"]["connection_name"] == "project"
+    assert "credential_id" not in roles["planner"]
+    assert (
+        await http.put(url, json={"role_bindings": {"script_author": pin}})
+    ).status_code == 422
+    for bad in ({**pin, "model": "unlisted"}, {**pin, "provider": "other"}):
+        assert (
+            await http.put(url, json={"role_bindings": {"executor": bad}})
+        ).status_code == 409
+    other = make_client(B)
+    assert (await other.put(url, json=change)).status_code == 409
+    assert (await other.get(url)).json()["model_options"] == []
+    http = make_client(A)
+    assert (
+        await http.post(
+            "/api/workbench/credentials/" + pin["credential_id"] + "/revoke"
+        )
+    ).status_code == 200
+    assert (await http.put(url, json=change)).status_code == 409
+    view = (await http.get(url)).json()
+    assert all(
+        o["credential_id"] != pin["credential_id"] for o in view["model_options"]
+    )
+    assert (
+        next(b for b in view["role_models"] if b["ai_role"] == "executor")[
+            "credential_id"
+        ]
+        == pin["credential_id"]
+    )
+    reset = await http.put(url, json={"role_bindings": {"executor": None}})
+    assert reset.json()["approval_policy"] == "never"
+    assert all("credential_id" not in b for b in reset.json()["role_models"])

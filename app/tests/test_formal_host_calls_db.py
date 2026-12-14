@@ -19,6 +19,7 @@ from app.application.workbench.capabilities import Capabilities
 from app.application.workbench.formal_execution import FormalExecution
 from app.application.workbench.formal_methods import FormalMethods
 from app.application.workbench.ledger import Ledger
+from app.domain.workbench.ai_roles import NO_AI
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.capability_contract import Call
 from app.domain.workbench.errors import Forbidden, NotFound
@@ -152,6 +153,8 @@ async def setup(db):
         attempt_id = (
             await led.open_attempt(
                 task_id,
+                human_role="not_required",
+                ai_role=NO_AI,
                 step_id="direct",
                 step_version="1",
                 meta={
@@ -375,6 +378,8 @@ async def test_host_logical_action_is_not_reissued_by_another_attempt(db, outcom
         retry = (
             await led.open_attempt(
                 task,
+                human_role="not_required",
+                ai_role=NO_AI,
                 step_id="direct",
                 step_version="1",
                 meta={

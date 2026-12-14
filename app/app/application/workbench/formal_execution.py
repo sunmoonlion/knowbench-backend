@@ -7,7 +7,9 @@ uncertain logical action under a new Attempt.
 
 from dataclasses import asdict
 
+from app.application.workbench import collaboration_runtime
 from app.application.workbench.ledger import Ledger
+from app.domain.workbench.ai_roles import NO_AI
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.formal_execution import (
     direct_procedure,
@@ -31,6 +33,11 @@ class FormalExecution:
         self.stores, self.capabilities = stores, capabilities
 
     async def drive(self, task_id: str) -> str:
+        return await collaboration_runtime.runtime.drive_task(
+            self.stores, task_id, self._drive
+        )
+
+    async def _drive(self, task_id: str) -> str:
         async with self.stores() as repo:
             task = await repo.get_task(task_id)
             definition = (
@@ -120,6 +127,8 @@ class FormalExecution:
                     return task["state"]
                 opened = await led.open_attempt(
                     task_id,
+                    human_role="not_required",
+                    ai_role=NO_AI,
                     step_id="direct",
                     step_version=snapshot.definition_digest.removeprefix("sha256:"),
                     meta={

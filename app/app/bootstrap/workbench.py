@@ -32,6 +32,7 @@ from app.application.workbench.test_runs import (
     KnowbotTestConductor,
     KnowbotTestService,
 )
+from app.domain.workbench.ai_roles import DEFAULT_MODEL
 from app.domain.workbench.pricing import PriceList
 from app.infrastructure.external.knowmart_client import KnowmartSummonClient
 from app.infrastructure.workbench.agent_release import S3ReleaseStore
@@ -110,8 +111,8 @@ def reviewer_choices():
         settings.workbench_review_model_grants,
         settings.workbench_instruction_routes,
         settings.workbench_model_prices(),
-        settings.workbench_sandbox_model_provider,
-        settings.workbench_sandbox_model,
+        settings.workbench_sandbox_model_provider or DEFAULT_MODEL.provider,
+        settings.workbench_sandbox_model or DEFAULT_MODEL.model,
         settings.workbench_sandbox_provider_base_url,
     )
 
@@ -285,7 +286,7 @@ def build_runner(
         AppServerClient.instruction_worker,
         issuer,
         routes=settings.workbench_instruction_routes,
-        model=settings.workbench_sandbox_model,
+        model=settings.workbench_sandbox_model or DEFAULT_MODEL.model,
         prices=prices or settings.workbench_model_prices(),
         default_url=settings.workbench_sandbox_provider_base_url,
         credential_cipher=Fernet(settings.workbench_credential_key.encode())
@@ -542,7 +543,7 @@ def capability_service(repo):
         instruction_service = partial(
             InstructionRequests.for_account,
             routes=settings.workbench_instruction_routes,
-            model=settings.workbench_sandbox_model,
+            model=settings.workbench_sandbox_model or DEFAULT_MODEL.model,
             prices=settings.workbench_model_prices(),
             default_url=settings.workbench_sandbox_provider_base_url,
         )

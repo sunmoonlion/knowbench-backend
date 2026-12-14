@@ -3,6 +3,7 @@
 import json
 from uuid import uuid4
 
+from app.application.workbench import collaboration_runtime
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
 from app.domain.workbench.formal_expert_match import frozen_scope, verify_options
 from app.domain.workbench.formal_method_generated import MethodRef
@@ -139,6 +140,11 @@ async def verified_result(repo, task, artifact):
 async def record_empty(repo, owner, session, request):
     """Persist a host directory observation without a model turn or dispatch budget."""
     task_id = str(uuid4())
+    # Reserve the work identity without spending a turn or inventing a role.
+    # A later planning request can continue this exact work.
+    assignment = collaboration_runtime.runtime.create_agent(
+        task_id, None, target=session["agent_target"]
+    ).assignment
     await repo.insert_task(
         {
             "id": task_id,
@@ -160,6 +166,21 @@ async def record_empty(repo, owner, session, request):
             "state": "SUCCEEDED",
             "budget": Budget().as_json(),
         }
+    )
+    await repo.append_event(
+        session_id=str(session["id"]),
+        kind="task",
+        task_id=task_id,
+        event_type="task/received",
+        payload={
+            "human_role": "session_owner",
+            "ai_role": "not_required",
+            "agent_dispatch": assignment.record(),
+            "task_id": task_id,
+            "profile_id": request.profile_id,
+            "budget": Budget().as_json(),
+            "queued_behind": None,
+        },
     )
     await repo.append_event(
         session_id=str(session["id"]),

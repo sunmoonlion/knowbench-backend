@@ -6,6 +6,7 @@ from uuid import uuid4
 from app.application.workbench.formal_orchestration_execution import save_step_output
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.script_budget import reserve, settle
+from app.domain.workbench.ai_roles import NO_AI
 from app.domain.workbench.capabilities import (
     CapabilityError,
     ScriptNotProvisioned,
@@ -261,6 +262,8 @@ async def drive_script(svc, task_id):
         cid = str(uuid4())
         opened = await ledger.open_attempt(
             task_id,
+            human_role="not_required",
+            ai_role=NO_AI,
             step_id="direct",
             step_version=snap.source.digest.removeprefix("sha256:"),
             meta={"capability_call_id": cid},

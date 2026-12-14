@@ -189,6 +189,9 @@ async def test_confirmed_metered_leaf(
                 message = stack.wire["input"][0]["content"][0]
                 job = json.loads(message["text"])
                 job["arguments"] = call["detail"]["arguments"]
+                job.pop("phase", None)
+                if review_case and i == 1:
+                    job["phase"] = "review"
                 message["text"] = json.dumps(job)
                 stack.units.uid, stack.units.worker = str(uuid4()), str(uuid4())
                 if review_case:

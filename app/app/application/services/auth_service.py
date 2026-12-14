@@ -183,6 +183,8 @@ class AuthService:
         session_id = self._new_secret()
         browser_session = BrowserSession(
             principal=principal,
+            staff_org=claims.get("owner") if self.surface == "admin" else None,
+            staff_name=claims.get("name") if self.surface == "admin" else None,
             csrf_token=self._new_secret(),
         )
         ttl = max(1, int((principal.expires_at - datetime.now(UTC)).total_seconds()))

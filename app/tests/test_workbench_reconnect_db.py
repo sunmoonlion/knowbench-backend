@@ -13,6 +13,7 @@ from test_workbench_ledger_db import db as db  # noqa: F401
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.runner import SandboxLink
 from app.bootstrap.workbench import build_runner
+from app.domain.workbench.ai_roles import NO_AI
 from app.domain.workbench.states import AttemptState, TaskState, WaitingReason
 from app.infrastructure.workbench.publisher import RedisPublisher
 from app.infrastructure.workbench.repository import WorkbenchRepository
@@ -27,7 +28,13 @@ async def waiting(factory, reason=WaitingReason.ENVIRONMENT):
         await led.transition(task, TaskState.VALIDATING)
         await led.transition(task, TaskState.QUEUED)
         attempt = (
-            await led.open_attempt(task, step_id="sql_generate", step_version="1")
+            await led.open_attempt(
+                task,
+                human_role="not_required",
+                ai_role=NO_AI,
+                step_id="sql_generate",
+                step_version="1",
+            )
         )["attempt_id"]
         await led.attempt_transition(attempt, AttemptState.RUNNING, turn_id="old-turn")
         await led.attempt_transition(
@@ -188,18 +195,19 @@ async def test_probe_timeout_keeps_waiting_without_model_command(db):
 
 @pytest.mark.parametrize("status", ["disconnected", "pending", "unknown", "ready"])
 async def test_runner_probes_without_model_and_resumes_only_ready(db, status):
-    env, _, sid, task, _ = await waiting(db)
+    env, sb, sid, task, _ = await waiting(db)
     assert await queue(db, env) == 1
     runner = build_runner(
         db, publisher=RedisPublisher(None, "test"), runner_id="new-runner"
     )
     client = AsyncMock()
     client.request.side_effect = [{"shell": "powershell"}, {"status": status}]
-    link = AsyncMock()
-    link.ensure_connected.return_value = client
+    link = SandboxLink(runner, {"id": sb, "owner_actor_id": OWNER})
+    link.ensure_connected = AsyncMock(return_value=client)
     runner.link_for = AsyncMock(return_value=link)
     # 新 runner 从持久命令队列认领恢复探测，不依赖旧进程内存。
     assert await runner.run_once() == 1
+    assert link.session_targets == {sid: "knowbench.default"}
     assert [call.args[0] for call in client.request.call_args_list] == [
         "environment/info",
         "environment/status",

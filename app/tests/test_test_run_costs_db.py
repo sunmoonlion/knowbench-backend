@@ -28,6 +28,7 @@ from test_knowbot_test_runs_db import (
 )
 
 from app.application.workbench.ledger import Ledger
+from app.domain.workbench.ai_roles import NO_AI
 
 
 @pytest.mark.parametrize("ending", ["timeout", "cancelled"])
@@ -56,7 +57,11 @@ async def test_finished_and_interrupted_case_costs_include_late_settlement(db, e
             cases = await repo.list_test_cases(run_id)
             task_id = str(cases[1]["task_id"])
             attempt = await Ledger(repo).open_attempt(
-                task_id, step_id="plan", step_version="1"
+                task_id,
+                human_role="not_required",
+                ai_role=NO_AI,
+                step_id="plan",
+                step_version="1",
             )
         async with db() as s, s.begin():
             await s.execute(

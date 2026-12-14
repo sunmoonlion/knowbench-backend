@@ -5,6 +5,7 @@ from decimal import Decimal
 
 from app.application.workbench.ledger import Ledger, _turn_open
 from app.application.workbench.turn import TurnResult
+from app.domain.workbench.ai_roles import EXECUTOR
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.formal_execution import (
     direct_procedure,
@@ -82,6 +83,8 @@ class FormalModelExecution:
             opened = await led.open_attempt(
                 task_id,
                 step_id="direct",
+                human_role="not_required",
+                ai_role=EXECUTOR,
                 step_version=snapshot.definition_digest.removeprefix("sha256:"),
                 reserve=remaining,
                 meta={

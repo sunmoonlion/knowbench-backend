@@ -154,6 +154,7 @@ async def test_instruction_preparation_rechecks_stored_run_owner_rights_and_entr
             )
         doc = req.model_dump(mode="json", by_alias=True)
         doc["run_id"] = str(uuid4())
+        doc["draft"]["definition"]["procedure"]["ai_role"] = "executor"
         doc["draft"]["definition"]["procedure"]["max_model_turns"] = 2
         two = FormalMethodValidationRequest.model_validate(doc)
         await svc.validate(two, caller="knowlab")

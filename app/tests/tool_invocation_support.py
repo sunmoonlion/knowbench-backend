@@ -19,6 +19,7 @@ async def running_platform_world(db, replies, *, extra_tools=()):
 
     from app.application.workbench.catalog import pack_for_task
     from app.application.workbench.ledger import Ledger
+    from app.domain.workbench.ai_roles import ROLES
     from app.domain.workbench.packs import BUILTIN_PACKS
 
     fake, runner, ids = await world(db, replies)
@@ -53,7 +54,11 @@ async def running_platform_world(db, replies, *, extra_tools=()):
                 {"id": ids["task"]},
             )
         await Ledger(repo).open_attempt(
-            ids["task"], step_id=step.step_id, step_version=step.step_version
+            ids["task"],
+            human_role=step.human_role,
+            ai_role=ROLES[step.ai_role],
+            step_id=step.step_id,
+            step_version=step.step_version,
         )
     return fake, runner, ids
 

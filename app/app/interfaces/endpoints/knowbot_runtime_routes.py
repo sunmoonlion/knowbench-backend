@@ -30,6 +30,7 @@ from app.bootstrap.workbench import (
     reviewer_choices,
     test_run_service,
 )
+from app.domain.workbench.ai_roles import DEFAULT_MODEL
 from app.domain.workbench.errors import WorkbenchError
 from app.domain.workbench.formal_method_admission_generated import (
     FormalMethodValidationRequest,
@@ -154,17 +155,10 @@ class SharedToolBinding(Strict):
 @router.post("/formal-review-route-preview", response_model=ReviewRoutePreview)
 async def formal_review_route_preview(_: FormalCaller, body: ReviewRouteQuery):
     settings = get_settings()
-    provider, model = (
-        settings.workbench_sandbox_model_provider,
-        settings.workbench_sandbox_model,
+    default = RouteKey(
+        provider=settings.workbench_sandbox_model_provider or DEFAULT_MODEL.provider,
+        model=settings.workbench_sandbox_model or DEFAULT_MODEL.model,
     )
-    try:
-        default = (
-            RouteKey(provider=provider, model=model) if provider and model else None
-        )
-    except ValidationError:
-        # Legacy sandbox defaults may not identify a catalog route.
-        default = None
     result = preview_routes(
         body,
         settings.workbench_review_routes,

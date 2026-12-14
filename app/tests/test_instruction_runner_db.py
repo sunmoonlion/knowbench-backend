@@ -266,7 +266,13 @@ async def stack(db, *, setup_case=setup, result=None, **kwargs):
 
 async def drive(s):
     await s.runner.handle(
-        {"kind": "task.drive", "session_id": s.session, "payload": {"task_id": s.task}}
+        {
+            "kind": "task.drive",
+            "session_id": s.session,
+            "sandbox_id": s.sandbox,
+            "agent_target": "knowbench.default",
+            "payload": {"task_id": s.task},
+        }
     )
     await s.runner.driving[s.task]
 

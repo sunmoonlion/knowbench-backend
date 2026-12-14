@@ -4,6 +4,7 @@ from collections.abc import Awaitable, Callable
 from typing import Annotated
 
 from fastapi import Cookie, Depends, Header, Request
+from starlette.concurrency import run_in_threadpool
 
 from app.application.audit_context import set_actor
 from app.application.errors.exceptions import (
@@ -15,6 +16,7 @@ from app.application.services.auth_service import AuthService
 from app.bootstrap.auth import build_auth_service
 from app.domain.security import BrowserSession, Principal
 from app.infrastructure.security import ServiceIdentityVerifier
+from app.infrastructure.security.staff import authorize_action, live_staff
 from core.config import get_settings
 
 _settings = get_settings()
@@ -52,12 +54,19 @@ async def get_admin_browser_session(
     ),
     csrf_token: str | None = Header(default=None, alias="X-CSRF-Token"),
 ) -> BrowserSession:
-    return await _session(
+    session = await _session(
         service=admin_auth_service,
         request=request,
         session_id=auth_session_id,
         csrf_token=csrf_token,
     )
+    if getattr(request.scope.get("endpoint"), "__name__", "") == "logout":
+        return session
+    if _settings.casdoor_organization == "built-in":
+        if session.staff_org not in (None, "built-in"):
+            raise ForbiddenError("Staff organization changed")
+        return session
+    return await live_staff(session, _settings)
 
 
 async def get_web_browser_session(
@@ -133,8 +142,12 @@ def require_admin_scopes(*required: str) -> Callable[..., Awaitable[Principal]]:
 
     async def dependency(
         session: Annotated[BrowserSession, Depends(get_admin_browser_session)],
+        request: Request,
     ) -> Principal:
         principal = session.principal
+        if _settings.casdoor_organization != "built-in":
+            await run_in_threadpool(authorize_action, request, principal)
+            return principal
         granted = granted_scopes(principal)
         if granted is not None and not required_set <= granted:
             raise ForbiddenError("Required scope missing")

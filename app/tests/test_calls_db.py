@@ -18,6 +18,7 @@ from tool_invocation_support import request_call
 
 from app.application.workbench.calls import CallLedger
 from app.application.workbench.tool_invocation import ToolInvocation
+from app.domain.workbench.ai_roles import NO_AI
 from app.domain.workbench.errors import NotFound, RecordsRefused
 from app.domain.workbench.native_functions import (
     native_registration,
@@ -235,6 +236,8 @@ async def test_method_identity_survives_new_attempt(db):
         await led.attempt_transition(attempt_id, AttemptState.FAILED)
         next_attempt = await led.open_attempt(
             task_id,
+            human_role="not_required",
+            ai_role=NO_AI,
             step_id=attempt["step_id"],
             step_version=attempt["step_version"],
             role=attempt["role"],

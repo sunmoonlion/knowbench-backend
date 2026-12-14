@@ -76,6 +76,8 @@ def validation_request(source):
                         "outputs": {"receipt": slot},
                         "instructions": "Send only to the approved recipient",
                         "stop_conditions": ["A receipt or error"],
+                        "human_role": "not_required",
+                        "ai_role": "not_required",
                         "max_model_turns": 0,
                     },
                     "how_to_validate": [
@@ -453,6 +455,9 @@ async def reviewed_skill_fixture(db, kind):
         body = validation_body()
         body["draft"]["source"] = source
         procedure = body["draft"]["definition"]["procedure"]
+        procedure["ai_role"] = (
+            "executor" if kind == "skill_instruction" else "not_required"
+        )
         procedure["max_model_turns"] = 1 if kind == "skill_instruction" else 0
         impl = procedure["implementation"]
         impl.update(

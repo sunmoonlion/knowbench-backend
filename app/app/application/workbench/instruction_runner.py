@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from app.application.ports.workbench import AppServerError
+from app.application.workbench.default_agent import verify_instruction_duty
 from app.application.workbench.instruction_requests import (
     InstructionRequests,
     issue_instruction_ticket,
@@ -494,6 +495,7 @@ class InstructionRunner:
                         caller,
                         grants=grants,
                     )
+                verify_instruction_duty(refs, job)
                 if quote != refs["instruction_quote"]:
                     raise CapabilityError("Instruction route changed")
             request = self.units.for_attempt(attempt)

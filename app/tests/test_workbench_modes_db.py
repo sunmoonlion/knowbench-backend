@@ -83,7 +83,7 @@ async def open_conversation(db, sandbox, kind, project_id=None):
     return sid
 
 
-async def say(db, runner, sandbox, sid, text):
+async def say(db, runner, sandbox, sid, text, *, blocked=False):
     request_id = uuid.uuid4().hex
     async with db() as s:
         repo = WorkbenchRepository(s)
@@ -98,6 +98,8 @@ async def say(db, runner, sandbox, sid, text):
                 payload={"text": text, "request_id": request_id, "by": "user"},
             )
     assert await runner.run_once() == 1
+    if blocked:
+        return
 
     async def done():
         async with db() as s:
@@ -150,6 +152,8 @@ async def test_a_chat_outside_any_project_is_read_only_and_has_no_machine(db):
             "approvalPolicy": "never",
             "config": {**NO_SIDE_THREADS, **disabled_mcp_config()},
             "model": "kimi-k3",
+            "modelProvider": "kimi",
+            "allowProviderModelFallback": False,
         }
         await say(db, runner, sandbox, sid, "毛利率是什么")
         turn = sent(fake, "turn/start")[0]
@@ -233,7 +237,9 @@ async def test_one_thread_goes_from_chat_to_project_to_work(db):
             ("chat_in_project", True),
             ("work", True),
         ]
-        assert [a["note"] for a in announced] == notes
+        assert [a["note"] for a in announced] == [
+            n.partition("\n\n[Current duty]")[0] for n in notes
+        ]
         await closing(runner)
     finally:
         await fake.close()
@@ -257,6 +263,8 @@ async def test_work_starts_writable_with_the_users_approval_policy(db):
             "approvalPolicy": "on-request",
             "config": {**NO_SIDE_THREADS, **disabled_mcp_config()},
             "model": "kimi-k3",
+            "modelProvider": "kimi",
+            "allowProviderModelFallback": False,
         }
         await say(db, runner, sandbox, sid, "整理年报要点")
         assert only_settings(sent(fake, "turn/start")[0]) == {
@@ -354,6 +362,9 @@ async def test_sessions_made_the_old_way_keep_working(db):
         assert await runner.run_once() == 1
         assert sent(fake, "thread/start")[0] == {
             "cwd": "/home/u/research/old",
+            "modelProvider": "kimi",
+            "model": "kimi-k3",
+            "allowProviderModelFallback": False,
             "environments": [
                 {"environmentId": "user-pc", "cwd": "/home/u/research/old"}
             ],
@@ -389,8 +400,8 @@ async def test_the_same_mode_is_announced_once(db):
         await fake.close()
 
 
-async def test_a_turn_still_goes_out_when_the_note_cannot_be_injected(db):
-    """对面不认插说明的请求：这一轮照发，权限照样随这一轮带上；账里记着没插成。"""
+async def test_unavailable_duty_stops_before_the_model_turn(db):
+    """职责指令未能送达时不得启动模型回合。"""
     fake = FakeAppServer()
     fake.refuse_inject = True
     await fake.start()
@@ -401,12 +412,9 @@ async def test_a_turn_still_goes_out_when_the_note_cannot_be_injected(db):
         )
         sid = await open_conversation(db, sandbox, "chat", project_id)
         assert await runner.run_once() == 1
-        await say(db, runner, sandbox, sid, "看看项目里有什么")
-        await say(db, runner, sandbox, sid, "再看一眼")
-        turns = sent(fake, "turn/start")
-        assert len(turns) == 2
-        assert all(only_settings(t)["sandboxPolicy"] == READ_ONLY for t in turns)
-        assert len(sent(fake, "thread/inject_items")) == 1  # 不成也不反复试
+        await say(db, runner, sandbox, sid, "看看项目里有什么", blocked=True)
+        assert not sent(fake, "turn/start")
+        assert len(sent(fake, "thread/inject_items")) == 1
         async with db() as s:
             events = await WorkbenchRepository(s).list_events(session_id=sid)
         announced = [

@@ -149,6 +149,10 @@ class AskBefore(Strict):
 
 
 class StepContract(MethodAccess):
+    # Required on every runnable pack step. Other duties have their own
+    # entry points (conversation, isolated review, ...).
+    human_role: Literal["not_required"]
+    ai_role: Literal["executor", "planner"]
     step_id: str
     step_version: str = "1"
     title: str
@@ -297,6 +301,8 @@ SMOKE = ExpertPack(
     internal=True,
     workflow=(
         StepContract(
+            human_role="not_required",
+            ai_role="planner",
             step_id="plan",
             title="拆步",
             summary="把问题拆成不超过三步",
@@ -328,6 +334,8 @@ SMOKE = ExpertPack(
             max_reworks=1,
         ),
         StepContract(
+            human_role="not_required",
+            ai_role="executor",
             step_id="answer",
             title="按计划作答",
             summary="按计划作答，每个说法带出处",
@@ -523,6 +531,8 @@ INCUBATE = ExpertPack(
     internal=True,
     workflow=(
         StepContract(
+            human_role="not_required",
+            ai_role="executor",
             step_id="incubate",
             title="起草或按指令改",
             summary="读你的创意、现稿与答复，交回对工作稿的建议与要你定的问题",
@@ -630,6 +640,8 @@ FIND_EXPERT = ExpertPack(
     internal=True,
     workflow=(
         StepContract(
+            human_role="not_required",
+            ai_role="planner",
             step_id="find",
             title="找专家",
             output_artifact="find_expert",
@@ -694,6 +706,7 @@ def find_pack(profile_id: str, version: str | None = None) -> ExpertPack | None:
         output = SelectionHandback.model_json_schema()
         step = INCUBATE.workflow[0].model_copy(
             update={
+                "ai_role": "planner",
                 "method_text": SELECTION_METHOD + JSON_ONLY,
                 "output_schema": output,
                 "acceptance": (

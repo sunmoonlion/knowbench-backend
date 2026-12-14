@@ -8,6 +8,8 @@ from sqlalchemy import text
 from test_workbench_ledger_db import db as db  # noqa: F401
 from test_workbench_runner_db import FakeAppServer, _close, _started, _task
 
+from app.domain.workbench.ai_roles import EXECUTOR, PLANNER
+
 
 class PlanningServer(FakeAppServer):
     def __init__(self, *, complete=False, quiet=False):
@@ -109,7 +111,13 @@ async def test_guard_only_limits_data_planning_and_confirms_stop(
     runner = None
     try:
         runner, sb, sid, thread = await _started(db, fake)
-        _, attempt = await _task(db, sid, "planning", attempt=True)
+        _, attempt = await _task(
+            db,
+            sid,
+            "planning",
+            attempt=True,
+            ai_role=PLANNER if stage == "data-plan" else EXECUTOR,
+        )
         async with db() as session:
             await session.execute(
                 text("update workbench_attempts set step_id=:step where id=:id"),
@@ -156,7 +164,7 @@ async def test_native_search_restores_for_analysis_and_does_not_change_other_thr
     runner = None
     try:
         runner, sb, sid, thread = await _started(db, fake)
-        _, attempt = await _task(db, sid, "scope-tools", attempt=True)
+        _, attempt = await _task(db, sid, "scope-tools", attempt=True, ai_role=PLANNER)
         async with db() as session:
             await session.execute(
                 text("update workbench_attempts set step_id='data-plan' where id=:id"),
@@ -213,7 +221,9 @@ async def test_stage_configuration_failure_never_spends_a_model_turn(db, blocker
     runner = None
     try:
         runner, sb, sid, thread = await _started(db, fake)
-        _, attempt = await _task(db, sid, "blocked-tools", attempt=True)
+        _, attempt = await _task(
+            db, sid, "blocked-tools", attempt=True, ai_role=PLANNER
+        )
         async with db() as session:
             await session.execute(
                 text("update workbench_attempts set step_id='data-plan' where id=:id"),
@@ -252,7 +262,9 @@ async def test_supplied_directory_hides_lookup_and_restores_it_for_ordinary_stag
     runner = None
     try:
         runner, sb, sid, thread = await _started(db, fake)
-        tid, _ = await _task(db, sid, "directory-snapshot", attempt=True)
+        tid, _ = await _task(
+            db, sid, "directory-snapshot", attempt=True, ai_role=PLANNER
+        )
         link = runner.links[sb]
         for stage, revision, supplied in (
             (profile, version, True),

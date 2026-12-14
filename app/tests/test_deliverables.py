@@ -102,6 +102,8 @@ def test_generating_a_translation_respects_the_authors_requested_format():
     from app.domain.workbench.packs import StepContract
 
     step = StepContract(
+        human_role="not_required",
+        ai_role="executor",
         step_id="translate",
         title="翻译参观须知",
         method_text="只交付面向游客的一段英文译文，保留原段落。",

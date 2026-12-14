@@ -44,6 +44,7 @@ def execution_body():
     body["draft"]["source"]["kind"] = "mcp"
     procedure = body["draft"]["definition"]["procedure"]
     procedure["implementation"]["kind"] = "mcp"
+    procedure["ai_role"] = "executor" if (0) else "not_required"
     procedure["max_model_turns"] = 0
     suite = FormalTestSuiteDraft.model_validate(
         {

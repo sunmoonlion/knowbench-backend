@@ -90,6 +90,8 @@ DATA_QUERY = ExpertPack(
     ),
     workflow=(
         StepContract(
+            human_role="not_required",
+            ai_role="executor",
             step_id="rewrite",
             title="改写问题",
             summary="把问题改写成没有歧义的：查什么、哪个期间、什么口径",
@@ -119,6 +121,8 @@ DATA_QUERY = ExpertPack(
             max_reworks=1,
         ),
         StepContract(
+            human_role="not_required",
+            ai_role="executor",
             step_id="sql_generate",
             title="生成 SQL",
             summary="对照数据的结构写出查询，并说明每一列的口径",
@@ -154,6 +158,8 @@ DATA_QUERY = ExpertPack(
             max_reworks=2,
         ),
         StepContract(
+            human_role="not_required",
+            ai_role="executor",
             step_id="sql_execute",
             title="执行 SQL",
             summary="执行查询，原样带回结果和数据版本",
@@ -182,6 +188,8 @@ DATA_QUERY = ExpertPack(
             max_reworks=1,
         ),
         StepContract(
+            human_role="not_required",
+            ai_role="executor",
             step_id="normalize",
             title="整理结果",
             summary="统一单位、币种、期间的写法，标出缺的值",
@@ -207,6 +215,8 @@ DATA_QUERY = ExpertPack(
             max_reworks=1,
         ),
         StepContract(
+            human_role="not_required",
+            ai_role="executor",
             step_id="final",
             title="成稿",
             summary="写出答案：每个数带数据版本和口径，写明局限；结论栏留空",
@@ -445,6 +455,8 @@ FIN_REVIEW = ExpertPack(
     ),
     workflow=(
         StepContract(
+            human_role="not_required",
+            ai_role="executor",
             step_id="scope",
             title="定范围",
             summary="认出公司、期间、报告类型",
@@ -499,6 +511,8 @@ FIN_REVIEW = ExpertPack(
             max_reworks=1,
         ),
         StepContract(
+            human_role="not_required",
+            ai_role="executor",
             step_id="profile",
             title="数据摸底",
             summary="确认有这家公司的数据、数据到哪一天、各期是什么口径",
@@ -580,6 +594,8 @@ FIN_REVIEW = ExpertPack(
             max_reworks=1,
         ),
         StepContract(
+            human_role="not_required",
+            ai_role="executor",
             step_id="reconcile",
             title="勾稽",
             summary="三张表之间、前后两年之间对不对得上",
@@ -659,6 +675,8 @@ FIN_REVIEW = ExpertPack(
             input_max_chars=_FIN_INPUT_CHARS,
         ),
         StepContract(
+            human_role="not_required",
+            ai_role="executor",
             step_id="extract",
             title="取数",
             summary="把问题要用到的报表科目按期取出来，每个数带口径",
@@ -724,6 +742,8 @@ FIN_REVIEW = ExpertPack(
             input_max_chars=_FIN_INPUT_CHARS,
         ),
         StepContract(
+            human_role="not_required",
+            ai_role="executor",
             step_id="metrics",
             title="算指标",
             summary="按数据集里登记的口径算指标；分母不成立或口径不同的，标为不适用",
@@ -800,6 +820,8 @@ FIN_REVIEW = ExpertPack(
             input_max_chars=_FIN_INPUT_CHARS,
         ),
         StepContract(
+            human_role="not_required",
+            ai_role="executor",
             step_id="crosscheck",
             title="对照官方",
             summary="拿取到的数和公司年报里自己披露的数逐项对照",
@@ -879,6 +901,8 @@ FIN_REVIEW = ExpertPack(
             input_max_chars=_FIN_INPUT_CHARS,
         ),
         StepContract(
+            human_role="not_required",
+            ai_role="executor",
             step_id="note",
             title="成稿",
             summary="只用前面各步的结果写底稿：列事实和提醒，结论栏留空",
@@ -1099,6 +1123,8 @@ FIN_FORECAST = ExpertPack(
     ),
     workflow=(
         StepContract(
+            human_role="not_required",
+            ai_role="executor",
             step_id="scope",
             title="定范围",
             summary="认出数据集，把问题落到口径、期间和粒度上；说不清是哪家就先问你，数据里没有的口径照实列出",
@@ -1207,6 +1233,8 @@ FIN_FORECAST = ExpertPack(
             input_max_chars=_FIN_INPUT_CHARS,
         ),
         StepContract(
+            human_role="not_required",
+            ai_role="executor",
             step_id="pull",
             title="取数",
             summary="按口径把每期的数取出来，每列写明出自哪张表、什么口径；不完整的期排除并说明",
@@ -1282,6 +1310,8 @@ FIN_FORECAST = ExpertPack(
             input_max_chars=_FIN_INPUT_CHARS,
         ),
         StepContract(
+            human_role="not_required",
+            ai_role="executor",
             step_id="analyze",
             title="分析",
             summary="看走势、结构和季节性，每条发现都带它依据的数和查询",
@@ -1342,6 +1372,8 @@ FIN_FORECAST = ExpertPack(
             input_max_chars=_FIN_INPUT_CHARS,
         ),
         StepContract(
+            human_role="not_required",
+            ai_role="executor",
             step_id="forecast",
             title="预测",
             summary="按固定的方法外推：先回测看误差，再给每期的预测值、区间和假设；残缺的季度用实际加预测",
@@ -1451,6 +1483,8 @@ FIN_FORECAST = ExpertPack(
             input_max_chars=_FIN_INPUT_CHARS,
         ),
         StepContract(
+            human_role="not_required",
+            ai_role="executor",
             step_id="writeup",
             title="成稿",
             summary="把范围、取数、发现、预测写成一篇可核对的稿子，落到项目文件里",

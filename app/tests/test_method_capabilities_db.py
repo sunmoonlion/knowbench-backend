@@ -18,6 +18,7 @@ from tool_invocation_support import (
 )
 
 from app.application.workbench.ledger import Ledger
+from app.domain.workbench.ai_roles import NO_AI
 from app.domain.workbench.capabilities import (
     AssetAction,
     CapabilityError,
@@ -122,7 +123,11 @@ async def setup_method(db, *, access=None, remote=None, operation=None):
         await led.transition(task_id, TaskState.VALIDATING)
         await led.transition(task_id, TaskState.QUEUED)
         attempt = await led.open_attempt(
-            task_id, step_id=pack["workflow"][0]["step_id"], step_version="1"
+            task_id,
+            human_role="not_required",
+            ai_role=NO_AI,
+            step_id=pack["workflow"][0]["step_id"],
+            step_version="1",
         )
         prepared = await svc.prepare(OWNER, sid, scene="method")
         assert "METHOD_SKILL_BODY" not in str(prepared["inputs"])

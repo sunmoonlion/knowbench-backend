@@ -18,6 +18,7 @@ from app.application.workbench.ledger import Ledger
 from app.application.workbench.runner import event_kind, thread_id_of
 from app.application.workbench.session_service import SessionService
 from app.bootstrap.workbench import build_runner
+from app.domain.workbench.ai_roles import EXECUTOR
 from app.infrastructure.workbench.publisher import RedisPublisher
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
@@ -898,7 +899,15 @@ async def _started(db, fake, runner_id="r1"):
     return runner, sb, sid, thread
 
 
-async def _task(db, sid, key, *, to=("VALIDATING", "QUEUED", "RUNNING"), attempt=False):
+async def _task(
+    db,
+    sid,
+    key,
+    *,
+    to=("VALIDATING", "QUEUED", "RUNNING"),
+    attempt=False,
+    ai_role=EXECUTOR,
+):
     from decimal import Decimal
 
     from app.domain.workbench.models import HandoverRequest
@@ -925,7 +934,12 @@ async def _task(db, sid, key, *, to=("VALIDATING", "QUEUED", "RUNNING"), attempt
         if attempt:
             attempt_id = (
                 await led.open_attempt(
-                    task_id, step_id="s1", step_version="1", reserve=Decimal("0.5")
+                    task_id,
+                    step_id="s1",
+                    step_version="1",
+                    reserve=Decimal("0.5"),
+                    human_role="not_required",
+                    ai_role=ai_role,
                 )
             )["attempt_id"]
             await led.attempt_transition(attempt_id, AttemptState.RUNNING)

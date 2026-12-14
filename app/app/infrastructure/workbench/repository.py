@@ -25,6 +25,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from app.application.dto.outbox import OutboxEvent
+from app.application.workbench import collaboration_runtime
+from app.domain.workbench.ai_roles import INTERACTOR
 from app.domain.workbench.errors import (
     KnowbotInvalid,
     KnowbotTestConflict,
@@ -601,6 +603,7 @@ class WorkbenchRepository(
         sandbox_id: str,
         project_root: str | None,
         thread_settings: dict,
+        agent_target: str,
         kind: str = "work",
         project_id: str | None = None,
         title: str | None = None,
@@ -610,9 +613,9 @@ class WorkbenchRepository(
         await self.session.execute(
             text("""insert into workbench_sessions
                         (id, owner_actor_id, environment_id, sandbox_id, project_root, thread_settings,
-                         kind, project_id, title, origin)
+                         kind, project_id, title, origin, agent_target)
                     values (:id, :owner, :env, :sb, :root, cast(:ts as jsonb), :kind, :project, :title,
-                            :origin)"""),
+                            :origin, :agent_target)"""),
             {
                 "id": sid,
                 "owner": owner_actor_id,
@@ -620,6 +623,7 @@ class WorkbenchRepository(
                 "sb": sandbox_id,
                 "root": project_root,
                 "ts": _j(thread_settings),
+                "agent_target": agent_target,
                 "kind": kind,
                 "project": project_id,
                 "title": title,
@@ -2583,7 +2587,7 @@ class WorkbenchRepository(
     async def get_prefs(self, owner_actor_id: str) -> dict[str, Any]:
         r = await self.session.execute(
             text(
-                "select model, approval_policy, mcp_sources, updated_at from workbench_user_prefs where owner_actor_id = :o"
+                "select model, approval_policy, mcp_sources, role_bindings, reviewer, updated_at from workbench_user_prefs where owner_actor_id = :o"
             ),
             {"o": owner_actor_id},
         )
@@ -2593,6 +2597,8 @@ class WorkbenchRepository(
                 "model": None,
                 "approval_policy": "on-request",
                 "mcp_sources": None,
+                "role_bindings": {},
+                "reviewer": None,
                 "updated_at": None,
             }
         return dict(row)
@@ -2676,15 +2682,17 @@ class WorkbenchRepository(
         owner_actor_id: str,
         *,
         model: str | None,
-        approval_policy: str,
+        approval_policy: str | None,
         mcp_sources: dict[str, bool] | None = None,
+        role_bindings: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         await self.session.execute(
             text(
-                """insert into workbench_user_prefs (owner_actor_id, model, approval_policy, mcp_sources, updated_at)
-                   values (:o, :m, :a, cast(:s as jsonb), now())
+                """insert into workbench_user_prefs (owner_actor_id, model, approval_policy, mcp_sources, role_bindings, updated_at)
+                   values (:o, :m, coalesce(:a, 'on-request'), cast(:s as jsonb), jsonb_strip_nulls(cast(:bindings as jsonb)), now())
                    on conflict (owner_actor_id) do update set model = excluded.model,
-                     approval_policy = excluded.approval_policy,
+                     approval_policy = coalesce(:a, workbench_user_prefs.approval_policy),
+                     role_bindings = jsonb_strip_nulls(workbench_user_prefs.role_bindings || cast(:bindings as jsonb)),
                      mcp_sources = excluded.mcp_sources, updated_at = now()"""
             ),
             {
@@ -2692,6 +2700,7 @@ class WorkbenchRepository(
                 "m": model,
                 "a": approval_policy,
                 "s": json.dumps(mcp_sources) if mcp_sources is not None else None,
+                "bindings": _j(role_bindings or {}),
             },
         )
         return await self.get_prefs(owner_actor_id)
@@ -2705,12 +2714,14 @@ class WorkbenchRepository(
         ciphertext: str,
         hint: str,
         base_url: str | None = None,
+        connection_name: str | None = None,
+        model_names: list[str] | None = None,
     ) -> dict[str, Any]:
         cid = str(uuid.uuid4())
         await self.session.execute(
             text(
-                """insert into workbench_credentials (id, owner_actor_id, sandbox_id, provider, ciphertext, hint, status, base_url)
-                   values (:id, :o, :s, :p, :c, :h, 'active', :u)"""
+                """insert into workbench_credentials (id, owner_actor_id, sandbox_id, provider, ciphertext, hint, status, base_url, connection_name, model_names)
+                   values (:id, :o, :s, :p, :c, :h, 'active', :u, :name, :models)"""
             ),
             {
                 "id": cid,
@@ -2720,12 +2731,16 @@ class WorkbenchRepository(
                 "c": ciphertext,
                 "h": hint,
                 "u": base_url,
+                "name": connection_name,
+                "models": model_names or [],
             },
         )
         return {
             "id": cid,
             "provider": provider,
             "hint": hint,
+            "connection_name": connection_name,
+            "model_names": model_names or [],
             "status": "active",
             "sandbox_id": sandbox_id,
             "base_url": base_url,
@@ -2734,7 +2749,7 @@ class WorkbenchRepository(
     async def list_credentials(self, owner_actor_id: str) -> list[dict[str, Any]]:
         r = await self.session.execute(
             text(
-                """select id, sandbox_id, provider, hint, status, base_url, created_at, revoked_at
+                """select id, sandbox_id, provider, hint, status, base_url, connection_name, model_names, created_at, revoked_at
                    from workbench_credentials where owner_actor_id = :o order by created_at desc"""
             ),
             {"o": owner_actor_id},
@@ -3067,6 +3082,7 @@ class WorkbenchRepository(
         codex_version: str | None,
         relay_user: str,
         status: str,
+        model_credential_id: str | None = None,
     ) -> str:
         r = await self.session.execute(
             text(
@@ -3079,7 +3095,7 @@ class WorkbenchRepository(
             await self.session.execute(
                 text(
                     """update workbench_sandboxes set app_server_url = :url, token_ref = :ref, codex_version = :cv,
-                       relay_user = :ru, status = :st, provision_revision = gen_random_uuid(), updated_at = now() where id = :id"""
+                       model_credential_id = :cred, relay_user = :ru, status = :st, provision_revision = gen_random_uuid(), updated_at = now() where id = :id"""
                 ),
                 {
                     "url": app_server_url,
@@ -3087,6 +3103,7 @@ class WorkbenchRepository(
                     "cv": codex_version,
                     "ru": relay_user,
                     "st": status,
+                    "cred": model_credential_id,
                     "id": str(row[0]),
                 },
             )
@@ -3094,11 +3111,12 @@ class WorkbenchRepository(
         sb_id = str(uuid.uuid4())
         await self.session.execute(
             text(
-                """insert into workbench_sandboxes (id, owner_actor_id, app_server_url, token_ref, codex_version, status, relay_user, provisioned)
-                   values (:id, :o, :url, :ref, :cv, :st, :ru, true)"""
+                """insert into workbench_sandboxes (id, owner_actor_id, app_server_url, token_ref, codex_version, status, relay_user, provisioned, model_credential_id)
+                   values (:id, :o, :url, :ref, :cv, :st, :ru, true, :cred)"""
             ),
             {
                 "id": sb_id,
+                "cred": model_credential_id,
                 "o": owner_actor_id,
                 "url": app_server_url,
                 "ref": token_ref,
@@ -3152,13 +3170,17 @@ class WorkbenchRepository(
         row = result.mappings().first()
         return dict(row) if row else None
 
-    async def active_credential(self, owner_actor_id: str) -> dict[str, Any] | None:
+    async def active_credential(
+        self, owner_actor_id: str, *, credential_id: str | None = None
+    ) -> dict[str, Any] | None:
         r = await self.session.execute(
             text(
                 """select id, provider, ciphertext, hint, base_url from workbench_credentials
-                   where owner_actor_id = :o and status = 'active' order by created_at desc, id desc limit 1"""
+                   where owner_actor_id = :o and status = 'active'
+                     and (cast(:cid as uuid) is null or id=cast(:cid as uuid))
+                   order by created_at desc, id desc limit 1"""
             ),
-            {"o": owner_actor_id},
+            {"o": owner_actor_id, "cid": credential_id},
         )
         row = r.mappings().first()
         return dict(row) if row else None
@@ -3355,12 +3377,36 @@ class WorkbenchRepository(
         self, *, session_id: str, sandbox_id: str, kind: str, payload: dict
     ) -> str:
         cid = str(uuid.uuid4())
+        # Read the target from the trusted session, never from caller-supplied arguments.
+        routing = await self.session.execute(
+            text("""SELECT s.agent_target, s.owner_actor_id FROM workbench_sessions s
+                    JOIN workbench_sandboxes b ON b.id=s.sandbox_id AND b.owner_actor_id=s.owner_actor_id
+                    WHERE s.id=:session AND b.id=:sandbox"""),
+            {"session": session_id, "sandbox": sandbox_id},
+        )
+        row = routing.first()
+        if row is None or not row[0]:
+            raise StaleStateVersion("Command has no matching session and sandbox")
+        target, owner = row
+        if kind == "turn.start" and "agent_dispatch" not in payload:
+            assigned = collaboration_runtime.runtime.admit_conversation(
+                target, ai_role=INTERACTOR
+            ).bind(await self.get_prefs(str(owner)))
+            payload = {**payload, "agent_dispatch": assigned.record()}
+        payload = collaboration_runtime.runtime.prepare_command(target, kind, payload)
         await self.session.execute(
             text(
-                """insert into workbench_commands (id, session_id, sandbox_id, kind, payload)
-                   values (:id, :s, :sb, :k, cast(:p as jsonb))"""
+                """insert into workbench_commands (id, session_id, sandbox_id, kind, payload, agent_target)
+                   values (:id, :s, :sb, :k, cast(:p as jsonb), :target)"""
             ),
-            {"id": cid, "s": session_id, "sb": sandbox_id, "k": kind, "p": _j(payload)},
+            {
+                "id": cid,
+                "s": session_id,
+                "sb": sandbox_id,
+                "k": kind,
+                "p": _j(payload),
+                "target": target,
+            },
         )
         return cid
 
@@ -3370,16 +3416,18 @@ class WorkbenchRepository(
         r = await self.session.execute(
             text(
                 f"""with wanted as (
-                     select sandbox_id from workbench_commands where status = 'pending'
+                     select c.sandbox_id from workbench_commands c join workbench_sessions s
+                       on s.id=c.session_id and s.sandbox_id=c.sandbox_id and s.agent_target=c.agent_target
+                     where c.status = 'pending' and c.agent_target=any(:targets)
                      union
                      -- 有委托要人推的沙箱：上一任 runner 死了或同名重启了，没有待办命令也要拿下来对账（0034）
                      select s.sandbox_id from workbench_tasks t join workbench_sessions s on s.id = t.session_id
-                     where t.state in ('RECEIVED', 'VALIDATING', 'QUEUED', 'RUNNING', 'WAITING')
+                     where s.agent_target=any(:targets) and t.state in ('RECEIVED', 'VALIDATING', 'QUEUED', 'RUNNING', 'WAITING')
                      union
                      select s.sandbox_id from workbench_attempts a
                      join workbench_tasks t on t.id=a.task_id
                      join workbench_sessions s on s.id=t.session_id
-                     where {INSTRUCTION_CLEANUP}
+                     where s.agent_target=any(:targets) and {INSTRUCTION_CLEANUP}
                        and coalesce((a.refs->'instruction_unit'->>'retry_after')::bigint, 0) <= extract(epoch from now())
                    ), taken as (
                      insert into workbench_sandbox_leases (sandbox_id, runner_id, expires_at, acquired_at, updated_at)
@@ -3395,16 +3443,23 @@ class WorkbenchRepository(
                    )
                    select sandbox_id from taken"""
             ),
-            {"r": runner_id, "ttl": ttl_seconds},
+            {
+                "r": runner_id,
+                "ttl": ttl_seconds,
+                "targets": list(collaboration_runtime.runtime.targets),
+            },
         )
         return [str(x[0]) for x in r.all()]
 
-    async def sandbox_held(self, sandbox_id: str) -> bool:
+    async def sandbox_held(
+        self, sandbox_id: str, *, runner_id: str | None = None
+    ) -> bool:
         r = await self.session.execute(
             text(
-                "select 1 from workbench_sandbox_leases where sandbox_id = :s and expires_at > now()"
+                """select 1 from workbench_sandbox_leases where sandbox_id = :s and expires_at > now()
+                   and (cast(:runner as text) is null or runner_id = :runner)"""
             ),
-            {"s": sandbox_id},
+            {"s": sandbox_id, "runner": runner_id},
         )
         return r.first() is not None
 
@@ -3465,6 +3520,7 @@ class WorkbenchRepository(
                 join workbench_tasks t on t.id=a.task_id
                 join workbench_sessions s on s.id=t.session_id
                 where s.sandbox_id::text = any(:sbs)
+                  and s.agent_target=any(:targets)
                   and {INSTRUCTION_CLEANUP}
                   and coalesce((a.refs->'instruction_unit'->>'retry_after')::bigint, 0) <= extract(epoch from now())
                 order by coalesce((a.refs->'instruction_unit'->>'retry_after')::bigint, 0), a.id
@@ -3472,7 +3528,10 @@ class WorkbenchRepository(
             ) update workbench_attempts a set refs=jsonb_set(a.refs,'{{instruction_unit,retry_after}}',
                       to_jsonb(extract(epoch from now())::bigint + 15))
               from due where a.id=due.id returning due.owner_actor_id, a.task_id, a.id"""),
-            {"sbs": list(sandbox_ids)},
+            {
+                "sbs": list(sandbox_ids),
+                "targets": list(collaboration_runtime.runtime.targets),
+            },
         )
         return [
             (str(owner), str(task), str(attempt)) for owner, task, attempt in rows.all()
@@ -3488,11 +3547,13 @@ class WorkbenchRepository(
                           i.prompt->'subject'->>'request_id' as request_id,
                           exists(select 1 from workbench_commands c
                                  where c.kind = 'task.drive' and c.status in ('pending', 'claimed')
+                                   and c.agent_target=s.agent_target and c.session_id=s.id and c.sandbox_id=s.sandbox_id
                                    and c.payload->>'task_id' = t.id::text) as drive_queued
                    from workbench_tasks t join workbench_sessions s on s.id = t.session_id
                    left join workbench_interactions i on i.id = t.active_interaction_id
                    left join workbench_attempts a on a.id = t.active_attempt_id
                    where s.sandbox_id::text = any(:sbs)
+                     and s.agent_target=any(:targets)
                      and (t.state in ('VALIDATING', 'QUEUED', 'RUNNING')
                           or (t.state = 'RECEIVED'
                               and coalesce(t.original_input->'client_context'->>'queued_behind', '') = '')
@@ -3503,7 +3564,10 @@ class WorkbenchRepository(
                                   and a.refs ? 'permission_revocation'))))
                    order by t.created_at"""
             ),
-            {"sbs": list(sandbox_ids)},
+            {
+                "sbs": list(sandbox_ids),
+                "targets": list(collaboration_runtime.runtime.targets),
+            },
         )
         return [
             {
@@ -3559,11 +3623,18 @@ class WorkbenchRepository(
                    where id in (
                      select c.id from workbench_commands c
                      join workbench_sandbox_leases l on l.sandbox_id = c.sandbox_id
+                     join workbench_sessions s on s.id=c.session_id and s.sandbox_id=c.sandbox_id
+                          and s.agent_target=c.agent_target
                      where c.status = 'pending' and l.runner_id = :by and l.expires_at > now()
+                       and c.agent_target=any(:targets)
                      order by c.created_at limit :l for update of c skip locked
                    ) returning *"""
             ),
-            {"by": claimed_by, "l": limit},
+            {
+                "by": claimed_by,
+                "l": limit,
+                "targets": list(collaboration_runtime.runtime.targets),
+            },
         )
         out = []
         for m in r.mappings().all():
@@ -3600,9 +3671,13 @@ class WorkbenchRepository(
         r = await self.session.execute(
             text(
                 """update workbench_commands set status = 'pending', claimed_by = null, claimed_at = null
-                   where status = 'claimed' and claimed_at < now() - make_interval(secs => :s) returning id"""
+                   where status = 'claimed' and agent_target=any(:targets)
+                     and claimed_at < now() - make_interval(secs => :s) returning id"""
             ),
-            {"s": older_than_seconds},
+            {
+                "s": older_than_seconds,
+                "targets": list(collaboration_runtime.runtime.targets),
+            },
         )
         return len(r.all())
 

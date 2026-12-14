@@ -121,7 +121,10 @@ def mcp_quote(leaf, root, accounts, assets, operations, values, pending):
     need = requirements[0]
     step_slot = "/".join(leaf.path)
     direct_slot = leaf.path[0]
-    scoped_keys = (f"{step_slot}:{need.requirement_id}", f"{direct_slot}:{need.requirement_id}")
+    scoped_keys = (
+        f"{step_slot}:{need.requirement_id}",
+        f"{direct_slot}:{need.requirement_id}",
+    )
     scoped_matches = {
         accounts[key]["asset_id"]
         for key in scoped_keys
@@ -326,6 +329,10 @@ async def execution_preview(
                 "path": list(node.path),
                 "reference": node.reference.model_dump(mode="json"),
                 "kind": kind,
+                "human_role": proc.human_role,
+                "ai_role": "reviewer"
+                if reviewing and proc.ai_role == "executor"
+                else proc.ai_role,
                 "title": node.definition.capability_declaration.title,
                 "account": (
                     assets_by_id[quote["asset_id"]]["detail"].get("account_label")

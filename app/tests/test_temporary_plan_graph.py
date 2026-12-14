@@ -147,6 +147,7 @@ async def test_immediate_planning_rejects_an_unexecutable_secondary_route_at_pre
     proc["implementation"].update(
         kind="registered_instruction", source=str(uuid4()), entry="instruction"
     )
+    proc["ai_role"] = "executor"
     proc["max_model_turns"] = 2
     invalid = FormalMethodDefinition.model_validate(doc)
     pin = old.model_copy(update={"digest": invalid.digest()})

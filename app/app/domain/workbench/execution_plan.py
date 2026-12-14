@@ -69,6 +69,8 @@ def project_plan(
         bound = {b.slot: b.instance_id for b in planned.inputs}
         data = author.model_dump(mode="json")
         data.update(
+            human_role=author.human_role,
+            ai_role=author.ai_role,
             step_id=planned.instance_id,
             output_artifact=output_name(planned.instance_id),
             input_refs=[

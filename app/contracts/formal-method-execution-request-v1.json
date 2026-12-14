@@ -2210,6 +2210,19 @@
           "title": "Stop Conditions",
           "type": "array"
         },
+        "human_role": {
+          "const": "not_required",
+          "title": "Human Role",
+          "type": "string"
+        },
+        "ai_role": {
+          "enum": [
+            "executor",
+            "not_required"
+          ],
+          "title": "Ai Role",
+          "type": "string"
+        },
         "max_model_turns": {
           "maximum": 100,
           "minimum": 0,
@@ -2224,6 +2237,8 @@
         "outputs",
         "instructions",
         "stop_conditions",
+        "human_role",
+        "ai_role",
         "max_model_turns"
       ],
       "title": "ToolProcedure",

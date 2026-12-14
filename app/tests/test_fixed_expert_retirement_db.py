@@ -15,6 +15,7 @@ from app.application.workbench.execution_plan import (
     execution_for_task,
 )
 from app.application.workbench.ledger import Ledger
+from app.domain.workbench.ai_roles import NO_AI
 from app.domain.workbench.errors import KnowbotInvalid, MethodPlanInvalid, NotFound
 from app.domain.workbench.packs import SMOKE
 from app.domain.workbench.states import TaskState
@@ -26,7 +27,7 @@ pytestmark = pytest.mark.asyncio
 @pytest.mark.parametrize("source", ["knowmart", "knowlab-test"])
 @pytest.mark.parametrize("command", ["task.drive", "task.reconnect"])
 async def test_retired_snapshot_never_dispatches_or_reserves_money(db, source, command):
-    _, _, sid = await seed(db)
+    _, sb, sid = await seed(db)
     async with db() as session:
         repo = WorkbenchRepository(session)
         task_id = (await Ledger(repo).handover(handover(sid), owner_actor_id=OWNER))[
@@ -54,7 +55,12 @@ async def test_retired_snapshot_never_dispatches_or_reserves_money(db, source, c
         await session.commit()
         with pytest.raises(KnowbotInvalid, match="retired"):
             await Ledger(repo).open_attempt(
-                task_id, step_id="old", step_version="1", reserve=Decimal("1")
+                task_id,
+                human_role="not_required",
+                ai_role=NO_AI,
+                step_id="old",
+                step_version="1",
+                reserve=Decimal("1"),
             )
         task = await repo.get_task(task_id)
         with pytest.raises(MethodPlanInvalid, match="retired"):
@@ -62,7 +68,13 @@ async def test_retired_snapshot_never_dispatches_or_reserves_money(db, source, c
         assert await display_for_task(repo, task) is None
     runner = runner_for(db)
     await runner.handle(
-        {"session_id": sid, "kind": command, "payload": {"task_id": task_id}}
+        {
+            "session_id": sid,
+            "sandbox_id": sb,
+            "agent_target": "knowbench.default",
+            "kind": command,
+            "payload": {"task_id": task_id},
+        }
     )
     async with db() as session:
         repo = WorkbenchRepository(session)

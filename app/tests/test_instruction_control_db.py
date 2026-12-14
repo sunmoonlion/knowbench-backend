@@ -46,7 +46,7 @@ def sandbox_relay():
     checkout = PROBES.parents[4] / "sunmoonun"
     return (
         checkout
-        / "infrastructure/applications/component-images/sandbox-platform/image/instruction_responses.py"
+        / "infrastructure/build/component-images/sandbox-platform/image/instruction_responses.py"
     ).resolve(strict=True)
 
 

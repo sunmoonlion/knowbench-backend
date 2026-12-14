@@ -1,0 +1,141 @@
+"""One execution context for a single work item. Never shared across requests."""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import Literal
+from uuid import uuid4
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.domain.workbench.ai_roles import (
+    DEFAULT_MODEL,
+    REVIEWER,
+    Role,
+    RoleUnavailable,
+    instruction_role,
+    resolve_role,
+)
+from app.domain.workbench.capabilities import CapabilityError
+from app.domain.workbench.review_routes import ReviewConnection, RouteKey
+
+
+class Assignment(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    definition_id: str = Field(min_length=1)
+    definition_version: str = Field(min_length=1)
+    work_id: str = Field(min_length=1)
+    participant_id: str | None = None
+    agent_id: str | None = None  # reserved for a verified long-lived identity
+    human_role: Literal["session_owner", "not_required"] | None = None
+    ai_role: str | None = None
+    role_version: str | None = None
+    role_phase: str | None = None
+    model_connection: ReviewConnection | None = None
+    planned_model: RouteKey | None = None
+
+    def bind(self, prefs: dict, *, quote: dict | None = None) -> Assignment:
+        role = self.require_role()
+        pin = (
+            prefs.get("reviewer")
+            if role == REVIEWER
+            else prefs["role_bindings"].get(role.id)
+        )
+        connection = ReviewConnection.model_validate(pin) if pin else None
+        route = DEFAULT_MODEL
+        if quote is not None:
+            route = RouteKey(provider=quote["provider"], model=quote["model"])
+            if connection and any(
+                quote.get(k) != v for k, v in connection.model_dump(mode="json").items()
+            ):
+                raise RoleUnavailable()
+        elif connection:
+            route = RouteKey(provider=connection.provider, model=connection.model)
+        return self.model_copy(
+            update={"model_connection": connection, "planned_model": route}
+        )
+
+    def require_role(self) -> Role:
+        if (
+            not self.human_role
+            or not self.ai_role
+            or not self.role_version
+            or not self.participant_id
+        ):
+            raise RoleUnavailable()
+        return resolve_role(self.ai_role, self.role_version)
+
+    def record(self) -> dict:
+        return self.model_dump(mode="json", exclude_none=True)
+
+    def for_role(
+        self,
+        role: Role | None,
+        *,
+        human_role: Literal["session_owner", "not_required"] | None,
+        phase: str | None = None,
+    ) -> Assignment:
+        # A host-only operation can belong to a work item without an AI turn.
+        return self.model_copy(
+            update={
+                "participant_id": self.participant_id
+                or (str(uuid4()) if role else None),
+                "human_role": human_role,
+                "ai_role": role.id if role else None,
+                "role_version": role.version if role else None,
+                "role_phase": phase,
+                "planned_model": self.planned_model
+                if role and role.id == self.ai_role
+                else None,
+                "model_connection": self.model_connection
+                if role and role.id == self.ai_role
+                else None,
+            }
+        )
+
+
+def verify_instruction_duty(refs: dict, job: dict) -> None:
+    phase = job["input"].get("phase")
+    try:
+        assigned = Assignment.model_validate(refs.get("agent_dispatch"))
+        if (
+            assigned.require_role() == instruction_role(phase)
+            and assigned.human_role == "not_required"
+            and assigned.role_phase == phase
+            and assigned.planned_model is not None
+            and all(
+                refs["instruction_quote"].get(k) == v
+                for k, v in assigned.planned_model.model_dump().items()
+            )
+        ):
+            return
+    except (KeyError, ValueError, RoleUnavailable):
+        pass
+    raise CapabilityError("Instruction role differs from the approved operation")
+
+
+@dataclass(frozen=True)
+class DefaultAgent:
+    """Execute through the existing Codex connection or the task's original driver."""
+
+    assignment: Assignment
+
+    async def start_turn(self, client, thread_id, payload, capabilities, settings):
+        return await client.request(
+            "turn/start",
+            {
+                "threadId": thread_id,
+                "input": [*capabilities, {"type": "text", "text": payload["text"]}],
+                "clientUserMessageId": payload.get("request_id"),
+                **settings,
+            },
+            timeout=120,
+        )
+
+    async def drive(
+        self, task_id: str, runtime: Callable[[str], Awaitable[str]]
+    ) -> str:
+        # Keep the original driver, queue, ledger and model/tool policy.
+        return await runtime(task_id)

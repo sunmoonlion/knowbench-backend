@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.session_service import SessionService
+from app.domain.workbench.ai_roles import NO_AI
 from app.domain.workbench.errors import (
     IdempotencyConflict,
     InteractionRejected,
@@ -315,7 +316,12 @@ async def test_budget_hard_stop_enters_waiting_resource_and_topup_resumes(db):
         await led.transition(t, TaskState.QUEUED)
         a = (
             await led.open_attempt(
-                t, step_id="rewrite", step_version="1", reserve=Decimal("0.5")
+                t,
+                human_role="not_required",
+                ai_role=NO_AI,
+                step_id="rewrite",
+                step_version="1",
+                reserve=Decimal("0.5"),
             )
         )["attempt_id"]
         assert (await repo.get_task(t))["state"] == TaskState.RUNNING
@@ -384,7 +390,15 @@ async def test_declining_topup_fails_task_and_returns_wheel(db):
         ]
         await led.transition(t, TaskState.VALIDATING)
         await led.transition(t, TaskState.QUEUED)
-        a = (await led.open_attempt(t, step_id="s", step_version="1"))["attempt_id"]
+        a = (
+            await led.open_attempt(
+                t,
+                human_role="not_required",
+                ai_role=NO_AI,
+                step_id="s",
+                step_version="1",
+            )
+        )["attempt_id"]
         await led.attempt_transition(a, AttemptState.RUNNING)
         await led.attempt_transition(
             a, AttemptState.BUDGET_EXCEEDED, consumed=Decimal("1.0")
@@ -412,7 +426,15 @@ async def test_cancel_vs_complete_only_one_terminal_wins(db):
         t = (await led.handover(handover(sid), owner_actor_id=OWNER))["task_id"]
         await led.transition(t, TaskState.VALIDATING)
         await led.transition(t, TaskState.QUEUED)
-        a = (await led.open_attempt(t, step_id="s", step_version="1"))["attempt_id"]
+        a = (
+            await led.open_attempt(
+                t,
+                human_role="not_required",
+                ai_role=NO_AI,
+                step_id="s",
+                step_version="1",
+            )
+        )["attempt_id"]
         await led.attempt_transition(a, AttemptState.RUNNING)
 
     async def complete():
@@ -476,9 +498,15 @@ async def test_resumed_attempt_is_created_after_its_predecessor_ends(db):
         task = (await led.handover(handover(sid), owner_actor_id=OWNER))["task_id"]
         await led.transition(task, TaskState.VALIDATING)
         await led.transition(task, TaskState.QUEUED)
-        previous = (await led.open_attempt(task, step_id="first", step_version="v1"))[
-            "attempt_id"
-        ]
+        previous = (
+            await led.open_attempt(
+                task,
+                human_role="not_required",
+                ai_role=NO_AI,
+                step_id="first",
+                step_version="v1",
+            )
+        )["attempt_id"]
         await led.attempt_transition(previous, AttemptState.RUNNING)
         repo = WorkbenchRepository(next_driver)
         async with repo.transaction():
@@ -487,7 +515,13 @@ async def test_resumed_attempt_is_created_after_its_predecessor_ends(db):
             await led.attempt_transition(previous, AttemptState.COMPLETED)
             await led.transition(task, TaskState.QUEUED)
             following = (
-                await Ledger(repo).open_attempt(task, step_id="next", step_version="v1")
+                await Ledger(repo).open_attempt(
+                    task,
+                    human_role="not_required",
+                    ai_role=NO_AI,
+                    step_id="next",
+                    step_version="v1",
+                )
             )["attempt_id"]
             assert (await repo.get_attempt(previous))["ended_at"] <= (
                 await repo.get_attempt(following)

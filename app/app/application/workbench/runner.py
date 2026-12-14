@@ -11,7 +11,7 @@ import hashlib
 import json
 import logging
 import secrets
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -24,8 +24,9 @@ from app.application.ports.workbench import (
     WorkbenchStore,
     WorkbenchStores,
 )
-from app.application.workbench import cleanup_observation
+from app.application.workbench import cleanup_observation, collaboration_runtime
 from app.application.workbench.catalog import retirement_code
+from app.application.workbench.default_agent import Assignment
 from app.application.workbench.deliverable_check import DeliverableCheck
 from app.application.workbench.execution_plan import (
     active_method_step,
@@ -44,6 +45,7 @@ from app.application.workbench.task_runtime import TaskRuntime
 from app.application.workbench.turn import TurnResult
 from app.domain.workbench import hierarchical_planning as htn
 from app.domain.workbench import step_progress
+from app.domain.workbench.ai_roles import DEFAULT_MODEL, RoleUnavailable
 from app.domain.workbench.capabilities import disabled_mcp_config
 from app.domain.workbench.compute_progress import (
     MISSING_TASK_MESSAGE,
@@ -167,12 +169,51 @@ class TurnPlan:
     session_id: str | None = None
     # 关于这位用户的几条事实（长期记忆，0019 §四）：和情形说明一起插进线里，变了就再插一次
     facts: str | None = None
+    duty: str | None = None
+
+    async def assigned(self, assignment: Assignment, stores, session) -> TurnPlan:
+        role = assignment.require_role()
+        route = assignment.planned_model
+        if route is None or (
+            not assignment.model_connection and route != DEFAULT_MODEL
+        ):
+            raise RoleUnavailable()
+        if pin := assignment.model_connection:
+            if (pin.provider, pin.model) != (route.provider, route.model):
+                raise RoleUnavailable()
+            owner = str(session["owner_actor_id"])
+            async with stores() as repo:
+                sandbox = await repo.get_sandbox(
+                    str(session["sandbox_id"]), owner_actor_id=owner
+                )
+                available = await repo.list_credentials(owner)
+                if str(sandbox["model_credential_id"]) != str(
+                    pin.credential_id
+                ) or not any(
+                    str(c["id"]) == str(pin.credential_id)
+                    and c["provider"] == pin.provider
+                    and c["status"] == "active"
+                    and pin.model in c["model_names"]
+                    and (
+                        not c["sandbox_id"]
+                        or str(c["sandbox_id"]) == str(session["sandbox_id"])
+                    )
+                    for c in available
+                ):
+                    raise RoleUnavailable()
+        if route.provider != DEFAULT_MODEL.provider or not self.mode:
+            raise RoleUnavailable()
+        return replace(
+            self,
+            settings={**self.settings, "model": route.model},
+            duty=role.instruction,
+        )
 
     @property
     def signature(self) -> str | None:
         if self.mode is None:
             return None
-        digest = hashlib.sha256((self.facts or "").encode()).hexdigest()[:12]
+        digest = hashlib.sha256(repr((self.facts, self.duty)).encode()).hexdigest()[:12]
         return f"{self.mode}|{self.directory or ''}|{digest}"
 
 
@@ -185,6 +226,9 @@ class SandboxLink:
         self.sandbox_id = str(sandbox["id"])
         self.client: AppServerConnection | None = None
         self.threads: dict[str, str] = {}  # thread_id -> session_id
+        self.session_targets: dict[
+            str, str
+        ] = {}  # One logical Agent per session on this link.
         # 当前这条连接对面的 app-server 进程已经装载的线程。沙箱回收再拉起是新进程，盘上的 rollout 还在、
         # 内存里没有：turn/start 前要先 thread/resume（KIND 2026-09-26 第 13 轮：401 修好后改报 thread not found）
         self.live_threads: set[str] = set()
@@ -640,6 +684,7 @@ class SandboxLink:
             return
         if method == "turn/started":
             self.active_turns[thread_id] = turn_id
+            self.remember_model(thread_id, params.get("turn"))
         elif method == "turn/completed":
             if self.active_turns.get(thread_id) == turn_id:
                 self.active_turns.pop(thread_id, None)
@@ -649,7 +694,7 @@ class SandboxLink:
     async def announce(self, thread_id: str, plan: TurnPlan) -> None:
         """情形换了，就往线里插一段说明，再发这一轮。说明进账：模型看到过什么，账里要有。
 
-        插不进去不拦这一轮：四样设置照样随这一轮发出，权限不受影响，只是模型可能不知道自己手里有什么。
+        派工职责必须先送达。普通环境说明仍可单独重试。
         """
         signature = plan.signature
         if signature is None or self.announced.get(thread_id) == signature:
@@ -658,6 +703,9 @@ class SandboxLink:
         note = mode_note(plan.mode, directory=plan.directory)
         if plan.facts:
             note = f"{note}\n\n{plan.facts}"
+        public_note = note
+        if plan.duty:
+            note = f"{note}\n\n[Current duty] {plan.duty}"
         client = await self.ensure_connected()
         injected = True
         unsupported = False
@@ -685,9 +733,11 @@ class SandboxLink:
                 thread_id,
                 exc,
             )
-        if injected or unsupported:
+        if injected or (unsupported and not plan.duty):
             self.announced[thread_id] = signature
         if plan.session_id is None:
+            if plan.duty and not injected:
+                raise RoleUnavailable()
             return
         async with self.runner.stores() as repo:
             async with repo.transaction():
@@ -699,12 +749,26 @@ class SandboxLink:
                         "mode": plan.mode,
                         "directory": plan.directory,
                         "injected": injected,
-                        "note": note,
+                        "note": public_note,
                     },
                 )
             await self.runner.publisher.publish(
                 self.runner.publisher.session_channel(plan.session_id), event
             )
+
+        if plan.duty and not injected:
+            raise RoleUnavailable()
+
+    def bind_session(self, session: dict[str, Any]) -> str:
+        sid, target = str(session["id"]), session["agent_target"]
+        if (
+            str(session["sandbox_id"]) != self.sandbox_id
+            or str(session["owner_actor_id"]) != str(self.sandbox["owner_actor_id"])
+            or target not in collaboration_runtime.runtime.targets
+            or self.session_targets.setdefault(sid, target) != target
+        ):
+            raise RuntimeError("Session does not belong to this Agent connection")
+        return sid
 
     async def session_for_thread(
         self, thread_id: str | None, repo: WorkbenchStore
@@ -715,7 +779,7 @@ class SandboxLink:
         if sid is None:
             row = await repo.get_session_by_thread(thread_id)
             if row is not None:
-                sid = str(row["id"])
+                sid = self.bind_session(row)
                 self.threads[thread_id] = sid
         return sid
 
@@ -888,7 +952,6 @@ class SandboxLink:
         plan = await self.runner.turn_plan(
             thread_id=thread_id, scene=ExecutionScene.METHOD
         )
-        await self.announce(thread_id, plan)
         async with self.runner.stores() as repo:
             required_data = await declared_data_tools(repo, thread_id)
             expected_attempt = await capture_attempt(repo, thread_id)
@@ -949,6 +1012,14 @@ class SandboxLink:
                         approvalPolicy="never",
                     )
         try:
+            if task:
+                if not active or not (active.get("refs") or {}).get("agent_dispatch"):
+                    raise RoleUnavailable()
+                assignment = Assignment.model_validate(active["refs"]["agent_dispatch"])
+                if assignment.human_role != "not_required":
+                    raise RoleUnavailable()
+                plan = await plan.assigned(assignment, self.runner.stores, session)
+            await self.announce(thread_id, plan)
             # A data-backed expert reads its confirmed inputs through the declared
             # MCP tools. Native web search cannot supply their pinned fact refs;
             # reopening it after data planning causes fruitless off-source loops.
@@ -984,6 +1055,8 @@ class SandboxLink:
                 usage_known=True,
             )
         tool_error = await unavailable_data_tools(client, thread_id, required_data)
+        if not task and not tool_error:
+            tool_error = "缺少当前任务及 AI 派工，未启动模型。"
         if tool_error:
             return TurnResult(
                 turn_id=None,
@@ -1058,6 +1131,10 @@ class SandboxLink:
                 self.turn_waiters[turn_id] = waiter
                 self.active_turns[thread_id] = turn_id
 
+        # The next turn may select another model on the same connection. Use
+        # the requested model for estimates until Codex confirms the actual one.
+        if plan.settings.get("model"):
+            self.models[thread_id] = plan.settings["model"]
         # Register on the reply frame itself: the same socket can already have
         # queued the final text, usage and completion while the caller is asleep.
         try:
@@ -2479,12 +2556,30 @@ class Runner:
     async def link_for(self, sandbox_id: str, repo: WorkbenchStore) -> SandboxLink:
         link = self.links.get(sandbox_id)
         if link is None:
-            link = SandboxLink(self, await repo.get_sandbox(sandbox_id))
-            self.links[sandbox_id] = link
+            sandbox = await repo.get_sandbox(sandbox_id)
+            link = self.links.setdefault(sandbox_id, SandboxLink(self, sandbox))
         elif link.client is None or not link.client.connected:
             # 要重连时重读沙箱行：回收后重新拉起会换能力令牌（和地址），缓存的旧令牌会一直被 401
             # （KIND 2026-09-26：回收 → 拉起后会话里每条命令都 "HTTP 401"，重启 runner 才好）
             link.sandbox = await repo.get_sandbox(sandbox_id)
+        return link
+
+    async def link_for_session(
+        self,
+        repo: WorkbenchStore,
+        session: dict[str, Any],
+        *,
+        task_id: str | None = None,
+    ) -> SandboxLink:
+        if task_id:
+            assignment, _ = await collaboration_runtime.assignment_for(repo, task_id)
+            if assignment and assignment.definition_id != session["agent_target"]:
+                raise RuntimeError("Task belongs to another Agent")
+        sandbox_id = str(session["sandbox_id"])
+        if not await repo.sandbox_held(sandbox_id, runner_id=self.runner_id):
+            raise RuntimeError("Runner does not hold the sandbox lease")
+        link = await self.link_for(sandbox_id, repo)
+        link.bind_session(session)
         return link
 
     async def run_forever(self) -> None:
@@ -2693,7 +2788,13 @@ class Runner:
         leftover, stopped = None, False
         try:
             async with self.stores() as repo:
-                link = await self.link_for(task["sandbox_id"], repo)
+                session = await repo.get_session(
+                    str(current["session_id"]),
+                    owner_actor_id=str(current["owner_actor_id"]),
+                )
+                if str(session["sandbox_id"]) != str(task["sandbox_id"]):
+                    raise RuntimeError("Recovery belongs to another sandbox")
+                link = await self.link_for_session(repo, session, task_id=task_id)
                 attempt = (
                     await repo.get_attempt(str(task["active_attempt_id"]))
                     if task.get("active_attempt_id")
@@ -2862,6 +2963,21 @@ class Runner:
         kind, payload, session_id = cmd["kind"], cmd["payload"], cmd["session_id"]
         async with self.stores() as repo:
             session = await repo.get_session(session_id)
+            target = cmd.get("agent_target")
+            if (
+                not target
+                or target != session["agent_target"]
+                or str(cmd.get("sandbox_id")) != str(session["sandbox_id"])
+            ):
+                raise RuntimeError(
+                    "Command does not match the session Agent or sandbox"
+                )
+            collaboration_runtime.runtime.select(target=target)
+            agent = (
+                collaboration_runtime.runtime.resume_turn(payload, target)
+                if kind == "turn.start"
+                else None
+            )
             if kind in (
                 "task.drive",
                 "task.reconnect",
@@ -2891,7 +3007,16 @@ class Runner:
                         )
                     # Formal host work never reconnects or interrupts the ordinary session.
                     return
-            link = await self.link_for(str(session["sandbox_id"]), repo)
+            link = await self.link_for_session(
+                repo, session, task_id=payload.get("task_id")
+            )
+            if kind == "approval.respond":
+                pending = link.pending_threads.get(payload["request_id"])
+                if (
+                    pending
+                    and await link.session_for_thread(pending[0], repo) != session_id
+                ):
+                    raise RuntimeError("Approval belongs to another session")
         if kind == "task.reconnect":
             await self._reconnect_task(payload, session, link)
             return
@@ -2925,6 +3050,7 @@ class Runner:
             async with self.stores() as repo:
                 session = await repo.get_session(session_id)
         if kind == "turn.start":
+            assert agent is not None
             session = await self._ensure_session_thread(link, client, session)
             if session["wheel"] != payload.get("by", "user"):
                 raise RuntimeError(
@@ -2933,24 +3059,16 @@ class Runner:
             plan = await self.turn_plan(
                 session=session, scene=ExecutionScene.CONVERSATION
             )
+            plan = await plan.assigned(agent.assignment, self.stores, session)
             await link.announce(session["thread_id"], plan)
             capability_inputs = await link.prepare_capabilities(
                 session["thread_id"], scene=ExecutionScene.CONVERSATION
             )
             prepared_scope = link.capability_scopes.get(session["thread_id"])
             await link.configure_search_scope(session["thread_id"], restricted=False)
-            result = await client.request(
-                "turn/start",
-                {
-                    "threadId": session["thread_id"],
-                    "input": [
-                        *capability_inputs,
-                        {"type": "text", "text": payload["text"]},
-                    ],
-                    "clientUserMessageId": payload.get("request_id"),
-                    **plan.settings,
-                },
-                timeout=120,
+            link.models[session["thread_id"]] = plan.settings["model"]
+            result = await agent.start_turn(
+                client, session["thread_id"], payload, capability_inputs, plan.settings
             )
             await link.record_capability_turn(
                 session["thread_id"],
@@ -2964,6 +3082,7 @@ class Runner:
                         kind="turn",
                         event_type="turn/accepted",
                         payload={
+                            "agent_dispatch": agent.assignment.record(),
                             "request_id": payload.get("request_id"),
                             "by": payload.get("by", "user"),
                             "turn": (result or {}).get("turn"),
@@ -3052,7 +3171,7 @@ class Runner:
             ):
                 # Independent read-only thread: no local machine, project files or memory.
                 note = (
-                    "[workbench] Select an expert using only the user's question and the public expert directory. Do not read project files or run analysis."
+                    "[workbench] Use only the supplied question and authorized directory for this match or plan. Do not access project files or execute the proposed work."
                     if task["profile_id"] == LOOKUP_PROFILE
                     else "[workbench] Sealed method incubation turn. Use only the explicitly supplied contract material; do not read project files, user memories, or external data."
                 )
@@ -3288,14 +3407,12 @@ class Runner:
 
             probe = bool(task and is_formal_model(task))
         if lookup or probe:
-            async with self.stores() as repo:
-                prefs = await repo.get_prefs(str(session["owner_actor_id"]))
             params = thread_settings(
                 "chat",
                 directory=None,
                 environment_key=None,
                 approval="never",
-                model=prefs.get("model"),
+                model=DEFAULT_MODEL.model,
             )
         elif settings:  # 旧入口建的会话：沿用它记下的设置
             top = orchestrator_cwd(session["project_root"])
@@ -3315,8 +3432,13 @@ class Runner:
                 directory=session.get("project_root"),
                 environment_key=env_key if session.get("project_root") else None,
                 approval=prefs.get("approval_policy"),
-                model=prefs.get("model"),
+                model=DEFAULT_MODEL.model,
             )
+        params.update(
+            model=DEFAULT_MODEL.model,
+            modelProvider=DEFAULT_MODEL.provider,
+            allowProviderModelFallback=False,
+        )
         params["config"] = {
             **params.get("config", {}),
             **disabled_mcp_config(),
@@ -3328,7 +3450,9 @@ class Runner:
         thread_id = ((result or {}).get("thread") or {}).get("id")
         if not thread_id:
             raise RuntimeError(f"thread/start returned no thread id: {result}")
-        link.threads[thread_id] = str(session["id"])
+        sid = link.bind_session(session)
+        if link.threads.setdefault(thread_id, sid) != sid:
+            raise RuntimeError("Thread belongs to another session")
         link.live_threads.add(thread_id)
         link.search_scopes[thread_id] = (False, False)
         link.capability_config[thread_id] = disabled_mcp_config()

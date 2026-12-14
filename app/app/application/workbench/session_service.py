@@ -5,7 +5,9 @@ from __future__ import annotations
 from typing import Any
 
 from app.application.ports.workbench import WorkbenchStore
+from app.application.workbench import collaboration_runtime
 from app.application.workbench.project_service import ProjectService
+from app.domain.workbench.ai_roles import INTERACTOR
 from app.domain.workbench.errors import (
     ConversationChangeRefused,
     IdempotencyConflict,
@@ -52,6 +54,7 @@ class SessionService:
                 environment_id=environment_id,
                 sandbox_id=sandbox_id,
                 project_root=project_root,
+                agent_target=collaboration_runtime.runtime.select().definition_id,
                 thread_settings=thread_settings
                 or {"approvalPolicy": "on-request", "sandbox": "workspace-write"},
                 kind=ConversationKind.WORK.value,
@@ -79,6 +82,7 @@ class SessionService:
         project_id: str | None = None,
         title: str | None = None,
         origin: str | None = None,
+        agent_target: str | None = None,
     ) -> dict[str, Any]:
         """开一段对话。聊天可以不属于项目；工作必须属于（F-PROJ-02）。沙箱由后端取。
         origin：怎么来的（direct_answer：找专家没找到、用户让自己的模型直接答）。"""
@@ -103,6 +107,9 @@ class SessionService:
                     if project
                     else None
                 ),
+                agent_target=collaboration_runtime.runtime.select(
+                    target=agent_target
+                ).definition_id,
                 thread_settings={},
                 kind=chosen.value,
                 project_id=str(project["id"]) if project else None,
@@ -326,15 +333,31 @@ class SessionService:
                     "command_id": prior["command_id"],
                 }
             await self.assert_user_may_drive(session_id, owner_actor_id=owner)
+            assignment = (
+                collaboration_runtime.runtime.admit_conversation(
+                    session["agent_target"], ai_role=INTERACTOR
+                )
+                .bind(await self.repo.get_prefs(owner))
+                .record()
+            )
             command = await self.repo.enqueue_command(
                 session_id=session_id,
                 sandbox_id=str(session["sandbox_id"]),
                 kind="turn.start",
-                payload={"text": text, "request_id": request_id, "by": "user"},
+                payload={
+                    "text": text,
+                    "request_id": request_id,
+                    "by": "user",
+                    "agent_dispatch": assignment,
+                },
             )
             if prior is None:
                 prior = await self._record_user_turn(
-                    session_id, text, request_id, command_id=command
+                    session_id,
+                    text,
+                    request_id,
+                    command_id=command,
+                    assignment=assignment,
                 )
             return session, {
                 "request_id": request_id,
@@ -357,6 +380,7 @@ class SessionService:
         request_id: str,
         *,
         command_id: str | None = None,
+        assignment: dict | None = None,
     ) -> dict:
         await self.repo.touch_session(session_id)
         await self.repo.set_session_title_if_empty(session_id, default_title(text))
@@ -369,6 +393,7 @@ class SessionService:
                 "text": text,
                 "by": "user",
                 **({"command_id": command_id} if command_id else {}),
+                **({"agent_dispatch": assignment} if assignment else {}),
             },
         )
 

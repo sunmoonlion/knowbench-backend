@@ -79,7 +79,14 @@ def test_unknown_or_exhausted_cost_stops_the_probe(cost, reason):
 @pytest.mark.parametrize("method", ["question", "elicitation", "native_approval"])
 async def test_probe_never_turns_native_questions_into_operation_approval(method):
     repo = AsyncMock()
-    session = {"id": "session", "thread_id": "thread", "active_task_id": "task"}
+    session = {
+        "id": "session",
+        "thread_id": "thread",
+        "active_task_id": "task",
+        "owner_actor_id": "owner",
+        "sandbox_id": "sandbox",
+        "agent_target": "knowbench.default",
+    }
     repo.get_session_by_thread.return_value = session
     repo.get_session.return_value = session
     repo.get_task.return_value = {
@@ -91,11 +98,10 @@ async def test_probe_never_turns_native_questions_into_operation_approval(method
     async def stores():
         yield repo
 
-    link = object.__new__(SandboxLink)
-    link.runner = SimpleNamespace(stores=stores)
+    link = SandboxLink(
+        SimpleNamespace(stores=stores), {"id": "sandbox", "owner_actor_id": "owner"}
+    )
     link.client = AsyncMock()
-    link.threads = {}
-    link.sandbox_id = "sandbox"
     guard = FormalProbeGuard(Decimal("1"))
     link.turn_waiters = {"turn": {"thread_id": "thread", "probe_guard": guard}}
     if method == "question":

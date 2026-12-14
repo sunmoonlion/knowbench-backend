@@ -20,6 +20,7 @@ def runner_for(task):
                     "id": "session",
                     "owner_actor_id": "owner",
                     "sandbox_id": "sandbox",
+                    "agent_target": "knowbench.default",
                 }
             ),
             get_task=AsyncMock(return_value=task),
@@ -48,7 +49,13 @@ async def test_host_command_branches_before_model_link(identity, command, monkey
     drive = AsyncMock(return_value="WAITING")
     monkeypatch.setattr(FormalExecution, "drive", drive)
     await runner.handle(
-        {"kind": command, "payload": {"task_id": "task"}, "session_id": "session"}
+        {
+            "kind": command,
+            "payload": {"task_id": "task"},
+            "session_id": "session",
+            "agent_target": "knowbench.default",
+            "sandbox_id": "sandbox",
+        }
     )
     await runner.wait_drivers()
     runner.link_for.assert_not_called()
@@ -79,7 +86,13 @@ async def test_invalid_host_snapshot_never_falls_back_to_model_crash_handler(
     )
     runner._crashed = AsyncMock(side_effect=AssertionError("No model crash settlement"))
     await runner.handle(
-        {"kind": "task.drive", "payload": {"task_id": "task"}, "session_id": "session"}
+        {
+            "kind": "task.drive",
+            "payload": {"task_id": "task"},
+            "session_id": "session",
+            "agent_target": "knowbench.default",
+            "sandbox_id": "sandbox",
+        }
     )
     await runner.wait_drivers()
     runner.link_for.assert_not_called()

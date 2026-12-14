@@ -472,7 +472,9 @@ async def start(service, owner, task_id, command, *, library=None, token=None):
                 },
                 budget_limit=Decimal("2"),
             )
-            made = await Ledger(repo).handover(req, owner_actor_id=owner)
+            made = await Ledger(repo).handover(
+                req, owner_actor_id=owner, continuation_of=task_id
+            )
             if made["created"] and not made.get("queued_behind"):
                 session = await repo.get_session(req.session_id)
                 await repo.enqueue_command(

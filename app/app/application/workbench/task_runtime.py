@@ -17,6 +17,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from app.application.ports.workbench import WorkbenchStore, WorkbenchStores
+from app.application.workbench import collaboration_runtime
 from app.application.workbench.acceptance import Verdict, judge, out_of_scope, timed_out
 from app.application.workbench.acceptance_numbers import judge_numbers
 from app.application.workbench.catalog import (
@@ -39,6 +40,7 @@ from app.application.workbench.plan_receipts import catalog_for_task
 from app.application.workbench.turn import STEP_TIMEOUT_SECONDS, TurnDriver, TurnResult
 from app.domain.workbench import hierarchical_planning as htn
 from app.domain.workbench import knowbots
+from app.domain.workbench.ai_roles import ROLES
 from app.domain.workbench.data_planning import STOP_REASONS
 from app.domain.workbench.deliverables import (
     HANDBACK_FILE,
@@ -132,6 +134,11 @@ class TaskRuntime:
     # ---------------- 入口 ----------------
     async def drive(self, task_id: str) -> str:
         """把一个 Task 推到停下为止：终态，或 WAITING（等人 / 等预算 / 等环境）。返回停下时的状态。"""
+        return await collaboration_runtime.runtime.drive_task(
+            self.stores, task_id, self._drive
+        )
+
+    async def _drive(self, task_id: str) -> str:
         from app.domain.workbench.formal_execution import is_formal, is_formal_model
 
         async with self.stores() as repo:
@@ -158,7 +165,7 @@ class TaskRuntime:
         if formal:
             from app.application.workbench.formal_execution import FormalExecution
 
-            return await FormalExecution(self.stores, self.capabilities).drive(task_id)
+            return await FormalExecution(self.stores, self.capabilities)._drive(task_id)
         async with self.stores() as repo:
             led = Ledger(repo)
             task = await repo.get_task(task_id)
@@ -486,6 +493,8 @@ class TaskRuntime:
                 else:
                     opened = await led.open_attempt(
                         task_id,
+                        human_role=step.human_role,
+                        ai_role=ROLES[step.ai_role],
                         step_id=step.step_id,
                         step_version=step.step_version,
                         input_artifact_versions=[
@@ -1482,10 +1491,20 @@ class TaskRuntime:
                     await repo.update_task_resolution(task_id, status="ready")
                 await repo.commit()
                 return TaskState.QUEUED
+            data_step = StepContract(
+                human_role="not_required",
+                ai_role="planner",
+                step_id=DATA_STEP_ID,
+                title=DATA_STEP_TITLE,
+                method_text="Propose authorized data needs",
+                output_artifact=DATA_STEP_ID,
+            )
             try:
                 opened = await led.open_attempt(
                     task_id,
                     step_id=DATA_STEP_ID,
+                    human_role=data_step.human_role,
+                    ai_role=ROLES[data_step.ai_role],
                     step_version="1",
                     input_artifact_versions=[],
                     reserve=DATA_STEP_RESERVE,
@@ -1513,12 +1532,6 @@ class TaskRuntime:
                 1
                 for p in await repo.list_task_data(task_id)
                 if p.get("basis") == "frozen_binding"
-            )
-            data_step = StepContract(
-                step_id=DATA_STEP_ID,
-                title=DATA_STEP_TITLE,
-                method_text="Propose authorized data needs",
-                output_artifact=DATA_STEP_ID,
             )
             answered = await self._answers_for_step(repo, task, data_step)
             text = compose_data_plan(

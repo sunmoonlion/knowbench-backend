@@ -6424,6 +6424,34 @@
         "title": "ResourceScope",
         "type": "object"
       },
+      "SlotSourcePolicy": {
+        "additionalProperties": false,
+        "description": "Provenance constraint on how a slot value may be supplied in consumer runs.",
+        "properties": {
+          "mode": {
+            "default": "any",
+            "enum": [
+              "any",
+              "verified_step",
+              "pinned_material_lineage"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "allowed_method_ids": {
+            "default": [],
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 32,
+            "title": "Allowed Method Ids",
+            "type": "array"
+          }
+        },
+        "title": "SlotSourcePolicy",
+        "type": "object"
+      },
       "UncoveredScenario": {
         "additionalProperties": false,
         "properties": {
@@ -6497,6 +6525,17 @@
             ],
             "title": "On Missing",
             "type": "string"
+          },
+          "source_policy": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SlotSourcePolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [

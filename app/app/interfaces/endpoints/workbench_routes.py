@@ -60,6 +60,7 @@ from app.bootstrap.workbench import (
     web_workbench_store as workbench_store,
 )
 from app.domain.security import Principal
+from app.domain.workbench.ai_roles import DEFAULT_MODEL, REVIEWER, ROLES, role_models
 from app.domain.workbench.errors import MachineNotConnected, WorkbenchError
 from app.domain.workbench.models import HandoverRequest
 from app.domain.workbench.projects import approval_policy
@@ -67,7 +68,7 @@ from app.domain.workbench.provider_url import (
     normalize_mcp_sources,
     validate_provider_base_url,
 )
-from app.domain.workbench.review_routes import ReviewConnection
+from app.domain.workbench.review_routes import Identifier, ReviewConnection
 from app.infrastructure.storage.postgres import get_db_session, get_postgres
 from app.infrastructure.storage.redis import get_redis
 from app.interfaces.endpoints.commands_wakeup import publish_commands_wakeup
@@ -159,6 +160,9 @@ class RespondInteraction(Strict):
 
 
 class Prefs(Strict):
+    role_bindings: dict[str, ReviewConnection | None] = Field(
+        default_factory=dict, max_length=len(ROLES)
+    )
     model: str | None = Field(default=None, max_length=128)
     approval_policy: str = Field(
         default="on-request", pattern=r"^(untrusted|on-request|never)$"
@@ -168,6 +172,13 @@ class Prefs(Strict):
 
 
 class AddCredential(Strict):
+    connection_name: (
+        Annotated[
+            str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)
+        ]
+        | None
+    ) = None
+    model_names: list[Identifier] = Field(default_factory=list, max_length=64)
     provider: str = Field(min_length=1, max_length=64)
     api_key: str = Field(min_length=8, max_length=512)
     sandbox_id: str | None = None
@@ -642,8 +653,7 @@ async def create_session(
                 "approvalPolicy": prefs["approval_policy"],
                 "sandbox": "workspace-write",
             }
-            if prefs["model"]:
-                thread_settings["model"] = prefs["model"]
+            thread_settings["model"] = DEFAULT_MODEL.model
         result = await SessionService(repo).create(
             owner_actor_id=_actor(principal),
             environment_id=body.environment_id,
@@ -1215,15 +1225,65 @@ async def get_prefs(
     principal: Principal = Depends(get_web_current_user),
     session: AsyncSession = Depends(get_db_session),
 ):
-    prefs = await workbench_store(session).get_prefs(_actor(principal))
-    return {"contract_version": CONTRACT_VERSION, **_plain(_with_sources(prefs))}
+    return await _settings_view(workbench_store(session), _actor(principal))
 
 
-def _with_sources(prefs: dict[str, Any]) -> dict[str, Any]:
+async def _settings_view(repo, owner):
+    prefs = await repo.get_prefs(owner)
+    pins = prefs.pop("role_bindings")
+    reviewer = prefs.pop("reviewer")
+    if reviewer:
+        pins[REVIEWER.id] = reviewer
+    rows = await repo.list_credentials(owner)
+    names = {str(c["id"]): c["connection_name"] or c["provider"] for c in rows}
+    sandbox = await repo.current_sandbox(owner)
+    mounted = str(sandbox["model_credential_id"]) if sandbox else None
+    review = await reviewer_choices().choices(repo, owner) if rows else {"options": []}
+    reviewers = [o["pin"] for o in review["options"] if o["quote"]]
+    options = []
+    for c in rows:
+        if c["status"] != "active":
+            continue
+        cid = str(c["id"])
+        for model in c["model_names"]:
+            pin = {"credential_id": cid, "provider": c["provider"], "model": model}
+            # A Codex thread can switch model names on its mounted connection only.
+            ready = c["provider"] == DEFAULT_MODEL.provider and (
+                not sandbox or mounted == cid
+            )
+            if c["sandbox_id"] and str(c["sandbox_id"]) != str(
+                (sandbox or {}).get("id")
+            ):
+                ready = False
+            if ready or pin in reviewers:
+                options.append(
+                    {
+                        **pin,
+                        "connection_name": names[cid],
+                        "sandbox": ready,
+                        "review": pin in reviewers,
+                    }
+                )
+    bindings = role_models()
+    for binding in bindings:
+        key = binding["ai_role"]
+        pin = pins.get(key)
+        if pin:
+            binding.update(
+                pin, connection_name=names.get(pin["credential_id"], pin["provider"])
+            )
     return {
-        **prefs,
-        "approval_policy": approval_policy(prefs.get("approval_policy")),
-        "mcp_sources": normalize_mcp_sources(prefs.get("mcp_sources")),
+        "contract_version": CONTRACT_VERSION,
+        **_plain(
+            {
+                **prefs,
+                "model": DEFAULT_MODEL.model,
+                "role_models": bindings,
+                "model_options": options,
+                "approval_policy": approval_policy(prefs.get("approval_policy")),
+                "mcp_sources": normalize_mcp_sources(prefs.get("mcp_sources")),
+            }
+        ),
     }
 
 
@@ -1233,6 +1293,10 @@ async def put_prefs(
     principal: Principal = Depends(get_web_current_user),
     session: AsyncSession = Depends(get_db_session),
 ):
+    if body.model not in (None, DEFAULT_MODEL.model):
+        raise HTTPException(
+            status_code=422, detail="Model is not enabled for this deployment"
+        )
     repo = workbench_store(session)
     try:
         sources = (
@@ -1246,13 +1310,42 @@ async def put_prefs(
         if sources is None:
             current = await repo.get_prefs(_actor(principal))
             sources = current.get("mcp_sources")
-        prefs = await repo.put_prefs(
-            _actor(principal),
-            model=body.model,
-            approval_policy=body.approval_policy,
+        owner = _actor(principal)
+        changes = {}
+        if body.role_bindings:
+            choices = (await _settings_view(repo, owner))["model_options"]
+            for role_id, selection in body.role_bindings.items():
+                if role_id not in ROLES:
+                    raise HTTPException(status_code=422, detail="Unknown AI role")
+                pin = selection.model_dump(mode="json") if selection else None
+                kind = "review" if role_id == REVIEWER.id else "sandbox"
+                if pin and (
+                    not any(
+                        o[kind] and all(o[k] == v for k, v in pin.items())
+                        for o in choices
+                    )
+                    or not await repo.lock_active_credential(
+                        owner, pin["credential_id"]
+                    )
+                ):
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Model connection unavailable for this role",
+                    )
+                if role_id == REVIEWER.id:
+                    await repo.save_reviewer_preference(owner, pin)
+                else:
+                    changes[role_id] = pin
+        await repo.put_prefs(
+            owner,
+            role_bindings=changes,
+            model=DEFAULT_MODEL.model,
+            approval_policy=body.approval_policy
+            if "approval_policy" in body.model_fields_set
+            else None,
             mcp_sources=sources,
         )
-    return {"contract_version": CONTRACT_VERSION, **_plain(_with_sources(prefs))}
+    return await _settings_view(repo, owner)
 
 
 MemoryText = Annotated[
@@ -1383,6 +1476,8 @@ async def add_credential(
             provider=body.provider,
             ciphertext=ciphertext,
             hint=body.api_key[-4:],
+            connection_name=body.connection_name,
+            model_names=list(dict.fromkeys(body.model_names)),
             base_url=base_url,
         )
     return _plain(row)

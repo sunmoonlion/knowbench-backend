@@ -18,6 +18,7 @@ from app.application.workbench.plan_receipts import catalog_for_task, validate_r
 # Existing callers keep this read API; ownership is the shared read-only module.
 from app.application.workbench.plan_receipts import read_plan as read_plan
 from app.application.workbench.task_requirements import for_task as task_requirements
+from app.domain.workbench.ai_roles import PLANNER
 from app.domain.workbench.errors import (
     IdempotencyConflict,
     MethodPlanInvalid,
@@ -81,6 +82,8 @@ async def open_plan(
         return await ledger.open_attempt(
             task_id,
             step_id=PLAN_STEP,
+            human_role="not_required",
+            ai_role=PLANNER,
             step_version="1",
             reserve=Decimal(catalog.planning.reserve),
             meta={

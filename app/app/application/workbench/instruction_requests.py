@@ -7,8 +7,10 @@ and forwards only after the claim transaction has committed.
 from decimal import Decimal
 from uuid import UUID
 
+from app.application.workbench.default_agent import verify_instruction_duty
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.tokens import InstructionGateway
+from app.domain.workbench.ai_roles import EXECUTOR
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.errors import Forbidden, IdempotencyConflict
 from app.domain.workbench.formal_execution import FormalTaskSnapshot, host_snapshot
@@ -74,7 +76,18 @@ class InstructionRequests:
     @classmethod
     async def for_account(cls, formal, owner, *, routes, model, prices, default_url):
         candidates = []
+        selected = (await formal.repo.get_prefs(owner))["role_bindings"].get(
+            EXECUTOR.id
+        )
         for credential in await formal.repo.list_credentials(owner):
+            if selected:
+                if (
+                    str(credential["id"]) != selected["credential_id"]
+                    or credential["provider"] != selected["provider"]
+                    or selected["model"] not in credential["model_names"]
+                ):
+                    continue
+                model = selected["model"]
             if credential["status"] != "active":
                 continue
             url = credential.get("base_url") or default_url
@@ -160,8 +173,18 @@ class InstructionRequests:
         return {**quote, "caller": caller, "snapshot_digest": task["pack_digest"]}
 
     async def account_quote(self, owner, session, currency):
+        selected = (await self.repo.get_prefs(owner))["role_bindings"].get(EXECUTOR.id)
         candidates = self.account_candidates or [(self.route, self.credential_id, None)]
         for route, credential_id, scope in candidates:
+            if selected:
+                if (route.provider, route.model) != (
+                    selected["provider"],
+                    selected["model"],
+                ):
+                    continue
+                if credential_id and credential_id != selected["credential_id"]:
+                    continue
+                credential_id = selected["credential_id"]
             if scope is not None and scope != str(session["sandbox_id"]):
                 continue
             credential = await self.repo.model_request_credential(owner, credential_id)
@@ -219,6 +242,8 @@ class InstructionRequests:
             opened = await ledger.open_attempt(
                 task_id,
                 step_id="direct",
+                human_role="not_required",
+                ai_role=EXECUTOR,
                 step_version=task["pack_digest"],
                 reserve=Decimal(quote["maximum"]),
                 meta={
@@ -263,6 +288,7 @@ class InstructionRequests:
             if refs.get("instruction_request"):
                 raise IdempotencyConflict("Instruction request already claimed")
             quote, job = await self.authority(owner, task, caller, grants=grants)
+            verify_instruction_duty(refs, job)
             verify_instruction_body(body, job)
             if (
                 attempt["status"] != AttemptState.RUNNING

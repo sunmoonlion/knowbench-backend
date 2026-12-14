@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 
 from app.application.workbench.artifact_read_authority import EVENT, check, planned_read
 from app.application.workbench.formal_orchestration_execution import (
+    instruction_phase,
     step_call_key,
     step_context,
 )
@@ -67,9 +68,7 @@ async def leaf_input(svc, owner, task, attempt, snapshot, frozen, child, argumen
         if isinstance(snapshot, ConsumerPlan)
         else (owner, subject)
     )
-    asset, entry = await formal.instruction_source(
-        source_owner, source_subject, source
-    )
+    asset, entry = await formal.instruction_source(source_owner, source_subject, source)
     active_step = expanded_plan(snapshot).leaf_nodes[int(task["current_step"])].step
     slots = phase_inputs(frozen, active_step)
     job = instruction_job(
@@ -77,8 +76,10 @@ async def leaf_input(svc, owner, task, attempt, snapshot, frozen, child, argumen
         entry,
         validate_values(slots, arguments),
     )
+    phase = instruction_phase(snapshot, active_step, slot)
+    if phase:
+        job["input"]["phase"] = phase
     if isinstance(active_step, ReviewPhaseStep):
-        job["input"]["phase"] = active_step.phase
         job["input"]["handoff"] = {
             "blind": "Record independent findings using only the received outputs.",
             "comparison": "Compare each sealed finding with the author assessment and the approved outputs.",

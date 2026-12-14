@@ -6,6 +6,7 @@ from decimal import Decimal
 
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.method_calls import root_call
+from app.domain.workbench.ai_roles import NO_AI, instruction_role
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.formal_execution import (
     dependency_for_step,
@@ -38,6 +39,14 @@ from app.domain.workbench.states import (
     AttemptState,
     TaskState,
 )
+
+
+def instruction_phase(snapshot, step, slot):
+    """Only a frozen plan can designate the reviewer or return work for revision."""
+    if isinstance(step, ReviewPhaseStep):
+        return step.phase
+    edge = review_group(snapshot.draft.definition.procedure)
+    return "review" if edge and edge.reviewer == slot else None
 
 
 def step_call_key(task_id, slot):
@@ -135,7 +144,7 @@ def _frontier_state(task: dict) -> dict:
     }
 
 
-async def accepted_outputs(repo, task, snapshot, before, *, include_skipped=False):
+async def accepted_outputs(repo, task, snapshot, before):
     """Read exact accepted artifact versions, never a newer artifact with the same name."""
     steps = orchestration_plan(snapshot)
     attempts = await repo.list_attempts(str(task["id"]))
@@ -169,9 +178,7 @@ async def accepted_outputs(repo, task, snapshot, before, *, include_skipped=Fals
                 raise CapabilityError(
                     "Rework decision differs from its sealed comparison"
                 )
-    if include_skipped:
-        return outputs, artifacts, skipped
-    return outputs, artifacts
+    return outputs, artifacts, skipped
 
 
 def isolation_sources(edge, earlier):
@@ -227,7 +234,7 @@ async def step_context(repo, task, attempt):
             raise CapabilityError("Formal nested Attempt changed invocation")
     else:
         outputs, artifacts, skipped = await accepted_outputs(
-            repo, task, snapshot, index, include_skipped=True
+            repo, task, snapshot, index
         )
         inputs = bind_step_inputs(
             step, snapshot.arguments, outputs, skipped_steps=skipped
@@ -389,7 +396,6 @@ class FormalOrchestrationExecution:
                                 task,
                                 snapshot,
                                 index,
-                                include_skipped=True,
                             )
                             if (
                                 step.artifact_guard is not None
@@ -601,7 +607,18 @@ class FormalOrchestrationExecution:
                                 raise CapabilityError(
                                     "Insufficient remaining case budget for this instruction"
                                 )
+                            edge = review_group(snapshot.draft.definition.procedure)
+                            member = (
+                                step.role if isinstance(step, ReviewPhaseStep) else slot
+                            )
                             instruction_meta = {
+                                **(
+                                    {"review_member": member}
+                                    if edge
+                                    and member in (edge.reviewer, *edge.producers[1:])
+                                    else {}
+                                ),
+                                "review_phase": instruction_phase(snapshot, step, slot),
                                 "instruction_unit": {
                                     "pending": True,
                                     "scope": "attempt",
@@ -653,6 +670,10 @@ class FormalOrchestrationExecution:
                     opened = await led.open_attempt(
                         task_id,
                         step_id=slot,
+                        human_role="not_required",
+                        ai_role=instruction_role(instruction_meta["review_phase"])
+                        if instruction_meta
+                        else NO_AI,
                         reserve=reserve,
                         input_artifact_versions=bindings,
                         step_version=digest(identity),
@@ -1014,7 +1035,7 @@ class FormalOrchestrationExecution:
                     )
             elif index == len(orchestration_plan(snapshot)):
                 accepted, _, skipped_done = await accepted_outputs(
-                    repo, task, snapshot, index, include_skipped=True
+                    repo, task, snapshot, index
                 )
                 try:
                     exported = export_outputs(
