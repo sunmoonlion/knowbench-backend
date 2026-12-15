@@ -319,23 +319,31 @@ async def test_unacknowledged_drive_is_not_recreated_by_reconciliation(db):
 
 async def test_migration_never_assumes_pending_means_not_sent(db):
     _, sb, sid = await seed(db)
-    script = ScriptDirectory(str(ROOT / "alembic")).get_revision("20261215_0083").module
+    # The claim log depends on dispatch_state. Exercise the actual migration
+    # sequence on each side of the legacy insert, including its guards.
+    scripts = ScriptDirectory(str(ROOT / "alembic"))
+    chain = list(scripts.iterate_revisions("head", "20261215_0082"))
+    assert chain[-1].revision == "20261215_0083"
 
-    def migrate(conn, action):
+    def migrate(conn, direction):
         with Operations.context(MigrationContext.configure(conn)):
-            action()
+            for rev in chain if direction == "downgrade" else reversed(chain):
+                getattr(rev.module, direction)()
 
     async with db() as s:
         repo = WorkbenchRepository(s)
         async with repo.transaction():
             conn = await s.connection()
-            await conn.run_sync(migrate, script.downgrade)
+            await conn.run_sync(migrate, "downgrade")
             await s.execute(
                 text("""insert into workbench_commands(id,session_id,sandbox_id,kind,payload,agent_target)
                 values(:id,:s,:sb,'turn.interrupt','{}','knowbench.default')"""),
                 {"id": str(uuid4()), "s": sid, "sb": sb},
             )
-            await conn.run_sync(migrate, script.upgrade)
+            await conn.run_sync(migrate, "upgrade")
+            assert not await s.scalar(
+                text("SELECT count(*) FROM workbench_turn_claims")
+            )
             assert not await repo.acquire_leases(runner_id="new", ttl_seconds=30)
             assert not await repo.claim_commands(claimed_by="new")
             assert (

@@ -15,6 +15,8 @@ from app.application.dto.runtime_issue import (
     Category,
     Change,
     Claim,
+    ClaimHistory,
+    CommandClaim,
     ContinuationCheck,
     ContinuationState,
     Cursor,
@@ -398,14 +400,90 @@ async def feedback(db, row, *, staff: bool = False, available: bool = True):
     return result, pending
 
 
-async def _continuation(db: AsyncSession, issue) -> ContinuationCheck:
+_CLAIMS_PER_PAGE = 5
+
+
+async def _claim_history(
+    db: AsyncSession, receipt, before: int | None
+) -> ClaimHistory | None:
+    # Hold the command row across this read. A replaced route or a neighbour
+    # in the same sandbox cannot supply this request's claims or host reply.
+    matching = await db.scalar(
+        text("""
+        SELECT c.id FROM workbench_commands c
+        JOIN workbench_turn_requests r ON r.command_id=c.id AND r.session_id=c.session_id
+        JOIN workbench_sessions s ON s.id=c.session_id AND s.owner_actor_id=r.owner_actor_id
+        JOIN workbench_session_events e ON e.session_id=c.session_id AND e.cursor=r.cursor
+        WHERE c.id=:command_id AND c.kind='turn.start'
+            AND r.owner_actor_id=:owner_actor_id AND r.request_id=:request_id
+            AND r.session_id=:session_id AND r.cursor=:cursor
+            AND c.agent_target=s.agent_target AND c.sandbox_id=s.sandbox_id
+            AND c.payload->>'request_id'=r.request_id
+            AND e.event_type='turn/requested' AND e.payload->>'command_id'=c.id::text
+            AND e.payload->>'request_id'=r.request_id
+            AND e.payload->'agent_dispatch'=c.payload->'agent_dispatch'
+            AND e.payload->>'text' IS NOT DISTINCT FROM c.payload->>'text'
+            AND c.status=:command_status
+        FOR SHARE OF c
+    """),
+        receipt,
+    )
+    if not matching:
+        return None
+    rows = (
+        (
+            await db.execute(
+                text("""
+        SELECT h.ordinal,h.claimed_at,h.dispatch_started_at,h.closed_at,
+               coalesce(h.outcome, CASE WHEN h.dispatch_started_at IS NOT NULL THEN 'dispatching'
+                                       ELSE 'claimed' END) AS state,
+               p.generation<>h.generation AS changed_generation,
+               h.owner_actor_id=:owner_actor_id AND h.session_id=:session_id AND h.request_id=:request_id
+                 AND h.agent_target=c.agent_target AND h.sandbox_id=c.sandbox_id AS bound
+        FROM workbench_turn_claims h JOIN workbench_commands c ON c.id=h.command_id
+        LEFT JOIN workbench_turn_claims p ON p.command_id=h.command_id AND p.ordinal=h.ordinal-1
+            AND p.owner_actor_id=h.owner_actor_id AND p.session_id=h.session_id AND p.request_id=h.request_id
+            AND p.sandbox_id=h.sandbox_id AND p.agent_target=h.agent_target
+        WHERE h.command_id=:command_id AND (CAST(:before AS bigint) IS NULL OR h.ordinal<:before)
+        ORDER BY h.ordinal DESC LIMIT :limit
+    """),
+                dict(**receipt, before=before, limit=_CLAIMS_PER_PAGE + 1),
+            )
+        )
+        .mappings()
+        .all()
+    )
+    if not all(r.bound for r in rows):
+        return None
+    items = [
+        CommandClaim.model_validate({k: r[k] for k in CommandClaim.model_fields})
+        for r in rows[:_CLAIMS_PER_PAGE]
+    ]
+    return ClaimHistory(
+        since_submission=receipt["tracks_claims"],
+        acknowledgement="received"
+        if receipt["ack_count"] == 1 and receipt["turn_id"]
+        else "ambiguous"
+        if receipt["ack_count"]
+        else "unknown",
+        items=items,
+        before=items[-1].ordinal if len(rows) > _CLAIMS_PER_PAGE else None,
+    )
+
+
+async def _continuation(
+    db: AsyncSession, issue, before_claim: int | None = None
+) -> ContinuationCheck:
     """Re-read a bound issue only. Keep the report and attachment immutable."""
     repo = WorkbenchRepository(db, browser_view=True)
     now = datetime.now(UTC)
     runtime = collaboration_runtime.runtime
+    claims = None
 
     def result(state: ContinuationState, definition: DefinitionStatus = "unknown"):
-        return ContinuationCheck(checked_at=now, state=state, definition=definition)
+        return ContinuationCheck(
+            checked_at=now, state=state, definition=definition, claims=claims
+        )
 
     state: ContinuationState
     if issue.turn_request_id:
@@ -420,6 +498,9 @@ async def _continuation(db: AsyncSession, issue) -> ContinuationCheck:
             or str(receipt["command_id"]) != issue.facts.get("command_id")
             or str(receipt["cursor"]) != issue.facts.get("cursor")
         ):
+            return result("unverified")
+        claims = await _claim_history(db, receipt, before_claim)
+        if claims is None:
             return result("unverified")
         status = SessionService._turn_receipt(receipt, progress=True)["status"]
         if status == "finished":
@@ -497,12 +578,21 @@ async def inspect_issue(
     issue_id: UUID,
     assignment: UUID | None = None,
     action="inspect",
+    *,
+    before_claim: int | None = None,
+    current_assignment: UUID | None = None,
 ) -> Inspection:
     actor = _runtime(staff)
     async with db.begin():
         first = await _lookup(db, issue_id, actor)
-        if first.assignee != actor or (
-            assignment and first.assignment_id != assignment
+        if (
+            first.assignee != actor
+            or (assignment and first.assignment_id != assignment)
+            or (current_assignment and first.assignment_id != current_assignment)
+            or (
+                before_claim is not None
+                and (not current_assignment or not first.turn_request_id)
+            )
         ):
             raise NotFoundError()
     await _verify(db, first, staff, action)
@@ -532,7 +622,7 @@ async def inspect_issue(
             .all()
         )
         continuation = (
-            await _continuation(db, row)
+            await _continuation(db, row, before_claim)
             if action == "inspect" and assignment is None
             else None
         )

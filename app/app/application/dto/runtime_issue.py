@@ -242,12 +242,31 @@ DefinitionStatus = Literal[
 ]
 
 
+class CommandClaim(Strict):
+    ordinal: int
+    claimed_at: datetime
+    dispatch_started_at: datetime | None
+    closed_at: datetime | None
+    state: Literal[
+        "claimed", "dispatching", "requeued", "confirmed", "cancelled", "check"
+    ]
+    changed_generation: bool | None
+
+
+class ClaimHistory(Strict):
+    since_submission: bool
+    acknowledgement: Literal["received", "unknown", "ambiguous"]
+    items: list[CommandClaim]
+    before: int | None
+
+
 class ContinuationCheck(Strict):
     """Current limited conclusion, never a dispatch or recovery permit."""
 
     checked_at: datetime
     state: ContinuationState
     definition: DefinitionStatus = "unknown"
+    claims: ClaimHistory | None = None
 
 
 class Inspection(Strict):

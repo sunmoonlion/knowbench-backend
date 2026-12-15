@@ -493,3 +493,143 @@ async def test_refresh_checks_only_bound_work_and_gives_no_restart_right(
                 "SELECT jsonb_agg(to_jsonb(l) ORDER BY to_jsonb(l)::text) FROM workbench_budget_ledger l"
             )
         )
+
+
+@pytest.mark.parametrize("ack", [False, True])
+async def test_bound_turn_claims_retain_requeues_and_refuse_late_results(
+    db, monkeypatch, ack
+):
+    monkeypatch.setattr(desk, "_CLAIMS_PER_PAGE", 1)
+    staff, other, key, first, _, _ = await start(db, monkeypatch, "accepted")
+    assert first.continuation.claims.since_submission
+    assert not first.continuation.claims.items
+    command = first.facts["command_id"]
+    runner = "private-runner"
+
+    async def read(**kw):
+        return await call(db, desk.inspect_issue, staff, key, **kw)
+
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+
+        async def claim():
+            await repo.acquire_leases(runner_id=runner, ttl_seconds=30)
+            rows = await repo.claim_commands(claimed_by=runner)
+            return next(c for c in rows if c["id"] == command)
+
+        async with repo.transaction():
+            old = await claim()
+        held = await read()
+        assert held.continuation.claims.items[0].state == "claimed"
+        async with repo.transaction():
+            await repo.release_leases(runner_id=runner)
+            assert await repo.requeue_stale_commands() == 1
+        async with repo.transaction():
+            fresh = await claim()
+            assert old["lease_generation"] != fresh["lease_generation"]
+            await repo.require_dispatch(fresh, begin=True)
+            assert not await repo.finish_command(
+                command,
+                claimed_by=runner,
+                lease_generation=old["lease_generation"],
+                claimed_at=old["claimed_at"],
+                error="late",
+            )
+        page = await read()
+        view = page.continuation.claims
+        assert view.before == 2 and view.acknowledgement == "unknown"
+        (current,) = view.items
+        assert current.ordinal == 2 and current.state == "dispatching"
+        assert (
+            current.changed_generation
+            and current.dispatch_started_at
+            and not current.closed_at
+        )
+        kwargs = dict(before_claim=2, current_assignment=first.assignment_id)
+        with pytest.raises(AppException):
+            await read(before_claim=2)
+        with pytest.raises(AppException):
+            await read(before_claim=2, current_assignment=uuid4())
+        previous = (await read(**kwargs)).continuation.claims
+        assert previous.before is None
+        (former,) = previous.items
+        assert (
+            former.state == "requeued"
+            and former.closed_at
+            and not former.dispatch_started_at
+        )
+        assert former.changed_generation is None and former.ordinal == 1
+        for private in (
+            runner,
+            *[str(fresh[k]) for k in ("sandbox_id", "lease_generation")],
+            "NEVER DISCLOSE",
+        ):
+            assert private not in page.model_dump_json()
+        async with repo.transaction():
+            if ack:
+                await repo.append_event(
+                    session_id=str(first.source_session),
+                    kind="turn",
+                    event_type="turn/accepted",
+                    payload={
+                        "command_id": command,
+                        "request_id": str(first.turn_request_id),
+                        "by": "user",
+                        "turn": {"id": "private-turn"},
+                    },
+                )
+            await repo.release_leases(runner_id=runner)
+            assert await repo.requeue_stale_commands() == 0
+            assert not await repo.claim_commands(claimed_by=runner)
+    final = await read()
+    assert final.facts == first.facts
+    (item,) = final.continuation.claims.items
+    assert item.closed_at and item.state == ("confirmed" if ack else "check")
+    assert final.continuation.claims.acknowledgement == (
+        "received" if ack else "unknown"
+    )
+    assert "private-turn" not in final.model_dump_json()
+    await call(
+        db,
+        desk.assign,
+        staff,
+        key,
+        Handover(
+            operation_id=uuid4(),
+            revision=2,
+            assignment_id=first.assignment_id,
+            target=other.actor_id,
+            reason="shift",
+        ),
+        target=other,
+    )
+    for person in (staff, other):
+        with pytest.raises(AppException):
+            await call(db, desk.inspect_issue, person, key, **kwargs)
+    updated = await call(db, desk.inspect_issue, other, key)
+    assert updated.continuation.claims == final.continuation.claims
+
+
+async def test_history_does_not_infer_old_claims_or_cross_request_proof(
+    db, monkeypatch
+):
+    staff, _, key, first, _, _ = await start(db, monkeypatch, "accepted")
+    async with db.begin() as s:
+        await s.execute(text("UPDATE workbench_turn_requests SET tracks_claims=false"))
+    legacy = await call(db, desk.inspect_issue, staff, key)
+    assert (
+        not legacy.continuation.claims.since_submission
+        and not legacy.continuation.claims.items
+    )
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        async with repo.transaction():
+            await repo.acquire_leases(runner_id="fixture", ttl_seconds=30)
+            await repo.claim_commands(claimed_by="fixture")
+            await s.execute(
+                text("UPDATE workbench_turn_claims SET request_id='neighbour'")
+            )
+    mismatched = await call(db, desk.inspect_issue, staff, key)
+    assert mismatched.continuation.claims is None
+    assert mismatched.continuation.state == "unverified"
+    assert mismatched.facts == first.facts

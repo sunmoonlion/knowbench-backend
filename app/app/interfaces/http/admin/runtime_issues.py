@@ -137,8 +137,22 @@ async def runtime_claim(
 
 
 @router.get("/{issue_id}")
-async def runtime_detail(issue_id: UUID, staff: Staff, db: DB) -> Inspection:
-    return await service.inspect_issue(db, staff, issue_id)
+async def runtime_detail(
+    issue_id: UUID,
+    staff: Staff,
+    db: DB,
+    before_claim: Annotated[int | None, Query(ge=1, lt=2**63)] = None,
+    current_assignment: UUID | None = None,
+) -> Inspection:
+    if before_claim is not None and current_assignment is None:
+        raise AppException("invalid_cursor", 422)
+    return await service.inspect_issue(
+        db,
+        staff,
+        issue_id,
+        before_claim=before_claim,
+        current_assignment=current_assignment,
+    )
 
 
 @router.post("/{issue_id}/handover")
