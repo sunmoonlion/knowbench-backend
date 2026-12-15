@@ -112,14 +112,39 @@ def _plain_note(value: str) -> str:
 Note = Annotated[str, Field(min_length=1, max_length=360), AfterValidator(_plain_note)]
 
 
+class ExecutionSummary(Strict):
+    """A fixed, non-identifying projection reviewed by the reporter."""
+
+    duty: Literal[
+        "program",
+        "interactor",
+        "planner",
+        "executor",
+        "reviewer",
+        "synthesizer",
+        "coordinator",
+    ]
+    phase: Literal["blind", "comparison", "review", "revision"] | None
+    definition_version: str | None = Field(
+        pattern=r"^[0-9]+(?:[.][0-9]+)*$", max_length=24
+    )
+    role_version: str | None = Field(pattern=r"^[0-9]+(?:[.][0-9]+)*$", max_length=24)
+    model: Literal["matched", "different", "conflict", "unknown", "not_required"]
+    family: Literal["verified", "unknown", "not_required"]
+    operations: Literal["reported", "unknown"]
+    debit: Literal["reported", "unknown"]
+
+
 class OriginalReport(Strict):
     operation_id: UUID
     category: Category
     explanation: Note | None = None
+    include_execution: bool = Field(default=False, strict=True)
     snapshot: str = Field(pattern="^[a-f0-9]{64}$")
 
 
 class Snapshot(Strict):
+    execution: ExecutionSummary | None = None
     status: str
     observed_at: datetime | None
     snapshot: str
@@ -195,6 +220,7 @@ class Progress(Strict):
 
 
 class Inspection(Strict):
+    execution: ExecutionSummary | None = None
     summary: Overview
     assignment_id: UUID
     valid_until: datetime

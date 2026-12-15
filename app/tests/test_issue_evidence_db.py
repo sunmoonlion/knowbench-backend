@@ -272,3 +272,137 @@ async def test_an_added_explanation_invalidates_a_stale_close(db, monkeypatch):
     with pytest.raises(AppException):
         await call(db, desk.inspect_issue, a, key)
     assert not (await call(db, evidence.progress, USER, key)).available
+
+
+async def test_explicit_issue_preview_is_frozen_minimal_and_never_implied_by_replay(
+    db, monkeypatch
+):
+    a, b, _, _ = await setup(db, monkeypatch)
+    req = uuid4()
+    _, _, sid = await seed(db, root="/home/u/research/other")
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        await SessionService(repo).accept_user_turn(
+            sid, OWNER, "PRIVATE REQUEST", str(req)
+        )
+        async with repo.transaction():
+            await repo.acquire_leases(runner_id="fixture", ttl_seconds=30)
+            cmd = next(
+                row
+                for row in await repo.claim_commands(claimed_by="fixture")
+                if row["session_id"] == sid
+            )
+            await repo.require_dispatch(cmd, begin=True)
+            await repo.append_event(
+                session_id=sid,
+                kind="turn",
+                event_type="turn/accepted",
+                payload={
+                    "command_id": cmd["id"],
+                    "request_id": str(req),
+                    "by": "user",
+                    "agent_dispatch": cmd["payload"]["agent_dispatch"],
+                    "turn": {"id": "fixture-turn"},
+                    "thread_id": "fixture-thread",
+                    "execution_tools": ["private-tool"],
+                },
+            )
+    first = await call(db, evidence.preview, USER, None, req)
+    assert (
+        first.execution
+        and first.execution.duty == "interactor"
+        and first.execution.model == "unknown"
+    )
+
+    def report(snap, include, category="receipt"):
+        return OriginalReport(
+            category=category,
+            snapshot=snap.snapshot,
+            include_execution=include,
+            operation_id=uuid4(),
+        )
+
+    async def submit(body):
+        return await call(db, evidence.original_report, USER, None, req, body)
+
+    async def inspect(key):
+        await call(db, desk.assign, a, key, Claim(operation_id=uuid4(), revision=1))
+        with pytest.raises(AppException):
+            await call(db, desk.inspect_issue, b, key)
+        return await call(db, desk.inspect_issue, a, key)
+
+    plain = report(first, False, "progress")
+    ack = await submit(plain)
+    assert (await inspect(ack.issue_id)).execution is None
+    with pytest.raises(AppException):
+        await submit(plain.model_copy(update={"include_execution": True}))
+    with pytest.raises(AppException):
+        await submit(report(first, True, "progress"))
+    body = report(first, True)
+    ack = await submit(body)
+    inspection = await inspect(ack.issue_id)
+    assert inspection.execution == first.execution
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        async with repo.transaction():
+            await repo.append_event(
+                session_id=sid,
+                kind="turn",
+                event_type="turn/started",
+                payload={
+                    "threadId": "fixture-thread",
+                    "turn": {
+                        "id": "fixture-turn",
+                        "model": "private-model",
+                        "modelProvider": "private-vendor",
+                    },
+                },
+            )
+    newer = await call(db, evidence.preview, USER, None, req)
+    assert (
+        newer.execution
+        and newer.execution.model == "different"
+        and newer.snapshot != first.snapshot
+    )
+    assert (await submit(body)).issue_id == ack.issue_id
+    with pytest.raises(AppException):
+        await submit(report(first, True, "decision"))
+    frozen = await call(db, desk.inspect_issue, a, ack.issue_id)
+    assert frozen.execution == first.execution
+    for raw in (
+        "PRIVATE REQUEST",
+        "private-model",
+        "private-tool",
+        "private-vendor",
+        "fixture-thread",
+        "fixture-turn",
+        "kimi-k3",
+        "credential",
+    ):
+        assert raw not in frozen.model_dump_json() + newer.model_dump_json()
+
+
+async def test_issue_preview_uses_only_active_attempt_and_excludes_model_names(
+    db, monkeypatch
+):
+    from app.application.workbench.ledger import Ledger
+    from app.domain.workbench.ai_roles import PLANNER
+    from app.domain.workbench.states import TaskState
+
+    _, _, task, _ = await setup(db, monkeypatch)
+    initial = await call(db, evidence.preview, USER, task, None)
+    assert initial.execution is None
+    async with db() as s:
+        ledger = Ledger(WorkbenchRepository(s))
+        await ledger.transition(str(task), TaskState.VALIDATING)
+        await ledger.transition(str(task), TaskState.QUEUED)
+        await ledger.open_attempt(
+            str(task),
+            step_id="draft",
+            step_version="1",
+            human_role="not_required",
+            ai_role=PLANNER,
+        )
+    snap = await call(db, evidence.preview, USER, task, None)
+    assert snap.execution and snap.execution.duty == "planner"
+    assert "kimi" not in snap.model_dump_json()

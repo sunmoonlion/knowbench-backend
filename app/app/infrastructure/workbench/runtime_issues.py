@@ -428,7 +428,23 @@ async def inspect_issue(
         return Inspection(
             source_session=row.source_session,
             turn_request_id=row.turn_request_id,
-            facts=row.facts,
+            facts={
+                key: value
+                for key, value in row.facts.items()
+                if key
+                in {
+                    "revision",
+                    "step",
+                    "attempt_id",
+                    "command_id",
+                    "cursor",
+                    "dispatch",
+                    "acknowledged",
+                    "message",
+                    "usage",
+                }
+            },
+            execution=row.facts.get("execution"),
             explanations=list(explanations),
             feedback=entries,
             pending=pending,

@@ -12,6 +12,7 @@ from app.application.dto.runtime_issue import (
     Acknowledgement,
     Change,
     Disposition,
+    ExecutionSummary,
     OriginalReport,
     Progress,
     Reply,
@@ -24,14 +25,95 @@ from app.application.errors.exceptions import (
     ForbiddenError,
     ValidationError,
 )
+from app.application.workbench.execution_evidence import execution_evidence
 from app.application.workbench.session_service import SessionService
 from app.domain.security import Principal
+from app.domain.workbench.errors import NotFound, StaleStateVersion
 from app.infrastructure.workbench import runtime_issues as issues
 from app.infrastructure.workbench.repository import WorkbenchRepository, _test_session
 
 
 def fingerprint(*args) -> str:
     return sha256(json.dumps(args, sort_keys=True, default=str).encode()).hexdigest()
+
+
+async def _execution_summary(db, owner, task, request, attempt, session):
+    # Resolve only the exact attempt/acknowledgement the owner is reporting.
+    # Do not select a neighbouring attempt when this one is missing or ended.
+    if not (attempt or (request and session)):
+        return None
+    rows = (
+        (
+            await db.execute(
+                text("""
+        SELECT e.id,e.session_id,e.payload->'agent_dispatch' AS assignment
+        FROM workbench_session_events e JOIN workbench_sessions s ON s.id=e.session_id
+        WHERE s.owner_actor_id=:owner AND (
+            (e.task_id=:task AND e.attempt_id=:attempt AND e.event_type='attempt/opened')
+            OR (e.session_id=:session AND e.event_type='turn/accepted'
+                AND e.payload->>'request_id'=:request))
+        LIMIT 2
+    """),
+                dict(
+                    owner=owner,
+                    task=task,
+                    attempt=attempt,
+                    session=session,
+                    request=str(request) if request else None,
+                ),
+            )
+        )
+        .mappings()
+        .all()
+    )
+    if len(rows) != 1:
+        return None
+    source = rows[0]
+    try:
+        record = await execution_evidence(
+            WorkbenchRepository(db, browser_view=True),
+            str(source.session_id),
+            str(source.id),
+            str(owner),
+        )
+    except (NotFound, StaleStateVersion):
+        return None
+    if record.path == "unknown":
+        return None
+    duty = source.assignment or {}
+    model = "unknown"
+    if record.path == "program":
+        model = "not_required"
+    elif record.model_source == "conflict":
+        model = "conflict"
+    elif record.planned and record.reported_model and record.reported_provider:
+        model = (
+            "matched"
+            if (
+                record.planned.model == record.reported_model
+                and record.planned.provider == record.reported_provider
+            )
+            else "different"
+        )
+    # The summary has no free-text field. Never include model names, tool
+    # names, prompts, prices, private agent ids or connection references.
+    try:
+        return ExecutionSummary.model_validate(
+            {
+                "duty": "program" if record.path == "program" else duty.get("ai_role"),
+                "phase": duty.get("role_phase"),
+                "definition_version": duty.get("definition_version"),
+                "role_version": duty.get("role_version"),
+                "model": model,
+                "family": "not_required"
+                if record.path == "program"
+                else ("verified" if record.reported_family else "unknown"),
+                "operations": "reported" if record.calls else "unknown",
+                "debit": "reported" if record.ledger_amount is not None else "unknown",
+            }
+        )
+    except ValueError:
+        return None
 
 
 async def _snapshot(db, owner, task, request, *, lock=False):
@@ -108,10 +190,23 @@ async def _snapshot(db, owner, task, request, *, lock=False):
     """),
         dict(owner=owner, task=task, turn=request),
     )
+    execution = await _execution_summary(
+        db, owner, task, request, facts.get("attempt_id"), session
+    )
     preview = Snapshot(
+        execution=execution,
         status=status,
         observed_at=observed,
-        snapshot=fingerprint(owner, task, request, session, status, observed, facts),
+        snapshot=fingerprint(
+            owner,
+            task,
+            request,
+            session,
+            status,
+            observed,
+            facts,
+            *([execution.model_dump()] if execution else []),
+        ),
         items=[issues._ack(r) for r in rows.mappings()],
     )
     return preview, facts, session
@@ -130,7 +225,14 @@ async def original_report(
     request: UUID | None,
     body: OriginalReport,
 ) -> Acknowledgement:
-    digest = fingerprint(task, request, body.model_dump())
+    # Keep pre-upgrade operation digests valid when no new disclosure is requested.
+    digest = fingerprint(
+        task,
+        request,
+        body.model_dump(
+            exclude=set() if body.include_execution else {"include_execution"}
+        ),
+    )
     async with db.begin():
         await issues._serialize(db, owner, body.operation_id)
         replay = (
@@ -153,6 +255,11 @@ async def original_report(
         snap, facts, session = await _snapshot(db, owner, task, request, lock=True)
         if body.snapshot != snap.snapshot:
             raise ConcurrencyConflictError(code="source_changed")
+        summary = None
+        if body.include_execution:
+            if snap.execution is None:
+                raise ConcurrencyConflictError(code="source_changed")
+            summary = snap.execution.model_dump()
         new = uuid4()
         args = dict(
             id=new,
@@ -166,7 +273,7 @@ async def original_report(
             attempt=facts.get("attempt_id"),
             state=snap.status,
             observed=snap.observed_at or datetime.now(UTC),
-            facts=json.dumps(facts),
+            facts=json.dumps({**facts, "execution": summary} if summary else facts),
         )
         await db.execute(
             text("""
@@ -187,6 +294,13 @@ async def original_report(
         )
         if row.closed_at:
             raise ConcurrencyConflictError(code="issue_closed")
+        if (
+            row.id != new
+            and body.include_execution
+            and row.facts.get("execution") != summary
+        ):
+            # A duplicate report cannot expand an existing assignment's evidence.
+            raise ConcurrencyConflictError(code="source_changed")
         await db.execute(
             text("""
             INSERT INTO runtime_issue_source(source,actor_id,operation_id,issue_id,explanation,request_digest)
