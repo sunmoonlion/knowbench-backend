@@ -352,6 +352,17 @@ def _unchanged(old, new):
         raise ConcurrencyConflictError(code="assignment_changed")
 
 
+def receipt_view(row, values: dict) -> dict:
+    # Older reports recorded only a session and turn number. Keep the stored
+    # snapshot unchanged and never promote a later receipt into that snapshot.
+    if (
+        values.get("usage") == "reported"
+        and row.facts.get("usage_basis") != "execution"
+    ):
+        return {**values, "usage": "unknown"}
+    return values
+
+
 async def feedback(db, row, *, staff: bool = False, available: bool = True):
     entries = (
         await db.execute(
@@ -386,7 +397,9 @@ async def feedback(db, row, *, staff: bool = False, available: bool = True):
                 message=None if restricted else item.message,
                 next_step=None if restricted else item.next_step,
                 piece=None if restricted else item.piece,
-                fragment=None if restricted else item.fragment,
+                fragment=None
+                if restricted or item.fragment is None
+                else receipt_view(row, item.fragment),
                 unavailable=not restricted and item.unavailable,
             )
         )
@@ -635,7 +648,7 @@ async def inspect_issue(
             turn_request_id=row.turn_request_id,
             facts={
                 key: value
-                for key, value in row.facts.items()
+                for key, value in receipt_view(row, row.facts).items()
                 if key
                 in {
                     "revision",

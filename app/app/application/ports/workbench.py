@@ -562,7 +562,12 @@ class WorkbenchStore(Protocol):
     ) -> list[dict[str, Any]]: ...
 
     async def execution_observations(
-        self, session_id: str, turn_id: str, thread_id: str | None
+        self,
+        session_id: str,
+        turn_id: str,
+        thread_id: str | None,
+        *,
+        after_cursor: int = 0,
     ) -> list[dict]: ...
 
     async def list_record_events(

@@ -38,7 +38,7 @@ def fingerprint(*args) -> str:
     return sha256(json.dumps(args, sort_keys=True, default=str).encode()).hexdigest()
 
 
-async def _execution_summary(db, owner, task, request, attempt, session, selected):
+async def _reported_execution(db, owner, task, request, attempt, session, selected):
     # Resolve only the exact attempt/acknowledgement the owner is reporting.
     # Do not select a neighbouring attempt when this one is missing or ended.
     if not (attempt or (request and session)):
@@ -83,7 +83,10 @@ async def _execution_summary(db, owner, task, request, attempt, session, selecte
         return None
     if record.path == "unknown":
         return None
-    duty = source.assignment or {}
+    return record, source.assignment or {}
+
+
+def _execution_summary(record, duty, selected):
     model = "unknown"
     if record.path == "program":
         model = "not_required"
@@ -212,20 +215,13 @@ async def _snapshot(db, owner, task, request, event=None, *, lock=False):
                 """
                 SELECT EXISTS (SELECT FROM workbench_session_events e WHERE e.session_id=:sid
                     AND e.cursor=:cursor AND e.event_type='turn/requested'
-                    AND e.payload->>'request_id'=:request) AS message,
-                    EXISTS (SELECT FROM workbench_session_events e WHERE e.session_id=:sid
-                    AND e.event_type='thread/tokenUsage/updated'
-                    AND e.payload->>'turnId'=:turn) AS usage
+                    AND e.payload->>'request_id'=:request) AS message
             """,
                 sid=session,
                 cursor=row["cursor"],
                 request=str(request),
-                turn=row["turn_id"] if row["ack_count"] == 1 else None,
             )
-            facts.update(
-                message="yes" if proof.message else "unknown",
-                usage="reported" if proof.usage else "unknown",
-            )
+            facts["message"] = "yes" if proof.message else "unknown"
     rows = await db.execute(
         text("""
         SELECT * FROM runtime_issue WHERE owner_id=:owner AND (task_id=:task OR turn_request_id=:turn)
@@ -234,7 +230,7 @@ async def _snapshot(db, owner, task, request, event=None, *, lock=False):
         dict(owner=owner, task=task, turn=request),
     )
     selected = await _selected_attempt(db, owner, task, event) if event else None
-    execution = await _execution_summary(
+    observed_execution = await _reported_execution(
         db,
         owner,
         task,
@@ -243,6 +239,15 @@ async def _snapshot(db, owner, task, request, event=None, *, lock=False):
         session,
         selected,
     )
+    execution = None
+    if request and session:
+        facts["usage"] = "unknown"
+    if observed_execution is not None:
+        record, duty = observed_execution
+        execution = _execution_summary(record, duty, selected)
+        # Consent covers only the presence of usage, never the amount.
+        if request and session and record.reported_tokens is not None:
+            facts.update(usage="reported", usage_basis="execution")
     if selected and not execution:
         raise NotFoundError()
     preview = Snapshot(
@@ -424,7 +429,7 @@ def _piece(row, kind):
             }
         return {
             k: v
-            for k, v in row.facts.items()
+            for k, v in issues.receipt_view(row, row.facts).items()
             if k in {"message", "dispatch", "usage", "acknowledged"}
         } or None
     return None

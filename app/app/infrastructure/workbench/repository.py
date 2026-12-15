@@ -1649,7 +1649,12 @@ class WorkbenchRepository(
         return [{k: str(v) for k, v in row.items()} for row in rows.mappings()]
 
     async def execution_observations(
-        self, session_id: str, turn_id: str, thread_id: str | None
+        self,
+        session_id: str,
+        turn_id: str,
+        thread_id: str | None,
+        *,
+        after_cursor: int = 0,
     ) -> list[dict]:
         if not thread_id:
             return []
@@ -1675,6 +1680,7 @@ class WorkbenchRepository(
                     e.payload->'cost'->'call_tokens' AS tokens
                 FROM workbench_session_events e
                 WHERE (SELECT count(*) FROM sources)=1 AND e.session_id=:session
+                  AND e.cursor>:after_cursor
                   AND {_same_turn("e", ":thread", ":turn")}
                   AND {_visible_browser_event()} AND (
                    (e.event_type IN ('turn/started','turn/completed') AND e.payload#>>'{{turn,id}}'=:turn)
@@ -1682,7 +1688,12 @@ class WorkbenchRepository(
                        AND e.payload->>'turnId'=:turn))
                 ORDER BY e.cursor LIMIT 1001
             """),
-            {"session": session_id, "thread": thread_id, "turn": turn_id},
+            {
+                "session": session_id,
+                "thread": thread_id,
+                "turn": turn_id,
+                "after_cursor": after_cursor,
+            },
         )
         return [dict(row) for row in result.mappings()]
 

@@ -200,8 +200,10 @@ async def _conversation(
     result.path = "agent"
     result.enabled_tools = tool_names(source.get("enabled_tools"))
     result.planned = assigned.planned_model
+    # The executor can send usage before the acknowledgement is stored,
+    # but a report preceding the user's request cannot belong to this turn.
     observations = await repo.execution_observations(
-        result.session_id, turn, source["thread_id"]
+        result.session_id, turn, source["thread_id"], after_cursor=record["cursor"]
     )
     if observations and source["model"] and source["thread_id"]:
         observations.append({**source, "type": "turn/started"})
