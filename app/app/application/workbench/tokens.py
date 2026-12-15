@@ -122,11 +122,16 @@ class TokenIssuer:
         )
 
     def local_agent_ticket(
-        self, relay_user: str, *, ttl_seconds: int = LOCAL_TICKET_TTL_SECONDS
+        self,
+        relay_user: str,
+        *,
+        device_id: str,
+        ttl_seconds: int = LOCAL_TICKET_TTL_SECONDS,
     ) -> Issued:
         """0022 乙案：网页拿它去敲用户电脑上代理的回环口；代理用 JWKS 就地验，sub 必须等于它自己的 userId。"""
         return self._issue(
-            {"aud": LOCAL_AGENT_AUDIENCE, "sub": relay_user}, ttl_seconds
+            {"aud": LOCAL_AGENT_AUDIENCE, "sub": relay_user, "device_id": device_id},
+            ttl_seconds,
         )
 
     def sandbox_token(

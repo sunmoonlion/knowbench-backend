@@ -183,6 +183,12 @@ async def paired_environment(http, db, owner: str, *, relay_user: str = "u-aaa")
     async with db() as s:
         repo = workbench_store(s)
         async with repo.transaction():
+            await s.execute(
+                text(
+                    "update workbench_environments set device_id='device-a' where id=:id"
+                ),
+                {"id": r.json()["environment_id"]},
+            )
             await repo.put_relay_identity(
                 owner,
                 relay_user=relay_user,
@@ -203,7 +209,7 @@ async def test_service_hello_passes_through_and_checks_ownership(make_client, db
         use(http, fake)
         r = await http.get(f"/api/workbench/environments/{env}/service")
         assert r.status_code == 200 and r.json()["roots"] == ["C:\\r"]
-        assert fake.calls[-1] == ("u-aaa", "service/hello", None)
+        assert fake.calls[-1] == ("u-aaa", "service/hello", {"device_id": "device-a"})
         before = len(fake.calls)
     # 别人的电脑：404，也不去问代理
     async with make_client(B) as other:
@@ -227,6 +233,7 @@ async def test_local_ticket_is_signed_for_the_owner_only(make_client, db):  # no
         body = r.json()
         assert body["relay_user"] == "u-abc"
         claims = claims_of(body["ticket"])
+        assert claims["device_id"] == body["device_id"] == "device-a"
         assert claims["aud"] == "local-agent" and claims["sub"] == "u-abc"
         assert (
             claims["exp"] - claims["iat"] == 600 and body["expires_at"] == claims["exp"]
@@ -269,6 +276,8 @@ async def test_routes_translate_agent_refusals(make_client, db):  # noqa: F811
             (AgentRefused(-32010, "outside"), 403, "outside_whitelist"),
             (AgentRefused(-32011, "big"), 413, "too_large"),
             (AgentRefused(-32014, "no"), 403, "local_denied"),
+            (AgentRefused(-32016, "wrong device"), 409, "machine_not_connected"),
+            (AgentRefused(-32015, "changed"), 409, "file_changed"),
             (AgentOutdated("old"), 409, "agent_outdated"),
             (AgentOffline("off"), 503, "agent_offline"),
         ]:
@@ -288,14 +297,43 @@ async def test_remote_files_pass_through_for_the_owner_only(make_client, db):  #
         base = f"/api/workbench/environments/{env}/remote"
         r = await http.get(f"{base}/fs/dir", params={"path": "C:\\r"})
         assert r.status_code == 200 and r.json()["entries"][0]["name"] == "a.md"
-        assert fake.calls[-1] == ("u-aaa", "fs/readDirectory", {"path": "C:\\r"})
-        await http.get(f"{base}/fs/meta", params={"path": "C:\\r\\a.md"})
-        assert fake.calls[-1][1:] == ("fs/getMetadata", {"path": "C:\\r\\a.md"})
-        await http.get(f"{base}/fs/file", params={"path": "C:\\r\\a.md", "offset": 5})
-        assert fake.calls[-1][1:] == (
-            "fs/readFile",
-            {"path": "C:\\r\\a.md", "offset": 5, "length": 512 * 1024},
+        assert fake.calls[-1] == (
+            "u-aaa",
+            "fs/readDirectory",
+            {"path": "C:\\r", "device_id": "device-a"},
         )
+        await http.get(f"{base}/fs/meta", params={"path": "C:\\r\\a.md"})
+        assert fake.calls[-1][1:] == (
+            "fs/getMetadata",
+            {"path": "C:\\r\\a.md", "device_id": "device-a"},
+        )
+        source = {"path": "C:\\r\\a.md"}
+        prior = len(fake.calls)
+        for bad in ({"offset": 5}, {"offset": 5, "version": "x"}):
+            r = await http.get(f"{base}/fs/file", params={**source, **bad})
+            assert r.status_code == 422 and len(fake.calls) == prior
+        fake.result = {
+            "content": "YWI=",
+            "eof": False,
+            "size": 7,
+            "version": "a" * 64,
+            "unrelated": "not for client",
+        }
+        r = await http.get(f"{base}/fs/file", params=source)
+        assert r.status_code == 200 and "unrelated" not in r.json()
+        params = {**source, "offset": 2, "version": r.json()["version"]}
+        fake.result.update(content="Y2RlZmc=", eof=True)
+        r = await http.get(f"{base}/fs/file", params=params)
+        assert r.status_code == 200 and r.json()["content"] == "Y2RlZmc="
+        assert fake.calls[-1] == (
+            "u-aaa",
+            "fs/readFile",
+            {**params, "length": 512 * 1024, "device_id": "device-a"},
+        )
+        for version in ("b" * 64, None):
+            fake.result["version"] = version
+            r = await http.get(f"{base}/fs/file", params=params)
+            assert r.status_code == 409 and "content" not in r.json()
         r = await http.get(
             f"{base}/fs/file", params={"path": "x", "length": 512 * 1024 + 1}
         )

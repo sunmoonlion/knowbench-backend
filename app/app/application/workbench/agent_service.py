@@ -82,6 +82,8 @@ RPC_ERRORS: dict[int, tuple[str, int]] = {
     -32012: ("not_found", 404),
     -32013: ("rate_limited", 429),
     -32014: ("local_denied", 403),
+    -32015: ("file_changed", 409),
+    -32016: ("machine_not_connected", 409),
     -32602: ("invalid_params", 400),
     -32601: ("method_not_found", 502),
 }

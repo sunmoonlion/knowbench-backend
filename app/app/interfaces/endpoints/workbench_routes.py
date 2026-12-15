@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime
@@ -387,9 +388,9 @@ async def register_environment(
 
 
 # ---------------- 代理（0022，账 87）：服务流给云端自用；本机访问票给网页敲回环口 ----------------
-async def _relay_user_of(
+async def _relay_target(
     repo, actor: str, environment_id: str, *, connected: bool = False
-) -> str:
+) -> tuple[str, str]:
     """这台电脑是不是他的、他有没有配对过的会合点身份。都对才知道该连谁。
 
     connected：经会合点转过去的（远程看文件、新建项目），还要这台此刻正连着——一个人同一
@@ -404,7 +405,12 @@ async def _relay_user_of(
     identity = await repo.get_relay_identity(actor)
     if not identity or not identity.get("relay_user"):
         raise AgentOffline("no agent has been paired for this account")
-    return str(identity["relay_user"])
+    device = environment.get("device_id")
+    if not device:
+        raise MachineNotConnected(
+            "device identity not confirmed", environment_id=environment_id
+        )
+    return str(identity["relay_user"]), str(device)
 
 
 async def _ask_agent(
@@ -419,9 +425,10 @@ async def _ask_agent(
 ) -> dict[str, Any]:
     repo = workbench_store(session)
     try:
-        relay_user = await _relay_user_of(
+        relay_user, device = await _relay_target(
             repo, _actor(principal), environment_id, connected=True
         )
+        params = {**(params or {}), "device_id": device}
         if wait_seconds is not None:
             return await service.call(
                 relay_user, method, params, wait_seconds=wait_seconds
@@ -535,19 +542,44 @@ async def remote_file(
     path: str = Query(min_length=1, max_length=MAX_PATH_CHARS),
     offset: int = Query(default=0, ge=0),
     length: int = Query(default=MAX_READ_BYTES, ge=1, le=MAX_READ_BYTES),
+    version: str | None = Query(default=None, pattern=r"^[a-f0-9]{64}$"),
     principal: Principal = Depends(get_web_current_user),
     session: AsyncSession = Depends(get_db_session),
     service: AgentService = Depends(agent_service),
 ):
-    """一次最多 512 KiB 原文，base64 放在 content 里（和服务流一样），网页按 offset 接着要。"""
-    return await _ask_agent(
+    """工作台文件预览。每段都核设备与归属，续读必须带首段版本。"""
+    if offset and version is None:
+        raise AppException(
+            code="file_version_required", status_code=422, msg="File revision required"
+        )
+    block = await _ask_agent(
         service,
         session,
         principal,
         environment_id,
         "fs/readFile",
-        {"path": _checked_path(path), "offset": offset, "length": length},
+        {
+            "path": _checked_path(path),
+            "offset": offset,
+            "length": length,
+            **({"version": version} if version else {}),
+        },
     )
+    observed = block.get("version")
+    if version and observed != version:
+        raise AppException(
+            code="file_changed", status_code=409, msg="File revision changed"
+        )
+    if observed is not None and (
+        not isinstance(observed, str) or not re.fullmatch("[a-f0-9]{64}", observed)
+    ):
+        raise _http(AgentServiceFailed("invalid file revision"))
+    # A legacy Link may still serve its first block. Never continue it.
+    return {
+        k: block[k]
+        for k in ("size", "mtime", "eof", "content", "version")
+        if k in block
+    }
 
 
 class DirectoryOperation(DirectoryTarget):
@@ -699,14 +731,17 @@ async def local_agent_ticket(
         raise _http(AgentServiceUnconfigured("ticket signing is not configured"))
     repo = workbench_store(session)
     try:
-        relay_user = await _relay_user_of(repo, _actor(principal), environment_id)
+        relay_user, device = await _relay_target(
+            repo, _actor(principal), environment_id
+        )
     except WorkbenchError as exc:
         raise _http(exc) from exc
-    issued = issuer.local_agent_ticket(relay_user)
+    issued = issuer.local_agent_ticket(relay_user, device_id=device)
     return {
         "ticket": issued.token,
         "expires_at": issued.expires_at,
         "relay_user": relay_user,
+        "device_id": device,
     }
 
 
