@@ -730,7 +730,10 @@ async def build_full(world: World) -> None:
         ("底稿：打回", "中国平安", "refused"),
         ("底稿：还在做", "五粮液", "running"),
     ):
-        rec.page(title, f"/zh-CN/workbench/projects/{p[project]}/tasks/{t[name]}")
+        rec.page(
+            title,
+            f"/zh-CN/workbench/projects/{p[project]}/c/{s[name]}?commission={t[name]}",
+        )
     every = await http.get("/api/workbench/interactions")
     for waiting in every.json()["interactions"]:
         where = waiting["where"]
@@ -738,8 +741,12 @@ async def build_full(world: World) -> None:
         about = where["about"]
         if step:
             about += f"（第 {step['index']} 步 {step['title']}）"
+        sid = where["conversation"]["id"]
+        project = where.get("project")
+        link = f"projects/{project['id']}/c/{sid}" if project else f"chat/{sid}"
         rec.page(
-            f"审查面：{about}", f"/zh-CN/workbench/review/{waiting['interaction_id']}"
+            f"审查面：{about}",
+            f"/zh-CN/workbench/{link}?interaction={waiting['interaction_id']}",
         )
     rec.page("我的机器", "/zh-CN/workbench/machines")
     rec.page("设置", "/zh-CN/workbench/settings")
@@ -818,7 +825,10 @@ async def build_offline(world: World, db) -> None:  # noqa: F811
         "项目里的聊天",
         f"/zh-CN/workbench/projects/{p['恒瑞医药']}/c/{s['project-chat']}",
     )
-    rec.page("底稿", f"/zh-CN/workbench/projects/{p['恒瑞医药']}/tasks/{t['done']}")
+    rec.page(
+        "底稿",
+        f"/zh-CN/workbench/projects/{p['恒瑞医药']}/c/{s['done']}?commission={t['done']}",
+    )
     rec.page("我的机器（离线）", "/zh-CN/workbench/machines")
 
 
@@ -874,6 +884,29 @@ async def run(
                 await build_empty(world)
             else:
                 await build_offline(world, db)
+            # Capture the exact browser queries after the original actions.
+            await recorder.get(http, "/api/workbench/projects", limit=20)
+            await recorder.get(http, "/api/workbench/sessions", limit=1)
+            await recorder.get(
+                http, "/api/workbench/sessions", limit=20, without_project="true"
+            )
+            for pid in world.projects.values():
+                await recorder.get(
+                    http, "/api/workbench/sessions", limit=20, project_id=pid
+                )
+                await recorder.get(http, f"/api/workbench/projects/{pid}/board")
+            sessions = (await http.get("/api/workbench/sessions")).json()["sessions"]
+            for row in sessions:
+                if row["kind"] == "expert":
+                    url = f"/api/workbench/projects/{row['project_id']}/sessions/{row['id']}/commissions"
+                    view = await recorder.get(http, url, limit=20)
+                    for item in view["commissions"]:
+                        await recorder.get(http, url, limit=20, selected=item["id"])
+        for response in recorder.responses:
+            recorder.steady(response["text"])
+            recorder.steady(response["path"])
+            recorder.steady(response["query"])
+        recorder.user["actor_id"] = recorder.steady(actor)
         return recorder.write(out)
     finally:
         for link in runner.links.values():

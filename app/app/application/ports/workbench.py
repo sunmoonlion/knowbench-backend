@@ -580,6 +580,10 @@ class WorkbenchStore(Protocol):
         project_id: str | None = None,
     ) -> list[dict[str, Any]]: ...
 
+    async def commission_tasks(
+        self, *, owner_actor_id: str, project_id: str | None = None
+    ) -> list[dict[str, Any]]: ...
+
     async def list_nonterminal_tasks(self) -> list[dict[str, Any]]: ...
 
     async def queue_environment_recovery(

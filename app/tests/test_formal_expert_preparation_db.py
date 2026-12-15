@@ -258,6 +258,18 @@ async def test_prepare_from_browser_rechecks_version_connection_budget_and_revis
                 },
             )
             assert revised.status_code == 201
+            sid = start.json()["session_id"]
+            assert revised.json()["session_id"] == sid
+            listing = await client.get(
+                f"/api/workbench/projects/{project}/sessions/{sid}/commissions"
+            )
+            assert listing.status_code == 200
+            assert [c["id"] for c in listing.json()["commissions"]] == [tid]
+            current = listing.json()["selected"]
+            assert current["question"] == "需要逐笔差异表"
+            assert current["match_id"] == revised.json()["task_id"]
+            assert [h["role"] for h in current["history"]] == ["match", "revision"]
+            assert current["phase"] == "matching"
             assert (await client.get(prep)).status_code == 409
             assert (await client.put(prep, json=clear)).status_code == 409
     finally:

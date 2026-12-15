@@ -6,12 +6,12 @@ import hashlib
 from typing import Any
 
 from app.application.ports.workbench import ActivityPage, WorkbenchStore
+from app.application.workbench import commission_view
 from app.application.workbench.agent_service import (
     AgentRefused,
     AgentService,
     validate_path,
 )
-from app.application.workbench.catalog import expert_name
 from app.domain.workbench.errors import (
     MachineNotConnected,
     NotFound,
@@ -28,8 +28,6 @@ from app.domain.workbench.projects import (
     project_dir,
     split_under_roots,
 )
-from app.domain.workbench.states import TASK_TERMINAL
-from app.domain.workbench.step_view import TERMINAL_WORDS, money
 
 ONLINE = "online"
 
@@ -294,7 +292,14 @@ class ProjectService:
             for project in projects
         ]
 
-    async def view(self, project_id: str, *, owner_actor_id: str) -> dict[str, Any]:
+    async def view(
+        self,
+        project_id: str,
+        *,
+        owner_actor_id: str,
+        title: str = "",
+        kind: str | None = None,
+    ) -> dict[str, Any]:
         """一个项目，连同它的对话与委托的摘要。"""
         project = await self.repo.get_project(project_id, owner_actor_id=owner_actor_id)
         env = await self._environment(project)
@@ -304,12 +309,27 @@ class ProjectService:
         sessions = await self.repo.list_sessions(
             owner_actor_id=owner_actor_id, project_id=str(project["id"])
         )
-        tasks = await self.repo.list_tasks(
-            owner_actor_id=owner_actor_id, project_id=str(project["id"])
+        scope = await commission_view.visible(
+            self.repo, owner_actor_id, str(project["id"])
         )
+        linked = {str(t["id"]): item.id for item in scope for t in item.tasks}
+        active_id = (
+            str(active["id"]) if active and str(active["id"]) in linked else None
+        )
+        if title or kind:
+            needle = title.strip().casefold()
+            sessions = [
+                s
+                for s in sessions
+                if (not kind or s["kind"] == kind)
+                and needle in (s["title"] or "").casefold()
+            ]
         return {
+            "actor_id": owner_actor_id,
+            "filters": {"title": title, "kind": kind},
             "project": self._describe(project, env),
-            "active_task_id": str(active["id"]) if active else None,
+            "active_task_id": active_id,
+            "active_commission_id": linked.get(active_id) if active_id else None,
             "conversations": [
                 {
                     "id": str(s["id"]),
@@ -317,32 +337,15 @@ class ProjectService:
                     "title": s["title"],
                     "wheel": s["wheel"],
                     "active_task_id": (
-                        str(s["active_task_id"]) if s["active_task_id"] else None
+                        str(s["active_task_id"])
+                        if str(s["active_task_id"]) in linked
+                        else None
                     ),
                     "last_active_at": s["last_active_at"],
                 }
                 for s in sessions
             ],
-            "tasks": [
-                {
-                    "id": str(t["id"]),
-                    "session_id": str(t["session_id"]),
-                    "profile_id": t["profile_id"],
-                    # 给页面看的是专家的名字和终态的白话，不是代号
-                    "expert": _expert_name(t),
-                    "state": t["state"],
-                    "state_word": TERMINAL_WORDS.get(t["state"]),
-                    "question": _question(t),
-                    "budget": t["budget"],
-                    "spent": money((t["budget"] or {}).get("used")),
-                    "currency": (t["budget"] or {}).get("currency") or "CNY",
-                    "created_at": t["created_at"],
-                    "ended_at": t["updated_at"]
-                    if t["state"] in TASK_TERMINAL
-                    else None,
-                }
-                for t in tasks
-            ],
+            "commissions": [commission_view.summary(c) for c in scope],
         }
 
     async def rename(
@@ -405,16 +408,3 @@ class ProjectService:
         if project.get("archived_at") is not None:
             raise ProjectArchived("this project is archived; restore it first")
         return project
-
-
-def _expert_name(task: dict[str, Any]) -> str:
-    return expert_name(task)
-
-
-def _question(task: dict[str, Any]) -> str | None:
-    original = task.get("original_input") or {}
-    given = original.get("input") if isinstance(original, dict) else None
-    if isinstance(given, dict):
-        text = given.get("text") or given.get("question")
-        return str(text) if text else None
-    return str(given) if given else None

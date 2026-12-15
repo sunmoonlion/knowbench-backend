@@ -140,6 +140,24 @@ async def test_empty_intake_temporary_plan_runs_only_after_confirmation(
             assert intake["work_id"] == planning["work_id"]
             assert "ai_role" not in intake and "participant_id" not in intake
             assert "ai_role" not in planning and "ai_role" not in execution
+            current = await repo.get_task(tid)
+            url = f"/api/workbench/projects/{current['project_id']}/sessions/{current['session_id']}/commissions"
+            page = await client.get(url)
+            assert page.status_code == 200
+            dto = page.json()
+            assert [row["id"] for row in dto["commissions"]] == [planning["work_id"]]
+            assert [row["task_id"] for row in dto["selected"]["history"]] == [
+                planning["work_id"],
+                planning_id,
+                tid,
+            ]
+            assert dto["selected"]["task_id"] == tid
+            assert dto["selected"]["phase"] == "execution"
+            assert dto["selected"]["delivered_at"] is None
+            assert dto["selected"]["cost_verified"]
+            assert (
+                await client.get(url, params={"selected": planning_id})
+            ).status_code == 404
             rounds = await repo.list_attempts(planning_id)
             assert rounds
             for attempt in rounds:
@@ -171,7 +189,27 @@ async def test_empty_intake_temporary_plan_runs_only_after_confirmation(
         assert res.status_code == 200, res.text
         await drive(runner)
         result = (await client.get(path)).json()
+        delivered = (
+            await client.get(url, params={"selected": planning["work_id"]})
+        ).json()["selected"]
+        assert delivered["phase"] == "delivered" and delivered["delivered_at"]
+        assert delivered["id"] == dto["selected"]["id"] and delivered["cost_verified"]
+        project_url = f"/api/workbench/projects/{current['project_id']}"
+        project = (await client.get(project_url)).json()
+        board = (await client.get(project_url + "/board")).json()
+        overview = (await client.get("/api/workbench/expert/overview")).json()
+        for surface in (
+            project["commissions"],
+            [card for col in board["columns"] for card in col["cards"]],
+            overview["returned"],
+        ):
+            assert [c["id"] for c in surface] == [delivered["id"]]
+            assert surface[0]["costs"] == delivered["costs"]
+        assert not overview["running"]
         assert result["delivery"] == {"receipt": "test@example.test"}, result
+        assert delivered["delivery"]["content"] == result["delivery"]
+        assert delivered["delivery"]["version"] == 1
+        assert all("delivery" not in c for c in project["commissions"])
         assert len(model.turn_inputs) == 1 and len(ctx.remote.calls) == 1
 
         audit = (await client.get(p + "/audit")).json()

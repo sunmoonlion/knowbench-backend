@@ -1408,6 +1408,68 @@ class WorkbenchRepository(
         )
         return [_task_row(m) for m in r.mappings().all()]
 
+    async def commission_tasks(
+        self, *, owner_actor_id: str, project_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        """One snapshot of visible tasks and the host's original relationship receipts.
+
+        The project is the smallest safe read scope because historical question
+        revisions could create a new conversation in the same project.
+        """
+        stmt = text(f"""
+            select t.*, evidence.links, evidence.work_id, evidence.ended, evidence.partial,
+              greatest(t.created_at, evidence.activity_at, delivery.created_at) as activity_at,
+              delivery.created_at as delivered_at, delivery.name as delivery_name,
+              delivery.version as delivery_version, delivery.digest as delivery_digest,
+              (select coalesce(sum(b.amount),0) from workbench_budget_ledger b
+                 where b.task_id=t.id and b.entry='consume') as consumed,
+              array(select i.id::text from workbench_interactions i
+                 where i.task_id=t.id and i.session_id=s.id
+                   and i.status='pending' and (i.expires_at is null or i.expires_at>statement_timestamp())
+                   and {_owner_wait("i", True)}
+                 order by i.expires_at nulls last,i.created_at,i.id) as pending_ids
+            from workbench_tasks t
+            join workbench_sessions s on s.id=t.session_id and s.owner_actor_id=t.owner_actor_id
+              and s.project_id=t.project_id and s.archived_at is null and s.kind='expert'
+            join workbench_projects p on p.id=s.project_id and p.owner_actor_id=t.owner_actor_id
+              and p.archived_at is null and p.purpose <> 'knowlab-test'
+            left join workbench_artifacts delivery on delivery.task_id=t.id
+              and delivery.id::text=t.terminal_result_ref::text and t.profile_id <> 'FIND_EXPERT'
+              and t.state='SUCCEEDED' and (t.pack_source <> 'formal-expert' or delivery.name='expert_delivery')
+            cross join lateral (
+              select jsonb_agg(jsonb_build_object(
+                  'role', case e.event_type
+                    when 'task/formal_expert_revised' then 'revision'
+                    when 'task/temporary_planning_round' then 'planning'
+                    when 'task/formal_expert_execution_confirmed' then 'execution' end,
+                  'child', case when e.event_type='task/temporary_planning_round'
+                     then e.payload->>'planning_task' else e.payload->>'task_id' end,
+                  'digest',e.payload->>'snapshot_digest'
+                ) order by e.cursor) filter(where
+                  e.event_type in ('task/formal_expert_revised','task/formal_expert_execution_confirmed')
+                  or (e.event_type='task/temporary_planning_round' and e.payload->>'planning_task' is not null)
+                ) as links,
+                max(e.payload->'agent_dispatch'->>'work_id') filter(where e.event_type='task/received') as work_id,
+                bool_or(e.event_type='task/formal_expert_ended') as ended,
+                count(distinct e.payload->>'step') filter(where e.event_type='task/partial_branch_received') as partial,
+                max(e.created_at) filter(where e.event_type in (
+                    'task/received','task/state','task/cancel_requested','task/formal_expert_revised',
+                    'task/formal_expert_execution_confirmed','task/temporary_planning_round',
+                    'task/temporary_plan_adopted','task/formal_expert_selected','task/formal_expert_ended',
+                    'task/formal_expert_preparation','task/partial_branch_received',
+                    'step/accepted','step/deliverable','interaction/opened','interaction/consumed'
+                )) as activity_at
+              from workbench_session_events e where e.task_id=t.id and e.session_id=s.id
+                and {_visible_browser_event()}
+            ) evidence
+            where t.owner_actor_id=:owner and not {_test_task("t")} and not {_test_session("s")}
+            {"and p.id=:project" if project_id else ""}
+        """)
+        result = await self.session.execute(
+            stmt, {"owner": owner_actor_id, "project": project_id}
+        )
+        return [dict(row) for row in result.mappings()]
+
     async def active_task_of_project(
         self, project_id: str, *, lane: ProjectLane | None = None
     ) -> dict[str, Any] | None:

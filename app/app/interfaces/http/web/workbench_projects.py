@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -10,6 +10,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.application.workbench import commission_view
 from app.application.workbench.agent_service import AgentService
 from app.application.workbench.project_service import ProjectService, plain
 from app.application.workbench.session_service import SessionService
@@ -159,16 +160,57 @@ async def bind_project_directory(
 @router.get("/projects/{project_id}")
 async def get_project(
     project_id: str,
+    title: str = Query(default="", max_length=200),
+    kind: Literal["chat", "work", "expert"] | None = Query(default=None),
     principal: Principal = Depends(get_web_current_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
     try:
         view = await ProjectService(workbench_store(session)).view(
-            project_id, owner_actor_id=_actor(principal)
+            project_id, owner_actor_id=_actor(principal), title=title, kind=kind
         )
     except WorkbenchError as exc:
         raise _http(exc) from exc
     return {"contract_version": CONTRACT_VERSION, **view}
+
+
+@router.get("/projects/{project_id}/sessions/{session_id}/commissions")
+async def session_commissions(
+    project_id: UUID,
+    session_id: UUID,
+    selected: UUID | None = Query(default=None),
+    limit: int = Query(default=20, ge=1, le=100),
+    cursor: str | None = Query(default=None, max_length=160),
+    principal: Principal = Depends(get_web_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    """专家会话标题下拉和直接地址共用同一份查看范围。"""
+    owner = _actor(principal)
+    project, conversation = str(project_id), str(session_id)
+    pages = ActivityPages(
+        owner, "commissions", limit, cursor, project_id=project, session_id=conversation
+    )
+    try:
+        rows, current = await commission_view.for_session(
+            workbench_store(session),
+            owner,
+            project,
+            conversation,
+            str(selected) if selected else None,
+        )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+    if pages.page and pages.page.before:
+        rows = [
+            row
+            for row in rows
+            if (row["last_active_at"], row["id"]) < pages.page.before
+        ]
+    return {
+        "contract_version": CONTRACT_VERSION,
+        "selected": current,
+        **pages.result("commissions", rows),
+    }
 
 
 @router.patch("/projects/{project_id}")

@@ -90,6 +90,14 @@ async def test_workspace_then_project_then_conversations(make_client, db):  # no
             ("chat", None),
             ("work", "整理年报"),
         }
+        url = f"/api/workbench/projects/{made['id']}"
+        result = (await http.get(url, params={"title": "年报", "kind": "work"})).json()
+        assert result["filters"] == {"title": "年报", "kind": "work"}
+        assert [s["id"] for s in result["conversations"]] == [work.json()["session_id"]]
+        assert not (
+            await http.get(url, params={"title": "年报", "kind": "chat"})
+        ).json()["conversations"]
+        assert (await http.get(url, params={"kind": "other"})).status_code == 422
         listed = (await http.get("/api/workbench/projects")).json()["projects"]
         assert [(p["path"], p["conversations"]) for p in listed] == [
             ("2025/恒瑞医药", 2)
@@ -327,7 +335,19 @@ async def test_the_two_rules_over_http(make_client, db):  # noqa: F811
         assert (await say(chatting)).status_code == 202
         seen = (await http.get(f"/api/workbench/projects/{made['id']}")).json()
         assert seen["active_task_id"] == first.json()["task_id"]
-        assert seen["tasks"][0]["question"] == "毛利率"
+        assert seen["commissions"][0]["question"] == "毛利率"
+        assert "tasks" not in seen and len(seen["commissions"]) == 2
+        assert {row["id"] for row in seen["commissions"]} == {
+            first.json()["task_id"],
+            second.json()["task_id"],
+        }
+        assert seen["active_commission_id"] == first.json()["task_id"]
+        entries = f"/api/workbench/projects/{made['id']}/sessions/{handed}/commissions"
+        opened = (await http.get(entries)).json()
+        assert opened["selected"]["id"] == seen["active_commission_id"]
+        assert (
+            await http.get(entries, params={"selected": second.json()["task_id"]})
+        ).status_code == 404
         busy = await http.patch(
             f"/api/workbench/projects/{made['id']}", json={"archived": True}
         )
@@ -573,7 +593,7 @@ async def test_new_project_only_needs_a_name_and_recognizes_the_original_request
         assert other["id"] != project["id"]
         assert len((await http.get(url)).json()["projects"]) == 2
         opened = (await http.get(p)).json()
-        assert opened["conversations"] == opened["tasks"] == []
+        assert opened["conversations"] == opened["commissions"] == []
         assert opened["project"]["directory_status"] == "unbound"
         assert (
             await http.patch(p, json={"title": "改名", "archived": True})

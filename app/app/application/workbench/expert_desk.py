@@ -10,6 +10,8 @@ from decimal import Decimal
 from typing import Any
 
 from app.application.ports.workbench import WorkbenchStore
+from app.application.workbench import commission_view
+from app.application.workbench.commission_view import question_of as question_of
 from app.application.workbench.execution_plan import (
     current_artifacts,
     display_for_task,
@@ -36,17 +38,6 @@ from app.domain.workbench.step_view import (
 )
 
 VERDICTS = ("step/accepted", "step/rejected")
-
-
-def question_of(task: dict[str, Any]) -> str:
-    """用户交出去的原话。"""
-    given = (task.get("original_input") or {}).get("input") or {}
-    if isinstance(given, str):
-        return given
-    for key in ("text", "question", "q"):
-        if isinstance(given.get(key), str) and given[key].strip():
-            return given[key].strip()
-    return ""
 
 
 def data_seen(steps: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -533,38 +524,28 @@ class ExpertDesk:
         asked = page["task_ids"]
         running: list[dict[str, Any]] = []
         returned: list[dict[str, Any]] = []
-        for task in await self.repo.list_tasks(owner_actor_id=owner_actor_id):
-            pack = await display_for_task(self.repo, task)
-            ended = task["state"] in TASK_TERMINAL
+        for item in await commission_view.visible(self.repo, owner_actor_id):
+            task = item.current
+            line = commission_view.summary(item)
+            ended = line["ended_at"] is not None
             if ended and len(returned) >= recent:
                 continue
-            line = {
-                "task_id": str(task["id"]),
-                "session_id": str(task["session_id"]),
-                "project_id": str(task["project_id"])
-                if task.get("project_id")
-                else None,
-                "question": question_of(task),
-                "expert": (pack.name or pack.title) if pack else "",
-                "state": task["state"],
-                "state_word": TERMINAL_WORDS.get(task["state"]),
-                "waiting_reason": task.get("waiting_reason"),
-                # 排在同项目前一位专家后面、还没开始的（0017 专家团：一次一位）
-                "queued_behind": (
+            pack = await display_for_task(self.repo, task)
+            line.update(
+                expert=(pack.name or pack.title) if pack else line["expert"],
+                waiting_reason=task.get("waiting_reason"),
+                queued_behind=(
                     (task.get("original_input") or {}).get("client_context") or {}
                 ).get("queued_behind"),
-                "position": position(pack, task) if pack and pack.workflow else None,
-                "budget": budget_view(task["budget"]),
-                "started_at": task.get("created_at"),
-                "ended_at": task.get("updated_at") if ended else None,
-            }
+                position=position(pack, task) if pack and pack.workflow else None,
+                started_at=item.root["created_at"],
+            )
             if ended:
                 line["reason"] = await self._reason(task)
-                line["reason_text"] = reason_text(task["state"], line["reason"])
+                if line["phase"] != "closed":
+                    line["reason_text"] = reason_text(task["state"], line["reason"])
                 returned.append(line)
-            elif str(task["id"]) not in asked:
-                # 等我决定的已经列在上面了，这里不再列一遍。
-                # 等机器回来的没有待办，留在这里，页面标「暂停」
+            elif not any(str(t["id"]) in asked for t in item.tasks):
                 running.append(line)
         return {
             "waiting": waiting,
@@ -580,34 +561,24 @@ class ExpertDesk:
         等什么。别人的项目和没有的一样答。"""
         await self.repo.get_project(project_id, owner_actor_id=owner_actor_id)
         columns: dict[str, list[dict[str, Any]]] = {c: [] for c in BOARD_COLUMNS}
-        for task in await self.repo.list_tasks(
-            owner_actor_id=owner_actor_id, project_id=project_id
+        for item in await commission_view.visible(
+            self.repo, owner_actor_id, project_id
         ):
-            pack = await display_for_task(self.repo, task)
+            task = item.current
+            line = commission_view.summary(item)
             row = (
                 await self.repo.get_task_resolution(str(task["id"]))
                 if task["state"] == TaskState.WAITING
                 else None
             )
             column, waiting = board_place(task, row)
-            ended = task["state"] in TASK_TERMINAL
-            columns[column].append(
-                {
-                    "task_id": str(task["id"]),
-                    "session_id": str(task["session_id"]),
-                    "question": question_of(task),
-                    "expert": (pack.name or pack.title) if pack else "",
-                    "state": task["state"],
-                    "state_word": TERMINAL_WORDS.get(task["state"]),
-                    "waiting": waiting,
-                    "position": position(pack, task)
-                    if pack and pack.workflow
-                    else None,
-                    "budget": budget_view(task["budget"]),
-                    "started_at": task.get("created_at"),
-                    "ended_at": task.get("updated_at") if ended else None,
-                }
-            )
+            if line["phase"] in ("closed", "unverified"):
+                column, waiting = "ended", None
+            elif line["phase"] == "review":
+                column, waiting = "waiting_you", None
+            elif line["phase"] == "ended" and column == "done":
+                column = "ended"
+            columns[column].append({**line, "waiting": waiting})
         return {
             "project_id": project_id,
             "columns": [{"key": c, "cards": columns[c]} for c in BOARD_COLUMNS],

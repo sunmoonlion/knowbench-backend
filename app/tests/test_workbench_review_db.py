@@ -130,7 +130,8 @@ async def test_the_five_parts_of_a_review(db):
         assert returned["state_word"] == "失败"
         assert returned["reason"]["by"] == "user stopped"
         assert returned["reason_text"] == "专家停下来问你，你选择了停止"
-        assert returned["budget"]["used"] == "0.03"
+        assert returned["costs"] == [{"currency": "CNY", "spent": "0.03"}]
+        assert returned["cost_verified"] and returned["phase"] == "ended"
         assert returned["position"]["step"] == 3
     finally:
         await close(runner)

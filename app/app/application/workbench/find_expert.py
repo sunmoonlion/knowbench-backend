@@ -300,13 +300,34 @@ class FindExpertService:
                 )
             if directory is None:
                 raise FindExpertRefused("Matching request changed, retry")
-            started = await SessionService(self.repo).start(
-                owner_actor_id=owner_actor_id,
-                kind="expert",
-                project_id=project_id,
-                title=f"找专家：{text}"[:200],
-            )
-            session = await self.repo.get_session(started["session_id"])
+            if previous is not None:
+                # Changing the question before confirmation revises the same
+                # commission. Do not manufacture a new expert conversation.
+                started = {"session_id": str(previous["session_id"])}
+                session = await self.repo.get_session(
+                    started["session_id"],
+                    owner_actor_id=owner_actor_id,
+                    visible_only=True,
+                    for_update=True,
+                )
+                if (
+                    session["archived_at"]
+                    or str(session["project_id"]) != project_id
+                    or session["kind"] != "expert"
+                    or session["wheel"] != "user"
+                    or session["active_task_id"] is not None
+                ):
+                    raise FindExpertRefused(
+                        "Reopen the original available expert conversation"
+                    )
+            else:
+                started = await SessionService(self.repo).start(
+                    owner_actor_id=owner_actor_id,
+                    kind="expert",
+                    project_id=project_id,
+                    title=f"找专家：{text}"[:200],
+                )
+                session = await self.repo.get_session(started["session_id"])
             host_result = directory is not None and not directory["items"]
             if host_result:
                 made = await formal_expert_intake.record_empty(
