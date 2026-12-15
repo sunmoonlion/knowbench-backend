@@ -25,7 +25,7 @@ def waiter(thread):
 async def test_error_is_scoped_to_the_matching_thread_and_turn():
     link = SandboxLink(SimpleNamespace(), {"id": "sandbox"})
     first, other = waiter("thread-a"), waiter("thread-b")
-    link.turn_waiters = {"turn-a": first, "turn-b": other}
+    link.turn_waiters = {("thread-a", "turn-a"): first, ("thread-b", "turn-b"): other}
     link._feed_turn_waiters(
         "error",
         {
@@ -42,7 +42,7 @@ async def test_error_is_scoped_to_the_matching_thread_and_turn():
 async def test_retry_notification_does_not_poison_successful_turn():
     link = SandboxLink(SimpleNamespace(), {"id": "sandbox"})
     w = waiter("thread-a")
-    link.turn_waiters = {"turn-a": w}
+    link.turn_waiters = {("thread-a", "turn-a"): w}
     link._feed_turn_waiters(
         "error",
         {
@@ -69,7 +69,7 @@ async def test_retry_notification_does_not_poison_successful_turn():
 async def test_unrelated_or_unscoped_error_cannot_change_active_turn(thread, turn):
     link = SandboxLink(SimpleNamespace(), {"id": "sandbox"})
     w = waiter("thread-a")
-    link.turn_waiters = {"turn-a": w}
+    link.turn_waiters = {("thread-a", "turn-a"): w}
     link._feed_turn_waiters(
         "error",
         {
@@ -85,7 +85,7 @@ async def test_unrelated_or_unscoped_error_cannot_change_active_turn(thread, tur
 async def test_terminal_failure_preserves_error_and_partial_text():
     link = SandboxLink(SimpleNamespace(), {"id": "sandbox"})
     w = waiter("thread-a")
-    link.turn_waiters = {"turn-a": w}
+    link.turn_waiters = {("thread-a", "turn-a"): w}
     link._feed_turn_waiters(
         "item/completed",
         {
@@ -114,7 +114,7 @@ async def test_interruption_remains_explicit_after_an_error_notification():
     link = SandboxLink(SimpleNamespace(), {"id": "sandbox"})
     w = waiter("thread-a")
     w["error"] = "earlier error"
-    link.turn_waiters = {"turn-a": w}
+    link.turn_waiters = {("thread-a", "turn-a"): w}
     link._feed_turn_waiters(
         "turn/completed",
         {
@@ -131,7 +131,7 @@ async def test_planner_readback_reassembles_fragments_in_turn_order(receipt):
 
     link = SandboxLink(SimpleNamespace(), {"id": "sandbox"})
     w = {**waiter("thread-a"), "planning_messages": {}}
-    link.turn_waiters = {"first": w}
+    link.turn_waiters = {("thread-a", "first"): w}
     items = [
         {
             "type": "agentMessage",
@@ -179,7 +179,7 @@ async def test_turn_completion_merges_unidentified_stream_fragments():
         w = waiter("thread")
         if planning:
             w["planning_messages"] = {}
-        link.turn_waiters = {"turn": w}
+        link.turn_waiters = {("thread", "turn"): w}
         item = {"type": "agentMessage", "text": '{"decision":"gap"}'}
         if planning:
             link._feed_turn_waiters(

@@ -171,6 +171,20 @@ def thread_id_of(params: dict[str, Any]) -> str | None:
     return None
 
 
+def _start_receipt(result: object, thread_id: str) -> dict[str, Any] | None:
+    # Codex may omit the thread on this RPC. Any echoed id must agree with
+    # the request, including on bridges that include it on both levels.
+    if not isinstance(result, dict) or result.get("threadId", thread_id) != thread_id:
+        return None
+    turn = result.get("turn")
+    if not isinstance(turn, dict) or turn.get("threadId", thread_id) != thread_id:
+        return None
+    tid = turn.get("id")
+    if not isinstance(tid, str) or not tid.strip() or result.get("turnId", tid) != tid:
+        return None
+    return turn
+
+
 @dataclass(frozen=True)
 class TurnPlan:
     """这一轮怎么发：四样设置，以及这一轮属于哪种情形。"""
@@ -253,8 +267,9 @@ class SandboxLink:
         self.models: dict[str, str] = {}
         # 每条线正在跑的那一轮：用户点停止时要知道停哪一轮
         self.active_turns: dict[str, str] = {}
-        # 正在跑的各轮到现在的用量：每调用一次模型加一次
-        self.turn_usage: dict[str, Usage] = {}
+        # A single socket carries multiple threads. The native turn id only
+        # identifies a turn within its own thread, including during reconnect.
+        self.turn_usage: dict[tuple[str, str], Usage] = {}
         self.pending_approvals: dict[
             str, asyncio.Future
         ] = {}  # request_id -> future(response dict: decision / answer / answers)
@@ -270,9 +285,9 @@ class SandboxLink:
         self._waited: dict[str, float] = {}
         self.capability_config: dict[str, dict[str, Any]] = {}
         self.capability_scopes: dict[str, str] = {}
-        self.capability_finished: dict[str, bool] = {}
+        self.capability_finished: dict[tuple[str, str], bool] = {}
         self._lock = asyncio.Lock()
-        self.turn_waiters: dict[str, dict[str, Any]] = {}  # turn_id -> waiter
+        self.turn_waiters: dict[tuple[str, str], dict[str, Any]] = {}
         # 用户在审批面点了「停下」（或等不到人）：这条线这一轮是被人停的，不是出错。
         # thread_id -> {"note": 用户附的话, "source": user / timeout}
         self.user_stops: dict[str, dict[str, Any]] = {}
@@ -324,6 +339,8 @@ class SandboxLink:
             {"threadId": thread_id, "config": dict(THREAD_CONFIG)},
             timeout=60,
         )
+        if ((resumed or {}).get("thread") or {}).get("id") != thread_id:
+            raise RuntimeError("Sandbox resumed an unexpected thread")
         self.remember_model(thread_id, resumed)
         # 还在跑的那一轮（上一任 runner 开的）：记下来，接手时才停得下它（0034 §三.2）
         for turn in ((resumed or {}).get("thread") or {}).get("turns") or []:
@@ -543,13 +560,13 @@ class SandboxLink:
                 await repo.capability_runtime_event(
                     str(session["id"]), scope, turn_id, started=True
                 )
-                if turn_id in self.capability_finished:
+                if (thread_id, turn_id) in self.capability_finished:
                     await repo.capability_runtime_event(
                         str(session["id"]),
                         scope,
                         turn_id,
                         started=False,
-                        aborted=self.capability_finished.pop(turn_id),
+                        aborted=self.capability_finished.pop((thread_id, turn_id)),
                     )
 
     async def prepare_capabilities(
@@ -623,6 +640,13 @@ class SandboxLink:
                 return
         self.models[thread_id] = ""
 
+    def _turn_waiter(
+        self, thread_id: str | None, turn_id: object
+    ) -> dict[str, Any] | None:
+        if not thread_id or not isinstance(turn_id, str) or not turn_id:
+            return None
+        return self.turn_waiters.get((thread_id, turn_id))
+
     def priced(
         self, method: str, params: dict[str, Any], *, history: list[dict[str, Any]]
     ) -> dict[str, Any] | None:
@@ -643,9 +667,7 @@ class SandboxLink:
             if (
                 isinstance(last, dict)
                 and all(type(last.get(k)) is int and last[k] == 0 for k in fields)
-                and params.get("turnId")
-                and (waiter := self.turn_waiters.get(params["turnId"]))
-                and waiter["thread_id"] == thread_id
+                and (waiter := self._turn_waiter(thread_id, params.get("turnId")))
             ):
                 waiter["reported"] = True
             return None
@@ -680,8 +702,10 @@ class SandboxLink:
         elif method == "turn/completed":
             if self.active_turns.get(thread_id) == turn_id:
                 self.active_turns.pop(thread_id, None)
-            if turn_id not in self.turn_waiters:  # 专家的那一轮由 run_turn 自己收
-                self.turn_usage.pop(turn_id, None)
+            # Expert turns consume their own usage when run_turn returns.
+            key = (thread_id, turn_id)
+            if key not in self.turn_waiters:
+                self.turn_usage.pop(key, None)
 
     async def announce(self, thread_id: str, plan: TurnPlan) -> None:
         """情形换了，就往线里插一段说明，再发这一轮。说明进账：模型看到过什么，账里要有。
@@ -797,9 +821,11 @@ class SandboxLink:
             return
         if method in {"turn/started", "turn/completed"}:
             params = with_family(params, self.runner.model_families)
-        self.track_turn(method, params)
+        thread_id = thread_id_of(params)
+        if not thread_id:
+            return
         async with self.runner.stores() as repo:
-            session_id = await self.session_for_thread(thread_id_of(params), repo)
+            session_id = await self.session_for_thread(thread_id, repo)
             if session_id is None:
                 log.debug("notification without session method=%s", method)
                 return
@@ -809,11 +835,9 @@ class SandboxLink:
                 # events so concurrent approvals cannot invert those locks.
                 await repo.get_session(session_id, for_update=True)
                 if method.startswith("thread/tokenUsage"):
-                    thread_id = thread_id_of(params)
                     turn_id = params.get("turnId")
                     if (
                         method != "thread/tokenUsage/updated"
-                        or not thread_id
                         or (
                             turn_id is not None
                             and (not isinstance(turn_id, str) or not turn_id)
@@ -834,7 +858,7 @@ class SandboxLink:
                     tid = turn.get("id") or params.get("turnId")
                     if tid:
                         aborted = turn.get("status") in ("interrupted", "failed")
-                        self.capability_finished[tid] = aborted
+                        self.capability_finished[thread_id, tid] = aborted
                         if len(self.capability_finished) > 256:
                             self.capability_finished.pop(
                                 next(iter(self.capability_finished))
@@ -848,13 +872,14 @@ class SandboxLink:
                     event_type=method,
                     payload=native_event_payload(method, params),
                 )
+            self.track_turn(method, params)
             if method == "thread/tokenUsage/updated":
                 # A missing id cannot be assigned to whichever turn runs now.
                 turn_id = params.get("turnId")
                 if turn_id:
                     so_far = Usage.from_json(params["cost"]["turn_tokens"])
                     assert so_far is not None
-                    self.turn_usage[turn_id] = so_far
+                    self.turn_usage[thread_id, turn_id] = so_far
             await self.runner.publisher.publish(
                 self.runner.publisher.session_channel(session_id), event
             )
@@ -881,8 +906,8 @@ class SandboxLink:
                     if w["error"] == "execution environment disconnected":
                         w["error"] = None
             return
-        w = self.turn_waiters.get(turn_id) if turn_id else None
-        if w is None or thread_id_of(params) != w["thread_id"]:
+        w = self._turn_waiter(thread_id_of(params), turn_id)
+        if w is None:
             return
         if guard := w.get("probe_guard"):
             if method in ("item/started", "item/completed"):
@@ -945,7 +970,7 @@ class SandboxLink:
                 w["future"].set_result(True)
 
     def _forget_turn(self, thread_id: str, turn_id: str) -> None:
-        waiter = self.turn_waiters.pop(turn_id, None)
+        waiter = self.turn_waiters.pop((thread_id, turn_id), None)
         if (
             waiter
             and (binding := waiter.get("attempt_bound")) is not None
@@ -1146,13 +1171,14 @@ class SandboxLink:
 
         def register_turn(result):
             nonlocal turn_id
-            turn_id = ((result or {}).get("turn") or {}).get("id")
-            if turn_id:
+            turn = _start_receipt(result, thread_id)
+            if turn is not None:
+                turn_id = str(turn["id"])
                 if waiter["compute_guard"] is not None:
                     waiter["idle_guard"] = StepProgressGuard(
                         loop.time() - self.waited(thread_id)
                     )
-                self.turn_waiters[turn_id] = waiter
+                self.turn_waiters[thread_id, turn_id] = waiter
                 self.active_turns[thread_id] = turn_id
 
         # The next turn may select another model on the same connection. Use
@@ -1162,7 +1188,7 @@ class SandboxLink:
         # Register on the reply frame itself: the same socket can already have
         # queued the final text, usage and completion while the caller is asleep.
         try:
-            result = await client.request(
+            await client.request(
                 "turn/start",
                 {
                     "threadId": thread_id,
@@ -1177,13 +1203,13 @@ class SandboxLink:
                     turn_id=None,
                     final_text=None,
                     tokens={},
-                    error=f"turn/start returned no turn id: {result}",
+                    error="Turn start requires original receipt verification",
                 )
             await self.record_capability_turn(thread_id, turn_id, prepared_scope)
         except BaseException:
             if turn_id:
                 self._forget_turn(thread_id, turn_id)
-                self.turn_usage.pop(turn_id, None)
+                self.turn_usage.pop((thread_id, turn_id), None)
             raise
         started, waited_before = loop.time(), self.waited(thread_id)
         capability_waiting = False
@@ -1366,7 +1392,7 @@ class SandboxLink:
                 self._wait_ended(thread_id)
             self._forget_turn(thread_id, turn_id)
         # 这一轮花的 = 这一轮里每次调用相加。不拿这条线的累计来算
-        used = self.turn_usage.pop(turn_id, Usage())
+        used = self.turn_usage.pop((thread_id, turn_id), Usage())
         stop = self.user_stops.pop(thread_id, None)
         return TurnResult(
             turn_id=turn_id,
@@ -1610,7 +1636,14 @@ class SandboxLink:
         # the durable binding of this exact expert attempt.
         thread_id = thread_id_of(params)
         turn_id = params.get("turnId")
-        waiter = self.turn_waiters.get(turn_id) if isinstance(turn_id, str) else None
+        waiter = self._turn_waiter(thread_id, turn_id)
+        if not waiter and any(
+            w.get("attempt_bound") is not None
+            and (tid == thread_id or (not thread_id and turn == turn_id))
+            for (tid, turn), w in self.turn_waiters.items()
+        ):
+            await client.respond_error(rid, -32600, "Expert turn identity mismatch")
+            return
         if waiter and (binding := waiter.get("attempt_bound")) is not None:
             if (
                 thread_id is None
@@ -1836,7 +1869,7 @@ class SandboxLink:
             session = await repo.get_session(sid)
             binding = await self._current_permissions(repo, session, params)
             if not binding:
-                waiter = self.turn_waiters.get(params.get("turnId"))
+                waiter = self._turn_waiter(thread_id_of(params), params.get("turnId"))
                 if waiter and waiter.get("probe_guard"):
                     waiter["probe_guard"].failure = "unexpected_native_approval"
                 async with repo.transaction():
@@ -3234,8 +3267,8 @@ class Runner:
             result = await agent.start_turn(
                 client, session["thread_id"], payload, capability_inputs, plan.settings
             )
-            turn = (result or {}).get("turn") or {}
-            if not turn.get("id"):
+            turn = _start_receipt(result, session["thread_id"])
+            if turn is None:
                 raise RuntimeError("Turn start requires original receipt verification")
             async with self.stores() as repo:
                 async with repo.transaction():

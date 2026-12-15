@@ -2656,3 +2656,148 @@ async def test_late_or_unbound_stop_never_interrupts_a_successor(db, change):
     finally:
         await _close(runner)
         await fake.close()
+
+
+async def test_shared_socket_keeps_same_native_turn_ids_separate(db):
+    """Two expert sessions on one sandbox. The peer numbers turns per thread."""
+
+    class PerThreadServer(FakeAppServer):
+        def __init__(self):
+            super().__init__()
+            self.started = []
+
+        async def handle(self, ws, msg):
+            if msg["method"] != "turn/start":
+                await super().handle(ws, msg)
+                return
+            thread = msg["params"]["threadId"]
+            await ws.send(
+                json.dumps(
+                    {
+                        "id": msg["id"],
+                        "result": {"turn": {"id": "local-1", "threadId": thread}},
+                    }
+                )
+            )
+            self.started.append(thread)
+            if len(self.started) != 2:
+                return
+            for i, tid in enumerate(self.started, start=1):
+                await ws.send(
+                    json.dumps(
+                        {
+                            "method": "thread/tokenUsage/updated",
+                            "params": {
+                                "threadId": tid,
+                                "turnId": "local-1",
+                                "tokenUsage": self.meter.report(tid, i * 1000),
+                            },
+                        }
+                    )
+                )
+            for tid in self.started:
+                await ws.send(
+                    json.dumps(
+                        {
+                            "method": "turn/completed",
+                            "params": {
+                                "threadId": tid,
+                                "turn": {
+                                    "id": "local-1",
+                                    "status": "completed",
+                                    "items": [{"type": "agentMessage", "text": tid}],
+                                },
+                            },
+                        }
+                    )
+                )
+
+    fake = PerThreadServer()
+    await fake.start()
+    runner, sb, first, thread = await _started(db, fake, kind="expert")
+    try:
+        async with db() as conn:
+            repo = WorkbenchRepository(conn)
+            session = await repo.get_session(first)
+            second = (
+                await seed_bound_session(
+                    repo,
+                    kind="expert",
+                    owner_actor_id=OWNER,
+                    sandbox_id=sb,
+                    environment_id=str(session["environment_id"]),
+                    project_root="/home/u/research/proj-b",
+                )
+            )["session_id"]
+            async with repo.transaction():
+                await repo.enqueue_command(
+                    session_id=second,
+                    sandbox_id=sb,
+                    kind="session.start_thread",
+                    payload={},
+                )
+        assert await runner.run_once() == 1
+        async with db() as conn:
+            other = (await WorkbenchRepository(conn).get_session(second))["thread_id"]
+        assert other and other != thread
+        for sid in (first, second):
+            await _task(db, sid, sid, attempt=True)
+        link = runner.links[sb]
+        results = await asyncio.gather(
+            *(link.run_turn(tid, "same", timeout=2) for tid in (thread, other))
+        )
+        assert len(fake.auth_headers) == 1 and sorted(fake.started) == sorted(
+            [thread, other]
+        )
+        for tid, result in zip((thread, other), results, strict=True):
+            assert result.completion_confirmed and not result.error
+            assert result.final_text == tid and result.usage_known
+            assert result.tokens["input"] == 400 * (fake.started.index(tid) + 1)
+        assert not link.turn_waiters and not link.turn_usage
+        assert not any(r["method"] == "turn/interrupt" for r in fake.requests)
+    finally:
+        await _close(runner)
+        await fake.close()
+
+
+@pytest.mark.parametrize("mismatch", ["thread/resume", "turn/start"])
+async def test_wrong_native_thread_never_confirms_or_repeats_a_turn(db, mismatch):
+    class OtherThreadServer(FakeAppServer):
+        async def handle(self, ws, msg):
+            if msg["method"] != mismatch:
+                return await super().handle(ws, msg)
+            wrong = (
+                {"thread": {"id": "other"}}
+                if mismatch == "thread/resume"
+                else {"turn": {"id": "stray", "threadId": "other"}}
+            )
+            await ws.send(json.dumps({"id": msg["id"], "result": wrong}))
+
+    fake = OtherThreadServer()
+    await fake.start()
+    runner, sb, sid, thread = await _started(db, fake)
+    try:
+        await runner.links[sb].client.close()
+        fake.restart()
+        async with db() as conn:
+            service = SessionService(WorkbenchRepository(conn))
+            await service.accept_user_turn(sid, OWNER, "same", "bound")
+        assert await runner.run_once() == 1
+        assert not await runner.run_once()
+        starts = [r for r in fake.requests if r["method"] == "turn/start"]
+        assert len(starts) == int(mismatch == "turn/start")
+        if mismatch == "thread/resume":
+            assert thread not in runner.links[sb].live_threads
+            assert not any(r["method"] == "thread/inject_items" for r in fake.requests)
+        async with db() as conn:
+            repo = WorkbenchRepository(conn)
+            assert (await repo.get_session(sid))["thread_id"] == thread
+            assert not await repo.list_record_events(
+                session_id=sid, types=("turn/accepted",)
+            )
+            assert (await SessionService(repo).lookup_turn(OWNER, "bound"))[
+                "status"
+            ] == "verification_required"
+    finally:
+        await _close(runner)
+        await fake.close()

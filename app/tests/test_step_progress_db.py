@@ -105,7 +105,7 @@ async def test_hard_timeout_waits_but_human_approval_does_not_consume_idle_time(
     await fake.start()
     runner = None
     try:
-        runner, sb, sid, thread = await _started(db, fake)
+        runner, sb, sid, thread = await _started(db, fake, kind="expert")
         await _task(db, sid, "step-time-limit", attempt=True)
         monkeypatch.setattr(
             "app.domain.workbench.step_progress.STEP_IDLE_SECONDS",

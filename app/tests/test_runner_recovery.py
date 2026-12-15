@@ -103,7 +103,7 @@ async def test_usage_retry_after_failed_append():
     ]
     await link.on_notification("thread/tokenUsage/updated", report)
     assert repo.append_event.await_count == 2
-    assert link.turn_usage["turn"].input == 41
+    assert link.turn_usage["thread", "turn"].input == 41
 
     # An unbound usage notice is not evidence for the active successor.
     link.active_turns["thread"] = "successor"
@@ -116,7 +116,7 @@ async def test_usage_retry_after_failed_append():
     )
     assert repo.append_event.await_count == 3
     assert repo.append_event.await_args.kwargs["payload"].get("turnId") is None
-    assert "successor" not in link.turn_usage
+    assert ("thread", "successor") not in link.turn_usage
     assert (
         repo.append_event.await_args.kwargs["payload"]["cost"]["call_tokens"]["input"]
         == 3

@@ -162,7 +162,7 @@ async def test_missing_turn_and_unknown_read_are_not_terminal(reply, monkeypatch
 def test_only_explicit_exact_turn_zero_usage_is_known(last, turn_id, thread_id, known):
     link = SandboxLink(SimpleNamespace(), {"id": "sandbox"})
     waiter = {"thread_id": "thread", "reported": False}
-    link.turn_waiters["turn"] = waiter
+    link.turn_waiters["thread", "turn"] = waiter
     link.priced(
         "thread/tokenUsage/updated",
         {
@@ -217,7 +217,10 @@ async def test_native_input_cannot_open_until_its_own_attempt_is_bound(
     opened = AsyncMock()
     monkeypatch.setattr(link, "_on_user_input", opened)
     bound = asyncio.get_running_loop().create_future()
-    link.turn_waiters["turn"] = {"thread_id": "thread", "attempt_bound": bound}
+    link.turn_waiters["thread", "turn"] = {
+        "thread_id": "thread",
+        "attempt_bound": bound,
+    }
     link.active_turns["thread"] = "turn"
     params = {"turnId": "turn", "threadId": "thread"}
 
@@ -239,3 +242,69 @@ async def test_native_input_cannot_open_until_its_own_attempt_is_bound(
     else:
         opened.assert_not_awaited()
         client.respond_error.assert_awaited_once()
+
+
+async def test_same_number_on_another_thread_does_not_release_native_input(monkeypatch):
+    link = SandboxLink(SimpleNamespace(), {"id": "sandbox"})
+    link.client = AsyncMock()
+    opened = AsyncMock()
+    monkeypatch.setattr(link, "_on_user_input", opened)
+    method = "item/tool/requestUserInput"
+    loop = asyncio.get_running_loop()
+    for thread in ("a", "b"):
+        link.turn_waiters[thread, "1"] = {
+            "thread_id": thread,
+            "attempt_bound": loop.create_future(),
+        }
+        link.active_turns[thread] = "1"
+    params = {"threadId": "a", "turnId": "1"}
+    pending = asyncio.create_task(link.on_server_request(1, method, params))
+    link._forget_turn("b", "1")
+    await asyncio.sleep(0)
+    assert not pending.done()
+    for i, other in enumerate(
+        ({"threadId": "a", "turnId": "old"}, {"turnId": "1"}), start=2
+    ):
+        await link.on_server_request(i, method, other)
+    assert link.client.respond_error.await_count == 2
+    opened.assert_not_awaited()
+    link.turn_waiters["a", "1"]["attempt_bound"].set_result(True)
+    await asyncio.wait_for(pending, 1)
+    opened.assert_awaited_once_with(1, params)
+
+
+async def test_early_completion_only_closes_the_original_capability_scope():
+    repo = AsyncMock()
+
+    @asynccontextmanager
+    async def stores():
+        yield repo
+
+    repo.transaction = stores
+    repo.get_session_by_thread.side_effect = lambda t: {"id": t}
+    repo.get_session.side_effect = lambda sid, **kw: {"id": sid, "thread_id": sid}
+    link = SandboxLink(
+        SimpleNamespace(
+            stores=stores,
+            model_families={},
+            capabilities=Mock(),
+            publisher=SimpleNamespace(session_channel=Mock(), publish=AsyncMock()),
+        ),
+        {"id": "sandbox"},
+    )
+    link.threads.update({"a": "a", "b": "b"})
+    await link.on_notification(
+        "turn/completed",
+        {"threadId": "a", "turn": {"id": "1", "status": "interrupted"}},
+    )
+    repo.capability_runtime_event.reset_mock()
+    await link.record_capability_turn("b", "1", "scope-b")
+    repo.capability_runtime_event.assert_awaited_once_with(
+        "b", "scope-b", "1", started=True
+    )
+    await link.record_capability_turn("a", "1", "scope-a")
+    assert repo.capability_runtime_event.await_count == 3
+    repo.capability_runtime_event.assert_awaited_with(
+        "a", "scope-a", "1", started=False, aborted=True
+    )
+    assert not link.capability_finished

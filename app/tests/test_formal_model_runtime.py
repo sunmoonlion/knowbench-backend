@@ -103,7 +103,9 @@ async def test_probe_never_turns_native_questions_into_operation_approval(method
     )
     link.client = AsyncMock()
     guard = FormalProbeGuard(Decimal("1"))
-    link.turn_waiters = {"turn": {"thread_id": "thread", "probe_guard": guard}}
+    link.turn_waiters = {
+        ("thread", "turn"): {"thread_id": "thread", "probe_guard": guard}
+    }
     if method == "question":
         await link._on_user_input(
             1,

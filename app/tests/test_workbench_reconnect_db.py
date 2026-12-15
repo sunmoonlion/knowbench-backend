@@ -237,13 +237,16 @@ async def test_offline_or_cancelled_probe_does_not_contact_execution_server(db):
 def test_environment_notifications_are_thread_scoped_and_short_recovery_is_not_failure():
     link = SandboxLink(None, {"id": "sandbox"})
     link.turn_waiters = {
-        "a": {"thread_id": "thread-a", "env_lost": False, "error": None},
-        "b": {"thread_id": "thread-b", "env_lost": False, "error": None},
+        ("thread-a", "a"): {"thread_id": "thread-a", "env_lost": False, "error": None},
+        ("thread-b", "b"): {"thread_id": "thread-b", "env_lost": False, "error": None},
     }
     link._feed_turn_waiters("thread/environment/disconnected", {"threadId": "thread-a"})
-    assert link.turn_waiters["a"]["env_lost"] and not link.turn_waiters["b"]["env_lost"]
+    assert (
+        link.turn_waiters["thread-a", "a"]["env_lost"]
+        and not link.turn_waiters["thread-b", "b"]["env_lost"]
+    )
     link._feed_turn_waiters("thread/environment/connected", {"threadId": "thread-a"})
     assert (
-        not link.turn_waiters["a"]["env_lost"]
-        and link.turn_waiters["a"]["error"] is None
+        not link.turn_waiters["thread-a", "a"]["env_lost"]
+        and link.turn_waiters["thread-a", "a"]["error"] is None
     )
