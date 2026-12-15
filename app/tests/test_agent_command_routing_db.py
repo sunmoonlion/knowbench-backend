@@ -91,6 +91,7 @@ async def test_same_sandbox_routes_turns_to_their_own_session_and_agent(
                     "sandbox_id": sb,
                     "agent_target": DEFAULT,
                     "kind": "approval.respond",
+                    "lease_generation": link.generation,
                     "payload": {"request_id": "foreign-question"},
                 }
             )

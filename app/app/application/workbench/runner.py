@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 import secrets
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -255,6 +256,8 @@ class SandboxLink:
         self.runner = runner
         self.sandbox = sandbox
         self.sandbox_id = str(sandbox["id"])
+        self.generation: str | None = None
+        self._observed_turns: dict[tuple[str, str], None] = {}
         self.client: AppServerConnection | None = None
         self.threads: dict[str, str] = {}  # thread_id -> session_id
         self.session_targets: dict[
@@ -297,6 +300,32 @@ class SandboxLink:
         # thread_id -> {"note": 用户附的话, "source": user / timeout}
         self.user_stops: dict[str, dict[str, Any]] = {}
 
+    def _remember_turn(self, thread: str, turn: str) -> None:
+        key = thread, turn
+        self._observed_turns[key] = None
+        if len(self._observed_turns) > 256:
+            self._observed_turns.pop(next(iter(self._observed_turns)))
+
+    async def _still_held(self, repo: WorkbenchStore, *, lock: bool = False) -> bool:
+        return (
+            self.generation is not None
+            and self.generation
+            == await repo.sandbox_generation(
+                self.sandbox_id, runner_id=self.runner.runner_id, lock=lock
+            )
+        )
+
+    async def _require_held(self, repo: WorkbenchStore) -> None:
+        if not await self._still_held(repo, lock=True):
+            raise ConnectionError("Sandbox channel lease changed")
+
+    @asynccontextmanager
+    async def _channel_transaction(self, repo: WorkbenchStore):
+        async with repo.transaction():
+            if self.generation is not None:
+                await self._require_held(repo)
+            yield
+
     async def ensure_connected(self) -> AppServerConnection:
         async with self._lock:
             if self.client is not None and self.client.connected:
@@ -312,20 +341,42 @@ class SandboxLink:
             for fut in list(self.pending_approvals.values()):
                 if not fut.done():
                     fut.set_result(_CONNECTION_LOST)
-            await self.runner.expire_approvals(
-                self.sandbox_id, "connection to the sandbox re-established"
+            self.generation = await self.runner.start_channel(
+                self.sandbox_id, self.generation
             )
+
+            async def before_send() -> None:
+                async with self.runner.stores() as repo:
+                    if not await self._still_held(repo) or self.client is not client:
+                        raise ConnectionError("Sandbox channel lease changed")
+
+            async def receive(rid: Any, method: str, params: dict[str, Any]) -> None:
+                try:
+                    await before_send()
+                except ConnectionError:
+                    await client.respond_error(
+                        rid, -32600, "Sandbox channel lease changed"
+                    )
+                    return
+                await self.on_server_request(rid, method, params)
+
+            async def notify(method: str, params: dict[str, Any]) -> None:
+                if self.client is client:
+                    await self.on_notification(method, params)
+
             client = self.runner.connector.open(
                 self.sandbox,
-                on_notification=self.on_notification,
-                on_server_request=self.on_server_request,
+                on_notification=notify,
+                on_server_request=receive,
+                before_send=before_send,
             )
+            self.client = client
             try:
                 await client.connect()
             except BaseException:
+                self.client = None
                 await client.close()
                 raise
-            self.client = client
             log.info(
                 "sandbox link up sandbox=%s url=%s",
                 self.sandbox_id,
@@ -351,6 +402,7 @@ class SandboxLink:
         for turn in ((resumed or {}).get("thread") or {}).get("turns") or []:
             if turn.get("status") == "inProgress" and turn.get("id"):
                 self.active_turns[thread_id] = str(turn["id"])
+                self._remember_turn(thread_id, str(turn["id"]))
         self.live_threads.add(thread_id)
         log.info("thread resumed sandbox=%s thread=%s", self.sandbox_id, thread_id)
 
@@ -557,6 +609,8 @@ class SandboxLink:
         if not scope or not turn_id:
             return
         async with self.runner.stores() as repo, repo.transaction():
+            if self.generation and not await self._still_held(repo, lock=True):
+                return
             sid = await self.session_for_thread(thread_id, repo, for_update=True)
             if sid:
                 await repo.capability_runtime_event(sid, scope, turn_id, started=True)
@@ -703,6 +757,7 @@ class SandboxLink:
             return
         if method == "turn/started":
             self.active_turns[thread_id] = turn_id
+            self._remember_turn(thread_id, turn_id)
             self.remember_model(thread_id, params.get("turn"))
         elif method == "turn/completed":
             if self.active_turns.get(thread_id) == turn_id:
@@ -811,6 +866,8 @@ class SandboxLink:
         if not isinstance(primary, str) or not primary.strip() or len(primary) > 128:
             return
         async with self.runner.stores() as repo, repo.transaction():
+            if self.generation and not await self._still_held(repo, lock=True):
+                return
             sid = await self.session_for_thread(primary, repo, for_update=True)
             if not sid:
                 return
@@ -854,6 +911,25 @@ class SandboxLink:
             return
         async with self.runner.stores() as repo:
             async with repo.transaction():
+                # After a takeover only an already observed turn can supply late
+                # receipts. It must not reopen tools, prompts or an execution scope.
+                late = self.generation is not None and not await self._still_held(
+                    repo, lock=True
+                )
+                if late:
+                    native_turn = params.get("turnId") or (
+                        params.get("turn") or {}
+                    ).get("id")
+                    if (
+                        method
+                        not in {
+                            "turn/completed",
+                            "item/completed",
+                            "thread/tokenUsage/updated",
+                        }
+                        or (thread_id, native_turn) not in self._observed_turns
+                    ):
+                        return
                 # Lock the exact current session before the cursor advisory lock.
                 session_id = await self.session_for_thread(
                     thread_id, repo, for_update=True
@@ -877,7 +953,11 @@ class SandboxLink:
                     if priced is None:
                         return
                     params = priced
-                if self.runner.capabilities is not None and method == "turn/completed":
+                if (
+                    not late
+                    and self.runner.capabilities is not None
+                    and method == "turn/completed"
+                ):
                     # Scope revocation updates the selection; append_event below
                     # also writes the session cursor. Match approvals/selection
                     # changes by locking the session before either mutation.
@@ -899,8 +979,9 @@ class SandboxLink:
                     event_type=method,
                     payload=native_event_payload(method, params),
                 )
-            self.track_turn(method, params)
-            if method == "thread/tokenUsage/updated":
+            if not late:
+                self.track_turn(method, params)
+            if not late and method == "thread/tokenUsage/updated":
                 # A missing id cannot be assigned to whichever turn runs now.
                 turn_id = params.get("turnId")
                 if turn_id:
@@ -910,7 +991,8 @@ class SandboxLink:
             await self.runner.publisher.publish(
                 self.runner.publisher.session_channel(session_id), event
             )
-        self._feed_turn_waiters(method, params)
+        if not late:
+            self._feed_turn_waiters(method, params)
 
     def _feed_turn_waiters(self, method: str, params: dict[str, Any]) -> None:
         turn_id = params.get("turnId") or (params.get("turn") or {}).get("id")
@@ -1207,6 +1289,7 @@ class SandboxLink:
                     )
                 self.turn_waiters[thread_id, turn_id] = waiter
                 self.active_turns[thread_id] = turn_id
+                self._remember_turn(thread_id, turn_id)
 
         # The next turn may select another model on the same connection. Use
         # the requested model for estimates until Codex confirms the actual one.
@@ -1815,7 +1898,7 @@ class SandboxLink:
             )
             if tier in ("allow", "deny"):
                 decision = "accept" if tier == "allow" else "decline"
-                async with repo.transaction():
+                async with self._channel_transaction(repo):
                     await repo.log_approval(
                         session_id=session_id,
                         task_id=task_id,
@@ -1907,7 +1990,7 @@ class SandboxLink:
                 waiter = self._turn_waiter(thread_id_of(params), params.get("turnId"))
                 if waiter and waiter.get("probe_guard"):
                     waiter["probe_guard"].failure = "unexpected_native_approval"
-                async with repo.transaction():
+                async with self._channel_transaction(repo):
                     await repo.log_approval(
                         session_id=sid,
                         task_id=None,
@@ -1968,7 +2051,7 @@ class SandboxLink:
             await self._settle_timeout(session=session, where=where, opened=opened)
         allowed = False
         async with self.runner.stores() as repo:
-            async with repo.transaction():
+            async with self._channel_transaction(repo):
                 current = await repo.get_session(
                     sid, owner_actor_id=str(session["owner_actor_id"]), for_update=True
                 )
@@ -2072,7 +2155,7 @@ class SandboxLink:
         """问人只有一条路：开 Interaction。任务运行时驾驶时 Task 同一提交进 WAITING；自驾只开待办。"""
         session_id = str(session["id"])
         task = where["task"]
-        async with self.runner.stores() as repo:
+        async with self.runner.stores() as repo, self._channel_transaction(repo):
             if task is not None:
                 opened = await Ledger(repo).open_interaction(
                     str(task["id"]),
@@ -2084,30 +2167,29 @@ class SandboxLink:
                 ev = opened["event"]
             else:
                 token = secrets.token_urlsafe(32)
-                async with repo.transaction():
-                    iid = await repo.insert_interaction(
-                        session_id=session_id,
-                        task_id=None,
-                        attempt_id=None,
-                        kind=kind,
-                        prompt=prompt.model_dump(),
-                        subject_digest=None,
-                        token=token,
-                        target_state_version=None,
-                        expires_at=datetime.now(UTC) + timedelta(hours=1),
-                    )
-                    ev = await repo.append_event(
-                        session_id=session_id,
-                        kind="approval" if kind == "tool_approval" else "interaction",
-                        event_type="interaction/opened",
-                        payload={
-                            "interaction_id": iid,
-                            "kind": kind,
-                            "token": token,
-                            "subject": prompt.subject,
-                            "prompt": prompt.model_dump(),
-                        },
-                    )
+                iid = await repo.insert_interaction(
+                    session_id=session_id,
+                    task_id=None,
+                    attempt_id=None,
+                    kind=kind,
+                    prompt=prompt.model_dump(),
+                    subject_digest=None,
+                    token=token,
+                    target_state_version=None,
+                    expires_at=datetime.now(UTC) + timedelta(hours=1),
+                )
+                ev = await repo.append_event(
+                    session_id=session_id,
+                    kind="approval" if kind == "tool_approval" else "interaction",
+                    event_type="interaction/opened",
+                    payload={
+                        "interaction_id": iid,
+                        "kind": kind,
+                        "token": token,
+                        "subject": prompt.subject,
+                        "prompt": prompt.model_dump(),
+                    },
+                )
                 opened = {"interaction_id": iid, "token": token, "event": ev}
         await self.runner.publisher.publish(
             self.runner.publisher.session_channel(session_id), ev
@@ -2238,7 +2320,7 @@ class SandboxLink:
         async with self.runner.stores() as repo:
             if where["task"] is None:
                 session_id = str(session["id"])
-                async with repo.transaction():
+                async with self._channel_transaction(repo):
                     if not await repo.expire_session_wait(
                         session_id=session_id,
                         interaction_id=opened["interaction_id"],
@@ -2259,12 +2341,13 @@ class SandboxLink:
                 )
                 return
             try:
-                await Ledger(repo).respond_interaction(
-                    opened["interaction_id"],
-                    token=opened["token"],
-                    response={"decision": DECISION_CANCEL, "timeout": True},
-                    owner_actor_id=str(session["owner_actor_id"]),
-                )
+                async with self._channel_transaction(repo):
+                    await Ledger(repo).respond_interaction(
+                        opened["interaction_id"],
+                        token=opened["token"],
+                        response={"decision": DECISION_CANCEL, "timeout": True},
+                        owner_actor_id=str(session["owner_actor_id"]),
+                    )
             except Exception:  # noqa: BLE001
                 log.exception(
                     "timeout settle failed interaction=%s", opened["interaction_id"]
@@ -2359,7 +2442,7 @@ class SandboxLink:
         )
         note = _note_of(response)
         async with self.runner.stores() as repo:
-            async with repo.transaction():
+            async with self._channel_transaction(repo):
                 if decision == DECISION_ACCEPT_TASK:
                     await repo.insert_tool_grant(
                         session_id=session_id,
@@ -2487,7 +2570,7 @@ class SandboxLink:
                         if asked >= policy.max_questions:
                             refuse = "quota"
             if refuse:
-                async with repo.transaction():
+                async with self._channel_transaction(repo):
                     ev = await repo.append_event(
                         session_id=session_id,
                         kind="interaction",
@@ -2574,7 +2657,7 @@ class SandboxLink:
             for q in questions
         }
         async with self.runner.stores() as repo:
-            async with repo.transaction():
+            async with self._channel_transaction(repo):
                 ev = await repo.append_event(
                     session_id=str(session["id"]),
                     kind="interaction",
@@ -2688,6 +2771,7 @@ class Runner:
         session: dict[str, Any],
         *,
         task_id: str | None = None,
+        claim_generation: str | None = None,
     ) -> SandboxLink:
         if task_id:
             assignment, _ = await collaboration_runtime.assignment_for(repo, task_id)
@@ -2696,9 +2780,15 @@ class Runner:
             if assignment and assignment.definition_id != session["agent_target"]:
                 raise RuntimeError("Task belongs to another Agent")
         sandbox_id = str(session["sandbox_id"])
-        if not await repo.sandbox_held(sandbox_id, runner_id=self.runner_id):
+        generation = await repo.sandbox_generation(sandbox_id, runner_id=self.runner_id)
+        if not generation:
             raise RuntimeError("Runner does not hold the sandbox lease")
+        if claim_generation is not None and claim_generation != generation:
+            raise ConnectionError("Command belongs to a superseded sandbox lease")
         link = await self.link_for(sandbox_id, repo)
+        if link.generation not in (None, generation):
+            raise ConnectionError("Previous sandbox channel is no longer current")
+        link.generation = generation
         link.bind_session(session)
         return link
 
@@ -2777,11 +2867,18 @@ class Runner:
             except Exception:  # noqa: BLE001
                 pass
 
-    async def expire_approvals(self, sandbox_id: str, reason: str) -> None:
-        async with self.stores() as repo:
-            async with repo.transaction():
-                events = await self._expire_approvals(repo, sandbox_id, reason)
+    async def start_channel(self, sandbox_id: str, expected: str | None) -> str:
+        async with self.stores() as repo, repo.transaction():
+            generation = await repo.sandbox_generation(
+                sandbox_id, runner_id=self.runner_id, lock=True
+            )
+            if not generation or expected not in (None, generation):
+                raise ConnectionError("Cannot reconnect a superseded sandbox channel")
+            events = await self._expire_approvals(
+                repo, sandbox_id, "connection to the sandbox re-established"
+            )
         await self._publish_expirations(events)
+        return generation
 
     async def _expire_approvals(
         self, repo: WorkbenchStore, sandbox_id: str, reason: str
@@ -3202,7 +3299,10 @@ class Runner:
                     if not await self._verify_interrupt(repo, cmd):
                         return
             link = await self.link_for_session(
-                repo, session, task_id=payload.get("task_id")
+                repo,
+                session,
+                task_id=payload.get("task_id"),
+                claim_generation=str(cmd.get("lease_generation")),
             )
             if kind == "approval.respond":
                 pending = link.pending_threads.get(payload["request_id"])
@@ -3320,6 +3420,7 @@ class Runner:
             turn = _start_receipt(result, session["thread_id"])
             if turn is None:
                 raise RuntimeError("Turn start requires original receipt verification")
+            link._remember_turn(session["thread_id"], turn["id"])
             async with self.stores() as repo:
                 async with repo.transaction():
                     current = await repo.get_session(session_id, for_update=True)
@@ -3603,6 +3704,7 @@ class Runner:
                 return
             session = await repo.get_session(str(session["id"]))
             async with repo.transaction():
+                await link._require_held(repo)
                 await repo.cas_task(
                     task_id,
                     expected_version=int(task["state_version"]),
@@ -3782,6 +3884,7 @@ class Runner:
             payload["replaced_thread_id"] = replaced
         async with self.stores() as repo:
             async with repo.transaction():
+                await link._require_held(repo)
                 current = await repo.get_session(sid, for_update=True)
                 if (
                     current["thread_id"] != session["thread_id"]

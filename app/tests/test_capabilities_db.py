@@ -598,7 +598,20 @@ async def test_new_runner_closes_persisted_scope_without_in_memory_scope(
         async with runner.stores() as repo, repo.transaction():
             await runner._take_over(repo, sandbox_id)
     else:
-        await runner.expire_approvals(sandbox_id, "connection re-established")
+        async with runner.stores() as repo, repo.transaction():
+            await repo.enqueue_command(
+                session_id=sid,
+                sandbox_id=sandbox_id,
+                kind="session.start_thread",
+                payload={},
+            )
+            assert sandbox_id in await repo.acquire_leases(
+                runner_id=runner.runner_id, ttl_seconds=60
+            )
+            generation = await repo.sandbox_generation(
+                sandbox_id, runner_id=runner.runner_id
+            )
+        assert await runner.start_channel(sandbox_id, generation) == generation
     async with db() as s:
         repo = WorkbenchRepository(s)
         svc = service(repo, remote)

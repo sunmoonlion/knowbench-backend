@@ -151,7 +151,11 @@ async def test_crash_after_claim_never_starts_a_second_turn_and_keeps_unknown_co
             row = (await repo.list_test_cases(str(request.run_id)))[0]
             task_id = str(row["task_id"])
             talk = await repo.get_session(str(row["session_id"]))
-            link = await runner.link_for(str(talk["sandbox_id"]), repo)
+            async with repo.transaction():
+                assert str(talk["sandbox_id"]) in await repo.acquire_leases(
+                    runner_id=runner.runner_id, ttl_seconds=60
+                )
+            link = await runner.link_for_session(repo, talk, task_id=task_id)
         await runner._thread_for_task(task_id, talk, link)
         driver = FormalModelExecution(runner.stores, LostDriver(), factory)
         running = asyncio.create_task(driver.drive(task_id))

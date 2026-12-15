@@ -4606,15 +4606,28 @@ class WorkbenchRepository(
         )
         return [str(x[0]) for x in r.all()]
 
-    async def sandbox_held(
-        self, sandbox_id: str, *, runner_id: str | None = None
-    ) -> bool:
+    async def sandbox_generation(
+        self, sandbox_id: str, *, runner_id: str, lock: bool = False
+    ) -> str | None:
+        # Lock before session/interaction changes, never across a network wait.
+        return await self.session.scalar(
+            text(
+                """
+            SELECT generation::text FROM workbench_sandbox_leases
+            WHERE sandbox_id=:sandbox AND runner_id=:runner AND expires_at>clock_timestamp()
+            """
+                + ("FOR SHARE" if lock else "")
+            ),
+            {"sandbox": sandbox_id, "runner": runner_id},
+        )
+
+    async def sandbox_held(self, sandbox_id: str) -> bool:
         r = await self.session.execute(
             text(
-                """select 1 from workbench_sandbox_leases where sandbox_id = :s and expires_at > now()
-                   and (cast(:runner as text) is null or runner_id = :runner)"""
+                """select 1 from workbench_sandbox_leases
+                   where sandbox_id = :s and expires_at > clock_timestamp()"""
             ),
-            {"s": sandbox_id, "runner": runner_id},
+            {"s": sandbox_id},
         )
         return r.first() is not None
 

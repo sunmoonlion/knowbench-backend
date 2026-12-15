@@ -71,7 +71,11 @@ async def started(db, fake):
                     "id": row["sandbox_id"],
                 },
             )
-        link = await runner.link_for(str(row["sandbox_id"]), repo)
+        async with repo.transaction():
+            assert str(row["sandbox_id"]) in await repo.acquire_leases(
+                runner_id=runner.runner_id, ttl_seconds=60
+            )
+        link = await runner.link_for_session(repo, row, task_id=ctx.tid)
     await runner._thread_for_task(ctx.tid, row, link)
     async with db() as session:
         thread = (await WorkbenchRepository(session).get_session(ctx.sid))["thread_id"]

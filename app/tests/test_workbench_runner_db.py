@@ -285,6 +285,8 @@ class FakeAppServer:
                     }
                 )
                 decision = await asyncio.wait_for(fut, 20)
+                if decision is None:  # protocol error, no action was approved
+                    return
                 if decision.get("decision") == "cancel":
                     cancelled = True
                     break

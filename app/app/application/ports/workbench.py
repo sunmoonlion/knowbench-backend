@@ -137,6 +137,7 @@ class AppServerConnector(Protocol):
         *,
         on_notification: NotificationHandler,
         on_server_request: ServerRequestHandler,
+        before_send: Callable[[], Awaitable[None]] | None = None,
     ) -> AppServerConnection:
         """按沙箱记录里的地址与令牌引用建一条还没接通的连接。令牌引用由实现去解。"""
         ...
@@ -999,9 +1000,11 @@ class WorkbenchStore(Protocol):
         """续本 runner 的租约；返回仍归本 runner 的沙箱 id（丢了的就不在里面）。"""
         ...
 
-    async def sandbox_held(
-        self, sandbox_id: str, *, runner_id: str | None = None
-    ) -> bool:
+    async def sandbox_generation(
+        self, sandbox_id: str, *, runner_id: str, lock: bool = False
+    ) -> str | None: ...
+
+    async def sandbox_held(self, sandbox_id: str) -> bool:
         """这个沙箱现在有没有 runner 握着（租约没过期）。给页面一个真的「没有掉线」的信号。"""
         ...
 

@@ -11,7 +11,7 @@ import json
 import logging
 import os
 import socket
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from ipaddress import ip_address
 from typing import Any
 
@@ -58,6 +58,7 @@ class AppServerClient:
         *,
         on_notification: NotificationHandler,
         on_server_request: ServerRequestHandler,
+        before_send: Callable[[], Awaitable[None]] | None = None,
         client_name: str = "sunmoon-workbench",
         client_version: str = "0.1.0",
     ):
@@ -65,6 +66,7 @@ class AppServerClient:
         self._token = token
         self._on_notification = on_notification
         self._on_server_request = on_server_request
+        self._before_send = before_send
         self._client_name = client_name
         self._client_version = client_version
         self._ws: ClientConnection | None = None
@@ -239,6 +241,8 @@ class AppServerClient:
     ) -> Any:
         if self._ws is None or self.closed.is_set():
             raise ConnectionError("app-server not connected")
+        if self._before_send:
+            await self._before_send()
         rid = self._next_id
         self._next_id += 1
         fut: asyncio.Future = asyncio.get_running_loop().create_future()
@@ -261,6 +265,8 @@ class AppServerClient:
     async def notify(self, method: str, params: dict[str, Any] | None = None) -> None:
         if self._ws is None:
             raise ConnectionError("app-server not connected")
+        if self._before_send:
+            await self._before_send()
         await self._ws.send(
             json.dumps({"jsonrpc": "2.0", "method": method, "params": params or {}})
         )
@@ -268,6 +274,8 @@ class AppServerClient:
     async def respond(self, rid: Any, result: dict[str, Any]) -> None:
         if self._ws is None:
             return
+        if self._before_send:
+            await self._before_send()
         await self._ws.send(json.dumps({"jsonrpc": "2.0", "id": rid, "result": result}))
 
     async def respond_error(self, rid: Any, code: int, message: str) -> None:
@@ -293,6 +301,7 @@ class WsAppServerConnector:
         *,
         on_notification: NotificationHandler,
         on_server_request: ServerRequestHandler,
+        before_send: Callable[[], Awaitable[None]] | None = None,
     ) -> AppServerClient:
         if not (
             sandbox.get("provisioned") is True
@@ -306,4 +315,5 @@ class WsAppServerConnector:
             resolve_token_ref(sandbox["token_ref"]),
             on_notification=on_notification,
             on_server_request=on_server_request,
+            before_send=before_send,
         )
