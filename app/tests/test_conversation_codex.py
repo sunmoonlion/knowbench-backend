@@ -15,6 +15,7 @@ from test_workbench_routes import A, B
 from test_workbench_routes import make_client as make_client
 
 from app.bootstrap.workbench import build_runner
+from app.infrastructure.workbench.app_server_client import AppServerClient
 from app.infrastructure.workbench.publisher import RedisPublisher
 from app.infrastructure.workbench.repository import WorkbenchRepository
 from app.interfaces.endpoints import workbench_routes as routes
@@ -102,8 +103,9 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+@pytest.mark.parametrize("late_reply", [False, True])
 async def test_real_codex_chat_recognizes_duplicate_first_question(
-    db, make_client, monkeypatch
+    db, make_client, monkeypatch, late_reply
 ):
     monkeypatch.setattr(routes, "ensure_data_session", AsyncMock())
     monkeypatch.setattr(routes, "publish_commands_wakeup", AsyncMock())
@@ -115,6 +117,18 @@ async def test_real_codex_chat_recognizes_duplicate_first_question(
     runner = build_runner(
         db, publisher=RedisPublisher(None, "t"), runner_id="codex-conversation"
     )
+    if late_reply:
+        # Hold the actual native reply at the dispatcher boundary. Allow all
+        # other notifications from the same connection to continue arriving.
+        original = AppServerClient.request
+
+        async def delay(client, method, *args, **kwargs):
+            result = await original(client, method, *args, **kwargs)
+            if method == "turn/start":
+                await asyncio.sleep(runner.lease_ttl_seconds + 0.25)
+            return result
+
+        monkeypatch.setattr(AppServerClient, "request", delay)
     async with sandbox() as url, make_client(A) as http:
         await http.seed_sandbox(url, "inline:ephemeral-conversation-fixture", "0.170.0")
         try:
@@ -124,7 +138,9 @@ async def test_real_codex_chat_recognizes_duplicate_first_question(
             assert first.status_code == retry.status_code == 202
             assert first.json() == retry.json()
             sid = first.json()["session_id"]
-            async with asyncio.timeout(40):
+            async with asyncio.timeout(
+                40 + (runner.lease_ttl_seconds if late_reply else 0)
+            ):
                 while True:
                     await runner.run_once()
                     async with db() as s:
@@ -157,14 +173,16 @@ async def test_real_codex_chat_recognizes_duplicate_first_question(
             assert (await http.get(ENDPOINT + "/" + rid)).json() == reply.json()
             assert await runner.run_once() == 0
             async with db() as s:
-                assert (
-                    await s.scalar(
-                        text(
-                            "SELECT count(*) FROM workbench_commands WHERE kind='turn.start'"
-                        )
-                    )
-                    == 1
+                rows = await s.execute(
+                    text("""
+                    SELECT c.dispatch_state, c.lease_generation=l.generation,
+                        l.expires_at>clock_timestamp()
+                    FROM workbench_commands c
+                    LEFT JOIN workbench_sandbox_leases l ON l.sandbox_id=c.sandbox_id
+                    WHERE c.kind='turn.start'
+                """)
                 )
+                assert rows.all() == [("confirmed", True, True)]
             async with make_client(B) as other:
                 assert (await other.get(ENDPOINT + "/" + rid)).status_code == 404
         finally:

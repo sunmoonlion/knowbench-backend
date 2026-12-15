@@ -3186,6 +3186,59 @@ class Runner:
                 self.driving[task["id"]] = asyncio.create_task(
                     self._settle(task), name=f"settle:{task['id']}"
                 )
+        if not commands:
+            return 0
+
+        # A turn/start reply can take longer than the lease. While the poll is
+        # busy, retain this batch and other live channels on the same runner.
+        generations = {str(cmd["lease_generation"]) for cmd in commands}
+        generations.update(
+            link.generation
+            for sid, link in self.links.items()
+            if sid in held and link.generation is not None
+        )
+        finished = asyncio.Event()
+        renewal = asyncio.create_task(
+            self._renew_dispatch(sorted(generations), finished),
+            name="workbench-dispatch-renewal",
+        )
+        try:
+            await self._dispatch(commands)
+        finally:
+            finished.set()
+            await renewal
+        return len(commands)
+
+    async def _renew_dispatch(
+        self, generations: list[str], finished: asyncio.Event
+    ) -> None:
+        # Never reacquire, requeue, start work or publish a successful poll here.
+        interval = self.lease_ttl_seconds / 3
+        while not finished.is_set():
+            try:
+                await asyncio.wait_for(finished.wait(), interval)
+                return
+            except TimeoutError:
+                pass
+            try:
+                async with (
+                    asyncio.timeout(interval),
+                    self.stores() as repo,
+                    repo.transaction(),
+                ):
+                    renewed = await repo.renew_leases(
+                        runner_id=self.runner_id,
+                        ttl_seconds=self.lease_ttl_seconds,
+                        generations=generations,
+                    )
+                if not renewed:
+                    return
+            except Exception:
+                # The next attempt only touches still-valid leases. Sends and
+                # receipts independently verify the generation at point of use.
+                log.warning("workbench dispatch lease renewal failed", exc_info=True)
+
+    async def _dispatch(self, commands: list[dict[str, Any]]) -> None:
         for cmd in commands:
             error: str | None = None
             uncertain = False
@@ -3236,7 +3289,6 @@ class Runner:
                         self.publisher.session_channel(cmd["session_id"]), ev
                     )
             self.handled += 1
-        return len(commands)
 
     # ---- 命令 ----
     async def handle(self, cmd: dict[str, Any]) -> None:

@@ -4609,15 +4609,17 @@ class WorkbenchRepository(
     async def sandbox_generation(
         self, sandbox_id: str, *, runner_id: str, lock: bool = False
     ) -> str | None:
-        # Lock before session/interaction changes, never across a network wait.
+        # Check the deadline after any row lock wait, not just when the scan
+        # starts. Hold the lock for local session changes only, never over I/O.
         return await self.session.scalar(
-            text(
-                """
-            SELECT generation::text FROM workbench_sandbox_leases
-            WHERE sandbox_id=:sandbox AND runner_id=:runner AND expires_at>clock_timestamp()
-            """
-                + ("FOR SHARE" if lock else "")
-            ),
+            text(f"""
+                WITH candidate AS MATERIALIZED (
+                    SELECT generation, expires_at FROM workbench_sandbox_leases
+                    WHERE sandbox_id=:sandbox AND runner_id=:runner
+                    {"FOR SHARE" if lock else ""}
+                )
+                SELECT generation::text FROM candidate WHERE expires_at>clock_timestamp()
+            """),
             {"sandbox": sandbox_id, "runner": runner_id},
         )
 
@@ -4631,14 +4633,23 @@ class WorkbenchRepository(
         )
         return r.first() is not None
 
-    async def renew_leases(self, *, runner_id: str, ttl_seconds: int) -> list[str]:
-        """续本 runner 的租约；返回仍归本 runner 的沙箱 id（丢了的就不在里面）。"""
+    async def renew_leases(
+        self, *, runner_id: str, ttl_seconds: int, generations: list[str] | None = None
+    ) -> list[str]:
         r = await self.session.execute(
             text(
-                """update workbench_sandbox_leases set expires_at = now() + make_interval(secs => :ttl), updated_at = now()
-                   where runner_id = :r and expires_at > clock_timestamp() returning sandbox_id"""
+                """WITH held AS MATERIALIZED (
+                    SELECT sandbox_id,generation,expires_at FROM workbench_sandbox_leases
+                    WHERE runner_id=:r AND expires_at>clock_timestamp()
+                    AND (cast(:generations as uuid[]) IS NULL OR generation=ANY(cast(:generations as uuid[])))
+                    ORDER BY sandbox_id FOR UPDATE
+                )
+                UPDATE workbench_sandbox_leases l
+                SET expires_at=clock_timestamp()+make_interval(secs => :ttl), updated_at=clock_timestamp()
+                FROM held h WHERE h.sandbox_id=l.sandbox_id AND h.generation=l.generation
+                AND h.expires_at>clock_timestamp() RETURNING l.sandbox_id"""
             ),
-            {"r": runner_id, "ttl": ttl_seconds},
+            {"r": runner_id, "ttl": ttl_seconds, "generations": generations},
         )
         return [str(x[0]) for x in r.all()]
 
@@ -4817,10 +4828,21 @@ class WorkbenchRepository(
             out.append(d)
         return out
 
+    async def _lock_claimed_command(self, command_id: str) -> None:
+        # An UPDATE can evaluate the lease predicate before waiting for its
+        # target row. Get that lock first so the next statement sees the
+        # current lease, including any takeover committed during the wait.
+        await self.session.execute(
+            text("""SELECT id FROM workbench_commands
+                WHERE id=:id AND status='claimed' FOR NO KEY UPDATE"""),
+            {"id": command_id},
+        )
+
     async def require_dispatch(
         self, cmd: dict, *, begin: bool = False, scope: str | None = None
     ) -> None:
         # Lock only over a short local transaction. The network call happens after commit.
+        await self._lock_claimed_command(cmd["id"])
         row = await self.session.scalar(
             text(f"""
                 UPDATE workbench_commands c
@@ -4978,6 +5000,7 @@ class WorkbenchRepository(
         lease_generation: str,
         error: str | None = None,
     ) -> bool:
+        await self._lock_claimed_command(command_id)
         row = await self.session.scalar(
             text("""UPDATE workbench_commands c
                 SET status=:st,finished_at=clock_timestamp(),error=:e,dispatch_state=:phase

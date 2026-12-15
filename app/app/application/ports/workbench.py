@@ -996,8 +996,10 @@ class WorkbenchStore(Protocol):
         """给有待办命令、或有委托要人推（排队、在跑、等审批）的沙箱拿租约：没有租约、租约已过期、或本来就是这个名字的才拿得到；返回拿到的沙箱 id。哪些是本进程新拿到的，由 runner 自己记（0034）。"""
         ...
 
-    async def renew_leases(self, *, runner_id: str, ttl_seconds: int) -> list[str]:
-        """续本 runner 的租约；返回仍归本 runner 的沙箱 id（丢了的就不在里面）。"""
+    async def renew_leases(
+        self, *, runner_id: str, ttl_seconds: int, generations: list[str] | None = None
+    ) -> list[str]:
+        """派发中只续原代次。返回仍在有效期内且已续期的沙箱。"""
         ...
 
     async def sandbox_generation(
