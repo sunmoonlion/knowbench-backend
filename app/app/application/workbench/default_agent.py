@@ -59,7 +59,8 @@ class Assignment(BaseModel):
 
     def require_role(self) -> Role:
         if (
-            not self.human_role
+            self.agent_id is not None
+            or not self.human_role
             or not self.ai_role
             or not self.role_version
             or not self.participant_id

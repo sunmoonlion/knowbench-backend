@@ -91,6 +91,33 @@ def atomic(method):
 INCUBATION_JSON = frozenset({"request", "handback"})
 
 
+# c is a command, s its owning session. A reserved identity cannot borrow a
+# default route, even from old payloads inserted before API validation. For
+# mapped requests the original assignment must still equal the queued one.
+_COMMAND_ROUTE = """
+    NOT (c.payload ?| cast(:target_fields as text[]))
+    AND NOT (coalesce(c.payload->'agent_dispatch','{}'::jsonb) ?| cast(:target_fields as text[]))
+    AND (c.kind <> 'turn.start' OR (
+        c.payload->'agent_dispatch'->>'definition_id'=c.agent_target
+        AND length(c.payload->'agent_dispatch'->>'definition_version')>0
+        AND NOT EXISTS (
+            SELECT 1 FROM workbench_turn_requests req
+            LEFT JOIN workbench_session_events original ON original.session_id=req.session_id
+                AND original.cursor=req.cursor AND original.event_type='turn/requested'
+            WHERE req.command_id=c.id AND (
+                req.owner_actor_id IS DISTINCT FROM s.owner_actor_id
+                OR req.session_id IS DISTINCT FROM c.session_id
+                OR req.request_id IS DISTINCT FROM c.payload->>'request_id'
+                OR original.payload->>'command_id' IS DISTINCT FROM c.id::text
+                OR original.payload->>'request_id' IS DISTINCT FROM req.request_id
+                OR original.payload->'agent_dispatch' IS DISTINCT FROM c.payload->'agent_dispatch'
+                OR original.payload->>'text' IS DISTINCT FROM c.payload->>'text'
+            )
+        )
+    ))
+"""
+
+
 def _j(v: Any) -> str:
     return json.dumps(v, ensure_ascii=False, default=str)
 
@@ -3856,26 +3883,35 @@ class WorkbenchRepository(
 
     async def accepted_request(self, owner: str, request_id: str) -> dict | None:
         result = await self.session.execute(
-            text("""
-            SELECT r.*, c.status AS command_status,c.dispatch_state,c.capability_scope,
+            text(f"""
+            SELECT r.*, c.status AS command_status,
+                   CASE WHEN c.dispatch_state='ready' AND (
+                     s.agent_target=c.agent_target AND s.sandbox_id=c.sandbox_id AND {_COMMAND_ROUTE}
+                   ) IS NOT TRUE THEN 'check' ELSE c.dispatch_state END AS dispatch_state,
+                   c.capability_scope,
                    st.operation_id,st.requested_turn,st.interrupt_id,si.dispatch_state AS interrupt_state,
                    ack.turn_id, ack.ack_count,
                    EXISTS(SELECT 1 FROM workbench_session_events e
                        WHERE e.session_id=r.session_id AND e.event_type='turn/completed'
-                        AND e.payload#>>'{turn,id}'=ack.turn_id) AS finished
+                        AND e.payload#>>'{{turn,id}}'=ack.turn_id) AS finished
             FROM workbench_turn_requests r
+            JOIN workbench_sessions s ON s.id=r.session_id AND s.owner_actor_id=r.owner_actor_id
             LEFT JOIN workbench_commands c ON c.id=r.command_id AND c.session_id=r.session_id
             LEFT JOIN workbench_turn_stops st ON st.owner_actor_id=r.owner_actor_id AND st.request_id=r.request_id
             LEFT JOIN workbench_commands si ON si.id=st.interrupt_id
             LEFT JOIN LATERAL (
-                SELECT count(*) AS ack_count,min(e.payload#>>'{turn,id}') AS turn_id
+                SELECT count(*) AS ack_count,min(e.payload#>>'{{turn,id}}') AS turn_id
                 FROM workbench_session_events e
                 WHERE e.session_id=r.session_id AND e.event_type='turn/accepted'
                   AND e.payload->>'request_id'=r.request_id AND coalesce(e.payload->>'by','user')='user'
             ) ack ON TRUE
             WHERE r.owner_actor_id=:owner AND r.request_id=:request
         """),
-            {"owner": owner, "request": request_id},
+            {
+                "owner": owner,
+                "request": request_id,
+                "target_fields": list(collaboration_runtime.TARGET_FIELDS),
+            },
         )
         row = result.mappings().first()
         return dict(row) if row else None
@@ -3999,6 +4035,7 @@ class WorkbenchRepository(
         if row is None or not row[0]:
             raise StaleStateVersion("Command has no matching session and sandbox")
         target, owner = row
+        collaboration_runtime.reject_identity(payload)
         if kind == "turn.start" and "agent_dispatch" not in payload:
             assigned = collaboration_runtime.runtime.admit_conversation(
                 target, ai_role=INTERACTOR
@@ -4030,6 +4067,7 @@ class WorkbenchRepository(
                      select c.sandbox_id from workbench_commands c join workbench_sessions s
                        on s.id=c.session_id and s.sandbox_id=c.sandbox_id and s.agent_target=c.agent_target
                      where c.status = 'pending' and c.dispatch_state='ready' and c.agent_target=any(:targets)
+                       and {_COMMAND_ROUTE}
                      union
                      -- 有委托要人推的沙箱：上一任 runner 死了或同名重启了，没有待办命令也要拿下来对账（0034）
                      select s.sandbox_id from workbench_tasks t join workbench_sessions s on s.id = t.session_id
@@ -4059,6 +4097,7 @@ class WorkbenchRepository(
             {
                 "r": runner_id,
                 "ttl": ttl_seconds,
+                "target_fields": list(collaboration_runtime.TARGET_FIELDS),
                 "targets": list(collaboration_runtime.runtime.targets),
             },
         )
@@ -4232,7 +4271,7 @@ class WorkbenchRepository(
     ) -> list[dict[str, Any]]:
         r = await self.session.execute(
             text(
-                """update workbench_commands set status = 'claimed', claimed_by = :by, claimed_at = clock_timestamp(),
+                f"""update workbench_commands set status = 'claimed', claimed_by = :by, claimed_at = clock_timestamp(),
                        lease_generation=live.generation
                    FROM workbench_sandbox_leases live
                    WHERE live.sandbox_id=workbench_commands.sandbox_id AND live.runner_id=:by
@@ -4242,13 +4281,14 @@ class WorkbenchRepository(
                      join workbench_sessions s on s.id=c.session_id and s.sandbox_id=c.sandbox_id
                           and s.agent_target=c.agent_target
                      where c.status = 'pending' and c.dispatch_state='ready' and l.runner_id = :by and l.expires_at > clock_timestamp()
-                       and c.agent_target=any(:targets)
+                       and c.agent_target=any(:targets) and {_COMMAND_ROUTE}
                      order by c.created_at limit :l for update of c skip locked
                    ) returning workbench_commands.*"""
             ),
             {
                 "by": claimed_by,
                 "l": limit,
+                "target_fields": list(collaboration_runtime.TARGET_FIELDS),
                 "targets": list(collaboration_runtime.runtime.targets),
             },
         )
@@ -4265,7 +4305,7 @@ class WorkbenchRepository(
     ) -> None:
         # Lock only over a short local transaction. The network call happens after commit.
         row = await self.session.scalar(
-            text("""
+            text(f"""
                 UPDATE workbench_commands c
                 SET dispatch_state='sent', dispatched_at=coalesce(c.dispatched_at,clock_timestamp()),
                     capability_scope=coalesce(:scope,c.capability_scope)
@@ -4277,11 +4317,13 @@ class WorkbenchRepository(
                 AND c.lease_generation=:lease_generation AND c.lease_generation=l.generation
                 AND l.runner_id=c.claimed_by AND l.sandbox_id=c.sandbox_id AND l.expires_at>clock_timestamp()
                 AND s.id=c.session_id AND s.agent_target=c.agent_target AND s.sandbox_id=c.sandbox_id
+                AND {_COMMAND_ROUTE}
                 RETURNING c.id
             """),
             {
                 **cmd,
                 "body": _j(cmd["payload"]),
+                "target_fields": list(collaboration_runtime.TARGET_FIELDS),
                 "scope": scope,
                 "phase": "ready" if begin else "sent",
             },

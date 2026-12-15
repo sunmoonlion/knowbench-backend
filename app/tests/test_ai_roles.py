@@ -113,3 +113,20 @@ def test_model_command_requires_complete_dispatch():
         damaged = {k: v for k, v in dispatch.items() if k != key}
         with pytest.raises(RoleUnavailable):
             runtime.prepare_command(target, "turn.start", {"agent_dispatch": damaged})
+
+
+def test_reserved_agent_id_cannot_resume_as_default():
+    from app.application.workbench.collaboration_runtime import AgentUnavailable
+
+    target = "knowbench.default"
+    prior = runtime.admit_conversation(target, ai_role=INTERACTOR).bind(
+        {"role_bindings": {}}
+    )
+    personal = prior.model_copy(update={"agent_id": "not-open"})
+    payload = {"agent_dispatch": personal.record()}
+    with pytest.raises(AgentUnavailable):
+        runtime.select(personal, target=target)
+    with pytest.raises(AgentUnavailable):
+        runtime.prepare_command(target, "turn.start", payload)
+    with pytest.raises(AgentUnavailable):
+        runtime.resume_turn(payload, target)

@@ -223,6 +223,8 @@ class Ledger:
         resolution：分身（清单 v2，expert_data.ExpertData）的解析清单、授权 ref、确认与
         需求单、等数据状态，同一提交记下；没有就不建（请专家页才建得出）。
         """
+        collaboration_runtime.reject_identity(req.client_context)
+        collaboration_runtime.reject_identity(req.original_input)
         if legacy_match(req.profile_id, req.profile_version or profile_version):
             raise LegacyMatchRetired()
         digest = req.digest()

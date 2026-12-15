@@ -59,8 +59,36 @@ class AgentDefinition:
 class AgentUnavailable(RuntimeCapabilityGap):
     code = "agent_unavailable"
 
+    def __init__(
+        self, message: str = "原 Agent 版本暂不可用，已保留进度，等待平台恢复兼容版本。"
+    ):
+        super().__init__(message)
+
+
+class IdentityNotOpen(AgentUnavailable):
+    code = "agent_identity_not_open"
+
     def __init__(self):
-        super().__init__("原 Agent 版本暂不可用，已保留进度，等待平台恢复兼容版本。")
+        super().__init__("暂未开放指定长期智能体执行。请回到原事项核对执行目标。")
+
+
+# These are routing fields, not words to scan for in free text or attachments.
+TARGET_FIELDS = (
+    "agent_id",
+    "agent_target",
+    "target_agent_id",
+    "agentId",
+    "agentTarget",
+    "targetAgentId",
+)
+
+
+def reject_identity(payload: dict) -> None:
+    assigned = payload.get("agent_dispatch")
+    if any(k in payload for k in TARGET_FIELDS) or (
+        isinstance(assigned, dict) and any(k in assigned for k in TARGET_FIELDS)
+    ):
+        raise IdentityNotOpen()
 
 
 @dataclass(frozen=True)
@@ -82,6 +110,8 @@ class CollaborationRuntime:
         self, prior: Assignment | None = None, *, target: str | None = None
     ) -> AgentDefinition:
         if prior:
+            if prior.agent_id is not None:
+                raise IdentityNotOpen()
             if target is not None and target != prior.definition_id:
                 raise StaleStateVersion(
                     "Agent target differs from the accepted assignment"
@@ -118,9 +148,9 @@ class CollaborationRuntime:
         *,
         target: str | None = None,
     ) -> DefaultAgent:
+        definition = self.select(prior, target=target)
         if prior and (prior.ai_role is not None or prior.role_version is not None):
             prior.require_role()
-        definition = self.select(prior, target=target)
         if prior is None:
             prior = Assignment(
                 definition_id=definition.definition_id,
@@ -142,6 +172,7 @@ class CollaborationRuntime:
 
     def prepare_command(self, target: str, kind: str, payload: dict) -> dict:
         """Bind new in-process requests before enqueue. The worker never assigns a missing target."""
+        reject_identity(payload)
         if kind == "turn.start":
             if "agent_dispatch" not in payload:
                 raise RoleUnavailable()
@@ -157,6 +188,7 @@ class CollaborationRuntime:
         return payload
 
     def resume_turn(self, payload: dict, target: str) -> DefaultAgent:
+        reject_identity(payload)
         if "agent_dispatch" not in payload:
             raise StaleStateVersion("Conversation assignment missing")
         prior = Assignment.model_validate(payload["agent_dispatch"])
@@ -262,6 +294,7 @@ class CollaborationRuntime:
         ai_role: ExecutionDuty,
     ) -> dict:
         """Validate the duty requested by the trusted caller. Never infer it from a prompt."""
+        reject_identity(meta)
         if human_role != "not_required" or role == AttemptRole.competitor:
             raise RoleUnavailable()
         phase = meta.get("review_phase")
@@ -275,6 +308,7 @@ class CollaborationRuntime:
             prior, paused = await assignment_for(repo, str(task["id"]))
             if paused or prior is None:
                 raise AgentUnavailable()
+            self.select(prior)
             if prior.ai_role is not None or prior.role_version is not None:
                 raise RoleUnavailable()
             return {"human_role": human_role, "ai_role": NO_AI}
@@ -291,6 +325,7 @@ class CollaborationRuntime:
         prior, paused = await assignment_for(repo, task_id)
         if paused or prior is None:
             raise AgentUnavailable()
+        self.select(prior)
         if (
             not prior.participant_id
             or prior.ai_role is not None

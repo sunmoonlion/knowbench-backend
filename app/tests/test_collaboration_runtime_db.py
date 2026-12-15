@@ -442,3 +442,27 @@ async def test_conversation_uses_the_accepted_model_and_checks_its_connection(
     finally:
         await close(runner)
         await fake.close()
+
+
+@pytest.mark.parametrize("duty", [NO_AI, PLANNER])
+async def test_named_identity_attempt_is_rejected_before_reserving(db, duty):
+    _, _, sid = await seed(db, kind="expert")
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        ledger = Ledger(repo)
+        tid = (await ledger.handover(handover(sid), owner_actor_id=OWNER))["task_id"]
+        await ledger.transition(tid, TaskState.VALIDATING)
+        await ledger.transition(tid, TaskState.QUEUED)
+        before = await repo.get_task(tid)
+        with pytest.raises(upper.IdentityNotOpen):
+            await ledger.open_attempt(
+                tid,
+                step_id="plan",
+                step_version="1",
+                human_role="not_required",
+                ai_role=duty,
+                reserve=Decimal("1.75"),
+                meta={"agent_id": "unavailable"},
+            )
+        assert not await repo.list_attempts(tid)
+        assert (await repo.get_task(tid))["budget"] == before["budget"]

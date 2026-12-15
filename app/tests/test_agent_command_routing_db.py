@@ -342,3 +342,123 @@ async def test_migration_never_assumes_pending_means_not_sent(db):
                 await s.scalar(text("select dispatch_state from workbench_commands"))
                 == "check"
             )
+
+
+async def test_private_identity_cannot_ride_a_default_command(db):
+    _, sb, sid = await seed(db)
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        _, receipt = await SessionService(repo).accept_user_turn(
+            sid, OWNER, "one", "bound"
+        )
+        async with repo.transaction():
+            # A legacy/out-of-band payload claims both an individual identity and
+            # the supported default target. Do not lend it the default's route.
+            await s.execute(
+                text("""UPDATE workbench_commands
+                    SET payload=jsonb_set(payload,'{agent_dispatch,agent_id}',to_jsonb('private'::text))
+                    WHERE id=:cid"""),
+                {"cid": receipt["command_id"]},
+            )
+            await repo.acquire_leases(runner_id="worker", ttl_seconds=30)
+            assert not await repo.claim_commands(claimed_by="worker")
+            record = await repo.accepted_request(OWNER, "bound")
+            assert record and not record["ack_count"]
+            assert record["dispatch_state"] == "check"
+        with pytest.raises(upper.AgentUnavailable):
+            async with repo.transaction():
+                await repo.enqueue_command(
+                    session_id=sid,
+                    sandbox_id=sb,
+                    kind="turn.start",
+                    payload={"request_id": "explicit", "agent_id": "private"},
+                )
+        assert await s.scalar(text("SELECT count(*) FROM workbench_commands")) == 1
+
+
+async def test_long_lived_target_does_not_create_an_assignment_or_reserve_budget(db):
+    _, _, sid = await seed(db, kind="expert")
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        for source in ("client_context", "original_input"):
+            req = handover(sid)
+            getattr(req, source)["agent_id"] = str(uuid4())
+            with pytest.raises(upper.AgentUnavailable):
+                await Ledger(repo).handover(req, owner_actor_id=OWNER)
+        assert (await repo.get_session(sid))["wheel"] == "user"
+        assert await s.scalar(text("SELECT count(*) FROM workbench_tasks")) == 0
+        assert await s.scalar(text("SELECT count(*) FROM workbench_commands")) == 0
+
+
+async def test_same_owner_same_text_cannot_exchange_assignments(db):
+    _, _, first = await seed(db)
+    _, _, other = await seed(db)
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        service = SessionService(repo)
+        _, a = await service.accept_user_turn(first, OWNER, "same question", "first")
+        _, b = await service.accept_user_turn(other, OWNER, "same question", "second")
+        async with repo.transaction():
+            await s.execute(
+                text("""UPDATE workbench_commands dest
+                    SET payload=jsonb_set(dest.payload,'{agent_dispatch}',src.payload->'agent_dispatch')
+                    FROM workbench_commands src WHERE dest.id=:a AND src.id=:b"""),
+                {"a": a["command_id"], "b": b["command_id"]},
+            )
+            await repo.acquire_leases(runner_id="worker", ttl_seconds=30)
+            [cmd] = await repo.claim_commands(claimed_by="worker")
+            assert str(cmd["id"]) == str(b["command_id"])
+            await repo.require_dispatch(cmd, begin=True)
+        assert (await service.lookup_turn(OWNER, "first"))[
+            "status"
+        ] == "verification_required"
+        assert (await service.lookup_turn(OWNER, "second"))["session_id"] == b[
+            "session_id"
+        ]
+
+
+async def test_host_notification_cannot_manufacture_a_dispatch_receipt(db):
+    fake = FakeAppServer()
+    await fake.start()
+    runner, sb, sid, thread = await _started(db, fake)
+    try:
+        link = runner.links[sb]
+        names = (
+            "turn/requested",
+            "turn/accepted",
+            "turn/cancelled",
+            "agent/assigned",
+            "agent/paused",
+            "attempt/opened",
+            "approval/policy",
+            "agent/localPermission",
+            "command/verification_required",
+        )
+        for name in names:
+            await link.on_notification(
+                name,
+                {
+                    "threadId": thread,
+                    "request_id": "injected",
+                    "turn": {"id": "unknown"},
+                    "agent_dispatch": {"definition_id": DEFAULT},
+                },
+            )
+        await link.on_notification(
+            "item/completed",
+            {
+                "threadId": thread,
+                "turnId": "real",
+                "item": {"type": "agentMessage", "text": "turn/accepted"},
+            },
+        )
+        async with db() as s:
+            repo = WorkbenchRepository(s)
+            assert not await repo.list_record_events(session_id=sid, types=names)
+            [message] = await repo.list_record_events(
+                session_id=sid, types=("item/completed",)
+            )
+            assert message["payload"]["item"]["text"] == "turn/accepted"
+    finally:
+        await close(runner)
+        await fake.close()

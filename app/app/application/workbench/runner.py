@@ -791,7 +791,23 @@ class SandboxLink:
 
     # ---- 通知 → Session 事件 ----
     async def on_notification(self, method: str, params: dict[str, Any]) -> None:
-        if method.endswith(_SKIP_SUFFIXES):
+        # Host notifications cannot manufacture a KnowBench dispatch,
+        # acceptance, decision or receipt. Reserve turn/* except the native
+        # progress events shared with the app-server.
+        if (
+            method.endswith(_SKIP_SUFFIXES)
+            or event_kind(method) == "other"
+            or (
+                method.startswith("turn/")
+                and method
+                not in {
+                    "turn/started",
+                    "turn/completed",
+                    "turn/diff/updated",
+                    "turn/plan/updated",
+                }
+            )
+        ):
             return
         self.track_turn(method, params)
         async with self.runner.stores() as repo:
@@ -2582,6 +2598,8 @@ class Runner:
     ) -> SandboxLink:
         if task_id:
             assignment, _ = await collaboration_runtime.assignment_for(repo, task_id)
+            if assignment and assignment.agent_id is not None:
+                raise collaboration_runtime.IdentityNotOpen()
             if assignment and assignment.definition_id != session["agent_target"]:
                 raise RuntimeError("Task belongs to another Agent")
         sandbox_id = str(session["sandbox_id"])
@@ -2985,6 +3003,7 @@ class Runner:
         kind, payload, session_id = cmd["kind"], cmd["payload"], cmd["session_id"]
         async with self.stores() as repo:
             session = await repo.get_session(session_id)
+            collaboration_runtime.reject_identity(payload)
             target = cmd.get("agent_target")
             if (
                 not target
