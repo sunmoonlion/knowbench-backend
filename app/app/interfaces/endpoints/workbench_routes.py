@@ -75,6 +75,7 @@ from app.interfaces.endpoints.commands_wakeup import publish_commands_wakeup
 from app.interfaces.http.middleware.auth import (
     get_web_current_user,
     get_web_knowbase_token_provider,
+    get_web_session_check,
 )
 from core.config import get_settings
 
@@ -810,6 +811,7 @@ async def stream_session_events(
     fetch_after: Callable[[int], Awaitable[list[dict[str, Any]]]],
     wait_wakeup: Callable[[float], Awaitable[bool]],
     is_disconnected: Callable[[], Awaitable[bool]],
+    session_current: Callable[[], Awaitable[bool]],
     after: int = 0,
     poll_seconds: float = 2.0,
     keepalive_seconds: float = 15.0,
@@ -821,8 +823,19 @@ async def stream_session_events(
     last = after
     idle = 0.0
     while True:
-        events = await fetch_after(last)
+        if not await session_current():
+            yield "event: session-expired\ndata: {}\n\n"
+            return
+        try:
+            events = await fetch_after(last)
+        except WorkbenchError:
+            yield "event: conversation-unavailable\ndata: {}\n\n"
+            return
         for ev in events:
+            # A client can stop reading mid-batch and resume after logout.
+            if not await session_current():
+                yield "event: session-expired\ndata: {}\n\n"
+                return
             last = max(last, int(ev["cursor"]))
             yield sse_frame(ev)
         if events:
@@ -843,12 +856,14 @@ async def stream_events(
     request: Request,
     after: int = Query(default=0, ge=0),
     principal: Principal = Depends(get_web_current_user),
-    session: AsyncSession = Depends(get_db_session),
+    session_current: Callable[[], Awaitable[bool]] = Depends(get_web_session_check),
 ):
-    """SSE：先订阅 Redis（只作唤醒），再按 cursor 从数据库取事件；见 stream_session_events。"""
-    repo = workbench_store(session)
+    """Redis 只唤醒。按原登录和当前会话范围重新核对，断开后由浏览器重新补读。"""
+    owner = _actor(principal)
+    # Never hold the initial request transaction open for the lifetime of the stream.
     try:
-        await repo.get_session(session_id, owner_actor_id=_actor(principal))
+        async with get_postgres().session_factory() as session:
+            await workbench_store(session).get_session(session_id, owner_actor_id=owner)
     except WorkbenchError as exc:
         raise _http(exc) from exc
     channel = f"{get_settings().workbench_redis_key_prefix}:session:{session_id}:events"
@@ -859,7 +874,9 @@ async def stream_events(
 
         async def fetch_after(cursor: int) -> list[dict[str, Any]]:
             async with get_postgres().session_factory() as s2:
-                return await workbench_store(s2).list_events(
+                repo = workbench_store(s2)
+                await repo.get_session(session_id, owner_actor_id=owner)
+                return await repo.list_events(
                     session_id=session_id, after_cursor=cursor, limit=1000
                 )
 
@@ -874,6 +891,7 @@ async def stream_events(
                 fetch_after=fetch_after,
                 wait_wakeup=wait_wakeup,
                 is_disconnected=request.is_disconnected,
+                session_current=session_current,
                 after=after,
             ):
                 yield frame
@@ -881,7 +899,11 @@ async def stream_events(
             await pubsub.unsubscribe(channel)
             await pubsub.aclose()
 
-    return StreamingResponse(gen(), media_type="text/event-stream")
+    return StreamingResponse(
+        gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
 
 
 # ---------------- handover / tasks ----------------

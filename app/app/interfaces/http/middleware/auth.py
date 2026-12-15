@@ -84,6 +84,20 @@ async def get_web_browser_session(
     )
 
 
+async def get_web_session_check(
+    session: Annotated[BrowserSession, Depends(get_web_browser_session)],
+    session_cookie: str | None = Cookie(
+        default=None, alias=_web_profile.session_cookie_name
+    ),
+) -> Callable[[], Awaitable[bool]]:
+    """A stream belongs to one login. Never renew or switch it in place."""
+
+    async def current() -> bool:
+        return await web_auth_service.get_browser_session(session_cookie) == session
+
+    return current
+
+
 async def get_web_knowbase_token_provider(
     session: Annotated[BrowserSession, Depends(get_web_browser_session)],
     session_cookie: str | None = Cookie(

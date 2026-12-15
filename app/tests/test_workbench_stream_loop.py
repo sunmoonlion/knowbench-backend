@@ -5,6 +5,9 @@ from __future__ import annotations
 import asyncio
 import json
 
+import pytest
+
+from app.domain.workbench.errors import NotFound
 from app.interfaces.endpoints.workbench_routes import stream_session_events
 
 
@@ -23,6 +26,10 @@ class World:
         self.db: list[dict] = []
         self.wakeups: asyncio.Queue[None] = asyncio.Queue()
         self.closed = False
+        self.active = True
+
+    async def session_current(self) -> bool:
+        return self.active
 
     async def fetch_after(self, cursor: int) -> list[dict]:
         return [
@@ -56,6 +63,7 @@ async def collect(world: World, stop_after: int, **kw) -> list[str]:
         fetch_after=world.fetch_after,
         wait_wakeup=world.wait_wakeup,
         is_disconnected=world.is_disconnected,
+        session_current=world.session_current,
         poll_seconds=0.05,
         **kw,
     )
@@ -92,6 +100,7 @@ async def test_resume_after_cursor_and_keepalive_when_idle():
         fetch_after=world.fetch_after,
         wait_wakeup=world.wait_wakeup,
         is_disconnected=world.is_disconnected,
+        session_current=world.session_current,
         after=2,
         poll_seconds=0.02,
         keepalive_seconds=0.05,
@@ -102,3 +111,54 @@ async def test_resume_after_cursor_and_keepalive_when_idle():
             world.closed = True
     assert cursors(frames) == [3]
     assert ": keepalive\n\n" in frames
+
+
+@pytest.mark.parametrize("when", ["poll", "wake", "fetch", "batch"])
+async def test_revoked_login_cannot_read_late_frames(when):
+    world = World()
+    if when in ("batch", "fetch"):
+        world.db.extend([ev(1), ev(2)])
+
+    async def fetch(cursor):
+        assert world.active
+        events = await world.fetch_after(cursor)
+        if when == "fetch":
+            world.active = False
+        return events
+
+    async def wake(_seconds):
+        assert when in ("poll", "wake") and world.active
+        world.active = False
+        world.db.append(ev(1))
+        return when == "wake"
+
+    frames = []
+    async for frame in stream_session_events(
+        fetch_after=fetch,
+        wait_wakeup=wake,
+        is_disconnected=world.is_disconnected,
+        session_current=world.session_current,
+    ):
+        frames.append(frame)
+        if when == "batch":
+            world.active = False
+    assert cursors(frames) == ([1] if when == "batch" else [])
+    assert frames[-1] == "event: session-expired\ndata: {}\n\n"
+
+
+async def test_lost_conversation_does_not_expose_details_or_expire_login():
+    world = World()
+
+    async def unavailable(cursor):
+        raise NotFound("private")
+
+    frames = [
+        f
+        async for f in stream_session_events(
+            fetch_after=unavailable,
+            wait_wakeup=world.wait_wakeup,
+            is_disconnected=world.is_disconnected,
+            session_current=world.session_current,
+        )
+    ]
+    assert frames == ["event: conversation-unavailable\ndata: {}\n\n"]
