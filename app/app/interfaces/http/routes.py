@@ -29,6 +29,7 @@ from app.interfaces.http.internal.service_functions import (
 from app.interfaces.http.web.auth import router as web_auth_router
 from app.interfaces.http.web.cross_app import router as web_cross_app_router
 from app.interfaces.http.web.interactions import router as web_interactions_router
+from app.interfaces.http.web.platform_preferences import router as preferences_router
 from app.interfaces.http.web.workbench_expert import (
     router as workbench_expert_router,
 )
@@ -58,3 +59,4 @@ router.include_router(knowfeed_status_router)
 
 
 router.include_router(capability_router)
+router.include_router(preferences_router)
