@@ -129,11 +129,17 @@ def test_one_linear_canonical_migration_chain() -> None:
         "20261216_0085_runner_observations.py",
         "20261216_0086_personal_agents.py",
         "20261216_0087_collaboration_rules.py",
+        "20261216_0088_special_agents.py",
+        "20261216_0089_turn_claims.py",
+        "20261216_0090_turn_history.py",
+        "20261216_0091_workbench_native_thread.py",
     ]
     contents = [path.read_text() for path in revisions]
+    for path, content in zip(revisions, contents, strict=True):
+        assert f'revision = "{path.name[:13]}"' in content.splitlines()
     assert sum("down_revision = None" in content for content in contents) == 1
     for previous, content in zip(revisions[:-1], contents[1:], strict=True):
-        assert f'down_revision = "{previous.name[:13]}"' in content
+        assert f'down_revision = "{previous.name[:13]}"' in content.splitlines()
 
 
 def test_uuid_mixin_has_client_and_database_defaults() -> None:
