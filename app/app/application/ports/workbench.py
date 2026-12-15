@@ -321,7 +321,9 @@ class WorkbenchStore(Protocol):
 
     async def list_sandboxes(self, *, owner_actor_id: str) -> list[dict[str, Any]]: ...
 
-    async def current_sandbox(self, owner_actor_id: str) -> dict[str, Any] | None: ...
+    async def current_sandbox(
+        self, owner_actor_id: str, *, for_update: bool = False
+    ) -> dict[str, Any] | None: ...
 
     async def project_for_request(
         self, *, owner_actor_id: str, request_id: str
@@ -402,8 +404,17 @@ class WorkbenchStore(Protocol):
         self, session_id: str, *, project_id: str
     ) -> None: ...
 
+    async def work_change_state(
+        self, session_id: str, *, lock: bool
+    ) -> dict[str, Any]: ...
     async def start_session_work(
-        self, session_id: str, *, environment_id: str, project_root: str
+        self,
+        session_id: str,
+        *,
+        project_id: str,
+        environment_id: str,
+        project_root: str,
+        expected_revision: int,
     ) -> None: ...
 
     async def set_session_kind(self, session_id: str, kind: str) -> None: ...

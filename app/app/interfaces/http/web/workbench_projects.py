@@ -13,7 +13,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.application.workbench.agent_service import AgentService
 from app.application.workbench.project_service import ProjectService, plain
 from app.application.workbench.session_service import SessionService
-from app.bootstrap.workbench import web_workbench_store as workbench_store
+from app.application.workbench.work_conversion import WorkConversion, WorkReview
+from app.bootstrap.workbench import (
+    capability_service,
+)
+from app.bootstrap.workbench import (
+    web_workbench_store as workbench_store,
+)
 from app.domain.security import Principal
 from app.domain.workbench.errors import WorkbenchError
 from app.infrastructure.storage.postgres import get_db_session
@@ -55,10 +61,6 @@ class ChangeProject(Strict):
 
 class AttachProject(Strict):
     project_id: str = Field(max_length=64)
-
-
-class ChangeKind(Strict):
-    kind: str = Field(pattern=r"^work$")  # 只许聊天转工作
 
 
 class ChangeConversation(Strict):
@@ -236,17 +238,37 @@ async def attach_project(
     return plain(changed)
 
 
-@router.post("/sessions/{session_id}/kind")
-async def change_kind(
-    session_id: str,
-    body: ChangeKind,
+@router.get("/sessions/{session_id}/work-preview")
+async def work_preview(
+    session_id: UUID,
+    project_id: UUID,
     principal: Principal = Depends(get_web_current_user),
     session: AsyncSession = Depends(get_db_session),
-) -> dict[str, Any]:
-    """聊天转为工作。同一条线，之前聊的还在。"""
+    agent: AgentService | None = Depends(optional_agent_service),
+) -> WorkReview:
+    """The chat confirmation dialog reviews a target project without attaching it."""
+    repo = workbench_store(session)
     try:
-        changed = await SessionService(workbench_store(session)).to_work(
-            session_id, owner_actor_id=_actor(principal)
+        return await WorkConversion(repo, agent, capability_service(repo)).preview(
+            str(session_id), _actor(principal), str(project_id)
+        )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.post("/sessions/{session_id}/kind")
+async def change_kind(
+    session_id: UUID,
+    body: WorkReview,
+    principal: Principal = Depends(get_web_current_user),
+    session: AsyncSession = Depends(get_db_session),
+    agent: AgentService | None = Depends(optional_agent_service),
+) -> dict[str, Any]:
+    """The chat dialog confirms only the settings the owner reviewed."""
+    repo = workbench_store(session)
+    try:
+        changed = await WorkConversion(repo, agent, capability_service(repo)).confirm(
+            str(session_id), _actor(principal), body
         )
     except WorkbenchError as exc:
         raise _http(exc) from exc

@@ -17,6 +17,7 @@ from test_workbench_runner_db import TOKEN, FakeAppServer, wait_for
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.project_service import ProjectService
 from app.application.workbench.session_service import SessionService
+from app.application.workbench.work_conversion import WorkConversion
 from app.bootstrap.workbench import build_runner
 from app.domain.workbench.capabilities import disabled_mcp_config
 from app.domain.workbench.errors import ProjectDirectoryMissing
@@ -194,9 +195,12 @@ async def test_one_thread_goes_from_chat_to_project_to_work(db):
         await say(db, runner, sandbox, sid, "看看项目里有什么")
 
         async with db() as s:
-            await SessionService(WorkbenchRepository(s)).to_work(
-                sid, owner_actor_id=OWNER
-            )
+            from test_workbench_projects_db import FakeAgent, paired
+
+            await paired(db)
+            change = WorkConversion(WorkbenchRepository(s), FakeAgent({"type": "dir"}))
+            review = await change.preview(sid, OWNER, project_id)
+            await change.confirm(sid, OWNER, review)
         await say(db, runner, sandbox, sid, "把结论写进 notes.md")
 
         turns = sent(fake, "turn/start")

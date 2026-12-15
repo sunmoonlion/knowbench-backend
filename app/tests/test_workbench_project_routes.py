@@ -16,6 +16,20 @@ pytestmark = pytest.mark.usefixtures("builtin_packs_on_offer")
 ROOT = "/home/u/research"
 
 
+async def finish_thread_setup(db, sid):
+    async with db() as session:
+        command = await session.scalar(
+            text("""
+            update workbench_commands set status='done',finished_at=now()
+            where session_id=:sid and status='pending' and kind='session.start_thread'
+            returning id
+        """),
+            {"sid": sid},
+        )
+        assert command is not None
+        await session.commit()
+
+
 async def machine(http, *, sandbox=True):
     env = (
         await http.post(
@@ -210,7 +224,7 @@ async def test_a_chat_is_put_into_a_project_becomes_work_and_is_renamed(
         early = await http.post(
             f"/api/workbench/sessions/{sid}/kind", json={"kind": "work"}
         )
-        assert early.status_code == 409 and early.json()["code"] == "project_required"
+        assert early.status_code == 422  # unreviewed legacy body
         ask = await http.post(
             f"/api/workbench/sessions/{sid}/handover",
             json={
@@ -239,8 +253,14 @@ async def test_a_chat_is_put_into_a_project_becomes_work_and_is_renamed(
             f"/api/workbench/sessions/{sid}/kind", json={"kind": "chat"}
         )
         assert back.status_code == 422  # 工作不转回聊天，接口上就没有这个写法
+        await finish_thread_setup(db, sid)
+        reviewed = await http.get(
+            f"/api/workbench/sessions/{sid}/work-preview",
+            params={"project_id": one["id"]},
+        )
+        assert reviewed.status_code == 200, reviewed.text
         worked = await http.post(
-            f"/api/workbench/sessions/{sid}/kind", json={"kind": "work"}
+            f"/api/workbench/sessions/{sid}/kind", json=reviewed.json()
         )
         assert worked.status_code == 200 and worked.json()["kind"] == "work"
         assert worked.json()["project_root"] == "/home/u/research/a"
@@ -355,7 +375,11 @@ async def test_nobody_reaches_somebody_elses_projects_or_conversations(
                 {"kind": "chat", "project_id": made["id"]},
             ),
             ("PATCH", f"/api/workbench/sessions/{sid}", {"title": "x"}),
-            ("POST", f"/api/workbench/sessions/{sid}/kind", {"kind": "work"}),
+            (
+                "GET",
+                f"/api/workbench/sessions/{sid}/work-preview?project_id={made['id']}",
+                None,
+            ),
             (
                 "POST",
                 f"/api/workbench/sessions/{free}/project",
@@ -600,7 +624,7 @@ async def test_chat_within_project_has_no_file_scope_and_binding_requires_a_veri
         assert answer.status_code == 201
         session = "/api/workbench/sessions/" + answer.json()["session_id"]
         assert (
-            await http.post(session + "/kind", json={"kind": "work"})
+            await http.get(session + "/work-preview", params={"project_id": pid})
         ).status_code == 409
         assert (
             await http.post(
@@ -639,3 +663,59 @@ async def test_chat_within_project_has_no_file_scope_and_binding_requires_a_veri
             ).scalars().all() == ["session.start_thread"]
     async with make_client(B) as http:
         assert (await http.put(bind, json=body)).status_code == 404
+
+
+async def test_unattached_chat_converts_only_with_the_reviewed_scope(make_client, db):
+    async with make_client(A) as http:
+        env = await machine(http)
+        one = (await project(http, env, "a")).json()
+        base = "/api/workbench/sessions"
+        sid = (await http.post(base, json={"kind": "chat"})).json()["session_id"]
+        session = base + "/" + sid
+        preview = session + "/work-preview?project_id=" + one["id"]
+        busy = await http.get(preview)
+        assert busy.status_code == 409 and busy.json()["code"] == "project_busy"
+        await finish_thread_setup(db, sid)
+        review = await http.get(preview)
+        assert review.status_code == 200, review.text
+        body = review.json()
+        assert body["directory"] == ROOT + "/a"
+        assert body["capabilities"] == []
+        for key, wrong in [
+            ("directory", ROOT),
+            ("environment_id", str(uuid.uuid4())),
+            ("sandbox_id", str(uuid.uuid4())),
+            ("expected_revision", body["expected_revision"] + 1),
+            ("capabilities", ["extra"]),
+        ]:
+            rejected = await http.post(session + "/kind", json={**body, key: wrong})
+            assert rejected.status_code == 409
+        unchanged = (await http.get(session)).json()["session"]
+        assert unchanged["kind"] == "chat" and unchanged["project_id"] is None
+        assert (await http.post(session + "/kind", json=body)).status_code == 200
+        again = await http.post(session + "/kind", json=body)
+        assert again.status_code == 200
+        assert (
+            again.json()["kind"] == "work" and again.json()["project_id"] == one["id"]
+        )
+        assert again.json()["state_version"] == body["expected_revision"] + 1
+        async with db() as s:
+            assert (
+                await s.execute(
+                    text(
+                        "select event_type from workbench_session_events where session_id=:s order by cursor"
+                    ),
+                    {"s": sid},
+                )
+            ).scalars().all() == [
+                "session/created",
+                "session/project_attached",
+                "session/kind_changed",
+            ]
+            assert (
+                await s.scalar(
+                    text("select count(*) from workbench_commands where session_id=:s"),
+                    {"s": sid},
+                )
+                == 1  # only the original session.start_thread
+            )

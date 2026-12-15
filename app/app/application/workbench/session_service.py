@@ -150,15 +150,17 @@ class SessionService:
             session = await self.repo.get_session(
                 session_id, owner_actor_id=owner_actor_id, for_update=True
             )
+            if session["kind"] != "chat" or session["archived_at"]:
+                raise ConversationChangeRefused("only a current chat can be attached")
+            project = await ProjectService(self.repo).usable(
+                project_id, owner_actor_id=owner_actor_id, lock=True
+            )
             if session["project_id"] is not None:
                 if str(session["project_id"]) == project_id:
                     return session
                 raise ConversationChangeRefused(
                     "this conversation already belongs to a project"
                 )
-            project = await ProjectService(self.repo).usable(
-                project_id, owner_actor_id=owner_actor_id
-            )
             await self.repo.attach_session_project(
                 session_id, project_id=str(project["id"])
             )
@@ -167,40 +169,6 @@ class SessionService:
                 kind="session",
                 event_type="session/project_attached",
                 payload={"project_id": str(project["id"])},
-            )
-            return await self.repo.get_session(session_id)
-
-    async def to_work(self, session_id: str, *, owner_actor_id: str) -> dict[str, Any]:
-        """聊天转为工作：同一条线，之前聊的还在。工作不转回聊天。"""
-        async with self.repo.transaction():
-            session = await self.repo.get_session(
-                session_id, owner_actor_id=owner_actor_id, for_update=True
-            )
-            if session["kind"] in HANDS_ON:
-                return session
-            if session["project_id"] is None:
-                raise ProjectRequired("put this chat into a project first")
-            if session["wheel"] != Wheel.user:
-                raise WheelHeldByOther(
-                    "the expert is working on this conversation",
-                    session_id=session_id,
-                )
-            await self._refuse_while_expert_works(session, becoming_work=True)
-            project = await ProjectService(self.repo).usable(
-                str(session["project_id"]), owner_actor_id=owner_actor_id
-            )
-            if project["environment_id"] is None:
-                raise ProjectDirectoryMissing("choose a working directory first")
-            await self.repo.start_session_work(
-                session_id,
-                environment_id=str(project["environment_id"]),
-                project_root=project_dir(project["workspace_root"], project["path"]),
-            )
-            await self.repo.append_event(
-                session_id=session_id,
-                kind="session",
-                event_type="session/kind_changed",
-                payload={"from": ConversationKind.CHAT.value, "to": "work"},
             )
             return await self.repo.get_session(session_id)
 
@@ -254,13 +222,11 @@ class SessionService:
             await self.repo.archive_session(session_id, archived=archived)
             return await self.repo.get_session(session_id)
 
-    async def _refuse_while_expert_works(
-        self, session: dict[str, Any], *, becoming_work: bool = False
-    ) -> None:
+    async def _refuse_while_expert_works(self, session: dict[str, Any]) -> None:
         """专家在这个项目里干活期间，别的对话可以聊天，不可以工作（所有者 2026-09-29 定）。"""
         if session["project_id"] is None:
             return
-        if session["kind"] not in HANDS_ON and not becoming_work:
+        if session["kind"] not in HANDS_ON:
             return
         active = await self.repo.active_task_of_project(
             str(session["project_id"]), lane="execution"

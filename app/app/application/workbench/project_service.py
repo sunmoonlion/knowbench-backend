@@ -137,6 +137,34 @@ class ProjectService:
             owner_actor_id=str(project["owner_actor_id"]),
         )
 
+    async def online_workspace(
+        self,
+        owner_actor_id: str,
+        environment_id: str,
+        workspace_root: str,
+        *,
+        lock: bool,
+    ) -> tuple[dict[str, Any], str]:
+        env = await self.repo.get_environment(
+            environment_id, owner_actor_id=owner_actor_id, for_update=lock
+        )
+        if env["status"] == "removed":
+            raise NotFound("environment unavailable")
+        if workspace_root not in (env.get("roots") or []):
+            raise RootOutsideWhitelist("choose a directory under an authorized root")
+        assigned = await self.repo.assigned_environment(owner_actor_id)
+        identity = await self.repo.get_relay_identity(owner_actor_id)
+        if (
+            env["status"] != ONLINE
+            or not assigned
+            or str(assigned["id"]) != environment_id
+            or not identity
+            or not identity.get("relay_user")
+            or self.agent is None
+        ):
+            raise MachineNotConnected("reconnect the selected computer")
+        return env, str(identity["relay_user"])
+
     async def bind_directory(
         self,
         project_id: str,
@@ -160,26 +188,9 @@ class ProjectService:
                 project["path"],
             ) != (environment_id, workspace_root, relative):
                 raise ProjectExists("this project already has another directory")
-            env = await self.repo.get_environment(
-                environment_id, owner_actor_id=owner_actor_id, for_update=lock
+            env, relay_user = await self.online_workspace(
+                owner_actor_id, environment_id, workspace_root, lock=lock
             )
-            if env["status"] == "removed":
-                raise NotFound("environment unavailable")
-            if workspace_root not in (env.get("roots") or []):
-                raise RootOutsideWhitelist(
-                    "choose a directory under an authorized root"
-                )
-            assigned = await self.repo.assigned_environment(owner_actor_id)
-            identity = await self.repo.get_relay_identity(owner_actor_id)
-            if (
-                env["status"] != ONLINE
-                or not assigned
-                or str(assigned["id"]) != environment_id
-                or not identity
-                or not identity.get("relay_user")
-                or self.agent is None
-            ):
-                raise MachineNotConnected("reconnect the selected computer")
             existing = await self.repo.find_project(
                 owner_actor_id=owner_actor_id,
                 environment_id=environment_id,
@@ -188,7 +199,7 @@ class ProjectService:
             )
             if existing and existing["id"] != project["id"]:
                 raise ProjectExists("another project uses this directory")
-            return project, env, str(identity["relay_user"])
+            return project, env, relay_user
 
         # Only read metadata. The directory may have been prepared on a previous visit.
         _, before, relay = await check(lock=False)
@@ -440,9 +451,13 @@ class ProjectService:
             await self.repo.update_project(project_id, title=cleaned, archived=archived)
         return (await self.view(project_id, owner_actor_id=owner_actor_id))["project"]
 
-    async def usable(self, project_id: str, *, owner_actor_id: str) -> dict[str, Any]:
+    async def usable(
+        self, project_id: str, *, owner_actor_id: str, lock: bool = False
+    ) -> dict[str, Any]:
         """要在里面开对话、请专家的项目：必须是自己的、没有归档的。"""
-        project = await self.repo.get_project(project_id, owner_actor_id=owner_actor_id)
+        project = await self.repo.get_project(
+            project_id, owner_actor_id=owner_actor_id, for_update=lock
+        )
         if project.get("archived_at") is not None:
             raise ProjectArchived("this project is archived; restore it first")
         return project

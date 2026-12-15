@@ -23,6 +23,7 @@ from workbench_chain_driver import events_of, migrate, pump  # noqa: E402
 
 from app.application.workbench.project_service import ProjectService  # noqa: E402
 from app.application.workbench.session_service import SessionService  # noqa: E402
+from app.application.workbench.work_conversion import WorkConversion  # noqa: E402
 from app.bootstrap.workbench import build_runner  # noqa: E402
 from app.infrastructure.storage.postgres import make_session_factory
 from app.infrastructure.workbench.publisher import RedisPublisher  # noqa: E402
@@ -231,9 +232,28 @@ async def main() -> int:
 
         print("--- 4. 转成工作：同一条线，现在动得了手")
         async with factory() as s:
-            await SessionService(WorkbenchRepository(s)).to_work(
-                sid, owner_actor_id=OWNER
-            )
+
+            class LocalDirectory:
+                async def call(self, relay_user, method, params=None, **kwargs):
+                    assert relay_user == "modes-driver" and method == "fs/getMetadata"
+                    assert params == {"path": str(directory)}
+                    return {
+                        "type": "dir"
+                        if await asyncio.to_thread(directory.is_dir)
+                        else "missing"
+                    }
+
+            repo = WorkbenchRepository(s)
+            async with repo.transaction():
+                await repo.put_relay_identity(
+                    OWNER,
+                    relay_user="modes-driver",
+                    agent_token_ciphertext="unused",
+                    sandbox_token_ciphertext="unused",
+                )
+            change = WorkConversion(repo, LocalDirectory())
+            review = await change.preview(sid, OWNER, project["id"])
+            await change.confirm(sid, OWNER, review)
         made = f"WORK_{run_id}.txt"
         said, fresh = await say(
             factory,

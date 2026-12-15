@@ -20,6 +20,7 @@ from app.application.workbench.agent_service import AgentOffline, AgentRefused
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.project_service import ProjectService
 from app.application.workbench.session_service import SessionService
+from app.application.workbench.work_conversion import WorkConversion
 from app.domain.workbench.errors import (
     ConversationChangeRefused,
     MachineStillConnected,
@@ -359,8 +360,10 @@ async def test_a_chat_is_put_into_a_project_once_and_then_becomes_work(db):
     sid = chat["session_id"]
     async with db() as s:
         service = SessionService(WorkbenchRepository(s))
-        with pytest.raises(ProjectRequired):
-            await service.to_work(sid, owner_actor_id=OWNER)
+        await paired(db)
+        change = WorkConversion(WorkbenchRepository(s), FakeAgent({"type": "dir"}))
+        with pytest.raises(NotFound):
+            await change.preview(sid, OWNER, str(uuid.uuid4()))
         with pytest.raises(ProjectRequired):
             await Ledger(WorkbenchRepository(s)).handover(
                 ask(sid, "k-0000-0001"), owner_actor_id=OWNER
@@ -383,10 +386,11 @@ async def test_a_chat_is_put_into_a_project_once_and_then_becomes_work(db):
             await service.attach_project(
                 sid, owner_actor_id=OWNER, project_id=other["id"]
             )
-        worked = await service.to_work(sid, owner_actor_id=OWNER)
+        review = await change.preview(sid, OWNER, made["id"])
+        worked = await change.confirm(sid, OWNER, review)
         assert worked["kind"] == "work"
         assert worked["project_root"] == "/home/u/research/a"
-        assert (await service.to_work(sid, owner_actor_id=OWNER))["kind"] == "work"
+        assert (await change.confirm(sid, OWNER, review))["kind"] == "work"
         types = [
             e["type"] for e in await WorkbenchRepository(s).list_events(session_id=sid)
         ]
@@ -519,11 +523,14 @@ async def test_while_the_expert_works_others_may_chat_but_not_work(db):
         assert refused.value.details["active_task_id"] == task["task_id"]
         await say(chatting)
         await say(outside)
+        await paired(db)
+        change = WorkConversion(repo, FakeAgent({"type": "dir"}))
         with pytest.raises(ProjectHeldByExpert):  # 聊天这时也不能转成工作
-            await service.to_work(chatting["session_id"], owner_actor_id=OWNER)
+            await change.preview(chatting["session_id"], OWNER, made["id"])
         await Ledger(repo).request_cancel(task["task_id"], owner_actor_id=OWNER)
         await say(working)
-        await service.to_work(chatting["session_id"], owner_actor_id=OWNER)
+        review = await change.preview(chatting["session_id"], OWNER, made["id"])
+        await change.confirm(chatting["session_id"], OWNER, review)
 
 
 # ---------------------------------------------------------------- 旧入口与旧数据
@@ -771,3 +778,215 @@ async def test_heartbeat_while_removing_a_disconnected_machine(db):
     async with db() as session:
         current = await WorkbenchRepository(session).get_environment(env)
         assert current["status"] == "online"
+
+
+async def test_work_review_must_match_after_the_computer_responds(db):
+    from app.domain.workbench.errors import MachineNotConnected, StaleStateVersion
+
+    env, _ = await machine(db)
+    await paired(db)
+    target = (await project(db, env, "a"))["id"]
+    other = (await project(db, env, "b"))["id"]
+    sid = (await start(db, "chat"))["session_id"]
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        agent = FakeAgent({"type": "missing"})
+        change = WorkConversion(repo, agent)
+        review = await change.preview(sid, OWNER, target)
+        assert agent.calls == []
+        with pytest.raises(NotFound):
+            await change.confirm(sid, OTHER, review)
+        assert agent.calls == []
+        with pytest.raises(ProjectDirectoryMissing):
+            await change.confirm(sid, OWNER, review)
+        assert agent.calls == [("u-1", "fs/getMetadata", {"path": WORKSPACE + "/a"})]
+
+        class ConcurrentChange:
+            action = "offline"
+
+            async def call(self, *_):
+                async with db() as tx:
+                    competing = WorkbenchRepository(tx)
+                    async with competing.transaction():
+                        if self.action == "offline":
+                            await competing.set_environment_status(env, "offline")
+                        elif self.action == "selection":
+                            chosen = await competing.capability_selection(
+                                OWNER, sid, lock=True
+                            )
+                            await competing.capability_save_selection(
+                                OWNER,
+                                sid,
+                                chosen["revision"],
+                                {**chosen["detail"], "purpose": "changed"},
+                            )
+                        elif self.action == "message":
+                            await competing.append_event(
+                                session_id=sid,
+                                kind="turn",
+                                event_type="turn/completed",
+                                payload={},
+                            )
+                        else:
+                            await SessionService(competing).attach_project(
+                                sid, owner_actor_id=OWNER, project_id=other
+                            )
+                return {"type": "dir"}
+
+        race = ConcurrentChange()
+        change = WorkConversion(repo, race)
+        with pytest.raises(MachineNotConnected):
+            await change.confirm(sid, OWNER, review)
+        async with repo.transaction():
+            await repo.set_environment_status(env, "online")
+        for action in ["selection", "message"]:
+            race.action = action
+            with pytest.raises(StaleStateVersion):
+                await change.confirm(sid, OWNER, review)
+            intact = await repo.get_session(sid)
+            assert intact["project_id"] is None and intact["kind"] == "chat"
+            review = await change.preview(sid, OWNER, target)
+        race.action = "other_project"
+        with pytest.raises(ConversationChangeRefused):
+            await change.confirm(sid, OWNER, review)
+        current = await repo.get_session(sid)
+        assert str(current["project_id"]) == other and current["kind"] == "chat"
+        assert current["project_root"] is None and current["environment_id"] is None
+        assert [e["type"] for e in await repo.list_events(session_id=sid)] == [
+            "session/created",
+            "turn/completed",
+            "session/project_attached",
+        ]
+        for table in (
+            "workbench_commands",
+            "workbench_tasks",
+            "workbench_budget_ledger",
+        ):
+            assert await session.scalar(text(f"select count(*) from {table}")) == 0
+
+
+async def test_concurrent_work_confirmation_freezes_explicit_selection_and_clears_old_settings(
+    db,
+):
+    env, _ = await machine(db)
+    await paired(db)
+    target = (await project(db, env, "a"))["id"]
+    sid = (await start(db, "chat"))["session_id"]
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        async with repo.transaction():
+            await session.execute(
+                text(
+                    """update workbench_sessions set thread_settings=jsonb_build_object('cwd','/legacy') where id=:s"""
+                ),
+                {"s": sid},
+            )
+        review = await WorkConversion(repo, FakeAgent({"type": "dir"})).preview(
+            sid, OWNER, target
+        )
+
+    async def submit():
+        async with db() as session:
+            return await WorkConversion(
+                WorkbenchRepository(session), FakeAgent({"type": "dir"})
+            ).confirm(sid, OWNER, review)
+
+    first, second = await asyncio.gather(submit(), submit())
+    assert (
+        first["id"] == second["id"]
+        and first["state_version"]
+        == second["state_version"]
+        == review.expected_revision + 1
+    )
+    assert (
+        first["kind"] == "work"
+        and first["thread_settings"] == {}
+        and str(first["project_id"]) == target
+    )
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        assert [e["type"] for e in await repo.list_events(session_id=sid)] == [
+            "session/created",
+            "session/project_attached",
+            "session/kind_changed",
+        ]
+        chosen = await repo.capability_runtime_by_session(sid)
+        assert chosen["revision"] == review.selection_revision + 1
+        assert chosen["detail"]["skill_mode"] == "explicit"
+        assert chosen["detail"]["skills"] == chosen["detail"]["tools"] == []
+        with pytest.raises(ConversationChangeRefused):
+            await WorkConversion(repo, FakeAgent({"type": "dir"})).confirm(
+                sid, OWNER, review.model_copy(update={"capabilities": ["another"]})
+            )
+
+
+async def test_conversion_waits_for_the_accepted_turn_even_after_command_delivery(db):
+    env, _ = await machine(db)
+    await paired(db)
+    target = (await project(db, env, "history"))["id"]
+    sid = (await start(db, "chat"))["session_id"]
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        change = WorkConversion(repo, FakeAgent({"type": "dir"}))
+        async with repo.transaction():
+            for kind, turn in [("accepted", "new"), ("completed", "older")]:
+                await repo.append_event(
+                    session_id=sid,
+                    kind="turn",
+                    event_type="turn/" + kind,
+                    payload={"turn": {"id": turn}},
+                )
+        with pytest.raises(ProjectBusy):
+            await change.preview(sid, OWNER, target)
+        async with repo.transaction():
+            for kind in ("completed", "accepted"):
+                await repo.append_event(
+                    session_id=sid,
+                    kind="turn",
+                    event_type="turn/" + kind,
+                    payload={"turn": {"id": "new"}},
+                )
+        assert str((await change.preview(sid, OWNER, target)).session_id) == sid
+
+
+async def test_work_conversion_keeps_only_reviewed_tools_and_rechecks_withdrawal(db):
+    from test_capabilities_db import body, service
+
+    from app.domain.workbench.capabilities import AssetAction, SelectionPut, tool_key
+
+    env, _ = await machine(db)
+    await paired(db)
+    target = (await project(db, env, "tools"))["id"]
+    first = (await start(db, "chat"))["session_id"]
+    second = (await start(db, "chat"))["session_id"]
+    third = (await start(db, "chat"))["session_id"]
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        caps = service(repo)
+        asset = await caps.create_connection(OWNER, body())
+        key = tool_key(asset["id"], "send")
+        for sid in [first, second]:
+            selection = await caps.selection(OWNER, sid)
+            await caps.save_selection(
+                OWNER,
+                sid,
+                SelectionPut(
+                    revision=selection["revision"], tools=[key], purpose="Review"
+                ),
+            )
+        await caps.action(
+            OWNER, asset["id"], AssetAction(revision=1, action="default_on")
+        )
+        change = WorkConversion(repo, FakeAgent({"type": "dir"}), caps)
+        assert (await change.preview(third, OWNER, target)).capabilities == []
+        review = await change.preview(first, OWNER, target)
+        assert review.capabilities == ["Office mail · office@example.test · send"]
+        await change.confirm(first, OWNER, review)
+        assert (await caps.selection(OWNER, first))["tools"] == [key]
+        other = await change.preview(second, OWNER, target)
+        await caps.action(OWNER, asset["id"], AssetAction(revision=1, action="disable"))
+        with pytest.raises(ConversationChangeRefused):
+            await change.confirm(second, OWNER, other)
+        unchanged = await repo.get_session(second)
+        assert unchanged["project_id"] is None and unchanged["kind"] == "chat"
+        assert await session.scalar(text("select count(*) from workbench_calls")) == 0

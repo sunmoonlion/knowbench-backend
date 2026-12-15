@@ -516,12 +516,15 @@ class WorkbenchRepository(
         )
         return [dict(m) for m in r.mappings().all()]
 
-    async def current_sandbox(self, owner_actor_id: str) -> dict[str, Any] | None:
+    async def current_sandbox(
+        self, owner_actor_id: str, *, for_update: bool = False
+    ) -> dict[str, Any] | None:
         """这个人现在用的沙箱：按需拉起的优先，其次是最近登记的；回收了的不算。"""
         r = await self.session.execute(
             text(
                 """select * from workbench_sandboxes where owner_actor_id = :o and status <> 'deleted' and (provisioned or operator_registered)
                    order by provisioned desc, updated_at desc, created_at desc limit 1"""
+                + (" for update" if for_update else "")
             ),
             {"o": owner_actor_id},
         )
@@ -787,22 +790,67 @@ class WorkbenchRepository(
     async def attach_session_project(self, session_id: str, *, project_id: str) -> None:
         await self.session.execute(
             text(
-                """update workbench_sessions set project_id = :p, environment_id=null,project_root=null,
+                """update workbench_sessions set project_id = :p, environment_id=null,project_root=null, state_version=state_version+1,
                    last_active_at = now() where id = :id and project_id is null"""
             ),
             {"p": project_id, "id": session_id},
         )
 
-    async def start_session_work(
-        self, session_id: str, *, environment_id: str, project_root: str
-    ) -> None:
-        await self.session.execute(
+    async def work_change_state(self, session_id: str, *, lock: bool) -> dict[str, Any]:
+        # Take the same cursor lock as append_event after locking the conversation.
+        if lock:
+            await self.session.execute(
+                text("select pg_advisory_xact_lock(hashtextextended(:s, 1))"),
+                {"s": session_id},
+            )
+        result = await self.session.execute(
             text("""
-            update workbench_sessions set kind='work',environment_id=:env,project_root=:root,
-                last_active_at=now() where id=:sid and kind='chat'
+            select coalesce((select max(cursor) from workbench_session_events where session_id=:s),0) as cursor,
+                exists(select 1 from workbench_commands where session_id=:s and status in ('pending','claimed'))
+                or exists(select 1 from workbench_interactions where session_id=:s and status='pending')
+                or exists(
+                    select 1 from workbench_session_events started
+                    where started.session_id=:s and started.event_type in ('turn/accepted','turn/started')
+                    and not exists (
+                        select 1 from workbench_session_events finished
+                        where finished.session_id=started.session_id and finished.event_type='turn/completed'
+                          and coalesce(finished.payload->'turn'->>'id',finished.payload->>'turnId') =
+                              coalesce(started.payload->'turn'->>'id',started.payload->>'turnId')
+                    )
+                ) as busy
         """),
-            {"sid": session_id, "env": environment_id, "root": project_root},
+            {"s": session_id},
         )
+        return dict(result.mappings().one())
+
+    async def start_session_work(
+        self,
+        session_id: str,
+        *,
+        project_id: str,
+        environment_id: str,
+        project_root: str,
+        expected_revision: int,
+    ) -> None:
+        changed = await self.session.scalar(
+            text("""
+            update workbench_sessions set kind='work',project_id=:project,environment_id=:env,project_root=:root,
+                thread_settings='{}'::jsonb,state_version=state_version+1,last_active_at=now()
+            where id=:sid and kind='chat' and state_version=:revision
+                and (project_id is null or project_id=:project) and active_task_id is null
+                and wheel='user' and archived_at is null
+            returning state_version
+        """),
+            {
+                "sid": session_id,
+                "project": project_id,
+                "env": environment_id,
+                "root": project_root,
+                "revision": expected_revision,
+            },
+        )
+        if changed is None:
+            raise StaleStateVersion("chat changed before work could start")
 
     async def set_session_kind(self, session_id: str, kind: str) -> None:
         await self.session.execute(
