@@ -58,7 +58,7 @@ class ScriptedAppServer:
         m, p, rid = msg["method"], msg.get("params") or {}, msg["id"]
         send = lambda o: ws.send(json.dumps(o))  # noqa: E731
         if m == "initialize":
-            await send({"id": rid, "result": {}})
+            await send({"id": rid, "result": {"userAgent": "scripted/0.170.0"}})
         elif m == "thread/start":
             tid = f"thread-{uuid.uuid4().hex[:8]}"
             await send({"id": rid, "result": {"thread": {"id": tid}, "model": MODEL}})

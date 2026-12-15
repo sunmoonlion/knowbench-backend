@@ -1,6 +1,18 @@
 """Check native routing fields only. Tool arguments and model text are opaque."""
 
+import re
 from typing import Any
+
+from app.domain.workbench.projects import CODEX_VERSION
+
+
+def pinned_runtime(info: object) -> bool:
+    """Check protocol compatibility after the endpoint and its lease were selected."""
+    agent = info.get("userAgent") if isinstance(info, dict) else None
+    return (
+        isinstance(agent, str)
+        and re.match(rf"^[^\s/]+/{re.escape(CODEX_VERSION)}(?:\s|$)", agent) is not None
+    )
 
 
 def _consistent(values: list[Any]) -> bool:

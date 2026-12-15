@@ -77,7 +77,11 @@ from app.domain.workbench.method_plan import PLAN_STEP
 from app.domain.workbench.models import InteractionPrompt
 from app.domain.workbench.native_permissions import inside, permission_profile
 from app.domain.workbench.native_registry import NATIVE_REQUESTS, native_event_payload
-from app.domain.workbench.native_target import target_agrees, thread_agrees
+from app.domain.workbench.native_target import (
+    pinned_runtime,
+    target_agrees,
+    thread_agrees,
+)
 from app.domain.workbench.packs import SEALED_INPUT
 from app.domain.workbench.pricing import (
     DEFAULT_PRICES,
@@ -458,8 +462,6 @@ class SandboxLink:
         self.search_scopes[thread_id] = scope
 
     async def configure_formal_probe(self, thread_id: str) -> None:
-        import re
-
         from app.application.workbench.runtime_tools import (
             probe_inventory,
             verify_probe_inventory,
@@ -472,10 +474,7 @@ class SandboxLink:
         )
 
         client = await self.ensure_connected()
-        user_agent = getattr(client, "server_info", {}).get("userAgent", "")
-        if not isinstance(user_agent, str) or not re.match(
-            rf"^[^\s/]+/{re.escape(CODEX_VERSION)}(?:\s|$)", user_agent
-        ):
+        if not pinned_runtime(getattr(client, "server_info", None)):
             raise RuntimeError("Unverified Codex version for candidate isolation")
         state = await client.request(
             "thread/read", {"threadId": thread_id, "includeTurns": False}, timeout=10

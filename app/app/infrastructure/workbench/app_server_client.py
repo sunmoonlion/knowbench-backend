@@ -23,6 +23,7 @@ from app.application.ports.workbench import (
     NotificationHandler,
     ServerRequestHandler,
 )
+from app.domain.workbench.native_target import pinned_runtime
 
 __all__ = [
     "AppServerClient",
@@ -92,9 +93,10 @@ class AppServerClient:
 
     @property
     def connected(self) -> bool:
-        return self._ws is not None and not self.closed.is_set()
+        return bool(self.server_info) and not self.closed.is_set()
 
     async def connect(self) -> None:
+        self.server_info = {}
         sock = None
         try:
             if self._worker_address is not None:
@@ -127,19 +129,25 @@ class AppServerClient:
         self._reader = asyncio.create_task(
             self._read_loop(), name=f"app-server-reader:{self.url}"
         )
-        result = await self.request(
-            "initialize",
-            {
-                "clientInfo": {
-                    "name": self._client_name,
-                    "title": self._client_name,
-                    "version": self._client_version,
+        try:
+            result = await self.request(
+                "initialize",
+                {
+                    "clientInfo": {
+                        "name": self._client_name,
+                        "title": self._client_name,
+                        "version": self._client_version,
+                    },
+                    "capabilities": {"experimentalApi": True},
                 },
-                "capabilities": {"experimentalApi": True},
-            },
-        )
-        self.server_info = result or {}
-        await self.notify("initialized", {})
+            )
+            if not pinned_runtime(result):
+                raise ConnectionError("Unverified Codex version")
+            await self.notify("initialized", {})
+            self.server_info = result
+        except BaseException:
+            await self.close()
+            raise
 
     async def close(self) -> None:
         if self._ws is not None:
@@ -168,6 +176,13 @@ class AppServerClient:
                     msg = json.loads(raw)
                 except json.JSONDecodeError:
                     log.warning("app-server sent non-JSON frame")
+                    continue
+                # Only initialization replies may run before compatibility is known.
+                if "method" in msg and not self.connected:
+                    if "id" in msg:
+                        await self.respond_error(
+                            msg["id"], -32600, "Sandbox initialization incomplete"
+                        )
                     continue
                 if "id" in msg and "method" in msg:
                     handler = asyncio.create_task(
@@ -239,7 +254,11 @@ class AppServerClient:
         timeout: float = 60,  # noqa: ASYNC109
         on_result: Callable[[Any], None] | None = None,
     ) -> Any:
-        if self._ws is None or self.closed.is_set():
+        if (
+            self._ws is None
+            or self.closed.is_set()
+            or (method != "initialize" and not self.connected)
+        ):
             raise ConnectionError("app-server not connected")
         if self._before_send:
             await self._before_send()
@@ -263,7 +282,7 @@ class AppServerClient:
             self._pending.pop(rid, None)
 
     async def notify(self, method: str, params: dict[str, Any] | None = None) -> None:
-        if self._ws is None:
+        if self._ws is None or (method != "initialized" and not self.connected):
             raise ConnectionError("app-server not connected")
         if self._before_send:
             await self._before_send()
@@ -272,7 +291,7 @@ class AppServerClient:
         )
 
     async def respond(self, rid: Any, result: dict[str, Any]) -> None:
-        if self._ws is None:
+        if self._ws is None or not self.connected:
             return
         if self._before_send:
             await self._before_send()
