@@ -470,21 +470,12 @@ async def main() -> int:
         print("--- 6. 随时能停：自己的一轮")
         async with factory() as s:
             repo = WorkbenchRepository(s)
-            await SessionService(repo).record_user_turn_requested(
-                sid, owner_actor_id=OWNER, text="long", request_id="req-long"
+            await SessionService(repo).accept_user_turn(
+                sid,
+                OWNER,
+                "Without using any tools, write a detailed 3000-word essay on the history of double-entry bookkeeping.",
+                "req-long",
             )
-            async with repo.transaction():
-                await repo.enqueue_command(
-                    session_id=sid,
-                    sandbox_id=sb,
-                    kind="turn.start",
-                    payload={
-                        "text": "Without using any tools, write a detailed 3000-word essay"
-                        " on the history of double-entry bookkeeping.",
-                        "request_id": "req-long",
-                        "by": "user",
-                    },
-                )
         mark = (await events_of(factory, sid))[-1]["cursor"]
         started = None
         deadline = time.time() + 60
@@ -503,13 +494,14 @@ async def main() -> int:
         pressed = time.time()
         async with factory() as s:
             repo = WorkbenchRepository(s)
-            async with repo.transaction():
-                await repo.enqueue_command(
-                    session_id=sid,
-                    sandbox_id=sb,
-                    kind="turn.interrupt",
-                    payload={"by": "user"},  # 页面不给轮次的编号
-                )
+            receipt = await SessionService(repo).lookup_turn(OWNER, "req-long")
+            await SessionService(repo).interrupt_user_turn(
+                sid,
+                OWNER,
+                receipt["turn_id"],
+                request_id="req-long",
+                operation_id=str(uuid.uuid4()),
+            )
         ended = None
         deadline = time.time() + 60
         while time.time() < deadline and ended is None:
@@ -528,7 +520,7 @@ async def main() -> int:
         noted = next((e for e in after if e["type"] == "turn/stop_requested"), None)
         status = ((ended or {}).get("payload") or {}).get("turn", {}).get("status")
         verdict(
-            "不给轮次编号也停得下：这一轮以 interrupted 结束",
+            "按原请求和回合号停止：这一轮以 interrupted 结束",
             started is not None and status == "interrupted",
             f"status={status}，按下到停下 {took:.1f} 秒",
         )
@@ -595,15 +587,9 @@ async def main() -> int:
         pressed = time.time()
         async with factory() as s:
             repo = WorkbenchRepository(s)
-            asked = await Ledger(repo).request_cancel(t_stop, owner_actor_id=OWNER)
-            # 和接口做的一样：记下「要停」，再让 runner 把正在跑的这一轮停下
-            async with repo.transaction():
-                await repo.enqueue_command(
-                    session_id=sid,
-                    sandbox_id=sb,
-                    kind="turn.interrupt",
-                    payload={"by": "user", "task_id": t_stop},
-                )
+            from app.application.workbench.interactions import cancel_task
+
+            asked = await cancel_task(repo, t_stop, owner_actor_id=OWNER)
         state = None
         deadline = time.time() + 90
         while time.time() < deadline and state != "CANCELLED":

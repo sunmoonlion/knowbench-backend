@@ -112,6 +112,9 @@ def _event(row: Any) -> dict[str, Any]:
     return d
 
 
+_DISPATCH_HOLD = """(dispatch_state='check' AND
+ (status IN ('pending','claimed') OR dispatched_at IS NOT NULL))"""
+
 # 占着项目的委托（同一项目一次一位，0017）：没结束的（排在别人后面的不算），以及刚结束、
 # Codex 里那一轮还没确认停下的（`turn_open`，最多 TURN_HOLD_SECONDS；SDD 0034 §三.1）。
 # 提交、取消、放行、对账都按这一条判，别的地方不另写
@@ -871,9 +874,9 @@ class WorkbenchRepository(
                 {"s": session_id},
             )
         result = await self.session.execute(
-            text("""
+            text(f"""
             select coalesce((select max(cursor) from workbench_session_events where session_id=:s),0) as cursor,
-                exists(select 1 from workbench_commands where session_id=:s and status in ('pending','claimed'))
+                exists(select 1 from workbench_commands where session_id=:s and (status in ('pending','claimed') OR {_DISPATCH_HOLD}))
                 or exists(select 1 from workbench_interactions where session_id=:s and status='pending')
                 or exists(
                     select 1 from workbench_session_events started
@@ -3811,6 +3814,18 @@ class WorkbenchRepository(
             )
         return [{**dict(m), "id": str(m["id"])} for m in r.mappings().all()]
 
+    async def require_clear_dispatch(self, session_id: str) -> None:
+        if await self.session.scalar(
+            text(f"""
+            SELECT EXISTS (SELECT 1 FROM workbench_commands WHERE session_id=:s
+            AND kind IN ('turn.start','session.start_thread','turn.interrupt') AND {_DISPATCH_HOLD})
+        """),
+            {"s": session_id},
+        ):
+            raise StaleStateVersion(
+                "Verify the original command before starting another turn"
+            )
+
     async def lock_turn_request(self, owner: str, request_id: str) -> None:
         # The first turn has no session to lock. The database key also protects
         # against another worker accepting it under a different session.
@@ -3822,12 +3837,16 @@ class WorkbenchRepository(
     async def accepted_request(self, owner: str, request_id: str) -> dict | None:
         result = await self.session.execute(
             text("""
-            SELECT r.*, c.status AS command_status, ack.turn_id, ack.ack_count,
+            SELECT r.*, c.status AS command_status,c.dispatch_state,c.capability_scope,
+                   st.operation_id,st.requested_turn,st.interrupt_id,si.dispatch_state AS interrupt_state,
+                   ack.turn_id, ack.ack_count,
                    EXISTS(SELECT 1 FROM workbench_session_events e
                        WHERE e.session_id=r.session_id AND e.event_type='turn/completed'
                         AND e.payload#>>'{turn,id}'=ack.turn_id) AS finished
             FROM workbench_turn_requests r
             LEFT JOIN workbench_commands c ON c.id=r.command_id AND c.session_id=r.session_id
+            LEFT JOIN workbench_turn_stops st ON st.owner_actor_id=r.owner_actor_id AND st.request_id=r.request_id
+            LEFT JOIN workbench_commands si ON si.id=st.interrupt_id
             LEFT JOIN LATERAL (
                 SELECT count(*) AS ack_count,min(e.payload#>>'{turn,id}') AS turn_id
                 FROM workbench_session_events e
@@ -3859,6 +3878,62 @@ class WorkbenchRepository(
             {"owner": owner, "request": request_id},
         )
         return [str(i) for i in result.scalars()]
+
+    async def record_turn_stop(
+        self, owner: str, request_id: str, operation: str, turn_id: str | None
+    ) -> None:
+        recorded = await self.session.scalar(
+            text("""
+            INSERT INTO workbench_turn_stops(owner_actor_id,request_id,operation_id,requested_turn)
+            VALUES (:owner,:request,:op,:turn)
+            ON CONFLICT DO NOTHING RETURNING operation_id
+        """),
+            {"owner": owner, "request": request_id, "op": operation, "turn": turn_id},
+        )
+        if not recorded:
+            raise StaleStateVersion("Stop operation was already bound")
+
+    async def bind_interrupt(self, owner: str, request_id: str, command: str) -> None:
+        bound = await self.session.scalar(
+            text("""
+            UPDATE workbench_turn_stops SET interrupt_id=:command
+            WHERE owner_actor_id=:owner AND request_id=:request AND interrupt_id IS NULL RETURNING operation_id
+        """),
+            {"owner": owner, "request": request_id, "command": command},
+        )
+        if not bound:
+            raise StaleStateVersion("Stop already dispatched")
+
+    async def withdraw_prepared_start(self, cmd: dict) -> None:
+        # Only the original dispatcher, immediately before calling turn/start.
+        await self.require_dispatch(cmd)
+        changed = await self.session.scalar(
+            text("""
+             UPDATE workbench_commands SET status='done',dispatch_state='cancelled',finished_at=clock_timestamp()
+             WHERE id=:id AND kind='turn.start' AND dispatch_state='sent' AND EXISTS (
+                SELECT 1 FROM workbench_turn_requests r JOIN workbench_turn_stops st USING(owner_actor_id,request_id)
+                WHERE r.command_id=:id AND st.interrupt_id IS NULL
+             ) RETURNING id
+        """),
+            {"id": cmd["id"]},
+        )
+        if not changed:
+            raise StaleStateVersion("No matching stop request")
+
+    async def cancel_before_dispatch(
+        self, session_id: str, command: str, request_id: str
+    ) -> bool:
+        return bool(
+            await self.session.scalar(
+                text("""
+            UPDATE workbench_commands SET status='done',dispatch_state='cancelled',finished_at=clock_timestamp()
+            WHERE id=:command AND session_id=:session AND kind='turn.start'
+              AND payload->>'request_id'=:request AND status IN ('pending','claimed') AND dispatch_state='ready'
+              AND dispatched_at IS NULL RETURNING id
+        """),
+                {"command": command, "session": session_id, "request": request_id},
+            )
+        )
 
     async def record_turn_request(self, record: dict) -> None:
         await self.session.execute(
@@ -3934,7 +4009,7 @@ class WorkbenchRepository(
                 f"""with wanted as (
                      select c.sandbox_id from workbench_commands c join workbench_sessions s
                        on s.id=c.session_id and s.sandbox_id=c.sandbox_id and s.agent_target=c.agent_target
-                     where c.status = 'pending' and c.agent_target=any(:targets)
+                     where c.status = 'pending' and c.dispatch_state='ready' and c.agent_target=any(:targets)
                      union
                      -- 有委托要人推的沙箱：上一任 runner 死了或同名重启了，没有待办命令也要拿下来对账（0034）
                      select s.sandbox_id from workbench_tasks t join workbench_sessions s on s.id = t.session_id
@@ -3950,11 +4025,13 @@ class WorkbenchRepository(
                      select sandbox_id, :r, now() + make_interval(secs => :ttl), now(), now() from wanted
                      on conflict (sandbox_id) do update
                        set runner_id = excluded.runner_id, expires_at = excluded.expires_at,
-                           acquired_at = case when workbench_sandbox_leases.runner_id = excluded.runner_id
-                                              then workbench_sandbox_leases.acquired_at else now() end,
-                           updated_at = now()
+                           generation = CASE WHEN workbench_sandbox_leases.expires_at>clock_timestamp()
+                               THEN workbench_sandbox_leases.generation ELSE gen_random_uuid() END,
+                           acquired_at = CASE WHEN workbench_sandbox_leases.expires_at>clock_timestamp()
+                               THEN workbench_sandbox_leases.acquired_at ELSE clock_timestamp() END,
+                           updated_at = clock_timestamp()
                        where workbench_sandbox_leases.runner_id = excluded.runner_id
-                          or workbench_sandbox_leases.expires_at < now()
+                          or workbench_sandbox_leases.expires_at <= clock_timestamp()
                      returning sandbox_id
                    )
                    select sandbox_id from taken"""
@@ -3984,7 +4061,7 @@ class WorkbenchRepository(
         r = await self.session.execute(
             text(
                 """update workbench_sandbox_leases set expires_at = now() + make_interval(secs => :ttl), updated_at = now()
-                   where runner_id = :r and expires_at >= now() returning sandbox_id"""
+                   where runner_id = :r and expires_at > clock_timestamp() returning sandbox_id"""
             ),
             {"r": runner_id, "ttl": ttl_seconds},
         )
@@ -4058,11 +4135,11 @@ class WorkbenchRepository(
             return []
         r = await self.session.execute(
             text(
-                """select t.id, t.session_id, s.sandbox_id, t.state, t.state_version, t.thread_id,
+                f"""select t.id, t.session_id, s.sandbox_id, t.state, t.state_version, t.thread_id,
                           t.active_attempt_id, t.cancel_requested_at,
                           i.prompt->'subject'->>'request_id' as request_id,
                           exists(select 1 from workbench_commands c
-                                 where c.kind = 'task.drive' and c.status in ('pending', 'claimed')
+                                 where c.kind = 'task.drive' and (c.status in ('pending', 'claimed') or {_DISPATCH_HOLD})
                                    and c.agent_target=s.agent_target and c.session_id=s.id and c.sandbox_id=s.sandbox_id
                                    and c.payload->>'task_id' = t.id::text) as drive_queued
                    from workbench_tasks t join workbench_sessions s on s.id = t.session_id
@@ -4135,16 +4212,19 @@ class WorkbenchRepository(
     ) -> list[dict[str, Any]]:
         r = await self.session.execute(
             text(
-                """update workbench_commands set status = 'claimed', claimed_by = :by, claimed_at = now()
-                   where id in (
+                """update workbench_commands set status = 'claimed', claimed_by = :by, claimed_at = clock_timestamp(),
+                       lease_generation=live.generation
+                   FROM workbench_sandbox_leases live
+                   WHERE live.sandbox_id=workbench_commands.sandbox_id AND live.runner_id=:by
+                   AND live.expires_at>clock_timestamp() AND workbench_commands.id in (
                      select c.id from workbench_commands c
                      join workbench_sandbox_leases l on l.sandbox_id = c.sandbox_id
                      join workbench_sessions s on s.id=c.session_id and s.sandbox_id=c.sandbox_id
                           and s.agent_target=c.agent_target
-                     where c.status = 'pending' and l.runner_id = :by and l.expires_at > now()
+                     where c.status = 'pending' and c.dispatch_state='ready' and l.runner_id = :by and l.expires_at > clock_timestamp()
                        and c.agent_target=any(:targets)
                      order by c.created_at limit :l for update of c skip locked
-                   ) returning *"""
+                   ) returning workbench_commands.*"""
             ),
             {
                 "by": claimed_by,
@@ -4160,42 +4240,115 @@ class WorkbenchRepository(
             out.append(d)
         return out
 
+    async def require_dispatch(
+        self, cmd: dict, *, begin: bool = False, scope: str | None = None
+    ) -> None:
+        # Lock only over a short local transaction. The network call happens after commit.
+        row = await self.session.scalar(
+            text("""
+                UPDATE workbench_commands c
+                SET dispatch_state='sent', dispatched_at=coalesce(c.dispatched_at,clock_timestamp()),
+                    capability_scope=coalesce(:scope,c.capability_scope)
+                FROM workbench_sandbox_leases l,workbench_sessions s
+                WHERE c.id=:id AND c.status='claimed' AND c.dispatch_state=:phase
+                AND c.session_id=:session_id AND c.kind=:kind AND c.payload=CAST(:body AS jsonb)
+                AND c.agent_target=:agent_target AND c.sandbox_id=:sandbox_id
+                AND c.claimed_by=:claimed_by AND c.claimed_at=:claimed_at
+                AND c.lease_generation=:lease_generation AND c.lease_generation=l.generation
+                AND l.runner_id=c.claimed_by AND l.sandbox_id=c.sandbox_id AND l.expires_at>clock_timestamp()
+                AND s.id=c.session_id AND s.agent_target=c.agent_target AND s.sandbox_id=c.sandbox_id
+                RETURNING c.id
+            """),
+            {
+                **cmd,
+                "body": _j(cmd["payload"]),
+                "scope": scope,
+                "phase": "ready" if begin else "sent",
+            },
+        )
+        if row is None:
+            raise StaleStateVersion("Command claim expired or target changed")
+
     async def finish_command(
         self,
         command_id: str,
         *,
         claimed_by: str,
         claimed_at: datetime,
+        lease_generation: str,
         error: str | None = None,
     ) -> bool:
         row = await self.session.scalar(
-            text(
-                """update workbench_commands set status = :st, finished_at = now(), error = :e
-                   where id = :id and status='claimed' and claimed_by=:by and claimed_at=:at returning id"""
-            ),
+            text("""UPDATE workbench_commands c
+                SET status=:st,finished_at=clock_timestamp(),error=:e,dispatch_state=:phase
+                FROM workbench_sandbox_leases l, workbench_sessions s
+                WHERE c.id=:id AND c.status='claimed' AND c.dispatch_state='sent'
+                AND c.claimed_by=:by AND c.claimed_at=:at AND c.lease_generation=:generation
+                AND c.sandbox_id=l.sandbox_id AND c.lease_generation=l.generation
+                AND l.runner_id=c.claimed_by AND l.expires_at>clock_timestamp()
+                AND s.id=c.session_id AND s.agent_target=c.agent_target AND s.sandbox_id=c.sandbox_id
+                RETURNING c.id"""),
             {
                 "st": "failed" if error else "done",
+                "phase": "check" if error else "confirmed",
                 "e": error,
                 "id": command_id,
                 "by": claimed_by,
                 "at": claimed_at,
+                "generation": lease_generation,
             },
         )
         return row is not None
 
-    async def requeue_stale_commands(self, *, older_than_seconds: int = 300) -> int:
-        r = await self.session.execute(
-            text(
-                """update workbench_commands set status = 'pending', claimed_by = null, claimed_at = null
-                   where status = 'claimed' and agent_target=any(:targets)
-                     and claimed_at < now() - make_interval(secs => :s) returning id"""
-            ),
-            {
-                "s": older_than_seconds,
-                "targets": list(collaboration_runtime.runtime.targets),
-            },
+    async def requeue_stale_commands(self) -> int:
+        # Host ACKs survive a crash before finish_command. Never synthesize a receipt.
+        rows = await self.session.execute(
+            text("""
+            WITH lost AS (
+                SELECT c.id,c.dispatch_state,
+                    c.kind='turn.start' AND 1=(
+                        SELECT count(*) FROM workbench_session_events e
+                        WHERE e.session_id=c.session_id AND e.event_type='turn/accepted'
+                        AND e.payload->>'command_id'=c.id::text
+                        AND e.payload->>'request_id'=c.payload->>'request_id'
+                        AND nullif(e.payload#>>'{turn,id}','') IS NOT NULL
+                    ) AS acknowledged
+                FROM workbench_commands c
+                WHERE c.status='claimed' AND c.dispatch_state IN ('ready','sent')
+                AND c.agent_target=ANY(:targets) AND NOT EXISTS (
+                    SELECT 1 FROM workbench_sandbox_leases l WHERE l.sandbox_id=c.sandbox_id
+                    AND l.generation=c.lease_generation AND l.runner_id=c.claimed_by
+                    AND l.expires_at>clock_timestamp()
+                ) FOR UPDATE OF c SKIP LOCKED
+            )
+            UPDATE workbench_commands c
+            SET status=CASE WHEN x.acknowledged THEN 'done' WHEN x.dispatch_state='ready' THEN 'pending' ELSE 'failed' END,
+                dispatch_state=CASE WHEN x.acknowledged THEN 'confirmed' WHEN x.dispatch_state='ready' THEN 'ready' ELSE 'check' END,
+                finished_at=CASE WHEN x.acknowledged OR x.dispatch_state='sent' THEN clock_timestamp() END,
+                error=CASE WHEN NOT x.acknowledged AND x.dispatch_state='sent' THEN 'dispatch_verification_required' END,
+                claimed_by=CASE WHEN x.acknowledged OR x.dispatch_state='sent' THEN c.claimed_by END,
+                claimed_at=CASE WHEN x.acknowledged OR x.dispatch_state='sent' THEN c.claimed_at END,
+                lease_generation=CASE WHEN x.acknowledged OR x.dispatch_state='sent' THEN c.lease_generation END
+            FROM lost x WHERE c.id=x.id RETURNING c.status,c.session_id,c.id,c.kind,c.payload->>'request_id'
+        """),
+            {"targets": list(collaboration_runtime.runtime.targets)},
         )
-        return len(r.all())
+        count = 0
+        for state, sid, cid, kind, request in rows:
+            if state == "pending":
+                count += 1
+            elif state == "failed":
+                await self.append_event(
+                    session_id=str(sid),
+                    kind="error",
+                    event_type="command/verification_required",
+                    payload={
+                        "command_id": str(cid),
+                        "kind": kind,
+                        "request_id": request,
+                    },
+                )
+        return count
 
     async def get_session_by_thread(self, thread_id: str) -> dict[str, Any] | None:
         r = await self.session.execute(

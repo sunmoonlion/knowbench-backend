@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from copy import deepcopy
+from uuid import uuid4
 
 import pytest
 from cryptography.fernet import Fernet
@@ -708,6 +709,20 @@ async def test_data_plan_panel_lists_the_tools_available_in_that_step(db):
         ]
 
 
+async def _dispatch_request(repo, sid, scope):
+    from app.application.workbench.session_service import SessionService
+
+    _, receipt = await SessionService(repo).accept_user_turn(
+        sid, OWNER, "question", "bound-request"
+    )
+    async with repo.transaction():
+        await repo.acquire_leases(runner_id="capability-test", ttl_seconds=30)
+        commands = await repo.claim_commands(claimed_by="capability-test")
+        cmd = next(c for c in commands if c["id"] == receipt["command_id"])
+        await repo.require_dispatch(cmd, begin=True, scope=scope)
+        return cmd
+
+
 async def test_stable_gateway_does_not_renew_pending_approval_or_cancelled_turn(db):
     from tool_invocation_support import observe_capability_call
 
@@ -723,7 +738,26 @@ async def test_stable_gateway_does_not_renew_pending_approval_or_cancelled_turn(
         pending = await svc.request_call(sid, gateway, key, args, meta=meta)
         call = await repo.capability_call(OWNER, pending["call_id"])
         # Stop has been accepted, but the provider has not consumed its command.
-        await SessionService(repo).interrupt_user_turn(sid, OWNER, None)
+        current_scope = (await repo.capability_runtime_by_session(sid))["runtime"]
+        cmd = await _dispatch_request(repo, sid, current_scope["scope_id"])
+        async with repo.transaction():
+            await repo.append_event(
+                session_id=sid,
+                kind="turn",
+                event_type="turn/accepted",
+                payload={
+                    "request_id": "bound-request",
+                    "command_id": cmd["id"],
+                    "turn": {"id": current_scope["turn_id"]},
+                },
+            )
+        await SessionService(repo).interrupt_user_turn(
+            sid,
+            OWNER,
+            current_scope["turn_id"],
+            request_id="bound-request",
+            operation_id=str(uuid4()),
+        )
         with pytest.raises(Forbidden):
             await svc.request_call(sid, gateway, key, args, meta=meta)
         with pytest.raises(CapabilityError):
@@ -757,7 +791,12 @@ async def test_interrupt_before_ack_only_revokes_matching_turn(db, requested):
     async with db() as session:
         repo = WorkbenchRepository(session)
         scope = (await repo.capability_runtime_by_session(sid))["runtime"]["scope_id"]
-        await SessionService(repo).interrupt_user_turn(sid, OWNER, requested)
+        await _dispatch_request(
+            repo, sid, scope if requested == "starting-turn" else "different-scope"
+        )
+        await SessionService(repo).interrupt_user_turn(
+            sid, OWNER, None, request_id="bound-request", operation_id=str(uuid4())
+        )
         async with repo.transaction():
             await repo.capability_runtime_event(
                 sid, scope, "starting-turn", started=True

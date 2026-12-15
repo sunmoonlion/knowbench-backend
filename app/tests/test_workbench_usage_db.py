@@ -319,11 +319,14 @@ async def test_stopping_the_expert_in_the_middle_of_a_step(make_client, db):  # 
         types = [e["type"] for e in events]
         assert "turn/stop_requested" in types and "wheel/return" in types
         stopped = next(e for e in events if e["type"] == "turn/stop_requested")
-        assert stopped["payload"] == {
-            "turn_id": d.fake.interrupted[0],
-            "by": "user",
-            "running": True,
-        }
+        assert stopped["payload"]["turn_id"] == d.fake.interrupted[0]
+        assert (
+            stopped["payload"]["running"] is True and stopped["payload"]["by"] == "user"
+        )
+        assert (
+            stopped["payload"]["task_id"] == task_id
+            and stopped["payload"]["attempt_id"]
+        )
 
         # 0034: cancellation is immediate; the interrupted sandbox reply settles
         # separately. Wait for its receipt, not merely the task's terminal state.
@@ -373,7 +376,7 @@ async def test_stopping_the_expert_in_the_middle_of_a_step(make_client, db):  # 
         await close(d)
 
 
-async def test_stopping_my_own_turn_needs_no_turn_id(make_client, db):  # noqa: F811
+async def test_stopping_my_own_turn_checks_original_receipt(make_client, db):  # noqa: F811
     """聊天、工作里的停止：页面不用知道是哪一轮，停的是这条线正在跑的那一轮。"""
     d = await desk(make_client, db)
     try:
@@ -403,9 +406,21 @@ async def test_stopping_my_own_turn_needs_no_turn_id(make_client, db):  # noqa: 
             )
 
         assert await d.until(asked)
-        stop = await d.http.post(
-            f"/api/workbench/sessions/{session}/interrupt", json={}
-        )
+        from uuid import uuid4
+
+        path = f"/api/workbench/sessions/{session}/interrupt"
+        events = await d.events(session)
+        accepted = next(e["payload"] for e in events if e["type"] == "turn/accepted")
+        body = {
+            "request_id": accepted["request_id"],
+            "turn_id": accepted["turn"]["id"],
+            "operation_id": str(uuid4()),
+        }
+        assert (await d.http.post(path, json={})).status_code == 422
+        assert (
+            await d.http.post(path, json={**body, "turn_id": "wrong"})
+        ).status_code == 409
+        stop = await d.http.post(path, json=body)
         assert stop.status_code == 202
 
         async def stopped() -> bool:
@@ -419,21 +434,19 @@ async def test_stopping_my_own_turn_needs_no_turn_id(make_client, db):  # noqa: 
         assert noted["payload"]["running"] is True
         assert noted["payload"]["turn_id"] == d.fake.interrupted[0]
 
-        # 没有在跑的时候再点：什么都不停，如实记一笔
-        again = await d.http.post(
-            f"/api/workbench/sessions/{session}/interrupt", json={}
+        again = await d.http.post(path, json=body)
+        assert again.status_code == 202 and again.json()["status"] == "finished"
+        assert again.json()["operation_id"] == body["operation_id"]
+        assert (
+            len(
+                [
+                    e
+                    for e in await d.events(session)
+                    if e["type"] == "turn/stop_requested"
+                ]
+            )
+            == 1
         )
-        assert again.status_code == 202
-
-        async def twice() -> bool:
-            now = await d.events(session)
-            return len([e for e in now if e["type"] == "turn/stop_requested"]) == 2
-
-        assert await d.until(twice)
-        last = [
-            e for e in await d.events(session) if e["type"] == "turn/stop_requested"
-        ]
-        assert last[-1]["payload"] == {"turn_id": None, "by": "user", "running": False}
         assert len(d.fake.interrupted) == 1
     finally:
         await close(d)

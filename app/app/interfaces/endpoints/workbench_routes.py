@@ -146,7 +146,9 @@ class TurnReceipt(Strict):
     entry: Literal["first", "followup"]
     command_id: uuid.UUID
     cursor: int
-    status: Literal["accepted", "started", "finished", "verification_required"]
+    status: Literal[
+        "accepted", "started", "finished", "cancelled", "verification_required"
+    ]
     turn_id: str | None
 
 
@@ -159,7 +161,9 @@ class StartTurn(Strict):
 
 
 class Interrupt(Strict):
-    turn_id: str | None = None
+    operation_id: uuid.UUID
+    request_id: str = Field(min_length=1, max_length=128, pattern=r"\S")
+    turn_id: str | None = Field(min_length=1, max_length=256, pattern=r"\S")
 
 
 class Pick(Strict):
@@ -883,13 +887,18 @@ async def interrupt(
 ):
     repo = workbench_store(session)
     try:
-        cid = await SessionService(repo).interrupt_user_turn(
-            session_id, _actor(principal), body.turn_id
+        result = await SessionService(repo).interrupt_user_turn(
+            session_id,
+            _actor(principal),
+            body.turn_id,
+            request_id=body.request_id,
+            operation_id=str(body.operation_id),
         )
     except WorkbenchError as exc:
         raise _http(exc) from exc
-    await publish_commands_wakeup()
-    return {"command_id": cid}
+    if result.pop("_wake", False):
+        await publish_commands_wakeup()
+    return result
 
 
 @router.get("/sessions/{session_id}/usage")

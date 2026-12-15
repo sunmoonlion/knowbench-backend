@@ -146,12 +146,18 @@ async def test_recovery_and_claim_follow_the_delegated_task(db, monkeypatch):
             assert task["id"] == task_id and task["drive_queued"]
             [cmd] = await repo.claim_commands(claimed_by="delegate")
             assert cmd["agent_target"] == DELEGATE and cmd["session_id"] == second
+            assert await repo.requeue_stale_commands() == 0
+            await repo.release_leases(runner_id="delegate")
             delegated = upper.runtime
             monkeypatch.setattr(upper, "runtime", standard)
-            assert await repo.requeue_stale_commands(older_than_seconds=-1) == 0
+            assert await repo.requeue_stale_commands() == 0
             monkeypatch.setattr(upper, "runtime", delegated)
-            assert await repo.requeue_stale_commands(older_than_seconds=-1) == 1
+            assert await repo.requeue_stale_commands() == 1
+            await repo.acquire_leases(runner_id="delegate", ttl_seconds=30)
             [retry] = await repo.claim_commands(claimed_by="delegate")
+            assert retry["lease_generation"] != cmd["lease_generation"]
+            with pytest.raises(StaleStateVersion):
+                await repo.require_dispatch(cmd, begin=True)
             assert retry["agent_target"] == DELEGATE and retry["id"] == cmd["id"]
 
 
@@ -229,4 +235,110 @@ async def test_routing_upgrade_binds_existing_sessions_and_requires_explicit_new
                 AND column_name='agent_target' AND column_default IS NULL""")
                 )
                 == 2
+            )
+
+
+@pytest.mark.parametrize("ack", [False, True])
+async def test_lost_dispatch_uses_only_original_receipt_and_never_requeues(db, ack):
+    _, _, sid = await seed(db)
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        svc = SessionService(repo)
+        _, receipt = await svc.accept_user_turn(sid, OWNER, "one", "lost")
+        async with repo.transaction():
+            await repo.acquire_leases(runner_id="worker", ttl_seconds=30)
+            [cmd] = await repo.claim_commands(claimed_by="worker")
+            await repo.require_dispatch(cmd, begin=True)
+            if ack:
+                await repo.append_event(
+                    session_id=sid,
+                    kind="turn",
+                    event_type="turn/accepted",
+                    payload={
+                        "command_id": cmd["id"],
+                        "request_id": "lost",
+                        "turn": {"id": "only"},
+                    },
+                )
+            await repo.release_leases(runner_id="worker")
+        async with repo.transaction():
+            assert not await repo.finish_command(
+                cmd["id"],
+                claimed_at=cmd["claimed_at"],
+                claimed_by="worker",
+                lease_generation=cmd["lease_generation"],
+            )
+            assert await repo.requeue_stale_commands() == 0
+            assert not await repo.claim_commands(claimed_by="worker")
+            assert not await repo.acquire_leases(
+                runner_id="replacement", ttl_seconds=30
+            )
+        progress = await svc.lookup_turn(OWNER, "lost")
+        assert progress["status"] == ("started" if ack else "verification_required")
+        assert progress["command_id"] == receipt["command_id"]
+        assert (await svc.accept_user_turn(sid, OWNER, "one", "lost"))[1]["_replay"]
+        if not ack:
+            with pytest.raises(StaleStateVersion, match="original command"):
+                await svc.accept_user_turn(sid, OWNER, "two", "different")
+            assert (await repo.work_change_state(sid, lock=False))["busy"]
+        assert (await s.scalar(text("select count(*) from workbench_commands"))) == 1
+        assert await s.scalar(
+            text("select dispatch_state from workbench_commands")
+        ) == ("confirmed" if ack else "check")
+        assert await s.scalar(
+            text(
+                "select count(*) from workbench_session_events where event_type='command/verification_required'"
+            )
+        ) == int(not ack)
+
+
+async def test_unacknowledged_drive_is_not_recreated_by_reconciliation(db):
+    _, sb, sid = await seed(db, kind="expert")
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        task = (await Ledger(repo).handover(handover(sid), owner_actor_id=OWNER))[
+            "task_id"
+        ]
+        async with repo.transaction():
+            await repo.enqueue_command(
+                session_id=sid,
+                sandbox_id=sb,
+                kind="task.drive",
+                payload={"task_id": task},
+            )
+            await repo.acquire_leases(runner_id="lost", ttl_seconds=30)
+            [cmd] = await repo.claim_commands(claimed_by="lost")
+            await repo.require_dispatch(cmd, begin=True)
+            await repo.release_leases(runner_id="lost")
+            assert await repo.requeue_stale_commands() == 0
+            assert await repo.acquire_leases(runner_id="new", ttl_seconds=30) == [sb]
+            [held] = await repo.unsettled_tasks([sb])
+            assert held["id"] == task and held["drive_queued"]
+            assert not await repo.claim_commands(claimed_by="new")
+
+
+async def test_migration_never_assumes_pending_means_not_sent(db):
+    _, sb, sid = await seed(db)
+    script = ScriptDirectory(str(ROOT / "alembic")).get_revision("20261215_0083").module
+
+    def migrate(conn, action):
+        with Operations.context(MigrationContext.configure(conn)):
+            action()
+
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        async with repo.transaction():
+            conn = await s.connection()
+            await conn.run_sync(migrate, script.downgrade)
+            await s.execute(
+                text("""insert into workbench_commands(id,session_id,sandbox_id,kind,payload,agent_target)
+                values(:id,:s,:sb,'turn.interrupt','{}','knowbench.default')"""),
+                {"id": str(uuid4()), "s": sid, "sb": sb},
+            )
+            await conn.run_sync(migrate, script.upgrade)
+            assert not await repo.acquire_leases(runner_id="new", ttl_seconds=30)
+            assert not await repo.claim_commands(claimed_by="new")
+            assert (
+                await s.scalar(text("select dispatch_state from workbench_commands"))
+                == "check"
             )

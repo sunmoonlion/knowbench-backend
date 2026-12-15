@@ -776,8 +776,9 @@ async def test_lease_takeover_expires_pending_approvals_and_requeues_drives(db):
         async with db() as s:
             await s.execute(
                 text(
-                    "update workbench_sandbox_leases set expires_at = now() - interval '1 minute' where runner_id = 'r1'"
-                )
+                    "update workbench_sandbox_leases set expires_at = now() - interval '1 minute' where runner_id = :process"
+                ),
+                {"process": r1.runner_id},
             )
             await s.commit()
             repo = WorkbenchRepository(s)
@@ -812,7 +813,7 @@ async def test_lease_takeover_expires_pending_approvals_and_requeues_drives(db):
             )
         assert pending == [] and len(expired) == 1 and len(events) == 1
         assert events[0]["payload"]["reason"] == "runner_restarted"
-        assert leases == ["r2"]
+        assert leases == [r2.runner_id]
         # r1 的旧租约拿不到新命令；r2 拿得到
         async with db() as s:
             repo = WorkbenchRepository(s)
@@ -820,7 +821,7 @@ async def test_lease_takeover_expires_pending_approvals_and_requeues_drives(db):
                 await repo.enqueue_command(
                     session_id=sid, sandbox_id=sb, kind="noop", payload={}
                 )
-                assert await repo.claim_commands(claimed_by="r1") == []
+                assert await repo.claim_commands(claimed_by=r1.runner_id) == []
         assert await r2.run_once() >= 1
         for runner in (r1, r2):
             for link in runner.links.values():
@@ -962,7 +963,7 @@ async def _restart(db, old, runner_id="r1"):
     async with db() as s:
         repo = WorkbenchRepository(s)
         async with repo.transaction():
-            await repo.release_leases(runner_id=runner_id)
+            await repo.release_leases(runner_id=old.runner_id)
     for link in old.links.values():
         if link.client:
             await link.client.close()
@@ -1014,6 +1015,12 @@ async def test_a_restarted_runner_fails_a_running_step_instead_of_running_it_twi
     try:
         first, sb, sid, thread = await _started(db, fake, kind="expert")
         task_id, attempt_id = await _task(db, sid, "restart-0002", attempt=True)
+        from app.application.workbench.method_tools import bind_turn
+
+        async with db() as s:
+            assert await bind_turn(
+                WorkbenchRepository(s), (task_id, attempt_id), thread, "turn-left"
+            )
         fake.in_progress[thread] = "turn-left"
         second = await _restart(db, first)
         before = len(fake.requests)
@@ -2214,20 +2221,15 @@ async def test_cancelling_while_the_step_waits_for_approval_stops_the_turn_now(d
             return len(await _pending(db, sid, "tool_approval")) == 1
 
         assert await wait_for(opened)
-        # 和取消路由做的一样：先记取消，要中断就排一条 turn.interrupt
+        from app.application.workbench.interactions import cancel_task
+
         async with db() as s:
-            repo = WorkbenchRepository(s)
-            result = await Ledger(repo).request_cancel(task_id, owner_actor_id=OWNER)
+            result = await cancel_task(
+                WorkbenchRepository(s), task_id, owner_actor_id=OWNER
+            )
             assert (
                 result["state"] == TaskState.CANCELLED and result["interrupt"] is True
             )
-            async with repo.transaction():
-                await repo.enqueue_command(
-                    session_id=sid,
-                    sandbox_id=sb,
-                    kind="turn.interrupt",
-                    payload={"by": "user", "task_id": task_id},
-                )
         await _pump(runner)
 
         async def settled():
@@ -2376,18 +2378,188 @@ async def test_command_acknowledgement_belongs_to_its_claim(db):
                 await repo.acquire_leases(runner_id="r1", ttl_seconds=30)
                 (old,) = await repo.claim_commands(claimed_by="r1")
             async with repo.transaction():
-                assert await repo.requeue_stale_commands(older_than_seconds=0) == 1
+                assert await repo.requeue_stale_commands() == 0
+                await repo.release_leases(runner_id="r1")
+                assert await repo.requeue_stale_commands() == 1
+                await repo.acquire_leases(runner_id="r1", ttl_seconds=30)
             async with repo.transaction():
                 (fresh,) = await repo.claim_commands(claimed_by="r1")
                 assert fresh["id"] == old["id"]
+                assert fresh["lease_generation"] != old["lease_generation"]
+                await repo.require_dispatch(fresh, begin=True)
                 assert not await repo.finish_command(
                     old["id"],
                     claimed_by="r1",
                     claimed_at=old["claimed_at"],
+                    lease_generation=old["lease_generation"],
                     error="late",
                 )
                 assert await repo.finish_command(
-                    fresh["id"], claimed_by="r1", claimed_at=fresh["claimed_at"]
+                    fresh["id"],
+                    claimed_by="r1",
+                    claimed_at=fresh["claimed_at"],
+                    lease_generation=fresh["lease_generation"],
                 )
     finally:
+        await fake.close()
+
+
+@pytest.mark.parametrize("phase", ["queued", "claimed", "prepared", "sent"])
+async def test_stop_has_one_operation_and_waits_only_for_its_start_ack(
+    db, phase, monkeypatch
+):
+    from test_workbench_ledger_db import OTHER
+
+    from app.application.workbench.default_agent import DefaultAgent
+    from app.domain.workbench.errors import NotFound, StaleStateVersion
+
+    fake = FakeAppServer()
+    await fake.start()
+    runner, sb, sid, thread = await _started(db, fake)
+    op = str(uuid.uuid4())
+    request = "origin"
+    entered = asyncio.Event()
+    proceed = asyncio.Event()
+
+    async def stop(owner=OWNER):
+        async with db() as s:
+            return await SessionService(WorkbenchRepository(s)).interrupt_user_turn(
+                sid, owner, None, request_id=request, operation_id=op
+            )
+
+    async def pause(*args, **kwargs):
+        entered.set()
+        await proceed.wait()
+        if phase == "sent":
+            return {"turn": {"id": "target", "status": "inProgress"}}
+        return []
+
+    pending = None
+    try:
+        async with db() as s:
+            repo = WorkbenchRepository(s)
+            await SessionService(repo).accept_user_turn(sid, OWNER, "one", request)
+            if phase == "claimed":
+                async with repo.transaction():
+                    [claimed] = await repo.claim_commands(claimed_by=runner.runner_id)
+        if phase in ("prepared", "sent"):
+            if phase == "prepared":
+                monkeypatch.setattr(runner.links[sb], "prepare_capabilities", pause)
+            else:
+                monkeypatch.setattr(DefaultAgent, "start_turn", pause)
+            pending = asyncio.create_task(runner.run_once())
+            await asyncio.wait_for(entered.wait(), 5)
+        with pytest.raises(NotFound):
+            await stop(OTHER)
+        first, second = await asyncio.gather(stop(), stop())
+        assert first["operation_id"] == second["operation_id"] == op
+        assert (
+            first["status"]
+            == second["status"]
+            == ("pending" if pending else "cancelled")
+        )
+        proceed.set()
+        if pending:
+            await pending
+        async with db() as s:
+            repo = WorkbenchRepository(s)
+            history = await SessionService(repo).lookup_turn(OWNER, request)
+            if phase == "claimed":
+                with pytest.raises(StaleStateVersion):
+                    async with repo.transaction():
+                        await repo.require_dispatch(claimed, begin=True)
+            assert (
+                await s.scalar(text("select count(*) from workbench_turn_stops")) == 1
+            )
+            assert await s.scalar(
+                text(
+                    "select count(*) from workbench_commands where kind='turn.interrupt'"
+                )
+            ) == (phase == "sent")
+        if phase == "sent":
+            assert history["status"] == "started" and history["turn_id"] == "target"
+            await runner.run_once()
+        else:
+            assert history["status"] == "cancelled"
+        assert [
+            m["params"] for m in fake.requests if m["method"] == "turn/interrupt"
+        ] == ([{"threadId": thread, "turnId": "target"}] if phase == "sent" else [])
+        assert not any(m["method"] == "turn/start" for m in fake.requests)
+    finally:
+        proceed.set()
+        if pending:
+            await pending
+        await _close(runner)
+        await fake.close()
+
+
+@pytest.mark.parametrize("change", ["finished", "wheel", "next", "legacy"])
+async def test_late_or_unbound_stop_never_interrupts_a_successor(db, change):
+    fake = FakeAppServer()
+    await fake.start()
+    runner, sb, sid, thread = await _started(db, fake)
+    try:
+        async with db() as s:
+            repo = WorkbenchRepository(s)
+            svc = SessionService(repo)
+            if change == "legacy":
+                async with repo.transaction():
+                    await repo.enqueue_command(
+                        session_id=sid, sandbox_id=sb, kind="turn.interrupt", payload={}
+                    )
+            else:
+                _, receipt = await svc.accept_user_turn(sid, OWNER, "one", "origin")
+                async with repo.transaction():
+                    [cmd] = await repo.claim_commands(claimed_by=runner.runner_id)
+                    await repo.require_dispatch(cmd, begin=True)
+                    await repo.append_event(
+                        session_id=sid,
+                        kind="turn",
+                        event_type="turn/accepted",
+                        payload={
+                            "command_id": receipt["command_id"],
+                            "request_id": "origin",
+                            "turn": {"id": "old"},
+                        },
+                    )
+                await svc.interrupt_user_turn(
+                    sid,
+                    OWNER,
+                    "old",
+                    request_id="origin",
+                    operation_id=str(uuid.uuid4()),
+                )
+                async with repo.transaction():
+                    if change == "wheel":
+                        await s.execute(
+                            text(
+                                "update workbench_sessions set state_version=state_version+2 where id=:id"
+                            ),
+                            {"id": sid},
+                        )
+                    elif change == "finished":
+                        await repo.append_event(
+                            session_id=sid,
+                            kind="turn",
+                            event_type="turn/completed",
+                            payload={"turn": {"id": "old", "status": "completed"}},
+                        )
+        link = runner.links[sb]
+        link.active_turns[thread] = "old" if change == "wheel" else "new"
+        link.pending_threads["other"] = (thread, "new")
+        fut = asyncio.get_running_loop().create_future()
+        link.pending_approvals["other"] = fut
+        assert await runner.run_once() == 1
+        assert not fut.done()
+        assert link.release_waits(thread, "old") == 0 and not fut.done()
+        assert not any(m["method"] == "turn/interrupt" for m in fake.requests)
+        async with db() as s:
+            phase = await s.scalar(
+                text(
+                    "select dispatch_state from workbench_commands where kind='turn.interrupt'"
+                )
+            )
+            assert phase == ("confirmed" if change == "finished" else "check")
+    finally:
+        await _close(runner)
         await fake.close()

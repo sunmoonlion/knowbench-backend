@@ -331,20 +331,9 @@ class CapabilityRepositoryMixin:
             if started
             else "runtime->>'turn_id'=:t AND runtime->>'status'='applied'"
         )
-        # An explicit stop can arrive before turn/start binds the host turn ID.
-        # Preserve that decision even if the provider acknowledges its start later.
-        binding_stop = (
-            """ || CASE WHEN runtime ? 'pending_stop' AND EXISTS (
-            SELECT 1 FROM workbench_commands
-            WHERE session_id=:s AND kind='turn.interrupt' AND payload->>'turn_id'=:t
-        ) THEN jsonb_build_object('status','completed','aborted',true) ELSE '{}'::jsonb END"""
-            if started
-            else ""
-        )
         await self.session.execute(
             text(
                 "UPDATE workbench_capability_selections SET runtime=runtime || cast(:patch as jsonb)"
-                + binding_stop
                 + " WHERE session_id=:s AND "
                 + condition
             ),

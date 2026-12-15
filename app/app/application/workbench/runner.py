@@ -41,6 +41,7 @@ from app.application.workbench.runtime_tools import (
     declared_data_tools,
     unavailable_data_tools,
 )
+from app.application.workbench.session_service import SessionService
 from app.application.workbench.task_runtime import TaskRuntime
 from app.application.workbench.turn import TurnResult
 from app.domain.workbench import hierarchical_planning as htn
@@ -57,7 +58,12 @@ from app.domain.workbench.data_planning import (
     DataPlanningGuard,
 )
 from app.domain.workbench.deliverables import changed_paths
-from app.domain.workbench.errors import MethodPlanInvalid, NotFound, StaleStateVersion
+from app.domain.workbench.errors import (
+    MethodPlanInvalid,
+    NotFound,
+    StaleStateVersion,
+    WheelHeldByOther,
+)
 from app.domain.workbench.expert_lookup import LOOKUP_SECONDS, LookupGuard
 from app.domain.workbench.memory import memory_note
 from app.domain.workbench.method_plan import PLAN_STEP
@@ -1438,17 +1444,16 @@ class SandboxLink:
         if not thread_id:
             return None, True
         await self.ensure_thread(thread_id)
-        turn_id = turn_id or self.active_turns.get(thread_id)
         if await self.turn_running(thread_id, turn_id) is False:
             self.active_turns.pop(thread_id, None)
             return turn_id, True
-        if turn_id is not None:
-            try:
-                await self.interrupt(thread_id, turn_id)
-            except Exception:  # noqa: BLE001
-                # The target can finish between metadata read and interruption.
-                # Continue to require an explicit idle read, even on RPC error.
-                pass
+        if not turn_id or self.active_turns.get(thread_id) not in (None, turn_id):
+            return turn_id, False
+        try:
+            await self.interrupt(thread_id, turn_id)
+        except Exception:  # noqa: BLE001
+            # Completion can race the RPC. Require a subsequent idle read.
+            pass
         loop = asyncio.get_running_loop()
         deadline = loop.time() + within
         while True:
@@ -1523,15 +1528,14 @@ class SandboxLink:
             return True
         return None
 
-    async def interrupt(
-        self, thread_id: str | None, turn_id: str | None = None
-    ) -> str | None:
-        """停下这条线正在跑的那一轮。没有在跑的就什么都不做。返回停的是哪一轮。"""
-        turn_id = turn_id or self.active_turns.get(thread_id or "")
+    async def interrupt(self, thread_id: str | None, turn_id: str | None) -> str | None:
+        """Never infer the target from a mutable thread."""
         if not thread_id or not turn_id:
             return None
         client = await self.ensure_connected()
         await self.ensure_thread(thread_id)
+        if self.active_turns.get(thread_id) not in (turn_id, None):
+            raise StaleStateVersion("A different turn is running")
         await client.request(
             "turn/interrupt", {"threadId": thread_id, "turnId": turn_id}, timeout=30
         )
@@ -2108,14 +2112,14 @@ class SandboxLink:
                 self.turn_over.add(request_id)
                 fut.set_result(None)
 
-    def release_waits(self, thread_id: str | None) -> int:
-        """委托被取消：这条线上还在等人答的审批、提问一律放掉，让 Codex 那一轮马上收住，而不是卡到时限。"""
-        if not thread_id:
+    def release_waits(self, thread_id: str, turn_id: str) -> int:
+        """Only resolve waits belonging to the cancelled attempt."""
+        if not thread_id or not turn_id:
             return 0
         n = 0
         for request_id, owner in list(self.pending_threads.items()):
             fut = self.pending_approvals.get(request_id)
-            if owner[0] == thread_id and fut is not None and not fut.done():
+            if owner == (thread_id, turn_id) and fut is not None and not fut.done():
                 self.released.add(request_id)
                 fut.set_result(None)
                 n += 1
@@ -2434,15 +2438,19 @@ class SandboxLink:
         if response is None:
             if source != "cancelled":
                 await self._settle_timeout(session=session, where=where, opened=opened)
-            if thread_id:
+            if (
+                thread_id
+                and params.get("turnId")
+                and self.active_turns.get(thread_id) == params["turnId"]
+            ):
                 self.user_stops[thread_id] = {
                     "note": None,
                     "source": "timeout",
                     "step_id": step_id,
                 }
-            if thread_id:
+            if thread_id and params.get("turnId") and source != "cancelled":
                 try:
-                    await self.interrupt(thread_id)
+                    await self.interrupt(thread_id, params["turnId"])
                 except Exception:  # noqa: BLE001
                     log.exception("interrupt after question timeout failed")
             return empty
@@ -2540,7 +2548,8 @@ class Runner:
         self.stores = stores
         self.connector = connector
         self.publisher = publisher
-        self.runner_id = runner_id
+        # A restarted process must not renew or release its predecessor's leases.
+        self.runner_id = f"{runner_id[:95]}:{secrets.token_hex(16)}"
         self.environment_key = environment_key
         self.poll_seconds = poll_seconds
         self.links: dict[str, SandboxLink] = {}
@@ -2893,9 +2902,9 @@ class Runner:
                 # 本进程新拿到的都要接管，含同名上一任留下的：runner 名字是固定配置，重启后同名，
                 # 只看库里的租约会把上一任的当成自己的（2026-10-19 K19 第 1 稿卡死，0034）
                 expirations = []
-                for sandbox_id in sorted(held - self.leased):
+                for sandbox_id in sorted(held - (self.leased & kept)):
                     expirations.extend(await self._take_over(repo, sandbox_id))
-                lost = self.leased - held
+                lost = self.leased - kept
                 source_tasks = (
                     await repo.active_source_tasks(held)
                     if self.capabilities and held
@@ -2927,28 +2936,41 @@ class Runner:
                 )
         for cmd in commands:
             error: str | None = None
+            uncertain = False
             try:
+                async with self.stores() as repo, repo.transaction():
+                    await repo.require_dispatch(cmd, begin=True)
                 await self.handle(cmd)
             except Exception as exc:  # noqa: BLE001
                 log.exception("command failed id=%s kind=%s", cmd["id"], cmd["kind"])
                 error = f"{type(exc).__name__}: {exc}"[:2000]
+                uncertain = cmd["kind"] in (
+                    "turn.start",
+                    "turn.interrupt",
+                ) and not isinstance(exc, WheelHeldByOther)
             async with self.stores() as repo:
                 async with repo.transaction():
                     accepted = await repo.finish_command(
                         cmd["id"],
                         claimed_by=cmd["claimed_by"],
                         claimed_at=cmd["claimed_at"],
+                        lease_generation=str(cmd["lease_generation"]),
                         error=error,
                     )
                     if accepted and error:
                         ev = await repo.append_event(
                             session_id=cmd["session_id"],
                             kind="error",
-                            event_type="command/failed",
+                            event_type="command/verification_required"
+                            if uncertain
+                            else "command/failed",
                             payload={
                                 "command_id": cmd["id"],
                                 "kind": cmd["kind"],
-                                "error": error,
+                                "request_id": cmd["payload"].get("request_id"),
+                                "error": "dispatch_verification_required"
+                                if uncertain
+                                else error,
                             },
                         )
                 if accepted and error:
@@ -3007,6 +3029,16 @@ class Runner:
                         )
                     # Formal host work never reconnects or interrupts the ordinary session.
                     return
+            if kind == "turn.start" and session["wheel"] != "user":
+                raise WheelHeldByOther(
+                    f"wheel is held by {session['wheel']}; turn by user refused"
+                )
+            if kind == "turn.start":
+                await repo.require_clear_dispatch(session_id)
+            if kind == "turn.interrupt":
+                async with repo.transaction():
+                    if not await self._verify_interrupt(repo, cmd):
+                        return
             link = await self.link_for_session(
                 repo, session, task_id=payload.get("task_id")
             )
@@ -3040,6 +3072,9 @@ class Runner:
                     "no pending approval for this request (runner restarted or already answered)"
                 )
             return
+        if kind == "turn.interrupt":
+            await self._interrupt(cmd, link)
+            return
         client = await link.ensure_connected()
         if kind == "session.start_thread" or (
             kind == "turn.start" and session["thread_id"] is None
@@ -3067,66 +3102,158 @@ class Runner:
             prepared_scope = link.capability_scopes.get(session["thread_id"])
             await link.configure_search_scope(session["thread_id"], restricted=False)
             link.models[session["thread_id"]] = plan.settings["model"]
+            async with self.stores() as repo, repo.transaction():
+                current = await repo.get_session(session_id, for_update=True)
+                if (
+                    current["wheel"] != "user"
+                    or current["thread_id"] != session["thread_id"]
+                    or current["state_version"] != session["state_version"]
+                ):
+                    raise StaleStateVersion("Session changed before dispatch")
+                await repo.require_dispatch(cmd, scope=prepared_scope)
+                row = await repo.accepted_request(
+                    str(current["owner_actor_id"]), payload["request_id"]
+                )
+                if row and (
+                    str(row["command_id"]) != cmd["id"]
+                    or row["session_revision"] != current["state_version"]
+                    or row["ack_count"]
+                ):
+                    raise StaleStateVersion("Start already acknowledged or replaced")
+                if row and row["operation_id"]:
+                    await SessionService(repo).bind_user_interrupt(current, row)
+                    await repo.withdraw_prepared_start(cmd)
+                    await repo.append_event(
+                        session_id=session_id,
+                        kind="turn",
+                        event_type="turn/cancelled",
+                        payload={
+                            "request_id": row["request_id"],
+                            "operation_id": str(row["operation_id"]),
+                        },
+                    )
+                    return
             result = await agent.start_turn(
                 client, session["thread_id"], payload, capability_inputs, plan.settings
             )
-            await link.record_capability_turn(
-                session["thread_id"],
-                ((result or {}).get("turn") or {}).get("id"),
-                prepared_scope,
-            )
+            turn = (result or {}).get("turn") or {}
+            if not turn.get("id"):
+                raise RuntimeError("Turn start requires original receipt verification")
             async with self.stores() as repo:
                 async with repo.transaction():
+                    current = await repo.get_session(session_id, for_update=True)
+                    await repo.require_dispatch(cmd)
                     ev = await repo.append_event(
                         session_id=session_id,
                         kind="turn",
                         event_type="turn/accepted",
                         payload={
                             "agent_dispatch": agent.assignment.record(),
+                            "command_id": cmd["id"],
                             "request_id": payload.get("request_id"),
                             "by": payload.get("by", "user"),
-                            "turn": (result or {}).get("turn"),
+                            "turn": turn,
                         },
                     )
+                    row = await repo.accepted_request(
+                        str(current["owner_actor_id"]), payload["request_id"]
+                    )
+                    if row and str(row["command_id"]) == cmd["id"]:
+                        await SessionService(repo).bind_user_interrupt(current, row)
                 await self.publisher.publish(
                     self.publisher.session_channel(session_id), ev
                 )
-            return
-        if kind == "turn.interrupt":
-            # 用户点了停止。页面不用知道是哪一轮：停的是这条线正在跑的那一轮。
-            # 取消委托时那一轮可能正卡在等人批准、等人回答：先把这几问放掉（按停下答 Codex），
-            # 不然 Codex 一直等，要到 15 分钟时限才停（2026-10-14 所有者：专家页的停止不管用）
-            released = (
-                link.release_waits(session["thread_id"])
-                if payload.get("task_id")
-                else 0
+            await link.record_capability_turn(
+                session["thread_id"], turn["id"], prepared_scope
             )
-            try:
-                stopped = await link.interrupt(
-                    session["thread_id"], payload.get("turn_id")
-                )
-            except Exception:
-                # 放掉之后 Codex 可能已经自己收住了这一轮，再中断会报「没有这一轮」
-                if not released:
-                    raise
-                stopped = None
-            async with self.stores() as repo:
-                async with repo.transaction():
-                    ev = await repo.append_event(
-                        session_id=session_id,
-                        kind="turn",
-                        event_type="turn/stop_requested",
-                        payload={
-                            "turn_id": stopped,
-                            "by": payload.get("by", "user"),
-                            "running": stopped is not None,
-                        },
-                    )
-                await self.publisher.publish(
-                    self.publisher.session_channel(session_id), ev
-                )
             return
         raise RuntimeError(f"unknown command kind {kind}")
+
+    async def _verify_interrupt(self, repo: WorkbenchStore, cmd: dict) -> bool:
+        payload = cmd["payload"]
+        task_id = payload.get("task_id")
+        task = await repo.get_task(task_id, for_update=True) if task_id else None
+        session = await repo.get_session(cmd["session_id"], for_update=True)
+        turn = payload.get("turn_id")
+        if (
+            not turn
+            or not payload.get("operation_id")
+            or not session.get("thread_id")
+            or session["thread_id"] != payload.get("thread_id")
+            or session["state_version"] != payload.get("session_revision")
+            or session["wheel"] != "user"
+            or session.get("active_task_id")
+            or session.get("archived_at")
+        ):
+            raise StaleStateVersion("Stop target or control changed")
+        if task:
+            hold = (task["original_input"].get("client_context") or {}).get(
+                "turn_open"
+            ) or {}
+            if not hold:
+                return False
+            if (
+                task["state"] != "CANCELLED"
+                or str(task["session_id"]) != cmd["session_id"]
+                or str(task["owner_actor_id"]) != str(session["owner_actor_id"])
+                or not payload.get("attempt_id")
+                or hold.get("attempt_id") != payload["attempt_id"]
+            ):
+                raise StaleStateVersion("Task stop no longer matches")
+            attempt = await repo.get_attempt(payload["attempt_id"])
+            if (
+                str(attempt["task_id"]) != task_id
+                or (attempt.get("refs") or {}).get("runtime_turn_id") != turn
+            ):
+                raise StaleStateVersion("Task turn changed")
+        else:
+            owner = str(session["owner_actor_id"])
+            row = await repo.accepted_request(owner, payload.get("request_id", ""))
+            if (
+                not row
+                or str(row["session_id"]) != cmd["session_id"]
+                or row["ack_count"] != 1
+                or row["turn_id"] != turn
+                or str(row["operation_id"]) != payload["operation_id"]
+                or str(row["interrupt_id"]) != cmd["id"]
+                or row["session_revision"] != session["state_version"]
+            ):
+                raise StaleStateVersion("Stop is not bound to this turn")
+            if row["finished"]:
+                return False
+            await SessionService(repo).assert_user_may_drive(
+                cmd["session_id"], owner_actor_id=owner
+            )
+        await repo.require_dispatch(cmd)
+        return True
+
+    async def _interrupt(self, cmd: dict, link: SandboxLink) -> None:
+        payload = cmd["payload"]
+        session_id = cmd["session_id"]
+        thread, turn = payload["thread_id"], payload["turn_id"]
+        await link.ensure_thread(thread)
+        async with self.stores() as repo, repo.transaction():
+            if not await self._verify_interrupt(repo, cmd):
+                return
+        if link.active_turns.get(thread) not in (None, turn):
+            raise StaleStateVersion("Another turn is running")
+        stopped = await link.interrupt(thread, turn)
+        if stopped and payload.get("task_id"):
+            link.release_waits(thread, turn)
+        async with self.stores() as repo:
+            async with repo.transaction():
+                await repo.require_dispatch(cmd)
+                ev = await repo.append_event(
+                    session_id=session_id,
+                    kind="turn",
+                    event_type="turn/stop_requested",
+                    payload={
+                        **payload,
+                        "running": stopped is not None,
+                        "command_id": cmd["id"],
+                    },
+                )
+            await self.publisher.publish(self.publisher.session_channel(session_id), ev)
 
     async def turn_plan(
         self,

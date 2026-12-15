@@ -237,35 +237,122 @@ class SessionService:
         return session
 
     async def interrupt_user_turn(
-        self, session_id: str, owner: str, turn_id: str | None
-    ) -> str:
+        self,
+        session_id: str,
+        owner: str,
+        turn_id: str | None,
+        *,
+        request_id: str,
+        operation_id: str,
+    ) -> dict:
         async with self.repo.transaction():
-            await self.repo.get_session(
-                session_id, owner_actor_id=owner, for_update=True
+            session = await self.repo.get_session(
+                session_id, owner_actor_id=owner, for_update=True, visible_only=True
             )
-            session = await self.assert_user_may_drive(session_id, owner_actor_id=owner)
-            selection = await self.repo.capability_runtime_by_session(session_id)
-            runtime = selection["runtime"] if selection else {}
-            if runtime.get("status") in ("prepared", "applied") and (
-                turn_id is None or turn_id == runtime.get("turn_id")
+            row = await self.repo.accepted_request(owner, request_id)
+            if (
+                not row
+                or str(row["session_id"]) != session_id
+                or session["archived_at"]
             ):
-                turn_id = turn_id or runtime.get("turn_id")
-                await self.repo.capability_runtime(
-                    owner,
-                    session_id,
-                    {**runtime, "status": "completed", "aborted": True},
-                )
-            elif runtime.get("status") == "prepared" and turn_id:
-                # The host ID is not bound yet. Match the queued stop at its ACK.
-                await self.repo.capability_runtime(
-                    owner, session_id, {**runtime, "pending_stop": True}
-                )
-            return await self.repo.enqueue_command(
-                session_id=session_id,
-                sandbox_id=str(session["sandbox_id"]),
-                kind="turn.interrupt",
-                payload={"turn_id": turn_id},
+                raise NotFound("Turn request not available")
+            if row["ack_count"] > 1 or (turn_id and turn_id != row["turn_id"]):
+                raise StaleStateVersion("Turn does not match the original request")
+            if (
+                row["operation_id"]
+                and str(row["operation_id"]) == operation_id
+                and turn_id != row["requested_turn"]
+            ):
+                raise IdempotencyConflict("Stop parameters changed")
+            if row["finished"] or row["operation_id"]:
+                return self.stop_receipt(row)
+            if row["session_revision"] != session["state_version"]:
+                raise StaleStateVersion("Session control changed")
+            await self.assert_user_may_drive(session_id, owner_actor_id=owner)
+            await self.repo.record_turn_stop(owner, request_id, operation_id, turn_id)
+            cancelled = not row["ack_count"] and await self.repo.cancel_before_dispatch(
+                session_id, str(row["command_id"]), request_id
             )
+            # Claim and stop serialize on the command row. A worker which has already
+            # committed dispatch may receive its host ID after this transaction.
+            row = await self.repo.accepted_request(owner, request_id)
+            assert row
+            command = await self.bind_user_interrupt(session, row)
+            await self.repo.append_event(
+                session_id=session_id,
+                kind="turn",
+                event_type="turn/cancelled" if cancelled else "turn/stop_pending",
+                payload={
+                    "request_id": request_id,
+                    "operation_id": operation_id,
+                    "turn_id": row["turn_id"],
+                },
+            )
+            return {**self.stop_receipt(row), "_wake": bool(command)}
+
+    @staticmethod
+    def stop_receipt(row: dict) -> dict:
+        if row["finished"]:
+            state = "finished"
+        elif row["dispatch_state"] == "cancelled":
+            state = "cancelled"
+        elif row["interrupt_state"] == "check" or (
+            not row["turn_id"] and row["dispatch_state"] == "check"
+        ):
+            state = "verification_required"
+        else:
+            state = "pending"
+        return {
+            "status": state,
+            "request_id": row["request_id"],
+            "turn_id": row["turn_id"],
+            "operation_id": str(row["operation_id"]) if row["operation_id"] else None,
+        }
+
+    async def bind_user_interrupt(self, session: dict, row: dict) -> str | None:
+        # Called under the session lock both at stop time and at the exact start ACK.
+        if (
+            not row["operation_id"]
+            or row["interrupt_id"]
+            or row["finished"]
+            or row["session_revision"] != session["state_version"]
+            or session["wheel"] != Wheel.user
+            or row["dispatch_state"] == "cancelled"
+            or row["ack_count"] > 1
+        ):
+            return None
+        owner, sid = str(session["owner_actor_id"]), str(session["id"])
+        selection = await self.repo.capability_runtime_by_session(sid)
+        runtime = selection["runtime"] if selection else {}
+        if (
+            runtime.get("status") == "applied"
+            and row["turn_id"]
+            and runtime.get("turn_id") == row["turn_id"]
+        ) or (
+            runtime.get("status") == "prepared"
+            and row["capability_scope"]
+            and runtime.get("scope_id") == row["capability_scope"]
+        ):
+            await self.repo.capability_runtime(
+                owner, sid, {**runtime, "status": "completed", "aborted": True}
+            )
+        if not row["turn_id"] or row["ack_count"] != 1 or not session["thread_id"]:
+            return None
+        command = await self.repo.enqueue_command(
+            session_id=sid,
+            sandbox_id=str(session["sandbox_id"]),
+            kind="turn.interrupt",
+            payload={
+                "by": "user",
+                "request_id": row["request_id"],
+                "turn_id": row["turn_id"],
+                "operation_id": str(row["operation_id"]),
+                "thread_id": session["thread_id"],
+                "session_revision": row["session_revision"],
+            },
+        )
+        await self.repo.bind_interrupt(owner, row["request_id"], command)
+        return command
 
     async def assert_runtime_may_drive(
         self, session_id: str, *, task_id: str
@@ -296,6 +383,10 @@ class SessionService:
         turn_id = row.get("turn_id") if progress and row.get("ack_count") == 1 else None
         if not progress:
             status = "accepted"
+        elif row.get("dispatch_state") == "cancelled":
+            status = "cancelled"
+        elif row.get("dispatch_state") == "check" and not turn_id:
+            status = "verification_required"
         elif turn_id:
             status = "finished" if row.get("finished") else "started"
         elif row.get("ack_count") or row.get("command_status") not in (
@@ -384,6 +475,7 @@ class SessionService:
                     "The conversation changed. Reload the original session."
                 )
             await self.assert_user_may_drive(session_id, owner_actor_id=owner)
+            await self.repo.require_clear_dispatch(session_id)
             if session["archived_at"]:
                 raise NotFound("session unavailable")
             await self._start_project(

@@ -17,7 +17,7 @@ async def test_default_unbounded_turn_can_be_stopped_and_accounts_usage(db, stag
     await fake.start()
     runner = None
     try:
-        runner, sandbox, session, thread = await _started(db, fake)
+        runner, sandbox, session, thread = await _started(db, fake, kind="expert")
         task, attempt = await _task(db, session, "unbounded", attempt=True)
         async with db() as connection:
             await connection.execute(
@@ -40,7 +40,7 @@ async def test_default_unbounded_turn_can_be_stopped_and_accounts_usage(db, stag
         await asyncio.sleep(0.3)
         assert not running.done()
         assert not any(r["method"] == "turn/interrupt" for r in fake.requests)
-        await link.interrupt(thread)
+        await link.interrupt(thread, next(iter(link.turn_waiters)))
         result = await asyncio.wait_for(running, 5)
         assert result.interrupted and not result.timed_out
         assert (
