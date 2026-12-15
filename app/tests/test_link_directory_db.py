@@ -1,0 +1,150 @@
+"""Opt-in HTTP → project services → real relay → compiled Linux Link on loopback."""
+
+import asyncio
+import importlib
+import json
+import os
+from contextlib import asynccontextmanager
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+from test_workbench_agent_service import issuer
+from test_workbench_ledger_db import OWNER
+from test_workbench_ledger_db import db as db
+from test_workbench_project_routes import finish_thread_setup
+from test_workbench_projects_db import machine, paired
+from test_workbench_routes import make_client as make_client
+from websockets.asyncio.server import serve
+
+from app.infrastructure.workbench.agent_service_ws import WsAgentService
+from app.interfaces.endpoints.workbench_routes import optional_agent_service
+
+
+async def test_link_checks_the_device_even_before_machine_sync(
+    db, make_client, tmp_path, monkeypatch
+):
+    agent = os.getenv("REGISTRY_TEST_LINK_AGENT")
+    if not agent:
+        pytest.skip("Set REGISTRY_TEST_LINK_AGENT to the built local Link agent")
+    base = Path(__file__)
+    monkeypatch.syspath_prepend(
+        str(base.parents[4] / "sunmoonun/infrastructure/build/component-images/relay")
+    )
+    authority = issuer()
+    relay = importlib.import_module("relay").Relay(
+        tokens={},
+        public_key_pem=authority.public_pem(),
+        jwt_issuer=authority.issuer,
+        state_path="",
+        admin_token="",
+    )
+    root = tmp_path / "workspace"
+    await asyncio.to_thread((root / "same").mkdir, parents=True)
+    chosen, other = str(uuid4()), str(uuid4())
+    env, _ = await machine(db, roots=[str(root)], device_id=chosen)
+    await paired(db)
+
+    disconnected = asyncio.Event()
+
+    async def observe(ws):
+        try:
+            await relay.handler(ws)
+        finally:
+            if ws.request.path == "/agent":
+                disconnected.set()
+
+    @asynccontextmanager
+    async def online(device):
+        disconnected.clear()
+        proc = await asyncio.create_subprocess_exec(
+            "node",
+            str(base.with_name("directory_link.mjs")),
+            agent,
+            str(root),
+            url,
+            device,
+            env={
+                "PATH": os.environ["PATH"],
+                "HOME": str(tmp_path),
+                "SUNMOON_AGENT_HOME": str(tmp_path / "private"),
+            },
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+        )
+        try:
+            proc.stdin.write(
+                (authority.agent_token("u-1", ttl_seconds=60).token + "\n").encode()
+            )
+            async with asyncio.timeout(6):
+                while "u-1" not in relay.agents:
+                    assert proc.returncode is None
+                    await asyncio.sleep(0.025)
+            assert relay.agents["u-1"].machine["device_id"] == device
+            yield
+        finally:
+            proc.stdin.close()
+            try:
+                out = await asyncio.wait_for(proc.stdout.read(), 5)
+                await asyncio.wait_for(proc.wait(), 5)
+            finally:
+                if proc.returncode is None:
+                    proc.kill()
+                    await proc.wait()
+        assert proc.returncode == 0
+        assert json.loads(out.splitlines()[-1]) == {
+            "metadataRequests": 1,
+            "denied": int(device != chosen),
+        }
+        await asyncio.wait_for(disconnected.wait(), 3)
+        assert not relay.agents
+
+    async with (
+        serve(observe, "127.0.0.1", 0, process_request=relay.process_request) as server,
+        make_client(OWNER) as http,
+    ):
+        url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+        make_client.app.dependency_overrides[optional_agent_service] = lambda: (
+            WsAgentService(url, authority)
+        )
+        projects = "/api/workbench/projects"
+        made = await http.post(
+            projects, json={"request_id": str(uuid4()), "title": "Same path"}
+        )
+        assert made.status_code == 201
+        pid = made.json()["id"]
+        path = f"{projects}/{pid}/directory"
+        body = {"environment_id": env, "workspace_root": str(root), "path": "same"}
+        async with online(other):
+            refused = await http.put(path, json=body)
+            assert (
+                refused.status_code == 409
+                and refused.json()["code"] == "machine_not_connected"
+            )
+        async with online(chosen):
+            result = await http.put(path, json=body)
+            assert result.status_code == 200 and result.json()["environment_id"] == env
+
+        sessions = "/api/workbench/sessions"
+        new = await http.post(sessions, json={"kind": "chat"})
+        sid = new.json()["session_id"]
+        await finish_thread_setup(db, sid)
+        session = f"{sessions}/{sid}"
+        review = await http.get(session + "/work-preview", params={"project_id": pid})
+        assert review.status_code == 200
+        async with online(other):
+            refused = await http.post(session + "/kind", json=review.json())
+            assert (
+                refused.status_code == 409
+                and refused.json()["code"] == "machine_not_connected"
+            )
+            chat = (await http.get(session)).json()["session"]
+            assert chat["kind"] == "chat" and chat["project_id"] is None
+        async with online(chosen):
+            result = await http.post(session + "/kind", json=review.json())
+            assert result.status_code == 200
+            work = (await http.get(session)).json()["session"]
+            assert work["kind"] == "work" and work["project_id"] == pid
+        replay = await http.post(session + "/kind", json=review.json())
+        assert replay.status_code == 200
+        assert relay.stats["service_paired"] == 4 and relay.stats["paired"] == 0

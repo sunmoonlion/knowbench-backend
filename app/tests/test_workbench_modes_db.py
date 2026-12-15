@@ -48,6 +48,7 @@ async def setup(db, fake, *, approval="untrusted"):
             env = await repo.register_environment(
                 owner_actor_id=OWNER,
                 name="pc",
+                device_id="modes-pc",
                 agent_version="0.1.0",
                 codex_version="0.155.1",
                 roots=[WORKSPACE],

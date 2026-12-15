@@ -44,13 +44,19 @@ from app.infrastructure.workbench.repository import WorkbenchRepository
 WORKSPACE = "/home/u/research"
 
 
-async def machine(factory, *, owner=OWNER, roots=(WORKSPACE,), sandbox=True):
+LAPTOP = str(uuid.uuid4())
+
+
+async def machine(
+    factory, *, owner=OWNER, roots=(WORKSPACE,), sandbox=True, device_id=LAPTOP
+):
     async with factory() as s:
         repo = WorkbenchRepository(s)
         async with repo.transaction():
             env = await repo.register_environment(
                 owner_actor_id=owner,
                 name="laptop",
+                device_id=device_id,
                 agent_version="0.1.0",
                 codex_version="0.155.1",
                 roots=list(roots),
@@ -206,6 +212,70 @@ async def create_with(factory, env, agent, path="财务预测"):
         )
 
 
+@pytest.mark.parametrize("action", ["bind", "convert"])
+@pytest.mark.parametrize("registered", [True, False], ids=["switched", "unidentified"])
+async def test_project_directory_requires_the_selected_device(db, action, registered):
+    """Same account, roots and directory. A different machine cannot provide proof."""
+    env, _ = await machine(db, device_id=LAPTOP if registered else None)
+    await paired(db)
+    calls = []
+
+    class CurrentLink:
+        connected = str(uuid.uuid4())
+
+        async def call(self, user, method, params):
+            assert user == "u-1" and method == "fs/getMetadata"
+            calls.append(dict(params))
+            if "device_id" in params and params["device_id"] != self.connected:
+                raise AgentRefused(-32016, "machine_not_connected")
+            return {"type": "dir"}
+
+    link = CurrentLink()
+    sid = (await start(db, "chat"))["session_id"]
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        projects = ProjectService(repo, link)
+        if action == "convert":
+            pid = (await project(db, env, "same"))["id"]
+        else:
+            pid = (
+                await projects.create_named(
+                    owner_actor_id=OWNER, title="Same", request_id=str(uuid.uuid4())
+                )
+            )["id"]
+
+        async def submit():
+            if action == "bind":
+                return await projects.bind_directory(
+                    pid,
+                    owner_actor_id=OWNER,
+                    environment_id=env,
+                    workspace_root=WORKSPACE,
+                    path="same",
+                )
+            change = WorkConversion(repo, link)
+            review = await change.preview(sid, OWNER, pid)
+            return await change.confirm(sid, OWNER, review)
+
+        before = await repo.get_project(pid, owner_actor_id=OWNER)
+        chat = await repo.get_session(sid, owner_actor_id=OWNER)
+        with pytest.raises(MachineNotConnected):
+            await submit()
+        expected = {"path": WORKSPACE + "/same", "device_id": LAPTOP}
+        assert calls == ([expected] if registered else [])
+        assert await repo.get_session(sid, owner_actor_id=OWNER) == chat
+        assert await repo.get_project(pid, owner_actor_id=OWNER) == before
+        assert not await s.scalar(text("select count(*) from workbench_commands"))
+        if not registered:
+            return
+        link.connected = LAPTOP
+        result = await submit()
+        assert str(result["environment_id"]) == env
+        if action == "convert":
+            assert result["kind"] == "work"
+        assert calls == [expected, expected]
+
+
 async def test_only_a_verified_folder_can_be_bound_to_an_existing_project(db):
     """2026-10-14 现网：只登记了路径，电脑上没有那个文件夹，工作对话写文件时代理一直报工作目录不存在。"""
     env, _ = await machine(db)
@@ -215,7 +285,11 @@ async def test_only_a_verified_folder_can_be_bound_to_an_existing_project(db):
         with pytest.raises(ProjectDirectoryMissing):
             await create_with(db, env, agent)
         assert agent.calls == [
-            ("u-1", "fs/getMetadata", {"path": WORKSPACE + "/财务预测"})
+            (
+                "u-1",
+                "fs/getMetadata",
+                {"path": WORKSPACE + "/财务预测", "device_id": LAPTOP},
+            )
         ]
     async with db() as s:
         assert (
@@ -236,12 +310,10 @@ async def test_cannot_bind_a_directory_when_the_computer_cannot_be_asked(db):
         await create_with(db, env, silent, "a")
     assert silent.calls == []
     await paired(db)
-    for answer, path in (
-        (AgentOffline("agent offline"), "b"),
-        (AgentRefused(-32010, "outside"), "c"),
-    ):
-        with pytest.raises(ProjectDirectoryMissing):
-            await create_with(db, env, FakeAgent(answer), path)
+    with pytest.raises(MachineNotConnected):
+        await create_with(db, env, FakeAgent(AgentOffline("agent offline")), "b")
+    with pytest.raises(ProjectDirectoryMissing):
+        await create_with(db, env, FakeAgent(AgentRefused(-32010, "outside")), "c")
     with pytest.raises(MachineNotConnected):
         await create_with(db, env, None, "d")
     async with db() as session:
@@ -847,7 +919,9 @@ async def test_work_review_must_match_after_the_computer_responds(db):
         assert agent.calls == []
         with pytest.raises(ProjectDirectoryMissing):
             await change.confirm(sid, OWNER, review)
-        assert agent.calls == [("u-1", "fs/getMetadata", {"path": WORKSPACE + "/a"})]
+        assert agent.calls == [
+            ("u-1", "fs/getMetadata", {"path": WORKSPACE + "/a", "device_id": LAPTOP})
+        ]
 
         class ConcurrentChange:
             action = "offline"

@@ -80,6 +80,11 @@ class ReplayAppServer:
         async def send(body: dict[str, Any]) -> None:
             await ws.send(json.dumps(body, ensure_ascii=False))
 
+        if method == "initialize":
+            # The fixture owns the live protocol. Historical turn tapes retain
+            # the version they were recorded with and never supply a handshake.
+            await send({"id": rid, "result": {"userAgent": "preview-replay/0.170.0"}})
+            return
         if method == "thread/start":
             thread = f"thread-{uuid.uuid4().hex[:12]}"
             self.threads[thread] = self.plans.pop(0) if self.plans else Plan()

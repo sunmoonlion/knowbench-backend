@@ -268,7 +268,7 @@ class World:
         )
         self.environment = made["environment_id"]
         await self.http.seed_sandbox(
-            f"ws://127.0.0.1:{self.fake.port}", "inline:preview", "0.155.1"
+            f"ws://127.0.0.1:{self.fake.port}", "inline:preview", "0.170.0"
         )
         await self.rec.call(
             self.http,
@@ -288,7 +288,7 @@ class World:
                 "request_id": str(uuid.uuid4()),
             },
         )
-        await self.http.seed_directory_reader()
+        await self.http.seed_directory_reader(self.environment)
         await self.rec.call(
             self.http,
             "PUT",

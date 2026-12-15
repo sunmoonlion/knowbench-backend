@@ -86,17 +86,32 @@ def make_client(db, monkeypatch):  # noqa: F811
 
         client.directory_cipher = Fernet(Fernet.generate_key())
 
-        async def seed_directory_reader():
+        async def seed_directory_reader(environment_id):
             from app.interfaces.endpoints.workbench_routes import optional_agent_service
 
             class Reader:
                 async def call(self, relay_user, method, params):
                     assert method == "fs/getMetadata"
+                    assert params["device_id"] == device
                     return {"type": "dir"}
 
             async with db() as session:
                 repo = WorkbenchRepository(session)
                 async with repo.transaction():
+                    env = await repo.get_environment(
+                        environment_id, owner_actor_id=actor_id
+                    )
+                    device = env.get("device_id") or str(uuid.uuid4())
+                    reported = await repo.report_environment(
+                        owner_actor_id=actor_id,
+                        name=env["name"],
+                        agent_version=env["agent_version"],
+                        codex_version=env["codex_version"],
+                        roots=env["roots"],
+                        ceiling=env["ceiling"],
+                        device_id=device,
+                    )
+                    assert reported == environment_id
                     await repo.put_relay_identity(
                         actor_id,
                         relay_user="fixture-" + actor_id,
@@ -133,7 +148,7 @@ async def bootstrap(http):
         )
     ).json()["environment_id"]
     sb = await http.seed_sandbox()
-    await http.seed_directory_reader()
+    await http.seed_directory_reader(env)
     made = await http.post(
         "/api/workbench/projects",
         json={"title": "proj", "request_id": str(uuid.uuid4())},

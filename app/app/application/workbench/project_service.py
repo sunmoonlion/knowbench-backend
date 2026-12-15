@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import hashlib
-from typing import Any
+from typing import Any, NamedTuple
 
 from app.application.ports.workbench import ActivityPage, WorkbenchStore
 from app.application.workbench import commission_view
 from app.application.workbench.agent_service import (
+    AgentOffline,
     AgentRefused,
     AgentService,
     validate_path,
@@ -43,26 +44,36 @@ def plain(row: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+class DirectoryTarget(NamedTuple):
+    relay_user: str
+    device_id: str
+
+
 class ProjectService:
     def __init__(self, repo: WorkbenchStore, agent: AgentService | None = None):
         self.repo = repo
         self.agent = agent
 
-    async def directory_state(self, directory: str, *, relay_user: str) -> str | None:
-        """经会合点服务流问代理这个目录：dir / file / other / missing；问不到（没配通道、没配对、代理离线或旧版）给 None。"""
+    async def require_directory(self, directory: str, target: DirectoryTarget) -> None:
+        """The relay routes by account. Only the selected Link can verify its path."""
         if self.agent is None:
-            return None
-        if not relay_user:
-            return None
+            raise MachineNotConnected("reconnect the selected computer")
         try:
             result = await self.agent.call(
-                str(relay_user), "fs/getMetadata", {"path": directory}
+                target.relay_user,
+                "fs/getMetadata",
+                {"path": directory, "device_id": target.device_id},
             )
+        except AgentOffline as exc:
+            raise MachineNotConnected("reconnect the selected computer") from exc
         except AgentRefused as exc:
-            return "missing" if exc.code == "not_found" else None
-        except WorkbenchError:
-            return None
-        return str(result.get("type") or "") or None
+            if exc.code == "machine_not_connected":
+                raise MachineNotConnected("the connected computer changed") from exc
+            raise ProjectDirectoryMissing("could not confirm this directory") from exc
+        if result.get("type") != "dir":
+            raise ProjectDirectoryMissing(
+                "check the directory on the selected computer"
+            )
 
     async def workspaces(self, *, owner_actor_id: str) -> list[dict[str, Any]]:
         """我的工作区：每台机器的每个根目录。增减在用户机器上的本地代理里做，这里只读。"""
@@ -134,7 +145,7 @@ class ProjectService:
         workspace_root: str,
         *,
         lock: bool,
-    ) -> tuple[dict[str, Any], str]:
+    ) -> tuple[dict[str, Any], DirectoryTarget]:
         env = await self.repo.get_environment(
             environment_id, owner_actor_id=owner_actor_id, for_update=lock
         )
@@ -146,6 +157,7 @@ class ProjectService:
         identity = await self.repo.get_relay_identity(owner_actor_id)
         if (
             env["status"] != ONLINE
+            or not env.get("device_id")
             or not assigned
             or str(assigned["id"]) != environment_id
             or not identity
@@ -153,7 +165,7 @@ class ProjectService:
             or self.agent is None
         ):
             raise MachineNotConnected("reconnect the selected computer")
-        return env, str(identity["relay_user"])
+        return env, DirectoryTarget(str(identity["relay_user"]), str(env["device_id"]))
 
     async def check_preparation(
         self,
@@ -179,10 +191,10 @@ class ProjectService:
             operation == "clone" and not relative
         ):
             raise RootOutsideWhitelist("choose a concrete project directory")
-        env, relay = await self.online_workspace(
+        env, target = await self.online_workspace(
             owner, environment_id, root, lock=False
         )
-        if not env.get("device_id") or str(env["device_id"]) != device_id:
+        if target.device_id != device_id:
             raise MachineNotConnected("the assigned device changed")
         if (env.get("ceiling") or {}).get("sandbox") == "read-only":
             raise AgentRefused(-32020, "local_read_only")
@@ -199,7 +211,7 @@ class ProjectService:
         )
         if existing and existing["id"] != project["id"]:
             raise ProjectExists("another project uses this directory")
-        return relay
+        return target.relay_user
 
     async def bind_directory(
         self,
@@ -212,7 +224,9 @@ class ProjectService:
     ) -> dict[str, Any]:
         relative = clean_relative_path(path)
 
-        async def check(*, lock: bool) -> tuple[dict[str, Any], dict[str, Any], str]:
+        async def check(
+            *, lock: bool
+        ) -> tuple[dict[str, Any], dict[str, Any], DirectoryTarget]:
             project = await self.repo.get_project(
                 project_id, owner_actor_id=owner_actor_id, for_update=lock
             )
@@ -224,7 +238,7 @@ class ProjectService:
                 project["path"],
             ) != (environment_id, workspace_root, relative):
                 raise ProjectExists("this project already has another directory")
-            env, relay_user = await self.online_workspace(
+            env, target = await self.online_workspace(
                 owner_actor_id, environment_id, workspace_root, lock=lock
             )
             existing = await self.repo.find_project(
@@ -235,18 +249,15 @@ class ProjectService:
             )
             if existing and existing["id"] != project["id"]:
                 raise ProjectExists("another project uses this directory")
-            return project, env, relay_user
+            return project, env, target
 
         # Only read metadata. The directory may have been prepared on a previous visit.
-        _, before, relay = await check(lock=False)
+        _, _, target = await check(lock=False)
         directory = validate_path(project_dir(workspace_root, relative))
-        if await self.directory_state(directory, relay_user=relay) != "dir":
-            raise ProjectDirectoryMissing(
-                "could not confirm this directory on the selected computer"
-            )
+        await self.require_directory(directory, target)
         async with self.repo.transaction():
             current, env, confirmed = await check(lock=True)
-            if (confirmed, env.get("device_id")) != (relay, before.get("device_id")):
+            if confirmed != target:
                 raise MachineNotConnected("the connected computer changed")
             if current.get("directory_verified_at") is None:
                 await self.repo.bind_project_directory(

@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench.agent_service import AgentService, validate_path
 from app.application.workbench.capabilities import Capabilities
-from app.application.workbench.project_service import ProjectService
+from app.application.workbench.project_service import DirectoryTarget, ProjectService
 from app.domain.workbench.errors import (
     ConversationChangeRefused,
     NoSandbox,
@@ -111,7 +111,7 @@ class WorkConversion:
         *,
         lock: bool,
         eligible: set | None = None,
-    ) -> tuple[WorkReview, dict, str]:
+    ) -> tuple[WorkReview, dict, DirectoryTarget]:
         sid = str(session["id"])
         if (
             session["kind"] != "chat"
@@ -129,7 +129,7 @@ class WorkConversion:
             )
         if project["environment_id"] is None:
             raise ProjectDirectoryMissing("choose a working directory first")
-        env, relay = await self.projects.online_workspace(
+        env, target = await self.projects.online_workspace(
             owner, str(project["environment_id"]), project["workspace_root"], lock=lock
         )
         directory = validate_path(
@@ -167,8 +167,8 @@ class WorkConversion:
                         session["project_id"],
                         session["title"],
                         project["directory_verified_at"],
-                        relay,
-                        env["device_id"],
+                        target.relay_user,
+                        target.device_id,
                         env["ceiling"],
                         sandbox["provision_revision"],
                         detail,
@@ -176,7 +176,7 @@ class WorkConversion:
                 ),
             ),
             detail,
-            relay,
+            target,
         )
 
     async def preview(self, sid: str, owner: str, pid: str) -> WorkReview:
@@ -202,17 +202,11 @@ class WorkConversion:
         session = await self.repo.get_session(sid, owner_actor_id=owner)
         if session["kind"] == "work":
             return await self._replay(session, digest)
-        current, detail, relay = await self._review(session, owner, pid, lock=False)
+        current, detail, target = await self._review(session, owner, pid, lock=False)
         if current != review:
             raise StaleStateVersion("review the new work settings")
         # Only the server-resolved path goes to Link. No network calls under row locks.
-        if (
-            await self.projects.directory_state(current.directory, relay_user=relay)
-            != "dir"
-        ):
-            raise ProjectDirectoryMissing(
-                "check the directory on the selected computer"
-            )
+        await self.projects.require_directory(current.directory, target)
         eligible = (
             await self.capabilities.eligible_formal_refs(
                 owner, detail["formal_methods"]

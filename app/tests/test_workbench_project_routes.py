@@ -37,7 +37,7 @@ async def machine(http, *, sandbox=True):
             json={"name": "pc", "roots": [ROOT, "/home/u/notes"]},
         )
     ).json()["environment_id"]
-    await http.seed_directory_reader()
+    await http.seed_directory_reader(env)
     if sandbox:
         await http.seed_sandbox()
     return env

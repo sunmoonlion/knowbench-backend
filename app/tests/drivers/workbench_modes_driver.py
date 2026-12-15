@@ -143,6 +143,7 @@ async def main() -> int:
                 env = await repo.register_environment(
                     owner_actor_id=OWNER,
                     name="this-box",
+                    device_id=run_id,
                     agent_version="0.1.0",
                     codex_version="0.155.1",
                     roots=[root],
@@ -238,7 +239,7 @@ async def main() -> int:
             class LocalDirectory:
                 async def call(self, relay_user, method, params=None, **kwargs):
                     assert relay_user == "modes-driver" and method == "fs/getMetadata"
-                    assert params == {"path": str(directory)}
+                    assert params == {"path": str(directory), "device_id": run_id}
                     return {
                         "type": "dir"
                         if await asyncio.to_thread(directory.is_dir)
