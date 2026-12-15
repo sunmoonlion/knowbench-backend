@@ -506,3 +506,53 @@ async def test_usage_reported_again_after_a_reconnect_is_not_counted_twice(
         assert all(e["payload"]["cost"]["model"] == "kimi-k3" for e in second)
     finally:
         await close(d)
+
+
+async def test_first_question_recovery_does_not_repeat_host_or_usage(make_client, db):  # noqa: F811
+    from uuid import uuid4
+
+    d = await desk(make_client, db)
+    try:
+        tape = json.loads(json.dumps(TAPES["work"]["turns"]))[:1]
+        d.fake.next_thread(Plan(tape=tape))
+        path = "/api/workbench/turn-requests"
+        request = {
+            "request_id": str(uuid4()),
+            "kind": "work",
+            "project_id": d.project,
+            "text": tape[0]["prompt"],
+        }
+        submitted = await d.http.post(path, json=request)
+        assert submitted.status_code == 202, submitted.text
+        receipt = submitted.json()
+        sid = receipt["session_id"]
+        assert receipt["status"] == "accepted" and not receipt["turn_id"]
+        assert (await d.http.post(path, json=request)).json() == receipt
+
+        async def finished():
+            return any(
+                event["type"] == "turn/completed" for event in await d.events(sid)
+            )
+
+        assert await d.until(finished)
+        assert (await d.http.post(path, json=request)).json() == receipt
+        assert await d.runner.run_once() == 0
+        current = (await d.http.get(path + "/" + request["request_id"])).json()
+        events = await d.events(sid)
+        for kind in (
+            "session/thread_started",
+            "turn/requested",
+            "turn/accepted",
+            "turn/completed",
+        ):
+            assert sum(e["type"] == kind for e in events) == 1
+        ack = next(e for e in events if e["type"] == "turn/accepted")
+        assert (
+            current["status"] == "finished"
+            and current["turn_id"] == ack["payload"]["turn"]["id"]
+        )
+        assert ack["payload"]["agent_dispatch"]["definition_id"] == "knowbench.default"
+        usage = (await d.http.get(f"/api/workbench/sessions/{sid}/usage")).json()
+        assert len(usage["turns"]) == 1 and usage["calls"] == 4
+    finally:
+        await close(d)

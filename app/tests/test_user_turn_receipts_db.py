@@ -56,3 +56,72 @@ async def test_acceptance_and_queue(db, monkeypatch, retry):
             {"s": sid},
         )
         assert (len(events), commands) == ((1, 1) if retry else (0, 0))
+
+
+@pytest.mark.parametrize(
+    "point", ["create_session", "enqueue_command", "record_turn_request"]
+)
+async def test_failed_acceptance_does_not_strand_a_session_or_dispatch(
+    db, monkeypatch, point
+):
+    from uuid import uuid4
+
+    from app.application.workbench.session_service import SessionService
+
+    await seed(db)
+    request = str(uuid4())
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        service = SessionService(repo)
+        old = getattr(repo, point)
+
+        async def interrupted(*args, **kwargs):
+            await old(*args, **kwargs)
+            raise RuntimeError("response interrupted")
+
+        with monkeypatch.context() as scoped:
+            scoped.setattr(repo, point, interrupted)
+            with pytest.raises(RuntimeError, match="response interrupted"):
+                await service.accept_user_turn(
+                    None, OWNER, "test", request, first_kind="chat"
+                )
+        counts = (
+            await session.execute(
+                text("""
+            SELECT (SELECT count(*) FROM workbench_sessions),(SELECT count(*) FROM workbench_commands),
+                   (SELECT count(*) FROM workbench_turn_requests),(SELECT count(*) FROM workbench_session_events WHERE event_type='turn/requested')
+        """)
+            )
+        ).one()
+        assert tuple(counts) == (1, 0, 0, 0)
+        _, receipt = await service.accept_user_turn(
+            None, OWNER, "test", request, first_kind="chat"
+        )
+        assert await service.lookup_turn(OWNER, request) == receipt
+
+
+async def test_old_event_without_dispatch_reference_is_never_requeued(db):
+    from uuid import uuid4
+
+    from app.application.workbench.session_service import SessionService
+    from app.domain.workbench.errors import IdempotencyConflict
+
+    _, _, sid = await seed(db)
+    request = str(uuid4())
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        svc = SessionService(repo)
+        original = await svc.record_user_turn_requested(
+            sid, owner_actor_id=OWNER, text="legacy", request_id=request
+        )
+        _, receipt = await svc.accept_user_turn(sid, OWNER, "legacy", request)
+        assert (
+            receipt["command_id"] is None
+            and receipt["status"] == "verification_required"
+        )
+        assert receipt["cursor"] == original["cursor"]
+        with pytest.raises(IdempotencyConflict):
+            await svc.accept_user_turn(
+                None, OWNER, "legacy", request, first_kind="chat"
+            )
+        assert not await session.scalar(text("select count(*) from workbench_commands"))

@@ -128,9 +128,34 @@ class CreateSession(Strict):
     title: str | None = Field(default=None, max_length=400)
 
 
+class FirstTurn(Strict):
+    """Home chat and work accept a text question only. Other inputs need their own review."""
+
+    kind: Literal["chat", "work"]
+    project_id: uuid.UUID | None = None
+    text: str = Field(min_length=1, max_length=20000, pattern=r"\S")
+    request_id: uuid.UUID
+
+
+class TurnReceipt(Strict):
+    request_id: str
+    session_id: uuid.UUID
+    session_revision: int
+    kind: str
+    project_id: uuid.UUID | None
+    entry: Literal["first", "followup"]
+    command_id: uuid.UUID
+    cursor: int
+    status: Literal["accepted", "started", "finished", "verification_required"]
+    turn_id: str | None
+
+
 class StartTurn(Strict):
+    expected_revision: int | None = Field(default=None, ge=0)
     text: str = Field(min_length=1, max_length=20000)
-    request_id: str = Field(default_factory=lambda: str(uuid.uuid4()), max_length=128)
+    request_id: str = Field(
+        default_factory=lambda: str(uuid.uuid4()), min_length=1, max_length=128
+    )
 
 
 class Interrupt(Strict):
@@ -785,6 +810,57 @@ async def get_session(
         raise _http(exc) from exc
 
 
+async def _submit_turn(repo, owner, body, user_token, session_id=None):
+    try:
+        args = (
+            {
+                "first_kind": body.kind,
+                "project_id": str(body.project_id) if body.project_id else None,
+            }
+            if session_id is None
+            else {"expected_revision": body.expected_revision}
+        )
+        current, receipt = await SessionService(repo).accept_user_turn(
+            session_id, owner, body.text, str(body.request_id), **args
+        )
+        if receipt.pop("_replay", False):
+            return receipt
+        if current.get("kind") != "expert":
+            await ensure_data_session(repo, knowbase_v2(), current, user_token)
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+    await publish_commands_wakeup()
+    return receipt
+
+
+@router.post("/turn-requests", status_code=202, response_model=TurnReceipt)
+async def first_turn(
+    body: FirstTurn,
+    principal: Principal = Depends(get_web_current_user),
+    session: AsyncSession = Depends(get_db_session),
+    user_token: Callable[[], Awaitable[str]] = Depends(get_web_knowbase_token_provider),
+):
+    """Home composer. Create the session, event and command together under the original id."""
+    return await _submit_turn(
+        workbench_store(session), _actor(principal), body, user_token
+    )
+
+
+@router.get("/turn-requests/{request_id}", response_model=TurnReceipt)
+async def lookup_turn(
+    request_id: uuid.UUID,
+    principal: Principal = Depends(get_web_current_user),
+    session: AsyncSession = Depends(get_db_session),
+):
+    """Recover the signed-in person's submission after a lost reply. Never start execution."""
+    try:
+        return await SessionService(workbench_store(session)).lookup_turn(
+            _actor(principal), str(request_id)
+        )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
 @router.post("/sessions/{session_id}/turns", status_code=202)
 async def start_turn(
     session_id: str,
@@ -793,17 +869,9 @@ async def start_turn(
     session: AsyncSession = Depends(get_db_session),
     user_token: Callable[[], Awaitable[str]] = Depends(get_web_knowbase_token_provider),
 ):
-    repo = workbench_store(session)
-    try:
-        s, receipt = await SessionService(repo).accept_user_turn(
-            session_id, _actor(principal), body.text, body.request_id
-        )
-        if s.get("kind") != "expert":
-            await ensure_data_session(repo, knowbase_v2(), s, user_token)
-    except WorkbenchError as exc:
-        raise _http(exc) from exc
-    await publish_commands_wakeup()
-    return receipt
+    return await _submit_turn(
+        workbench_store(session), _actor(principal), body, user_token, session_id
+    )
 
 
 @router.post("/sessions/{session_id}/interrupt", status_code=202)

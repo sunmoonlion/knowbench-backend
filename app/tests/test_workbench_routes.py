@@ -644,3 +644,191 @@ async def test_role_binding_is_scoped_to_one_named_connection_and_model(make_cli
     reset = await http.put(url, json={"role_bindings": {"executor": None}})
     assert reset.json()["approval_policy"] == "never"
     assert all("credential_id" not in b for b in reset.json()["role_models"])
+
+
+async def test_first_question_owned_receipt_survives_lost_reply_and_host_acceptance(
+    make_client, db, monkeypatch
+):
+    from unittest.mock import AsyncMock
+
+    from app.application.workbench.session_service import SessionService
+    from app.interfaces.endpoints import workbench_routes as routes
+
+    register = AsyncMock()
+    wake = AsyncMock()
+    monkeypatch.setattr(routes, "ensure_data_session", register)
+    monkeypatch.setattr(routes, "knowbase_v2", lambda: None)
+    monkeypatch.setattr(routes, "publish_commands_wakeup", wake)
+    endpoint = "/api/workbench/turn-requests"
+    rid = str(uuid.uuid4())
+    data = {"request_id": rid, "kind": "chat", "text": "Private first question"}
+    async with make_client(A) as http:
+        await http.seed_sandbox()
+        assert (await http.get(endpoint + "/" + rid)).status_code == 404
+        import asyncio
+
+        responses = await asyncio.gather(
+            *(http.post(endpoint, json=data) for _ in range(3))
+        )
+        assert all(r.status_code == 202 for r in responses), responses[0].text
+        first = responses[0].json()
+        assert all(r.json() == first for r in responses)
+        assert (
+            first["request_id"] == rid
+            and first["status"] == "accepted"
+            and first["turn_id"] is None
+        )
+        assert register.await_count == wake.await_count == 1
+        sid = first["session_id"]
+        assert (await http.get(endpoint + "/" + rid)).json() == first
+        for patch in [
+            {"kind": "work"},
+            {"project_id": str(uuid.uuid4())},
+            {"text": "another question"},
+        ]:
+            assert (
+                await http.post(endpoint, json={**data, **patch})
+            ).status_code == 409
+        for patch in [
+            {"agent_target": "private"},
+            {"materials": [{"version": 2}]},
+            {"session_id": sid},
+        ]:
+            assert (
+                await http.post(endpoint, json={**data, **patch})
+            ).status_code == 422
+        async with db() as s:
+            repo = WorkbenchRepository(s)
+            async with repo.transaction():
+                assert (
+                    await s.scalar(
+                        text(
+                            "select count(*) from workbench_sessions where owner_actor_id=:o"
+                        ),
+                        {"o": A},
+                    )
+                    == 1
+                )
+                commands = (
+                    (
+                        await s.execute(
+                            text(
+                                "select * from workbench_commands where session_id=:id"
+                            ),
+                            {"id": sid},
+                        )
+                    )
+                    .mappings()
+                    .all()
+                )
+                assert (
+                    len(commands) == 1 and str(commands[0]["id"]) == first["command_id"]
+                )
+                command = commands[0]
+                assert (
+                    command["kind"] == "turn.start"
+                    and command["agent_target"] == "knowbench.default"
+                )
+                events = await repo.list_record_events(
+                    session_id=sid, types=("turn/requested",)
+                )
+                assert len(events) == 1 and events[0]["cursor"] == first["cursor"]
+                assert (
+                    events[0]["payload"]["agent_dispatch"]
+                    == command["payload"]["agent_dispatch"]
+                )
+                assert command["payload"]["agent_dispatch"]["ai_role"] == "interactor"
+                await repo.append_event(
+                    session_id=sid,
+                    kind="turn",
+                    event_type="turn/accepted",
+                    payload={"turn": {"id": "host-turn"}, "request_id": rid},
+                )
+        assert (await http.post(endpoint, json=data)).json() == first
+        found = await http.get(endpoint + "/" + rid)
+        assert (
+            found.json()["turn_id"] == "host-turn"
+            and found.json()["status"] == "started"
+        )
+        assert data["text"] not in found.text and "request_digest" not in found.text
+        async with db() as s:
+            repo = WorkbenchRepository(s)
+            async with repo.transaction():
+                await repo.append_event(
+                    session_id=sid,
+                    kind="turn",
+                    event_type="turn/completed",
+                    payload={"turn": {"id": "other-turn"}},
+                )
+            assert (await SessionService(repo).lookup_turn(A, rid))[
+                "status"
+            ] == "started"
+            async with repo.transaction():
+                await repo.append_event(
+                    session_id=sid,
+                    kind="turn",
+                    event_type="turn/completed",
+                    payload={"turn": {"id": "host-turn"}},
+                )
+        assert (await http.get(endpoint + "/" + rid)).json()["status"] == "finished"
+        assert register.await_count == wake.await_count == 1
+        newer = (
+            await http.post(endpoint, json={**data, "request_id": str(uuid.uuid4())})
+        ).json()
+        assert newer["session_id"] != sid and newer["command_id"] != first["command_id"]
+    async with make_client(B) as peer:
+        assert (await peer.get(endpoint + "/" + rid)).status_code == 404
+        await peer.seed_sandbox()
+        own = (await peer.post(endpoint, json=data)).json()
+        assert own["session_id"] != sid and own["command_id"] != first["command_id"]
+
+
+async def test_first_work_keeps_ownership_and_rejects_changed_entry(make_client, db):
+    endpoint = "/api/workbench/turn-requests"
+    async with make_client(A) as http:
+        env, _, original = await bootstrap(http)
+        project = (await http.get("/api/workbench/sessions/" + original)).json()[
+            "session"
+        ]["project_id"]
+        question = {
+            "request_id": str(uuid.uuid4()),
+            "kind": "work",
+            "project_id": project,
+            "text": "Review only",
+        }
+        reply = await http.post(endpoint, json=question)
+        assert reply.status_code == 202, reply.text
+        first = reply.json()
+        assert first["project_id"] == project and first["kind"] == "work"
+        created = (
+            await http.get("/api/workbench/sessions/" + first["session_id"])
+        ).json()["session"]
+        assert (
+            created["environment_id"] == env
+            and created["project_root"] == "/home/u/research/proj"
+        )
+        turn = "/api/workbench/sessions/" + first["session_id"] + "/turns"
+        follow = {"text": question["text"], "request_id": question["request_id"]}
+        assert (await http.post(turn, json=follow)).status_code == 409
+        follow["request_id"] = str(uuid.uuid4())
+        follow["expected_revision"] = created["state_version"] + 1
+        assert (await http.post(turn, json=follow)).status_code == 409
+        follow["expected_revision"] = created["state_version"]
+        asked = await http.post(turn, json=follow)
+        assert asked.status_code == 202 and asked.json()["entry"] == "followup"
+        assert (await http.post(turn, json=follow)).json() == asked.json()
+        assert (
+            await http.post(
+                "/api/workbench/sessions/" + original + "/turns", json=follow
+            )
+        ).status_code == 409
+        chat = {**question, "request_id": str(uuid.uuid4()), "kind": "chat"}
+        first_chat = (await http.post(endpoint, json=chat)).json()
+        attached = (
+            await http.get("/api/workbench/sessions/" + first_chat["session_id"])
+        ).json()["session"]
+        assert (
+            attached["project_id"] == project
+            and attached["project_root"] is None
+            and attached["environment_id"] is None
+        )

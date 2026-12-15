@@ -3811,6 +3811,65 @@ class WorkbenchRepository(
             )
         return [{**dict(m), "id": str(m["id"])} for m in r.mappings().all()]
 
+    async def lock_turn_request(self, owner: str, request_id: str) -> None:
+        # The first turn has no session to lock. The database key also protects
+        # against another worker accepting it under a different session.
+        await self.session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"),
+            {"key": f"workbench.turn:{owner}:{request_id}"},
+        )
+
+    async def accepted_request(self, owner: str, request_id: str) -> dict | None:
+        result = await self.session.execute(
+            text("""
+            SELECT r.*, c.status AS command_status, ack.turn_id, ack.ack_count,
+                   EXISTS(SELECT 1 FROM workbench_session_events e
+                       WHERE e.session_id=r.session_id AND e.event_type='turn/completed'
+                        AND e.payload#>>'{turn,id}'=ack.turn_id) AS finished
+            FROM workbench_turn_requests r
+            LEFT JOIN workbench_commands c ON c.id=r.command_id AND c.session_id=r.session_id
+            LEFT JOIN LATERAL (
+                SELECT count(*) AS ack_count,min(e.payload#>>'{turn,id}') AS turn_id
+                FROM workbench_session_events e
+                WHERE e.session_id=r.session_id AND e.event_type='turn/accepted'
+                  AND e.payload->>'request_id'=r.request_id AND coalesce(e.payload->>'by','user')='user'
+            ) ack ON TRUE
+            WHERE r.owner_actor_id=:owner AND r.request_id=:request
+        """),
+            {"owner": owner, "request": request_id},
+        )
+        row = result.mappings().first()
+        return dict(row) if row else None
+
+    async def legacy_turn_sessions(self, owner: str, request_id: str) -> list[str]:
+        # Pre-migration entries may have only an event or only a command.
+        # Even an ambiguous match prevents a fresh dispatch.
+        result = await self.session.execute(
+            text("""
+            SELECT s.id FROM workbench_sessions s
+            WHERE s.owner_actor_id=:owner AND (
+              EXISTS(SELECT 1 FROM workbench_session_events e
+               WHERE e.session_id=s.id AND e.event_type IN ('turn/requested','turn/accepted')
+               AND coalesce(e.payload->>'by','user')='user' AND e.payload->>'request_id'=:request)
+              OR EXISTS(SELECT 1 FROM workbench_commands c
+               WHERE c.session_id=s.id AND c.kind='turn.start'
+               AND coalesce(c.payload->>'by','user')='user' AND c.payload->>'request_id'=:request))
+            LIMIT 2
+        """),
+            {"owner": owner, "request": request_id},
+        )
+        return [str(i) for i in result.scalars()]
+
+    async def record_turn_request(self, record: dict) -> None:
+        await self.session.execute(
+            text("""
+            INSERT INTO workbench_turn_requests
+             (owner_actor_id,request_id,request_digest,entry,session_id,session_revision,kind,project_id,cursor,command_id)
+            VALUES (:owner,:request_id,:request_digest,:entry,:session_id,:session_revision,:kind,:project_id,:cursor,:command_id)
+        """),
+            record,
+        )
+
     async def user_turn_receipt(self, session_id: str, request_id: str) -> dict | None:
         result = await self.session.execute(
             text("""

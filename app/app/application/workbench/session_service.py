@@ -8,6 +8,7 @@ from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench import collaboration_runtime
 from app.application.workbench.project_service import ProjectService
 from app.domain.workbench.ai_roles import INTERACTOR
+from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import (
     ConversationChangeRefused,
     EnvironmentOffline,
@@ -19,6 +20,7 @@ from app.domain.workbench.errors import (
     ProjectHeldByExpert,
     ProjectRequired,
     RootOutsideWhitelist,
+    StaleStateVersion,
     WheelHeldByOther,
 )
 from app.domain.workbench.pricing import PriceList, conversation_usage
@@ -276,24 +278,111 @@ class SessionService:
             raise WheelHeldByOther("the user holds the wheel", session_id=session_id)
         return session
 
-    async def accept_user_turn(
-        self, session_id: str, owner: str, text: str, request_id: str
-    ) -> tuple[dict, dict]:
+    async def lookup_turn(self, owner: str, request_id: str) -> dict:
         async with self.repo.transaction():
+            row = await self.repo.accepted_request(owner, request_id)
+            if row is None:
+                raise NotFound("Turn request not found")
+            session = await self.repo.get_session(
+                str(row["session_id"]), owner_actor_id=owner, visible_only=True
+            )
+            if session["archived_at"]:
+                raise NotFound("Turn request not available")
+            return self._turn_receipt(row, progress=True)
+
+    @staticmethod
+    def _turn_receipt(row: dict, *, progress: bool = False) -> dict:
+        # Submission receipts stay immutable. Only the status read includes later host evidence.
+        turn_id = row.get("turn_id") if progress and row.get("ack_count") == 1 else None
+        if not progress:
+            status = "accepted"
+        elif turn_id:
+            status = "finished" if row.get("finished") else "started"
+        elif row.get("ack_count") or row.get("command_status") not in (
+            "pending",
+            "claimed",
+        ):
+            status = "verification_required"
+        else:
+            status = "accepted"
+        return {
+            "request_id": row["request_id"],
+            "entry": row["entry"],
+            "session_id": str(row["session_id"]),
+            "session_revision": row["session_revision"],
+            "kind": row["kind"],
+            "project_id": str(row["project_id"]) if row["project_id"] else None,
+            "command_id": str(row["command_id"]),
+            "cursor": row["cursor"],
+            "status": status,
+            "turn_id": turn_id,
+        }
+
+    async def accept_user_turn(
+        self,
+        session_id: str | None,
+        owner: str,
+        text: str,
+        request_id: str,
+        *,
+        first_kind: str | None = None,
+        project_id: str | None = None,
+        expected_revision: int | None = None,
+    ) -> tuple[dict, dict]:
+        """One user message, one dispatch. A retry never allocates a second session."""
+        first = session_id is None
+        if (first and first_kind not in ("chat", "work")) or (
+            not first and (first_kind or project_id)
+        ):
+            raise ConversationChangeRefused("Invalid first turn entry")
+        entry = "first" if first else "followup"
+        fingerprint = digest(
+            [entry, first_kind, project_id, session_id, expected_revision, text]
+        )
+        async with self.repo.transaction():
+            await self.repo.lock_turn_request(owner, request_id)
+            original = await self.repo.accepted_request(owner, request_id)
+            if original:
+                if original["request_digest"] != fingerprint:
+                    raise IdempotencyConflict("Turn request parameters changed")
+                existing = await self.repo.get_session(
+                    str(original["session_id"]), owner_actor_id=owner, visible_only=True
+                )
+                if existing["archived_at"]:
+                    raise NotFound("Turn request not available")
+                return existing, {**self._turn_receipt(original), "_replay": True}
+            prior_sessions = await self.repo.legacy_turn_sessions(owner, request_id)
+            if prior_sessions and prior_sessions != [session_id]:
+                raise IdempotencyConflict("Verify the original turn before continuing")
+            if session_id is None:
+                assert first_kind is not None
+                made = await self.start(
+                    owner_actor_id=owner, kind=first_kind, project_id=project_id
+                )
+                session_id = str(made["session_id"])
             session = await self.repo.get_session(
                 session_id, owner_actor_id=owner, for_update=True
             )
-            prior = await self.repo.user_turn_receipt(session_id, request_id)
-            if prior and prior["text"] != text:
-                raise IdempotencyConflict(
-                    "turn request already used for different text"
-                )
-            if prior and prior["command_id"]:
+            if prior_sessions:
+                prior = await self.repo.user_turn_receipt(session_id, request_id)
+                if not prior or prior["text"] != text:
+                    raise IdempotencyConflict(
+                        "Verify the original turn before continuing"
+                    )
                 return session, {
                     "request_id": request_id,
                     "cursor": prior["cursor"],
                     "command_id": prior["command_id"],
+                    "status": "verification_required",
+                    "_replay": True,
                 }
+            if (
+                expected_revision is not None
+                and expected_revision != session["state_version"]
+            ):
+                raise StaleStateVersion(
+                    "The conversation changed. Reload the original session."
+                )
             await self.assert_user_may_drive(session_id, owner_actor_id=owner)
             if session["archived_at"]:
                 raise NotFound("session unavailable")
@@ -328,19 +417,23 @@ class SessionService:
                     "agent_dispatch": assignment,
                 },
             )
-            if prior is None:
-                prior = await self._record_user_turn(
-                    session_id,
-                    text,
-                    request_id,
-                    command_id=command,
-                    assignment=assignment,
-                )
-            return session, {
+            event = await self._record_user_turn(
+                session_id, text, request_id, command_id=command, assignment=assignment
+            )
+            record = {
+                "owner": owner,
                 "request_id": request_id,
-                "cursor": prior["cursor"],
+                "request_digest": fingerprint,
+                "entry": entry,
+                "session_id": session_id,
+                "session_revision": session["state_version"],
+                "kind": session["kind"],
+                "project_id": session.get("project_id"),
+                "cursor": event["cursor"],
                 "command_id": command,
             }
+            await self.repo.record_turn_request(record)
+            return session, self._turn_receipt(record)
 
     async def record_user_turn_requested(
         self, session_id: str, *, owner_actor_id: str, text: str, request_id: str
