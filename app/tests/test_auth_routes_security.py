@@ -436,6 +436,13 @@ async def test_concurrent_staff_switch_preserves_expiry_and_rejects_stale_form(
             assert saved.csrf_token != before.csrf_token
             assert await connection.pexpiretime(key) == expiry
             assert (await submit(OPS)).status_code == 409
+            cleared = await asyncio.gather(
+                *(staff_session.store_selection(sid, saved, None) for _ in range(4))
+            )
+            assert all(item == cleared[0] for item in cleared)
+            assert cleared[0].csrf_token != saved.csrf_token
+            assert cleared[0].selected_job is None
+            assert await connection.pexpiretime(key) == expiry
             await connection.delete(key)
             assert (await submit(OPS)).status_code == 401
             assert not await connection.exists(key)

@@ -17,6 +17,27 @@ ACTIONS = {
     "cleanup": [
         "knowbench.runtime"
     ],
+    "runtime_queue": [
+        "knowbench.runtime"
+    ],
+    "runtime_claim": [
+        "knowbench.runtime"
+    ],
+    "runtime_detail": [
+        "knowbench.runtime"
+    ],
+    "runtime_handover": [
+        "knowbench.runtime"
+    ],
+    "runtime_receipt": [
+        "knowbench.runtime"
+    ],
+    "runtime_stream": [
+        "knowbench.runtime"
+    ],
+    "runtime_peers": [
+        "knowbench.runtime"
+    ],
     "functions": [
         "knowbench.integration"
     ],
@@ -73,6 +94,9 @@ ACTIONS = {
     ]
 }
 PAGES = {
+    "runtime-issues": [
+        "knowbench.runtime"
+    ],
     "research-runtime": [
         "knowbench.runtime"
     ],
@@ -80,4 +104,4 @@ PAGES = {
         "knowbench.integration"
     ]
 }
-VERSION = "562d176d6cbe7c013688d5283208c8bdc57f498380f904f9a20475fd6c84593b"
+VERSION = "0f9acbfa371650dcbd742cf95d7ecc433f98a36374ce687763ea0176fe060d49"

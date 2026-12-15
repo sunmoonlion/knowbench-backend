@@ -16,6 +16,7 @@ from app.interfaces.endpoints.knowfeed_status_routes import (
 from app.interfaces.endpoints.workbench_routes import router as workbench_router
 from app.interfaces.http.admin.auth import router as admin_auth_router
 from app.interfaces.http.admin.diagnostics import router as admin_diagnostics_router
+from app.interfaces.http.admin.runtime_issues import router as issues_router
 from app.interfaces.http.admin.selection import router as staff_router
 from app.interfaces.http.admin.service_functions import router as admin_functions_router
 from app.interfaces.http.internal.delivery_metrics import (
@@ -31,6 +32,7 @@ from app.interfaces.http.web.auth import router as web_auth_router
 from app.interfaces.http.web.cross_app import router as web_cross_app_router
 from app.interfaces.http.web.interactions import router as web_interactions_router
 from app.interfaces.http.web.platform_preferences import router as preferences_router
+from app.interfaces.http.web.runtime_issues import router as reports_router
 from app.interfaces.http.web.workbench_expert import (
     router as workbench_expert_router,
 )
@@ -62,3 +64,5 @@ router.include_router(knowfeed_status_router)
 
 router.include_router(capability_router)
 router.include_router(preferences_router)
+router.include_router(issues_router)
+router.include_router(reports_router)

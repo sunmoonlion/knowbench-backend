@@ -18,10 +18,14 @@ from app.domain.security import BrowserSession, Principal
 from app.infrastructure.security import ServiceIdentityVerifier
 from app.infrastructure.security.staff import (
     authorize_action,
-    live_staff,
     selected_staff,
 )
+from app.infrastructure.security.staff import (
+    live_staff as directory_staff,
+)
+from app.infrastructure.storage.postgres import get_postgres
 from app.infrastructure.storage.staff_session import store_selection
+from app.infrastructure.workbench.runtime_issues import ROLE, release
 from core.config import get_settings
 
 _settings = get_settings()
@@ -51,6 +55,18 @@ async def _session(
     set_actor(str(session.principal.actor_id))
     request.state.audit_context = get_context()
     return session
+
+
+async def live_staff(session: BrowserSession, settings, *, authority, session_id):
+    roles = await directory_staff(
+        session, settings, authority=authority, session_id=session_id
+    )
+    # Active selection can be a different job. A failed directory read never
+    # reaches here and is not evidence that an assignment was withdrawn.
+    if session.principal.actor_id and ROLE not in roles:
+        async with get_postgres().session_factory() as db:
+            await release(db, session.principal.actor_id)
+    return roles
 
 
 async def get_admin_browser_session(
