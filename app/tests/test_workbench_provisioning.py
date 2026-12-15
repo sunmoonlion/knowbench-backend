@@ -104,7 +104,7 @@ def test_relay_user_is_stable_and_dns_safe():
     )
 
 
-async def test_provision_flow(make_client, db):  # noqa: F811
+async def test_provision_flow(make_client, db, monkeypatch):  # noqa: F811
     http = make_client(A)
     app = http._transport.app  # type: ignore[attr-defined]
     key = Fernet(Fernet.generate_key())
@@ -219,7 +219,19 @@ async def test_provision_flow(make_client, db):  # noqa: F811
 
     # 再拉一次：不再回代理令牌；沙箱行复用；会合点再次登记同一对令牌
     old = (await http.get("/api/workbench/sandboxes/provisioned")).json()
-    r2 = await http.post("/api/workbench/sandboxes/provision")
+    read_status = provisioner.status
+    updates = []
+
+    async def replaced_while_reading(user):
+        ready = await read_status(user)
+        updates.append(await http.post("/api/workbench/sandboxes/provision"))
+        return ready
+
+    with monkeypatch.context() as delayed:
+        delayed.setattr(provisioner, "status", replaced_while_reading)
+        recheck = await http.get("/api/workbench/sandboxes/provisioned")
+    assert recheck.status_code == 409 and recheck.json()["code"] == "sandbox_changed"
+    [r2] = updates
     assert (
         r2.json()["relay"]["agent_token"] is None
         and r2.json()["sandbox_id"] == body["sandbox_id"]
@@ -249,16 +261,33 @@ async def test_provision_flow(make_client, db):  # noqa: F811
     )
     assert stale.status_code == 409 and stale.json()["code"] == "sandbox_changed"
     assert (await http.get(endpoint)).json()["status"] == "ready"
-    gone = (
-        await http.delete(
-            endpoint,
-            params={
-                "expected_sandbox_id": st["sandbox_id"],
-                "expected_revision": st["provision_revision"],
-            },
-        )
-    ).json()
-    assert gone["status"] == "deleted" and gone["pvc_kept"] is True
+
+    async def delayed_ready(user):
+        reply = await read_status(user)
+        assert reply["ready"]
+        gone = (
+            await http.delete(
+                endpoint,
+                params={
+                    "expected_sandbox_id": st["sandbox_id"],
+                    "expected_revision": st["provision_revision"],
+                },
+            )
+        ).json()
+        assert gone["status"] == "deleted" and gone["pvc_kept"] is True
+        return reply
+
+    with monkeypatch.context() as delayed:
+        delayed.setattr(provisioner, "status", delayed_ready)
+        late = (await http.get(endpoint)).json()
+    # A later poll can observe a terminating deployment, then its absence.
+    fake_api.present = True
+    terminating = (await http.get(endpoint)).json()
+    fake_api.present = False
+    absent = (await http.get(endpoint)).json()
+    for observation in (late, terminating, absent):
+        assert observation["ready"] is False and observation["status"] == "deleted"
+        assert observation["sandbox_id"] == st["sandbox_id"]
     assert [
         s["status"]
         for s in (await http.get("/api/workbench/sandboxes")).json()["sandboxes"]
@@ -474,6 +503,10 @@ async def test_global_sandbox_cap(make_client, db):  # noqa: F811
         )
     ).json()["status"] == "deleted"
 
+    # Polling after deletion must not consume the slot again.
+    assert (await a.get("/api/workbench/sandboxes/provisioned")).json()[
+        "status"
+    ] == "deleted"
     b = client_for(B)
     assert (await b.post("/api/workbench/sandboxes/provision")).status_code == 200
 

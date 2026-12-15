@@ -275,3 +275,79 @@ async def test_same_question_two_sandboxes_three_orders(db, make_client, monkeyp
             await asyncio.gather(
                 *(link.client.close() for link in runner.links.values() if link.client)
             )
+
+
+async def test_first_question_queued_across_sandbox_replacement(
+    db, make_client, monkeypatch
+):
+    monkeypatch.setattr(routes, "ensure_data_session", AsyncMock())
+    monkeypatch.setattr(routes, "publish_commands_wakeup", AsyncMock())
+    monkeypatch.setattr(routes, "knowbase_v2", lambda: None)
+    runner = build_runner(db, publisher=RedisPublisher(None, "t"), runner_id="rollout")
+
+    async def install(url, status):
+        async with db() as conn:
+            repo = WorkbenchRepository(conn)
+            async with repo.transaction():
+                return await repo.upsert_provisioned_sandbox(
+                    owner_actor_id=A,
+                    app_server_url=url,
+                    token_ref="inline:ephemeral-conversation-fixture",
+                    codex_version="0.170.0",
+                    relay_user="u-rollout",
+                    status=status,
+                )
+
+    async def finished(sid, marker):
+        async with asyncio.timeout(40):
+            while True:
+                await runner.run_once()
+                async with db() as conn:
+                    history = await WorkbenchRepository(conn).list_events(
+                        session_id=sid
+                    )
+                if any(event["type"] == "turn/completed" for event in history):
+                    break
+                await asyncio.sleep(0.1)
+        [reply] = [
+            str(e["payload"])
+            for e in history
+            if e["type"] == "item/completed" and "synthetic_ok_" in str(e["payload"])
+        ]
+        assert "synthetic_ok_" + marker in reply
+        [ack] = [e["payload"] for e in history if e["type"] == "turn/accepted"]
+        return ack["thread_id"]
+
+    async with (
+        sandbox("prior") as prior,
+        sandbox("replacement") as replacement,
+        make_client(A) as http,
+    ):
+        try:
+            sb = await install(prior, "ready")
+            orders = []
+
+            async def submit():
+                body = dict(request_id=str(uuid4()), kind="chat", text="Same question")
+                response = await http.post(ENDPOINT, json=body)
+                assert response.status_code == 202
+                orders.append((body, response.json()))
+                return response.json()["session_id"]
+
+            first = await finished(await submit(), "prior")
+            queued = await submit()
+            generation = runner.links[sb].generation
+            assert await install(replacement, "starting") == sb
+            assert await runner.run_once() == 0
+            assert sb not in runner.links
+            assert await install(replacement, "ready") == sb
+            second = await finished(queued, "replacement")
+            assert first != second and runner.links[sb].generation != generation
+            for body, original in orders:
+                assert (await http.post(ENDPOINT, json=body)).json() == original
+                assert (await http.get(ENDPOINT + "/" + body["request_id"])).json()[
+                    "status"
+                ] == "finished"
+            assert await runner.run_once() == 0
+        finally:
+            await runner._shutdown()

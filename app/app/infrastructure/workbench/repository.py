@@ -122,11 +122,20 @@ _SESSION_ROUTE = """
     ))
 """
 
+# A rolling or removed sandbox may still have a live socket. Keep receipt
+# attribution independent of readiness, but never route new work to it.
+_READY_HOST = (
+    "(host.status='ready' OR (NOT host.provisioned AND host.status='registered'))"
+)
+
 # c is a command, s its owning session. A reserved identity cannot borrow a
 # default route, even from old payloads inserted before API validation. For
 # mapped requests the original assignment must still equal the queued one.
 _COMMAND_ROUTE = (
     _SESSION_ROUTE
+    + f"""
+    AND EXISTS (SELECT 1 FROM workbench_sandboxes host WHERE host.id=s.sandbox_id AND {_READY_HOST})
+    """
     + """
     AND NOT (c.payload ?| cast(:target_fields as text[]))
     AND NOT (coalesce(c.payload->'agent_dispatch','{}'::jsonb) ?| cast(:target_fields as text[]))
@@ -3978,6 +3987,16 @@ class WorkbenchRepository(
         )
         return r.first() is not None
 
+    async def _retire_sandbox_channel(self, sandbox_id: str) -> None:
+        # The sandbox id survives replacement. Expire the lease in the same
+        # transaction so a live client cannot carry commands to the old host.
+        await self.session.execute(
+            text("""UPDATE workbench_sandbox_leases
+                    SET expires_at=clock_timestamp(), updated_at=clock_timestamp()
+                    WHERE sandbox_id=:sb AND expires_at>clock_timestamp()"""),
+            {"sb": sandbox_id},
+        )
+
     async def upsert_provisioned_sandbox(
         self,
         *,
@@ -3991,12 +4010,25 @@ class WorkbenchRepository(
     ) -> str:
         r = await self.session.execute(
             text(
-                "select id from workbench_sandboxes where owner_actor_id = :o and provisioned = true order by created_at limit 1"
+                """SELECT id, app_server_url, token_ref, codex_version, model_credential_id,
+                          relay_user, status FROM workbench_sandboxes
+                    WHERE owner_actor_id=:o AND provisioned ORDER BY created_at LIMIT 1 FOR UPDATE"""
             ),
             {"o": owner_actor_id},
         )
-        row = r.first()
+        row = r.mappings().first()
         if row:
+            sb_id = str(row["id"])
+            if (
+                status != "ready"
+                or row["status"] != "ready"
+                or row["app_server_url"] != app_server_url
+                or row["token_ref"] != token_ref
+                or row["codex_version"] != codex_version
+                or row["relay_user"] != relay_user
+                or str(row["model_credential_id"]) != str(model_credential_id)
+            ):
+                await self._retire_sandbox_channel(sb_id)
             await self.session.execute(
                 text(
                     """update workbench_sandboxes set app_server_url = :url, token_ref = :ref, codex_version = :cv,
@@ -4009,10 +4041,10 @@ class WorkbenchRepository(
                     "ru": relay_user,
                     "st": status,
                     "cred": model_credential_id,
-                    "id": str(row[0]),
+                    "id": sb_id,
                 },
             )
-            return str(row[0])
+            return sb_id
         sb_id = str(uuid.uuid4())
         await self.session.execute(
             text(
@@ -4040,13 +4072,16 @@ class WorkbenchRepository(
         revision: str,
         previous: str | None = None,
     ) -> None:
-        await self.session.execute(
+        changed = await self.session.scalar(
             text(
                 "update workbench_sandboxes set status = :s, updated_at = now() where id = :id "
-                "and provision_revision = :revision and (cast(:previous as text) is null or status=:previous)"
+                "and provision_revision = :revision and (cast(:previous as text) is null or status=:previous) "
+                "and status<>:s returning id"
             ),
             {"s": status, "id": sandbox_id, "revision": revision, "previous": previous},
         )
+        if changed:
+            await self._retire_sandbox_channel(sandbox_id)
 
     async def instruction_credential(self, owner, credential_id, sandbox_id):
         row = await self.session.execute(
@@ -4593,9 +4628,13 @@ class WorkbenchRepository(
                      join workbench_sessions s on s.id=t.session_id
                      where s.agent_target=any(:targets) and {INSTRUCTION_CLEANUP}
                        and coalesce((a.refs->'instruction_unit'->>'retry_after')::bigint, 0) <= extract(epoch from now())
+                   ), available as materialized (
+                     select host.id as sandbox_id from workbench_sandboxes host
+                     join wanted on wanted.sandbox_id=host.id
+                     where {_READY_HOST} order by host.id for share of host skip locked
                    ), taken as (
                      insert into workbench_sandbox_leases (sandbox_id, runner_id, expires_at, acquired_at, updated_at)
-                     select sandbox_id, :r, now() + make_interval(secs => :ttl), now(), now() from wanted
+                     select sandbox_id, :r, now() + make_interval(secs => :ttl), now(), now() from available
                      on conflict (sandbox_id) do update
                        set runner_id = excluded.runner_id, expires_at = excluded.expires_at,
                            generation = CASE WHEN workbench_sandbox_leases.expires_at>clock_timestamp()
@@ -4627,6 +4666,7 @@ class WorkbenchRepository(
                 WITH candidate AS MATERIALIZED (
                     SELECT generation, expires_at FROM workbench_sandbox_leases
                     WHERE sandbox_id=:sandbox AND runner_id=:runner
+                    AND EXISTS (SELECT 1 FROM workbench_sandboxes host WHERE host.id=:sandbox AND {_READY_HOST})
                     {"FOR SHARE" if lock else ""}
                 )
                 SELECT generation::text FROM candidate WHERE expires_at>clock_timestamp()
@@ -4649,9 +4689,10 @@ class WorkbenchRepository(
     ) -> list[str]:
         r = await self.session.execute(
             text(
-                """WITH held AS MATERIALIZED (
-                    SELECT sandbox_id,generation,expires_at FROM workbench_sandbox_leases
+                f"""WITH held AS MATERIALIZED (
+                    SELECT sandbox_id,generation,expires_at FROM workbench_sandbox_leases lease
                     WHERE runner_id=:r AND expires_at>clock_timestamp()
+                    AND EXISTS (SELECT 1 FROM workbench_sandboxes host WHERE host.id=lease.sandbox_id AND {_READY_HOST})
                     AND (cast(:generations as uuid[]) IS NULL OR generation=ANY(cast(:generations as uuid[])))
                     ORDER BY sandbox_id FOR UPDATE
                 )

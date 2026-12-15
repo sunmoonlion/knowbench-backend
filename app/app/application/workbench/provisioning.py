@@ -346,33 +346,65 @@ class SandboxProvisioning:
         identity = await self.repo.get_relay_identity(owner)
         if identity is None:
             return {"status": "absent", "ready": False}
-        sandboxes = [
-            s
-            for s in await self.repo.list_sandboxes(owner_actor_id=owner)
-            if s.get("provisioned")
-        ]
-        result = await self.provisioner.status(identity["relay_user"])
-        if (
-            sandboxes
-            and result.get("status")
-            and sandboxes[0]["status"] != result["status"]
-        ):
-            async with self.repo.transaction():
-                await self.repo.set_sandbox_status(
-                    str(sandboxes[0]["id"]),
-                    result["status"],
-                    revision=str(sandboxes[0]["provision_revision"]),
-                    previous=sandboxes[0]["status"],
-                )
+        sandbox = next(
+            (
+                row
+                for row in await self.repo.list_sandboxes(owner_actor_id=owner)
+                if row.get("provisioned")
+            ),
+            None,
+        )
+        result = await self._observed_status(owner, identity["relay_user"], sandbox)
         return {
             **result,
-            "sandbox_id": str(sandboxes[0]["id"]) if sandboxes else None,
-            "provision_revision": str(sandboxes[0]["provision_revision"])
-            if sandboxes
+            "sandbox_id": str(sandbox["id"]) if sandbox else None,
+            "provision_revision": str(sandbox["provision_revision"])
+            if sandbox
             else None,
             "relay_user": identity["relay_user"],
             **self.identity_metadata(identity),
         }
+
+    async def _observed_status(
+        self, owner: str, relay_user: str, sandbox: dict[str, Any] | None
+    ) -> dict[str, Any]:
+        # A terminating deployment may still report a ready pod. Only a new
+        # explicit provision can use the released slot again.
+        deleted = {"status": "deleted", "ready": False}
+        if sandbox and sandbox["status"] == "deleted":
+            return deleted
+        result = await self.provisioner.status(relay_user)
+        if sandbox is None:
+            if result.get("ready"):
+                raise SandboxChanged("Check the original sandbox installation")
+            return result
+
+        # The network read may have overlapped a delete, a new installation
+        # or a newer poll. Lock only after the GET.
+        async with self.repo.transaction():
+            sid = str(sandbox["id"])
+            current = await self.repo.get_sandbox(
+                sid, owner_actor_id=owner, for_update=True
+            )
+            if (
+                current["provision_revision"] != sandbox["provision_revision"]
+                or current["relay_user"] != relay_user
+            ):
+                raise SandboxChanged("Sandbox changed during status check")
+            if current["status"] == "deleted":
+                return deleted
+            if current["status"] == result.get("status"):
+                return result
+            if current["status"] != sandbox["status"]:
+                raise SandboxChanged("Sandbox status changed during check")
+            if result.get("status"):
+                await self.repo.set_sandbox_status(
+                    sid,
+                    result["status"],
+                    revision=str(sandbox["provision_revision"]),
+                    previous=sandbox["status"],
+                )
+        return result
 
     async def deprovision(
         self, owner: str, *, sandbox_id: str, revision: str, purge: bool = False
