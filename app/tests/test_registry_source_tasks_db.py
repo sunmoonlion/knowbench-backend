@@ -1,4 +1,5 @@
 import base64
+import json
 from functools import partial
 from uuid import uuid4
 
@@ -329,10 +330,21 @@ async def test_registered_source_executes_in_real_worker(db):
     from test_formal_script_execution_db import SOURCE
 
     sid, req, service, executor = await setup(db, "script", SOURCE)
+    # The worker returns the actual artifact. Only provisioning and the four
+    # seconds of test metering come from the adapter.
     adapter_start = executor.start
+    starts = []
 
     async def run_image(owner, run, body):
+        assert not starts
+        starts.append(run)
         result = await run_script_image(body)
+        assert result["exit_code"] == 0 and result["artifact_error"] is None
+        [artifact] = result["artifacts"]
+        assert artifact["path"] == "result.json"
+        assert json.loads(base64.b64decode(artifact["data_base64"])) == {
+            "receipt": "office"
+        }
         await adapter_start(owner, run, body)
         executor.receipts[run]["result"] = result
 
@@ -349,6 +361,20 @@ async def test_registered_source_executes_in_real_worker(db):
             task_id=tid, name="registry-result", version=1
         )
         assert artifact["content"] == {"receipt": "office"}
+        for _ in range(2):
+            record = await script_evidence(repo, tid)
+            assert record.operation_status == "succeeded"
+            assert (
+                record.ledger_currency == "CNY" and record.ledger_amount == "0.040000"
+            )
+            assert (
+                "office" not in record.model_dump_json()
+                and "result.json" not in record.model_dump_json()
+            )
+        assert starts == executor.calls and len(starts) == 1
+        assert (
+            sum(row["entry"] == "consume" for row in await repo.ledger_list(tid)) == 1
+        )
 
 
 async def test_uncertain_script_is_never_resent_and_late_usage_settles_once(db):
