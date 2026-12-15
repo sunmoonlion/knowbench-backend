@@ -462,3 +462,37 @@ async def test_host_notification_cannot_manufacture_a_dispatch_receipt(db):
     finally:
         await close(runner)
         await fake.close()
+
+
+async def test_registered_personal_identity_never_becomes_the_default(db):
+    from uuid import UUID
+
+    from test_personal_agents_db import act, agents, call, individual, register
+
+    who = await individual(db, UUID(OWNER))
+    private = (await call(db, agents.change, who, register(DEFAULT))).current
+    _, _, sid = await seed(db, kind="expert")
+    for action in (None, "disable", "retire"):
+        if action:
+            private = (await call(db, agents.change, who, act(private, action))).current
+        assert upper.runtime.select().definition_id == DEFAULT
+        with pytest.raises(upper.AgentUnavailable):
+            upper.runtime.select(target=str(private.agent_id))
+        async with db() as session:
+            request = handover(sid)
+            request.client_context.update(
+                agent_target=DEFAULT,
+                agent_id=str(private.agent_id),
+                agent_revision=private.revision,
+            )
+            with pytest.raises(upper.AgentUnavailable):
+                await Ledger(WorkbenchRepository(session)).handover(
+                    request, owner_actor_id=OWNER
+                )
+            for table in (
+                "workbench_tasks",
+                "workbench_commands",
+                "workbench_calls",
+                "workbench_budget_ledger",
+            ):
+                assert not await session.scalar(text(f"SELECT count(*) FROM {table}"))

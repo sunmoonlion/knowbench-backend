@@ -31,6 +31,7 @@ from app.interfaces.http.internal.service_functions import (
 from app.interfaces.http.web.auth import router as web_auth_router
 from app.interfaces.http.web.cross_app import router as web_cross_app_router
 from app.interfaces.http.web.interactions import router as web_interactions_router
+from app.interfaces.http.web.personal_agents import router as personal_agents_router
 from app.interfaces.http.web.platform_preferences import router as preferences_router
 from app.interfaces.http.web.runtime_issues import router as reports_router
 from app.interfaces.http.web.visits import router as visits_router
@@ -68,3 +69,4 @@ router.include_router(preferences_router)
 router.include_router(visits_router)
 router.include_router(issues_router)
 router.include_router(reports_router)
+router.include_router(personal_agents_router)
