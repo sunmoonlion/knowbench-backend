@@ -36,10 +36,14 @@ async def desk(db, call, **kw):
 async def test_the_five_parts_of_a_review(db):
     fake, runner, sid, _, task_id = await run(db, [SCOPE, PROFILE, unbalanced()])
     try:
-        (waiting,) = await desk(db, "waiting_for_me", owner_actor_id=OWNER)
+        (waiting,) = (await desk(db, "waiting_page", owner_actor_id=OWNER))[
+            "interactions"
+        ]
         # 摘要：在哪、为什么、哪几条没过、什么时候过期。没有选项，也没有令牌在哪
         assert set(waiting) == {
             "interaction_id",
+            "attempt_id",
+            "target_state_version",
             "kind",
             "status",
             "where",
@@ -104,11 +108,15 @@ async def test_the_five_parts_of_a_review(db):
                 owner_actor_id=OWNER,
             )
 
-        assert await desk(db, "waiting_for_me", owner_actor_id=OWNER) == []
+        assert (await desk(db, "waiting_page", owner_actor_id=OWNER))[
+            "interactions"
+        ] == []
         after = await desk(
             db, "review", interaction_id=full["interaction_id"], owner_actor_id=OWNER
         )
         assert after["status"] == "consumed"
+        assert not after["subject"] and not after["pending"]["question"]
+        assert after["opened_event"]["cursor"] is None
         assert after["decision"]["decided"] is True
         assert after["decision"]["chosen"] == "stop"
         assert after["decision"]["by"] == OWNER
@@ -150,10 +158,18 @@ async def test_a_step_that_used_up_its_tries(db):
 async def test_someone_else_sees_nothing(db):
     fake, runner, *_ = await run(db, [SCOPE, PROFILE, unbalanced()])
     try:
-        (mine,) = await desk(db, "waiting_for_me", owner_actor_id=OWNER)
-        assert await desk(db, "waiting_for_me", owner_actor_id=STRANGER) == []
+        (mine,) = (await desk(db, "waiting_page", owner_actor_id=OWNER))["interactions"]
+        assert (await desk(db, "waiting_page", owner_actor_id=STRANGER))[
+            "interactions"
+        ] == []
         home = await desk(db, "overview", owner_actor_id=STRANGER)
-        assert home == {"waiting": [], "running": [], "returned": []}
+        assert home == {
+            "waiting": [],
+            "waiting_total": 0,
+            "waiting_next": None,
+            "running": [],
+            "returned": [],
+        }
         with pytest.raises(NotFound):
             await desk(
                 db,
@@ -173,7 +189,7 @@ async def test_someone_else_sees_nothing(db):
 async def test_a_review_past_its_time_is_said_to_be_expired(db):
     fake, runner, *_ = await run(db, [SCOPE, PROFILE, unbalanced()])
     try:
-        (mine,) = await desk(db, "waiting_for_me", owner_actor_id=OWNER)
+        (mine,) = (await desk(db, "waiting_page", owner_actor_id=OWNER))["interactions"]
         async with db() as s:
             await s.execute(
                 text("update workbench_interactions set expires_at = :t where id = :i"),
@@ -183,11 +199,14 @@ async def test_a_review_past_its_time_is_said_to_be_expired(db):
                 },
             )
             await s.commit()
-        assert await desk(db, "waiting_for_me", owner_actor_id=OWNER) == []
+        assert (await desk(db, "waiting_page", owner_actor_id=OWNER))[
+            "interactions"
+        ] == []
         full = await desk(
             db, "review", interaction_id=mine["interaction_id"], owner_actor_id=OWNER
         )
         assert full["status"] == "expired"
+        assert not full["subject"] and not full["pending"]["options"]
         assert full["validity"]["seconds_left"] == 0
         assert full["decision"]["decided"] is False
     finally:
@@ -228,7 +247,9 @@ async def test_a_command_waiting_for_approval_in_a_conversation(db):
                     target_state_version=None,
                     expires_at=datetime.now(UTC) + timedelta(hours=1),
                 )
-        (waiting,) = await desk(db, "waiting_for_me", owner_actor_id=OWNER)
+        (waiting,) = (await desk(db, "waiting_page", owner_actor_id=OWNER))[
+            "interactions"
+        ]
         assert waiting["interaction_id"] == iid
         assert waiting["where"]["task"] is None and waiting["where"]["step"] is None
         assert waiting["where"]["about"] == "命令要你批准"

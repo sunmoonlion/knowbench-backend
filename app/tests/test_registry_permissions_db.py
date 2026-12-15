@@ -31,8 +31,19 @@ async def test_exact_turn_permissions_through_runner_and_durable_interaction(
     db, case, monkeypatch
 ):
     env, sb, sid = await seed(db)
+    published = asyncio.Event()
+
+    class ObserveOpening(RedisPublisher):
+        async def publish(self, channel, payload):
+            await super().publish(channel, payload)
+            if (
+                channel == self.session_channel(sid)
+                and payload.get("type") == "interaction/opened"
+            ):
+                published.set()
+
     runner = build_runner(
-        db, publisher=RedisPublisher(None, "test"), runner_id="registry-permissions"
+        db, publisher=ObserveOpening(None, "test"), runner_id="registry-permissions"
     )
     async with db() as s:
         repo = WorkbenchRepository(s)
@@ -77,14 +88,13 @@ async def test_exact_turn_permissions_through_runner_and_durable_interaction(
     )
     try:
         if case not in ("outside", "network_off", "other_turn", "timeout"):
-            async with asyncio.timeout(5):
-                while not link.pending_approvals:  # noqa: ASYNC110 (observe the live runner request)
-                    await asyncio.sleep(0.01)
+            # The future is registered before the transaction. Publication follows
+            # commit. Verify the actual request and its event from a new session.
+            await asyncio.wait_for(published.wait(), 5)
             async with db() as s:
                 repo = WorkbenchRepository(s)
-                item = (await repo.list_interactions(session_id=sid, status="pending"))[
-                    0
-                ]
+                (item,) = await repo.list_interactions(session_id=sid, status="pending")
+                assert link.pending_approvals
                 assert item["prompt"]["subject"]["permissions"] == {"fileSystem": fs}
                 assert {o["id"] for o in item["prompt"]["options"]} == {
                     "accept",
@@ -95,6 +105,7 @@ async def test_exact_turn_permissions_through_runner_and_durable_interaction(
                     for e in await repo.list_events(session_id=sid)
                     if e["type"] == "interaction/opened"
                 )
+                assert opened["payload"]["interaction_id"] == str(item["id"])
                 answer = {"decision": "decline" if case == "decline" else "accept"}
                 if case != "engine_signal_only":
                     await Ledger(repo).respond_interaction(

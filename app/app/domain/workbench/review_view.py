@@ -107,6 +107,7 @@ def review_view(
     step: dict[str, Any] | None,
     question: str,
     opened_cursor: int | None,
+    origin: dict[str, Any] | None = None,
     summary: bool = False,
 ) -> dict[str, Any]:
     """step 是步骤视图里的那一步（带每一次的验收结果）；工具审批没有委托，也就没有步骤。"""
@@ -146,10 +147,15 @@ def review_view(
         "step": None
         if step is None
         else {"index": step["index"], "title": step["title"]},
+        "origin": origin,
         "about": OUT_OF_SCOPE if declined else KIND_WORDS.get(kind, kind),
     }
     view: dict[str, Any] = {
         "interaction_id": str(interaction["id"]),
+        "attempt_id": str(interaction["attempt_id"])
+        if interaction.get("attempt_id")
+        else None,
+        "target_state_version": interaction.get("target_state_version"),
         "kind": kind,
         "status": status,
         "where": where,
@@ -167,6 +173,9 @@ def review_view(
         "expires_at": expires,
         "created_at": interaction.get("created_at"),
     }
+    if status != "pending":
+        view["why"] = None
+        view["failed"] = []
     if summary:
         return view
     reserve = step["reserve"] if step else None
@@ -233,6 +242,17 @@ def review_view(
         if status == "cancelled"
         else None,
     }
+    if status != "pending":
+        # A resolved link shows the outcome, never the former input form.
+        view["pending"] = {
+            "title": "",
+            "question": "",
+            "options": [],
+            "unknowns": [],
+            "evidence": [],
+        }
+        view["subject"] = {}
+        opened_cursor = None
     # 答复要带令牌。令牌只在开出这件事的那条事件里：给出它在哪，页面去那里取
     view["opened_event"] = {
         "session_id": str(conversation["id"]),

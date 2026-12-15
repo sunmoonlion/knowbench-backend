@@ -144,6 +144,42 @@ def _test_session(alias: str) -> str:
     )
 
 
+def _owner_wait(alias: str, browser: bool) -> str:
+    """Resolve the recipient and the original session, task and attempt together."""
+    visibility = (
+        f"and not {_test_session('ws')} and {_visible_session_entry(alias)}"
+        if browser
+        else ""
+    )
+    return f"""{alias}.audience = 'owner' and exists (
+        select 1 from workbench_sessions ws
+        where ws.id={alias}.session_id {visibility}
+          and (ws.project_id is null or exists (
+              select 1 from workbench_projects wp where wp.id=ws.project_id
+                and wp.owner_actor_id=ws.owner_actor_id))
+          and ({alias}.task_id is null or exists (
+              select 1 from workbench_tasks wt where wt.id={alias}.task_id
+                and wt.session_id=ws.id and wt.owner_actor_id=ws.owner_actor_id
+                and wt.project_id is not distinct from ws.project_id
+                {("and not " + _test_task("wt")) if browser else ""}))
+          and ({alias}.attempt_id is null or exists (
+              select 1 from workbench_attempts wa
+              where wa.id={alias}.attempt_id and wa.task_id={alias}.task_id
+                and wa.session_id=ws.id))
+    )"""
+
+
+def _visible_browser_event() -> str:
+    # The opening event carries the reply token. Guard the stream and replay
+    # with the same recipient rule as the list, drill-down and decision.
+    return f"""{_visible_session_entry("e")}
+        and (e.event_type not like 'interaction/%' or exists (
+            select 1 from workbench_interactions wi
+            where wi.session_id=e.session_id and wi.id::text=e.payload->>'interaction_id'
+              and {_owner_wait("wi", True)}
+        ))"""
+
+
 class WorkbenchRepository(
     ExpertContinuityRepositoryMixin,
     CapabilityRepositoryMixin,
@@ -882,7 +918,7 @@ class WorkbenchRepository(
         r = await self.session.execute(
             text(f"""select id, session_id, cursor, kind, event_type as type, payload, task_id, attempt_id, created_at
                     from workbench_session_events e where session_id = :s and cursor > :c {prompt_filter}
-                    {("and " + _visible_session_entry("e")) if self.browser_view else ""} order by cursor {order} limit :l"""),
+                    {("and " + _visible_browser_event()) if self.browser_view else ""} order by cursor {order} limit :l"""),
             {
                 "s": session_id,
                 "c": after_cursor,
@@ -895,7 +931,7 @@ class WorkbenchRepository(
         self, *, session_id: str, after_cursor: int
     ) -> list[dict[str, Any]]:
         """Last activity signal and last timestamp since the current attempt started."""
-        visible = "and " + _visible_session_entry("e") if self.browser_view else ""
+        visible = "and " + _visible_browser_event() if self.browser_view else ""
         result = await self.session.execute(
             text(f"""with recent as not materialized (
                 select id, cursor, kind, event_type as type, payload, created_at
@@ -921,10 +957,10 @@ class WorkbenchRepository(
             text(f"""select s.id, s.kind, s.title, s.created_at, s.last_active_at,
                            (select count(*) from workbench_session_events e
                              where e.session_id = s.id
-                               and {_visible_session_entry("e")} and e.event_type = 'turn/completed') as turns,
+                               and {_visible_browser_event()} and e.event_type = 'turn/completed') as turns,
                            (select e.payload->>'text' from workbench_session_events e
                              where e.session_id = s.id
-                               and {_visible_session_entry("e")} and e.event_type = 'turn/requested'
+                               and {_visible_browser_event()} and e.event_type = 'turn/requested'
                                and coalesce(e.payload->>'by', 'user') = 'user'
                              order by e.cursor limit 1) as first_message
                     from workbench_sessions s
@@ -955,7 +991,7 @@ class WorkbenchRepository(
             text(f"""select id, session_id, cursor, kind, event_type as type, payload, task_id, attempt_id, created_at
                     from workbench_session_events e
                     where session_id = :s and event_type = any(:types)
-                    {("and " + _visible_session_entry("e")) if self.browser_view or visible_only else ""} order by cursor asc"""),
+                    {("and " + _visible_browser_event()) if self.browser_view or visible_only else ""} order by cursor asc"""),
             {"s": session_id, "types": list(types)},
         )
         return [_event(m) for m in r.mappings().all()]
@@ -1379,8 +1415,8 @@ class WorkbenchRepository(
                 "select * from workbench_interactions where id = :id"
                 + owner_filter
                 + (
-                    " and " + _visible_session_entry("workbench_interactions")
-                    if self.browser_view
+                    " and " + _owner_wait("workbench_interactions", self.browser_view)
+                    if self.browser_view or owner_actor_id is not None
                     else ""
                 )
                 + (" for update" if for_update else "")
@@ -1397,7 +1433,7 @@ class WorkbenchRepository(
     ) -> list[dict[str, Any]]:
         sql = (
             "select * from workbench_interactions i where session_id = :s"
-            + (" and " + _visible_session_entry("i") if self.browser_view else "")
+            + (" and " + _owner_wait("i", True) if self.browser_view else "")
             + (" and status = :st" if status else "")
             + (
                 " and (i.expires_at is null or i.expires_at > now())"
@@ -1409,28 +1445,81 @@ class WorkbenchRepository(
         r = await self.session.execute(text(sql), {"s": session_id, "st": status})
         return [dict(m) for m in r.mappings().all()]
 
-    async def list_owner_interactions(
-        self, *, owner_actor_id: str, status: str | None, limit: int = 100
-    ) -> list[dict[str, Any]]:
-        """这个用户各段对话里的待办，新的在前。归属按对话的所有者认。"""
-        sql = (
-            """select i.* from workbench_interactions i
-               join workbench_sessions s on s.id = i.session_id
-               where s.owner_actor_id = :o"""
-            + (" and not " + _test_session("s") if self.browser_view else "")
-            + (" and " + _visible_session_entry("i") if self.browser_view else "")
-            + (" and i.status = :st" if status else "")
-            + (
-                " and (i.expires_at is null or i.expires_at > now())"
-                if status == "pending"
-                else ""
+    async def owner_interaction_page(
+        self,
+        *,
+        owner_actor_id: str,
+        status: str | None,
+        limit: int,
+        after: str | None,
+        expert_only: bool,
+    ) -> dict[str, Any]:
+        """One snapshot for the cursor, badges and exact set of distinct waits."""
+        conditions = ["s.owner_actor_id=:owner", _owner_wait("i", self.browser_view)]
+        params: dict[str, Any] = {"owner": owner_actor_id, "after": after, "n": limit}
+        if status:
+            conditions.append("i.status=:status")
+            params["status"] = status
+        if status == "pending":
+            conditions.append(
+                "(i.expires_at is null or i.expires_at>statement_timestamp())"
             )
-            + " order by i.created_at desc limit :l"
+        if expert_only:
+            conditions.append("i.task_id is not null")
+        # Rank only keys, never aggregate prompts, answers or tokens into the totals.
+        result = await self.session.execute(
+            text(f"""
+                with visible as (
+                    select i.id, s.project_id, i.task_id,
+                        row_number() over (
+                            order by i.expires_at nulls last, i.created_at, i.id
+                        ) as pos
+                    from workbench_interactions i
+                    join workbench_sessions s on s.id=i.session_id
+                    where {" and ".join(conditions)}
+                ), totals as (
+                    select count(*) as total,
+                        case when cast(:after as uuid) is null then 0
+                             else max(pos) filter (where id=cast(:after as uuid)) end as anchor,
+                        (select jsonb_object_agg(project_id, n) from (
+                            select project_id, count(*) n from visible
+                            where project_id is not null group by project_id
+                        ) projects) as counts,
+                        array_agg(distinct task_id) filter (where task_id is not null) as tasks
+                    from visible
+                )
+                select i.id, i.session_id, i.task_id, i.attempt_id, i.kind, i.status,
+                       i.prompt, i.target_state_version, i.expires_at, i.created_at,
+                       total, anchor, case when pos is null or pos=anchor+1 then counts end as counts,
+                       case when pos is null or pos=anchor+1 then tasks end as tasks
+                from totals
+                left join visible v on v.pos > anchor and v.pos <= anchor+:n
+                left join workbench_interactions i on i.id=v.id
+                order by pos
+            """),
+            params,
         )
-        r = await self.session.execute(
-            text(sql), {"o": owner_actor_id, "st": status, "l": limit}
-        )
-        return [dict(m) for m in r.mappings().all()]
+        records = result.mappings().all()
+        first = records[0]
+        if first["anchor"] is None:
+            raise StaleStateVersion("Reload pending actions")
+        rows = [
+            {
+                k: v
+                for k, v in record.items()
+                if k not in {"total", "anchor", "counts", "tasks"}
+            }
+            for record in records
+            if record["id"] is not None
+        ]
+        more = first["anchor"] + len(rows) < first["total"]
+        return {
+            "rows": rows,
+            "total": first["total"],
+            "project_counts": first["counts"] or {},
+            "next": str(rows[-1]["id"]) if more else None,
+            "task_ids": {str(t) for t in first["tasks"] or ()},
+        }
 
     async def interaction_opened_cursor(
         self, *, session_id: str, interaction_id: str
@@ -1462,8 +1551,12 @@ class WorkbenchRepository(
     ) -> bool:
         """原子消费：只有 pending 且未过期的那一行会被改；返回是否消费成功。"""
         r = await self.session.execute(
-            text("""update workbench_interactions set status = 'consumed', response = cast(:r as jsonb), consumed_at = now(), responded_by = :by
-                    where id = :id and status = 'pending' and (expires_at is null or expires_at > now()) returning id"""),
+            text(f"""update workbench_interactions set status = 'consumed', response = cast(:r as jsonb), consumed_at = now(), responded_by = :by
+                    where id = :id and status = 'pending' and (expires_at is null or expires_at > statement_timestamp())
+                      and {_owner_wait("workbench_interactions", self.browser_view)}
+                      and exists (select 1 from workbench_sessions s where s.id=workbench_interactions.session_id
+                        and s.owner_actor_id=:by)
+                    returning id"""),
             {"r": _j(response), "by": responded_by, "id": interaction_id},
         )
         return r.scalar_one_or_none() is not None

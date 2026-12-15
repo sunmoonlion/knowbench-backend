@@ -484,9 +484,15 @@ class WorkbenchStore(Protocol):
         self, *, session_id: str, types: tuple[str, ...], visible_only: bool = False
     ) -> list[dict[str, Any]]: ...
 
-    async def list_owner_interactions(
-        self, *, owner_actor_id: str, status: str | None, limit: int = 100
-    ) -> list[dict[str, Any]]: ...
+    async def owner_interaction_page(
+        self,
+        *,
+        owner_actor_id: str,
+        status: str | None,
+        limit: int,
+        after: str | None,
+        expert_only: bool,
+    ) -> dict[str, Any]: ...
 
     async def interaction_opened_cursor(
         self, *, session_id: str, interaction_id: str

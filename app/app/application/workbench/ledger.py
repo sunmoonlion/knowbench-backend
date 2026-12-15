@@ -1600,7 +1600,9 @@ class Ledger:
     ) -> dict[str, Any]:
         """原子消费（AT-07）：重复、过期、异键、跨 Task、摘要不符一律拒绝；成功后 Task 回 QUEUED（或 VALIDATING）。"""
         async with self.repo.transaction():
-            it = await self.repo.get_interaction(interaction_id)
+            it = await self.repo.get_interaction(
+                interaction_id, owner_actor_id=owner_actor_id
+            )
             task = None
             session = await self.repo.get_session(
                 str(it["session_id"]), owner_actor_id=owner_actor_id
@@ -1608,7 +1610,9 @@ class Ledger:
             # Task mutations (including late billing and cancellation) lock the task first.
             if it["task_id"] is not None:
                 task = await self.repo.get_task(str(it["task_id"]), for_update=True)
-            it = await self.repo.get_interaction(interaction_id, for_update=True)
+            it = await self.repo.get_interaction(
+                interaction_id, for_update=True, owner_actor_id=owner_actor_id
+            )
             questions = ((it.get("prompt") or {}).get("subject") or {}).get(
                 "questions"
             ) or []
@@ -1630,6 +1634,22 @@ class Ledger:
                 raise InteractionRejected(
                     "subject digest mismatch", interaction_id=interaction_id
                 )
+            if it["kind"] == "tool_approval":
+                # Use only the choices issued for this action. Only the runner can
+                # construct the internal timeout result, never the browser DTO.
+                timeout = response == {"decision": "cancel", "timeout": True}
+                decision = response.get("decision")
+                options = (it.get("prompt") or {}).get("options") or []
+                offered = any(
+                    decision == (option.get("id") or option.get("value"))
+                    for option in options
+                    if isinstance(option, dict)
+                )
+                if not timeout and not (decision and offered):
+                    raise InteractionRejected(
+                        "decision not offered for this approval",
+                        interaction_id=interaction_id,
+                    )
             if not await self.repo.consume_interaction(
                 interaction_id, response=response, responded_by=owner_actor_id
             ):

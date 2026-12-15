@@ -412,34 +412,47 @@ class ExpertDesk:
         )
         project = None
         if conversation.get("project_id"):
-            project = await self.repo.get_project(str(conversation["project_id"]))
-        task = pack = step = None
+            project = await self.repo.get_project(
+                str(conversation["project_id"]), owner_actor_id=owner_actor_id
+            )
+        task = pack = step = origin = None
         question = ""
         if interaction.get("task_id"):
             task, pack, attempts = await self._load(
                 str(interaction["task_id"]), owner_actor_id
             )
             question = question_of(task)
+            origin_id = interaction.get("attempt_id")
+            attempt_id = origin_id or task.get("active_attempt_id")
             active = next(
-                (
-                    a
-                    for a in attempts
-                    if str(a["id"]) == str(task.get("active_attempt_id"))
-                ),
-                None,
+                (a for a in attempts if str(a["id"]) == str(attempt_id)), None
             )
+            if origin_id and active and active.get("step_id"):
+                origin = {
+                    "step_id": active["step_id"],
+                    "step_version": active.get("step_version"),
+                }
             method_phase = not is_dynamic(task) or bool(
                 active and (active.get("refs") or {}).get("kind") == "method_step"
             )
             if (
                 method_phase
-                and not await self._preparing_data(task, attempts)
                 and pack is not None
-                and int(task["current_step"]) < len(pack.workflow)
+                and not await self._preparing_data(task, attempts)
             ):
-                (step,) = await self._steps(
-                    task, pack, attempts, only=int(task["current_step"]) + 1
-                )
+                # Historical requests must never move to the task's newest step.
+                index = int(task["current_step"]) + 1
+                if origin_id:
+                    index = next(
+                        (
+                            i
+                            for i, definition in enumerate(pack.workflow, start=1)
+                            if active and definition.step_id == active.get("step_id")
+                        ),
+                        0,
+                    )
+                if 1 <= index <= len(pack.workflow):
+                    (step,) = await self._steps(task, pack, attempts, only=index)
         return review_view(
             interaction,
             now=datetime.now(UTC),
@@ -448,6 +461,7 @@ class ExpertDesk:
             task=task,
             pack=pack,
             step=step,
+            origin=origin,
             question=question,
             opened_cursor=None
             if summary
@@ -458,22 +472,38 @@ class ExpertDesk:
             summary=summary,
         )
 
-    async def waiting_for_me(
-        self, *, owner_actor_id: str, status: str | None = "pending"
-    ) -> list[dict[str, Any]]:
-        """跨对话的待办：摘要形态（在哪、为什么、哪几条没过、什么时候过期）。"""
-        rows = await self.repo.list_owner_interactions(
-            owner_actor_id=owner_actor_id, status=status
+    async def waiting_page(
+        self,
+        *,
+        owner_actor_id: str,
+        status: str | None = "pending",
+        limit: int = 30,
+        after: str | None = None,
+        expert_only: bool = False,
+    ) -> dict[str, Any]:
+        page = await self.repo.owner_interaction_page(
+            owner_actor_id=owner_actor_id,
+            status=status,
+            limit=limit,
+            after=after,
+            expert_only=expert_only,
         )
-        return [
-            await self._review(row, owner_actor_id=owner_actor_id, summary=True)
-            for row in rows
-        ]
+        return {
+            "interactions": [
+                await self._review(row, owner_actor_id=owner_actor_id, summary=True)
+                for row in page["rows"]
+            ],
+            "total": page["total"],
+            "project_counts": page["project_counts"],
+            "next": page["next"],
+        }
 
     async def review(
         self, interaction_id: str, *, owner_actor_id: str
     ) -> dict[str, Any]:
-        interaction = await self.repo.get_interaction(interaction_id)
+        interaction = await self.repo.get_interaction(
+            interaction_id, owner_actor_id=owner_actor_id
+        )
         # 归属按对话认；不是自己的，和不存在一样答
         try:
             return await self._review(
@@ -489,12 +519,18 @@ class ExpertDesk:
         self, *, owner_actor_id: str, recent: int = 10
     ) -> dict[str, Any]:
         """专家首页的三张清单：等我决定、进行中、最近交回的。"""
+        page = await self.repo.owner_interaction_page(
+            owner_actor_id=owner_actor_id,
+            status="pending",
+            limit=30,
+            after=None,
+            expert_only=True,
+        )
         waiting = [
-            w
-            for w in await self.waiting_for_me(owner_actor_id=owner_actor_id)
-            if w["where"]["task"] is not None
+            await self._review(row, owner_actor_id=owner_actor_id, summary=True)
+            for row in page["rows"]
         ]
-        asked = {w["where"]["task"]["id"] for w in waiting}
+        asked = page["task_ids"]
         running: list[dict[str, Any]] = []
         returned: list[dict[str, Any]] = []
         for task in await self.repo.list_tasks(owner_actor_id=owner_actor_id):
@@ -530,7 +566,13 @@ class ExpertDesk:
                 # 等我决定的已经列在上面了，这里不再列一遍。
                 # 等机器回来的没有待办，留在这里，页面标「暂停」
                 running.append(line)
-        return {"waiting": waiting, "running": running, "returned": returned}
+        return {
+            "waiting": waiting,
+            "waiting_total": page["total"],
+            "waiting_next": page["next"],
+            "running": running,
+            "returned": returned,
+        }
 
     # ---------------- 项目的看板 ----------------
     async def board(self, project_id: str, *, owner_actor_id: str) -> dict[str, Any]:

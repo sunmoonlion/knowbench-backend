@@ -514,14 +514,24 @@ async def expert_overview(
 @router.get("/interactions")
 async def interactions(
     status: str = Query(default="pending", pattern=r"^(pending|consumed|all)$"),
+    limit: int = Query(default=30, ge=1, le=100),
+    after: UUID | None = Query(default=None),
+    expert_only: bool = Query(default=False),
     principal: Principal = Depends(get_web_current_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
     """跨对话的待办。只给摘要；答复用的令牌不在这里。"""
-    found = await ExpertDesk(workbench_store(session)).waiting_for_me(
-        owner_actor_id=_actor(principal), status=None if status == "all" else status
-    )
-    return {"contract_version": CONTRACT_VERSION, "interactions": found}
+    try:
+        page = await ExpertDesk(workbench_store(session)).waiting_page(
+            owner_actor_id=_actor(principal),
+            status=None if status == "all" else status,
+            limit=limit,
+            after=str(after) if after else None,
+            expert_only=expert_only,
+        )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+    return {"contract_version": CONTRACT_VERSION, **page}
 
 
 @router.get("/interactions/{interaction_id}")
