@@ -108,7 +108,9 @@ async def _execution_summary(db, owner, task, request, attempt, session):
                 "family": "not_required"
                 if record.path == "program"
                 else ("verified" if record.reported_family else "unknown"),
-                "operations": "reported" if record.calls else "unknown",
+                "operations": "reported"
+                if record.calls or record.operation_status == "succeeded"
+                else "unknown",
                 "debit": "reported" if record.ledger_amount is not None else "unknown",
             }
         )

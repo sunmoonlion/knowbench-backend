@@ -12,6 +12,7 @@ from app.domain.workbench.formal_execution import (
     recursive_plan,
     validate_values,
 )
+from app.domain.workbench.formal_method_admission_generated import FormalMethodSource
 from app.domain.workbench.formal_method_execution_generated import bounded_json
 
 
@@ -53,7 +54,7 @@ def host_intent_digest(intent: dict) -> str:
     return digest({**original, "formal_host": host})
 
 
-def validate_host_call(task: dict, attempt: dict, call: dict) -> None:
+def validate_host_call(task: dict, attempt: dict, call: dict) -> FormalMethodSource:
     from app.domain.workbench.formal_execution import host_snapshot
 
     snapshot = host_snapshot(task)
@@ -158,3 +159,4 @@ def validate_host_call(task: dict, attempt: dict, call: dict) -> None:
         raise CapabilityError("Formal call evidence belongs to different work")
     if call["digest"] != host_intent_digest(call["detail"]):
         raise CapabilityError("Formal operation evidence changed after approval")
+    return source

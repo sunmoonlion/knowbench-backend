@@ -270,12 +270,7 @@ async def drive_script(svc, task_id):
         )
         aid = opened["attempt_id"]
         await ledger.attempt_transition(aid, AttemptState.RUNNING)
-        intent = {
-            "execution_kind": "registry_script",
-            "script_quote": snap.quote,
-            "source": snap.source.model_dump(mode="json"),
-            "approval_digest": task["pack_digest"],
-        }
+        intent = snap.script_intent(task["pack_digest"])
         call = await repo.add_call(
             dict(
                 id=cid,

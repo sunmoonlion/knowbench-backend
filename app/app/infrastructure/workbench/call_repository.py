@@ -16,6 +16,31 @@ class CallRepositoryMixin:
     session: AsyncSession
     transaction: Callable[[], AbstractAsyncContextManager[Any]]
 
+    async def attempt_operation(
+        self, owner: str, task_id: str, attempt_id: str
+    ) -> dict | None:
+        """Read a managed operation from the original attempt. A logical method can
+        now project a later retry, so never use its current attempt as the source.
+        """
+        records = await self.session.execute(
+            text("""
+                SELECT c.*, p.kind AS parent_kind, p.origin AS parent_origin,
+                       p.parent_call_id AS ancestor_id, p.call_key AS parent_key
+                FROM workbench_attempts a
+                JOIN workbench_tasks t ON t.id=a.task_id AND t.session_id=a.session_id
+                JOIN workbench_calls c ON c.attempt_id=a.id AND c.session_id=t.session_id
+                    AND c.task_id=t.id AND c.owner_actor_id=t.owner_actor_id
+                LEFT JOIN workbench_calls p ON p.id=c.parent_call_id AND p.task_id=t.id
+                    AND p.session_id=t.session_id AND p.owner_actor_id=t.owner_actor_id
+                WHERE t.owner_actor_id=:owner AND t.id=:task AND a.id=:attempt
+                  AND c.kind='tool' AND c.origin='managed'
+                LIMIT 2
+            """),
+            {"owner": owner, "task": task_id, "attempt": attempt_id},
+        )
+        items = records.mappings().all()
+        return row(items[0]) if len(items) == 1 else None
+
     async def list_task_calls(self, owner, task_id):
         """Complete task call ledger for reconciliation, not a paginated UI view."""
         result = await self.session.execute(

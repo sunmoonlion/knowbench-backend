@@ -106,6 +106,35 @@ def live_registration(draft, asset):
     raise CapabilityError("The registered formal implementation is unavailable")
 
 
+def matches_retained_tool(call, source) -> bool:
+    """Verify the descriptor kept with the approved action without live discovery."""
+    if not call_matches_source(call, source):
+        return False
+    tool = call["detail"]["tool"]
+    if source.kind == "service_function":
+        from app.domain.workbench.data_function import registration
+
+        retained = registration(source, tool)
+    elif source.kind in ("mcp", "a2a"):
+        retained = ToolRegistration.discover(source.kind, source.source, tool)
+        if (
+            retained.name != source.entry
+            or source.digest != "sha256:" + retained.descriptor_digest
+        ):
+            return False
+    else:
+        retained = ToolRegistration.discover(source.kind, source.digest, tool)
+        if retained.name != (
+            "instruction_responses" if source.is_instruction else "skill_run"
+        ):
+            return False
+    return (
+        retained.descriptor() == tool
+        and retained.tool_id == call["registration_id"]
+        and retained.descriptor_digest == call["registration_digest"]
+    )
+
+
 def call_matches_source(call, source):
     asset = call.get("source_asset_id")
     connection = call.get("connection_id")

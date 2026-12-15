@@ -548,6 +548,10 @@ class WorkbenchStore(Protocol):
         self, *, session_id: str, report_id: str
     ) -> list[dict[str, Any]]: ...
 
+    async def attempt_operation(
+        self, owner: str, task_id: str, attempt_id: str
+    ) -> dict | None: ...
+
     async def execution_source(
         self, session_id: str, event_id: str, owner: str
     ) -> dict | None: ...

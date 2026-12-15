@@ -10,12 +10,30 @@ from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench.default_agent import Assignment
 from app.application.workbench.instruction_evidence import instruction_charge
+from app.application.workbench.script_budget import cost_proof
 from app.domain.workbench.ai_roles import INTERACTOR, NO_AI, RoleUnavailable
-from app.domain.workbench.errors import NotFound, StaleStateVersion
+from app.domain.workbench.capabilities import digest
+from app.domain.workbench.errors import NotFound, StaleStateVersion, WorkbenchError
+from app.domain.workbench.formal_adapter import matches_retained_tool
+from app.domain.workbench.formal_host import validate_host_call
 from app.domain.workbench.review_routes import Identifier, RouteKey
+from app.domain.workbench.source_tasks import PACK_SOURCE, SourceTask
 
 _ACTIONS = {"command", "file_change", "permissions", "web_search", "question", "tool"}
 _IDENTIFIER = TypeAdapter(Identifier)
+
+
+OperationStatus = Literal[
+    "awaiting_approval",
+    "dispatching",
+    "succeeded",
+    "failed",
+    "declined",
+    "cancelled",
+    "expired",
+    "unknown",
+]
+_OPERATION_STATUS = TypeAdapter(OperationStatus)
 
 
 class ExecutionEvidence(BaseModel):
@@ -30,6 +48,7 @@ class ExecutionEvidence(BaseModel):
     enabled_tools: list[str] | None = None
     model_source: Literal["executor", "provider", "conflict"] | None = None
     calls: dict[str, int] | None = None
+    operation_status: OperationStatus | None = None
     reported_tokens: int | None = None
     ledger_amount: str | None = None
     ledger_currency: str | None = None
@@ -171,6 +190,135 @@ async def _conversation(
     observe(result, observations, source["thread_id"])
 
 
+def _operation_status(
+    task: dict, attempt: dict, call: dict | None
+) -> OperationStatus | None:
+    """Keep the platform receipt separate from native items and task outcomes."""
+    refs = attempt["refs"]
+    tid = str(task["id"])
+    if not call or call["id"] != refs.get("capability_call_id"):
+        return None
+    try:
+        if task["pack_source"] == PACK_SOURCE:
+            snapshot = SourceTask.load(task)
+            expected = snapshot.script_intent(task["pack_digest"])
+            if (
+                snapshot.source.kind != "script"
+                or call["parent_call_id"] is not None
+                or task["original_input"]["input"]["approval_digest"]
+                != task["pack_digest"]
+                or attempt["step_id"] != "direct"
+                or attempt["step_version"]
+                != snapshot.source.digest.removeprefix("sha256:")
+                or call["registration_id"] != str(snapshot.source.source_id)
+                or call["registration_digest"] != snapshot.source.digest
+                or call["call_key"] != "registry-source:" + tid
+                or call["digest"] != digest([tid, expected])
+                or any(call["detail"].get(k) != v for k, v in expected.items())
+            ):
+                return None
+        else:
+            if (
+                call["parent_kind"] != "method"
+                or call["parent_origin"] != "method"
+                or not call["registration_digest"]
+                or not call["registration_id"]
+            ):
+                return None
+            if method := refs.get("method_call_id"):
+                if call["parent_call_id"] != method:
+                    return None
+            elif call["ancestor_id"] is not None or call["parent_key"] != "task:" + tid:
+                return None
+            source = validate_host_call(task, attempt, call)
+            if not matches_retained_tool(call, source):
+                return None
+        return _OPERATION_STATUS.validate_python(call["status"], strict=True)
+    except (
+        WorkbenchError,
+        ValueError,
+        KeyError,
+        TypeError,
+        IndexError,
+        AttributeError,
+        StopIteration,
+    ):
+        # Old or incomplete evidence is not a reason to re-run a call.
+        return None
+
+
+async def _attempt_debit(
+    repo: WorkbenchStore,
+    task: dict,
+    attempt: dict,
+    call: dict | None,
+    entries: list[dict],
+) -> Decimal | None:
+    """Check script metering separately from the attempt's own consumption."""
+    if (attempt.get("refs") or {}).get("usage_pending"):
+        return None
+    own = [e for e in entries if str(e["attempt_id"]) == str(attempt["id"])]
+    metered = [e for e in own if e.get("script_call_id")]
+    standard = [
+        e for e in own if not e.get("script_call_id") and e["entry"] == "consume"
+    ]
+    if not metered and not standard:
+        return None
+    consumed = (attempt.get("budget_consumed") or {}).get("amount")
+    total = sum((e["amount"] for e in standard), Decimal(0))
+    try:
+        if (standard and consumed is None) or total != Decimal(
+            str(consumed if consumed is not None else 0)
+        ):
+            return None
+        if metered:
+            if (
+                not call
+                or any(str(e["script_call_id"]) != call["id"] for e in metered)
+                or sorted(e["entry"] for e in metered)
+                not in (["consume", "reserve"], ["consume", "release", "reserve"])
+            ):
+                return None
+            if task["pack_source"] == PACK_SOURCE:
+                subject = {"script_quote": SourceTask.load(task).quote}
+            elif (
+                call.get("interaction_id")
+                and call["detail"]["execution_kind"] == "formal_script"
+            ):
+                interaction = await repo.get_interaction(
+                    str(call["interaction_id"]),
+                    owner_actor_id=str(task["owner_actor_id"]),
+                )
+                if (
+                    str(interaction["session_id"]) != str(task["session_id"])
+                    or str(interaction["task_id"]) != str(task["id"])
+                    or str(interaction["attempt_id"]) != str(attempt["id"])
+                    or interaction["kind"] != "tool_approval"
+                    or interaction["subject_digest"] != call["digest"]
+                ):
+                    return None
+                subject = interaction["prompt"]["subject"]
+            else:
+                return None
+            proof = await cost_proof(repo, call, subject)
+            charge = next(e for e in metered if e["entry"] == "consume")
+            if proof["quote"]["currency"] != task["budget"]["currency"] or charge[
+                "amount"
+            ] != Decimal(proof["amount"]):
+                return None
+            total += charge["amount"]
+        return total if total.is_finite() and total >= 0 else None
+    except (
+        WorkbenchError,
+        ValueError,
+        ArithmeticError,
+        KeyError,
+        TypeError,
+        AttributeError,
+    ):
+        return None
+
+
 async def _attempt(
     repo: WorkbenchStore, owner: str, source: dict, result: ExecutionEvidence
 ):
@@ -183,6 +331,7 @@ async def _attempt(
         or str(attempt["session_id"]) != result.session_id
         or str(task["session_id"]) != result.session_id
         or source["role"] != attempt["role"]
+        or source["step_id"] != attempt["step_id"]
         or source["assignment"] != refs.get("agent_dispatch")
     ):
         return
@@ -201,17 +350,16 @@ async def _attempt(
         result.path = "agent"
         result.planned = assigned.planned_model
     entries = await repo.ledger_list(task_id)
-    consumed = attempt.get("budget_consumed") or {}
-    charges = [
-        e
-        for e in entries
-        if e["entry"] == "consume" and str(e["attempt_id"]) == attempt_id
-    ]
-    if charges and consumed.get("amount") is not None and not refs.get("usage_pending"):
-        total = sum((e["amount"] for e in charges), Decimal(0))
-        if total == Decimal(str(consumed["amount"])):
-            result.ledger_amount = format(total, "f")
-            result.ledger_currency = task["budget"]["currency"]
+    call = None
+    if refs.get("capability_call_id"):
+        call = await repo.attempt_operation(owner, task_id, attempt_id)
+        result.operation_status = _operation_status(task, attempt, call)
+    total = await _attempt_debit(
+        repo, task, attempt, call if result.operation_status else None, entries
+    )
+    if total is not None:
+        result.ledger_amount = format(total, "f")
+        result.ledger_currency = task["budget"]["currency"]
     if result.path == "program":
         return
     result.enabled_tools = tool_names(refs.get("execution_tools"))

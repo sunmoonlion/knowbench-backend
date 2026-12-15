@@ -8,6 +8,7 @@ from test_instruction_requests_db import PRICES, ROUTE
 from test_workbench_ledger_db import OWNER, seed
 from test_workbench_ledger_db import db as db
 
+from app.application.workbench.execution_evidence import execution_evidence
 from app.application.workbench.instruction_requests import InstructionRequests
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.source_tasks import drive_script, preview, submit
@@ -81,6 +82,17 @@ async def confirm(svc, sid, req):
     return first["task_id"]
 
 
+async def script_evidence(repo, tid):
+    [source] = await repo.list_task_events(tid, types=("attempt/opened",))
+    entry = await execution_evidence(
+        repo, str(source["session_id"]), str(source["id"]), OWNER
+    )
+    assert (
+        entry.path == "program" and entry.reported_model is None and entry.calls is None
+    )
+    return entry
+
+
 async def test_script_uses_confirmed_version_and_recovers_receipt(db):
     sid, req, service, executor = await setup(db, "script")
     async with db() as session:
@@ -133,6 +145,19 @@ async def test_script_uses_confirmed_version_and_recovers_receipt(db):
             task_id=tid, name="registry-result", version=1
         )
         assert artifact["content"] == {"receipt": "office"}
+        record = await script_evidence(repo, tid)
+        assert record.operation_status == "succeeded"
+        assert record.ledger_amount == "0.040000" and record.ledger_currency == "CNY"
+        assert not any(
+            value in record.model_dump_json()
+            for value in (
+                "office",
+                "print(1)",
+                str(req.source_id),
+                str(executor.calls[0]),
+            )
+        )
+        assert len(executor.calls) == 1
     import json
 
     from httpx import ASGITransport, AsyncClient
@@ -364,6 +389,8 @@ async def test_uncertain_script_is_never_resent_and_late_usage_settles_once(db):
         await drive_script(svc, tid)
         assert (await repo.get_task(tid))["state"] == "FAILED"
         assert (await repo.capability_call(OWNER, cid))["status"] == "unknown"
+        pending = await script_evidence(repo, tid)
+        assert pending.operation_status == "unknown" and pending.ledger_amount is None
         async with repo.transaction():
             await repo.withdraw_direct_source(
                 OWNER, req.source_id, req.version, req.digest
@@ -374,6 +401,9 @@ async def test_uncertain_script_is_never_resent_and_late_usage_settles_once(db):
         await drive_script(svc, tid)
         assert (await repo.get_task(tid))["budget"]["used"] == "0.040000"
         assert (await repo.get_task(tid))["state"] == "FAILED"
+        observed = (await repo.capability_call(OWNER, cid))["status"]
+        late = await script_evidence(repo, tid)
+        assert late.operation_status == observed and late.ledger_amount == "0.040000"
     assert executor.calls == [cid]
 
 
@@ -508,3 +538,48 @@ async def test_withdraw_source_blocks_all_revisions_and_stale_confirmations(db, 
             task = await repo.get_task(tid)
             assert task["state"] in ("REJECTED", "FAILED")
             assert not task["active_attempt_id"]
+
+
+@pytest.mark.parametrize(
+    "change", ["digest", "registration", "step", "replaced", "meter", "duplicate"]
+)
+async def test_script_history_requires_original_binding_and_metering(db, change):
+    from sqlalchemy import text
+
+    sid, req, service, executor = await setup(db, "script")
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        svc = service(repo)
+        tid = await confirm(svc, sid, req)
+        await drive_script(svc, tid)
+        await svc.reconcile_scripts()
+        await drive_script(svc, tid)
+        [cid] = executor.calls
+        assert (await script_evidence(repo, tid)).ledger_amount == "0.040000"
+        async with repo.transaction():
+            if change == "duplicate":
+                call = await repo.capability_call(OWNER, cid)
+                await repo.add_call(
+                    {
+                        **call,
+                        "id": str(uuid4()),
+                        "call_key": "ambiguous-record",
+                        "digest": "a" * 64,
+                    }
+                )
+            else:
+                statement = {
+                    "digest": "update workbench_calls set digest='bad' where id=:id",
+                    "registration": "update workbench_calls set registration_digest='bad' where id=:id",
+                    "step": "update workbench_attempts set step_version='2' where task_id=:tid",
+                    "replaced": "update workbench_attempts set refs=jsonb_set(refs,'{capability_call_id}',to_jsonb(cast(:other as text))) where task_id=:tid",
+                    "meter": "update workbench_budget_ledger set script_evidence='{}' where script_call_id=:id and entry='consume'",
+                }[change]
+                result = await s.execute(
+                    text(statement), {"id": cid, "tid": tid, "other": str(uuid4())}
+                )
+                assert result.rowcount == 1
+        record = await script_evidence(repo, tid)
+        assert record.operation_status == ("succeeded" if change == "meter" else None)
+        assert record.ledger_amount is None and record.ledger_currency is None
+        assert executor.calls == [cid]

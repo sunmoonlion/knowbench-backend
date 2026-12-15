@@ -1419,7 +1419,8 @@ class WorkbenchRepository(
             text(f"""
                 SELECT e.event_type AS type, e.attempt_id, e.task_id, e.payload->'agent_dispatch' AS assignment,
                     e.payload->>'human_role' AS human_role, e.payload->>'ai_role' AS ai_role,
-                    e.payload->>'role' AS role, e.payload->>'request_id' AS request_id,
+                    e.payload->>'role' AS role, e.payload->>'step_id' AS step_id,
+                    e.payload->>'request_id' AS request_id,
                     e.payload->>'command_id' AS command_id, e.payload#>>'{{turn,id}}' AS turn_id,
                     e.payload#>>'{{turn,model}}' AS model, e.payload#>>'{{turn,modelProvider}}' AS provider,
                     e.payload->>'thread_id' AS thread_id, s.agent_target,

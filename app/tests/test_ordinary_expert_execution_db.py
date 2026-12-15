@@ -21,6 +21,7 @@ from test_knowbot_test_runs_db import runner_for
 from test_workbench_ledger_db import db as db
 from test_workbench_task_runtime_db import ScriptedAppServer, close, drive
 
+from app.application.workbench.execution_evidence import execution_evidence
 from app.application.workbench.find_expert import FindExpertService
 from app.domain.workbench.formal_method_generated import MethodRef
 from app.domain.workbench.formal_recursive import node_key
@@ -154,6 +155,24 @@ async def test_normal_execution_uses_confirmed_revision_and_per_step_approval(
                         and len(ctx.remote.calls) == i
                     )
                     assert await repo.test_run_for_task(task) is None
+                    opened = await repo.list_task_events(
+                        task, types=("attempt/opened",)
+                    )
+                    assert len(opened) == i + 1
+                    for index, event in enumerate(opened):
+                        record = await execution_evidence(
+                            repo,
+                            str(call["session_id"]),
+                            str(event["id"]),
+                            str(ctx.owner),
+                        )
+                        assert record.path == "program"
+                        assert record.operation_status == (
+                            "awaiting_approval" if index == i else "succeeded"
+                        )
+                        assert record.calls is None and record.reported_model is None
+                        assert str(call["id"]) not in record.model_dump_json()
+                    assert len(ctx.remote.calls) == i
                 if i == 1 and not revoke:
                     await runner._shutdown()
                     if not nested:

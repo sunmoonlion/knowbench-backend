@@ -54,6 +54,14 @@ class SourceTask(Strict):
     def version(self):
         return str(self.source.version)
 
+    def script_intent(self, approval_digest: str) -> dict:
+        return {
+            "execution_kind": "registry_script",
+            "script_quote": self.quote,
+            "source": self.source.model_dump(mode="json"),
+            "approval_digest": approval_digest,
+        }
+
     def task_columns(self):
         document = self.model_dump(mode="json")
         return {
