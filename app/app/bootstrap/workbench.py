@@ -303,6 +303,11 @@ def build_runner(
         poll_seconds=poll_seconds,
         records=records,
         prices=prices,
+        model_families={
+            (r.provider, r.model): r.family
+            for r in settings.workbench_review_routes
+            if r.family
+        },
         deliverables=deliverables,
         reader=_run_reader(),
         fixed_as_plan_owners=fixed_as_plan_owners,

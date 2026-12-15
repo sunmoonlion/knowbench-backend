@@ -28,6 +28,7 @@ from app.application.workbench import cleanup_observation, collaboration_runtime
 from app.application.workbench.catalog import retirement_code
 from app.application.workbench.default_agent import Assignment
 from app.application.workbench.deliverable_check import DeliverableCheck
+from app.application.workbench.execution_evidence import tool_snapshot, with_family
 from app.application.workbench.execution_plan import (
     active_method_step,
     display_for_task,
@@ -809,6 +810,8 @@ class SandboxLink:
             )
         ):
             return
+        if method in {"turn/started", "turn/completed"}:
+            params = with_family(params, self.runner.model_families)
         self.track_turn(method, params)
         async with self.runner.stores() as repo:
             session_id = await self.session_for_thread(thread_id_of(params), repo)
@@ -1142,6 +1145,12 @@ class SandboxLink:
         loop = asyncio.get_running_loop()
         turn_id: str | None = None
 
+        execution_tools = (
+            tool_snapshot(self.capability_config.get(thread_id))
+            if prepared_scope
+            else None
+        )
+
         def register_turn(result):
             nonlocal turn_id
             turn_id = ((result or {}).get("turn") or {}).get("id")
@@ -1190,7 +1199,11 @@ class SandboxLink:
                 try:
                     async with self.runner.stores() as repo:
                         bound = await bind_turn(
-                            repo, expected_attempt, thread_id, turn_id
+                            repo,
+                            expected_attempt,
+                            thread_id,
+                            turn_id,
+                            execution_tools=execution_tools,
                         )
                 except (
                     Exception
@@ -2545,12 +2558,14 @@ class Runner:
         poll_seconds: float = 1.0,
         records: bool = False,
         prices: PriceList | None = None,
+        model_families: dict[tuple[str, str], str] | None = None,
         deliverables: DeliverableCheck | None = None,
         reader: Any = None,
         fixed_as_plan_owners: frozenset[str] = frozenset(),
         capabilities: Any = None,
         instructions: Any = None,
     ):
+        self.model_families = model_families or {}
         self.records = records
         self.capabilities = capabilities
         self.instructions = instructions
@@ -3119,6 +3134,11 @@ class Runner:
                 session["thread_id"], scene=ExecutionScene.CONVERSATION
             )
             prepared_scope = link.capability_scopes.get(session["thread_id"])
+            execution_tools = (
+                tool_snapshot(link.capability_config.get(session["thread_id"]))
+                if prepared_scope
+                else None
+            )
             await link.configure_search_scope(session["thread_id"], restricted=False)
             link.models[session["thread_id"]] = plan.settings["model"]
             async with self.stores() as repo, repo.transaction():
@@ -3168,6 +3188,8 @@ class Runner:
                         event_type="turn/accepted",
                         payload={
                             "agent_dispatch": agent.assignment.record(),
+                            "execution_tools": execution_tools,
+                            "thread_id": session["thread_id"],
                             "command_id": cmd["id"],
                             "request_id": payload.get("request_id"),
                             "by": payload.get("by", "user"),

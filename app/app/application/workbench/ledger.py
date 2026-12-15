@@ -1248,6 +1248,7 @@ class Ledger:
             created_at = datetime.now(UTC)
             if meta and {
                 "agent_dispatch",
+                "execution_tools",
                 "human_role",
                 "ai_role",
                 "role_version",

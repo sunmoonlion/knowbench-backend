@@ -1302,6 +1302,77 @@ class WorkbenchRepository(
         )
         return list(result)
 
+    async def execution_source(
+        self, session_id: str, event_id: str, owner: str
+    ) -> dict | None:
+        # Resolve an original browser-visible receipt. Do not return messages,
+        # prompts, connection details or arguments in this projection.
+        result = await self.session.execute(
+            text(f"""
+                SELECT e.event_type AS type, e.attempt_id, e.task_id, e.payload->'agent_dispatch' AS assignment,
+                    e.payload->>'human_role' AS human_role, e.payload->>'ai_role' AS ai_role,
+                    e.payload->>'role' AS role, e.payload->>'request_id' AS request_id,
+                    e.payload->>'command_id' AS command_id, e.payload#>>'{{turn,id}}' AS turn_id,
+                    e.payload#>>'{{turn,model}}' AS model, e.payload#>>'{{turn,modelProvider}}' AS provider,
+                    e.payload->>'thread_id' AS thread_id, s.agent_target,
+                    e.payload->'execution_tools' AS enabled_tools,
+                    (SELECT original.payload->'agent_dispatch' FROM workbench_turn_requests req
+                     JOIN workbench_session_events original ON original.session_id=req.session_id
+                         AND original.cursor=req.cursor AND original.event_type='turn/requested'
+                     WHERE req.session_id=e.session_id AND req.owner_actor_id=:owner
+                       AND req.request_id=e.payload->>'request_id' AND req.command_id::text=e.payload->>'command_id'
+                       AND original.payload->>'command_id'=req.command_id::text
+                       AND original.payload->>'request_id'=req.request_id) AS original,
+                    (SELECT count(*) FROM workbench_session_events other
+                     WHERE other.session_id=e.session_id AND other.event_type=e.event_type AND
+                      CASE WHEN e.event_type='attempt/opened' THEN other.attempt_id=e.attempt_id
+                           ELSE other.payload->>'request_id'=e.payload->>'request_id' END) AS matches
+                FROM workbench_session_events e JOIN workbench_sessions s ON s.id=e.session_id
+                WHERE e.id=:event AND e.session_id=:session AND s.owner_actor_id=:owner
+                    AND {_visible_browser_event()} AND (
+                       (e.event_type='turn/accepted' AND e.kind='turn' AND e.task_id IS NULL
+                        AND e.attempt_id IS NULL AND e.payload->>'by'='user')
+                       OR (e.event_type='attempt/opened' AND e.kind='task'
+                           AND e.payload->>'attempt_id'=e.attempt_id::text AND e.task_id IS NOT NULL))
+            """),
+            {"session": session_id, "event": event_id, "owner": owner},
+        )
+        row = result.mappings().first()
+        return dict(row) if row else None
+
+    async def execution_observations(self, session_id: str, turn_id: str) -> list[dict]:
+        # One unambiguous work item must own the turn. An old attempt can
+        # carry the settled id even when no separate runtime binding exists.
+        result = await self.session.execute(
+            text(f"""
+                WITH sources AS (
+                    SELECT id FROM workbench_session_events
+                    WHERE session_id=:session AND event_type='turn/accepted'
+                      AND payload#>>'{{turn,id}}'=:turn
+                    UNION ALL
+                    SELECT id FROM workbench_attempts WHERE session_id=:session
+                      AND (refs->>'runtime_turn_id'=:turn OR turn_ids ? :turn)
+                )
+                SELECT e.event_type AS type, e.payload->>'threadId' AS thread_id,
+                    e.payload#>>'{{turn,model}}' AS model,
+                    e.payload#>>'{{turn,modelProvider}}' AS provider,
+                    e.payload->>'reported_family' AS family,
+                    CASE WHEN e.payload#>>'{{item,type}}'='mcpToolCall' THEN 'tool'
+                         ELSE e.payload->>'registry_action' END AS action,
+                    e.payload#>>'{{item,id}}' AS item_id,
+                    e.payload->'cost'->'call_tokens' AS tokens
+                FROM workbench_session_events e
+                WHERE (SELECT count(*) FROM sources)=1 AND e.session_id=:session
+                  AND {_visible_browser_event()} AND (
+                   (e.event_type IN ('turn/started','turn/completed') AND e.payload#>>'{{turn,id}}'=:turn)
+                   OR (e.event_type IN ('thread/tokenUsage/updated','item/completed')
+                       AND e.payload->>'turnId'=:turn))
+                ORDER BY e.cursor LIMIT 1001
+            """),
+            {"session": session_id, "turn": turn_id},
+        )
+        return [dict(row) for row in result.mappings()]
+
     async def list_record_events(
         self, *, session_id: str, types: tuple[str, ...], visible_only: bool = False
     ) -> list[dict[str, Any]]:

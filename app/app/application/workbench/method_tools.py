@@ -46,7 +46,12 @@ async def capture_attempt(repo: WorkbenchStore, thread_id: str):
 
 
 async def bind_turn(
-    repo: WorkbenchStore, expected: tuple[str, str], thread_id: str, turn_id: str
+    repo: WorkbenchStore,
+    expected: tuple[str, str],
+    thread_id: str,
+    turn_id: str,
+    *,
+    execution_tools: list[str] | None = None,
 ) -> bool:
     """Bind only the turn/start response; leave turn_ids for atomic fee settlement."""
     task_id, attempt_id = expected
@@ -72,6 +77,8 @@ async def bind_turn(
             return False
         if attempt["status"] == AttemptState.CREATED:
             await Ledger(repo).attempt_transition(attempt_id, AttemptState.RUNNING)
+        if not refs.get("runtime_turn_id"):
+            refs["execution_tools"] = execution_tools
         refs["runtime_turn_id"] = turn_id
         await repo.update_attempt(attempt_id, refs=refs)
         return True

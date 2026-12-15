@@ -526,6 +526,14 @@ class WorkbenchStore(Protocol):
         self, *, session_id: str, report_id: str
     ) -> list[dict[str, Any]]: ...
 
+    async def execution_source(
+        self, session_id: str, event_id: str, owner: str
+    ) -> dict | None: ...
+
+    async def execution_observations(
+        self, session_id: str, turn_id: str
+    ) -> list[dict]: ...
+
     async def list_record_events(
         self, *, session_id: str, types: tuple[str, ...], visible_only: bool = False
     ) -> list[dict[str, Any]]: ...

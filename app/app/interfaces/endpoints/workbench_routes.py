@@ -37,6 +37,10 @@ from app.application.workbench.agent_service import (
     AgentServiceUnconfigured,
     validate_path,
 )
+from app.application.workbench.execution_evidence import (
+    ExecutionEvidence,
+    execution_evidence,
+)
 from app.application.workbench.expert_data import ensure_data_session
 from app.application.workbench.interactions import answer_interaction
 from app.application.workbench.interactions import cancel_task as stop_task
@@ -952,6 +956,27 @@ async def session_usage(
     except WorkbenchError as exc:
         raise _http(exc) from exc
     return {"contract_version": CONTRACT_VERSION, **usage}
+
+
+@router.get(
+    "/sessions/{session_id}/events/{event_id}/execution",
+    response_model=ExecutionEvidence,
+)
+async def execution_detail(
+    session_id: uuid.UUID,
+    event_id: uuid.UUID,
+    response: Response,
+    principal: Principal = Depends(get_web_current_user),
+    session: AsyncSession = Depends(get_db_session),
+):
+    """聊天、工作及专家尝试的执行信息。只读原事件，不重放模型或工具。"""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await execution_evidence(
+            workbench_store(session), str(session_id), str(event_id), _actor(principal)
+        )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
 
 
 @router.get("/sessions/{session_id}/events")
