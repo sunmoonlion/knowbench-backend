@@ -102,7 +102,12 @@ async def isolated_round(
         "key": "synthetic-only",
     }
     (tmp_path / "provider").write_text(json.dumps(account))
-    (tmp_path / "token").write_text("ephemeral-runner-capability-for-tests")
+    # UID 10001 in the pinned image must read this single, synthetic bind mount
+    # even when the test process uses umask 077. Keep the host directory private.
+    tmp_path.chmod(0o700)
+    token = tmp_path / "token"
+    token.write_text("ephemeral-runner-capability-for-tests")
+    token.chmod(0o444)
 
     async def docker(*args):
         proc = await asyncio.to_thread(
