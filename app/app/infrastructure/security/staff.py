@@ -134,6 +134,7 @@ INDEPENDENT = {
         "decide_report",
     },
     "knowlab": {"review_delivery", "decide_manual_release"},
+    "knowfeed": {"review_channel", "review_document", "review_document_version"},
 }.get(APP, set())
 
 
