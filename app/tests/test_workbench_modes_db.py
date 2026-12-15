@@ -9,14 +9,13 @@ import uuid
 from decimal import Decimal
 
 import pytest
-from bound_session_fixture import seed_bound_session
+from bound_session_fixture import seed_bound_project, seed_bound_session
 from sqlalchemy import text
 from test_workbench_ledger_db import OWNER
 from test_workbench_ledger_db import db as db
 from test_workbench_runner_db import TOKEN, FakeAppServer, wait_for
 
 from app.application.workbench.ledger import Ledger
-from app.application.workbench.project_service import ProjectService
 from app.application.workbench.session_service import SessionService
 from app.application.workbench.work_conversion import WorkConversion
 from app.bootstrap.workbench import build_runner
@@ -61,7 +60,8 @@ async def setup(db, fake, *, approval="untrusted"):
                 codex_version="0.155.1",
             )
             await repo.put_prefs(OWNER, model="kimi-k3", approval_policy=approval)
-        project = await ProjectService(repo).create(
+        project = await seed_bound_project(
+            repo,
             owner_actor_id=OWNER,
             environment_id=env,
             workspace_root=WORKSPACE,

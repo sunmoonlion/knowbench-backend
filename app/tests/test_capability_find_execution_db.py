@@ -6,6 +6,7 @@ Real database and runner; synthetic app-server and providers, no paid model call
 import json
 from pathlib import Path
 
+from bound_session_fixture import seed_bound_project
 from knowbot_fixtures import KNOWBOT, FakeSummoner
 from test_knowbot_test_runs_db import (
     AUTHOR,
@@ -21,7 +22,6 @@ from test_workbench_task_runtime_db import ScriptedAppServer
 from app.application.workbench.catalog import pin_knowbot
 from app.application.workbench.delegation import DelegationService
 from app.application.workbench.expert_data import ExpertData
-from app.application.workbench.project_service import ProjectService
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
 QUESTION = "核对文件并复核，交付报告。"
@@ -42,7 +42,8 @@ async def test_manual_expert_enters_delegation_without_directory_or_model_matchi
         await setup_test_computer(db, fake)
         async with db() as session:
             repo = WorkbenchRepository(session)
-            project = await ProjectService(repo).create(
+            project = await seed_bound_project(
+                repo,
                 owner_actor_id=OWNER,
                 environment_id=ENV,
                 workspace_root=WORKSPACE,

@@ -10,7 +10,7 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import anyio
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -32,6 +32,7 @@ from app.application.workbench.agent_service import (
     MAX_READ_BYTES,
     AgentOffline,
     AgentService,
+    AgentServiceFailed,
     AgentServiceUnconfigured,
     validate_path,
 )
@@ -39,6 +40,7 @@ from app.application.workbench.expert_data import ensure_data_session
 from app.application.workbench.interactions import answer_interaction
 from app.application.workbench.interactions import cancel_task as stop_task
 from app.application.workbench.ledger import Ledger
+from app.application.workbench.project_service import ProjectService
 from app.application.workbench.provisioning import (
     ProvisioningUnavailable,
     SandboxProvisioning,
@@ -438,9 +440,14 @@ async def agent_service_hello(
 # ---------------- 远程登录 link 的电脑（账 165，会合点备忘第十一节）----------------
 # 浏览器不在装有本地 link 的电脑上时，看文件、新建项目走这里：工作台经会合点服务流转给那台电脑上的本地 link，
 # 内容只在内存里经过、不落盘、不记日志（访问令牌也一样）。能不能读、写到哪，照旧由本地 link 按白名单判。
-class RemoteFolder(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class DirectoryTarget(Strict):
+    project_id: uuid.UUID
+    device_id: str = Field(min_length=1, max_length=64)
     path: str = Field(min_length=1, max_length=MAX_PATH_CHARS)
+
+
+class RemoteFolder(DirectoryTarget):
+    request_id: uuid.UUID
 
 
 class RemoteCloneAuth(BaseModel):
@@ -451,10 +458,8 @@ class RemoteCloneAuth(BaseModel):
     remember: bool | None = None
 
 
-class RemoteClone(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class RemoteClone(RemoteFolder):
     url: str = Field(min_length=1, max_length=2048)
-    path: str = Field(min_length=1, max_length=MAX_PATH_CHARS)
     auth: RemoteCloneAuth | None = None
 
 
@@ -515,6 +520,109 @@ async def remote_file(
     )
 
 
+class DirectoryOperation(DirectoryTarget):
+    request_id: uuid.UUID | None = None
+    operation: Literal["folder", "clone"]
+
+
+async def _directory_operation(
+    service: AgentService,
+    session: AsyncSession,
+    principal: Principal,
+    environment_id: str,
+    body: RemoteFolder | DirectoryOperation,
+    *,
+    action: Literal["check", "receipt", "folder", "clone"],
+) -> dict[str, Any]:
+    operation = body.operation if isinstance(body, DirectoryOperation) else action
+    scope = {
+        **({"request_id": str(body.request_id)} if body.request_id else {}),
+        "project_id": str(body.project_id),
+        "device_id": body.device_id,
+        "path": body.path,
+    }
+    owner = _actor(principal)
+    projects = ProjectService(workbench_store(session), service)
+
+    async def verify() -> str:
+        async with projects.repo.transaction():
+            return await projects.check_preparation(
+                owner,
+                environment_id,
+                project_id=str(body.project_id),
+                device_id=body.device_id,
+                path=body.path,
+                operation=operation,
+            )
+
+    try:
+        relay = await verify()
+        expected = {**scope, "operation": operation}
+        if action == "check":
+            return expected
+        params: dict[str, Any] = dict(expected if action == "receipt" else scope)
+        if isinstance(body, RemoteClone):
+            params["url"] = body.url
+            if body.auth is not None:
+                params["auth"] = body.auth.model_dump(
+                    exclude_none=True, exclude={"remember"}
+                )
+        result = await service.call(
+            relay,
+            "projects/" + action,
+            params,
+            wait_seconds=CLONE_TIMEOUT_SECONDS if action == "clone" else None,
+        )
+        if await verify() != relay:
+            raise MachineNotConnected("the paired account changed")
+        if action == "receipt" and not body.request_id:
+            try:
+                expected["request_id"] = str(uuid.UUID(str(result.get("request_id"))))
+            except ValueError as exc:
+                raise AgentServiceFailed("missing original request number") from exc
+        if any(result.get(key) != value for key, value in expected.items()):
+            raise AgentServiceFailed("unexpected directory receipt")
+        if operation == "folder" and isinstance(result.get("created"), bool):
+            return {**expected, "created": result["created"]}
+        if (
+            operation == "clone"
+            and "branch" in result
+            and isinstance(result["branch"], str | None)
+        ):
+            return {**expected, "branch": result["branch"]}
+        raise AgentServiceFailed("incomplete directory receipt")
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.post("/environments/{environment_id}/projects/check")
+async def check_local_project_operation(
+    environment_id: str,
+    body: DirectoryOperation,
+    principal: Principal = Depends(get_web_current_user),
+    session: AsyncSession = Depends(get_db_session),
+    service: AgentService = Depends(agent_service),
+):
+    """目录窗口直连本机 Link 前核对当前项目、设备和范围，不操作文件。"""
+    return await _directory_operation(
+        service, session, principal, environment_id, body, action="check"
+    )
+
+
+@router.post("/environments/{environment_id}/remote/projects/receipt")
+async def remote_project_receipt(
+    environment_id: str,
+    body: DirectoryOperation,
+    principal: Principal = Depends(get_web_current_user),
+    session: AsyncSession = Depends(get_db_session),
+    service: AgentService = Depends(agent_service),
+):
+    """目录窗口按原号回查，换窗口时按项目、设备、目录和动作查唯一回执。路径不进查询串。"""
+    return await _directory_operation(
+        service, session, principal, environment_id, body, action="receipt"
+    )
+
+
 @router.post("/environments/{environment_id}/remote/projects/folder")
 async def remote_project_folder(
     environment_id: str,
@@ -523,13 +631,8 @@ async def remote_project_folder(
     session: AsyncSession = Depends(get_db_session),
     service: AgentService = Depends(agent_service),
 ):
-    return await _ask_agent(
-        service,
-        session,
-        principal,
-        environment_id,
-        "projects/folder",
-        {"path": _checked_path(body.path)},
+    return await _directory_operation(
+        service, session, principal, environment_id, body, action="folder"
     )
 
 
@@ -541,19 +644,8 @@ async def remote_project_clone(
     session: AsyncSession = Depends(get_db_session),
     service: AgentService = Depends(agent_service),
 ):
-    """拉仓库：先用那台电脑上 git 现有的登录（不带 auth）；拉不下来回 401 auth_required，网页提醒令牌会经云端转发、
-    不落盘后再带 auth 来。令牌只转给本地 link，不进日志、不存。"""
-    params: dict[str, Any] = {"url": body.url, "path": _checked_path(body.path)}
-    if body.auth is not None:
-        params["auth"] = body.auth.model_dump(exclude_none=True, exclude={"remember"})
-    return await _ask_agent(
-        service,
-        session,
-        principal,
-        environment_id,
-        "projects/clone",
-        params,
-        wait_seconds=CLONE_TIMEOUT_SECONDS,
+    return await _directory_operation(
+        service, session, principal, environment_id, body, action="clone"
     )
 
 

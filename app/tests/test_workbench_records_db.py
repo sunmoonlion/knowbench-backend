@@ -10,6 +10,7 @@ import uuid
 from decimal import Decimal
 
 import pytest
+from bound_session_fixture import seed_bound_project
 from sample_replies import ALL, PROFILE, SCOPE, say
 from test_workbench_ledger_db import OWNER
 from test_workbench_ledger_db import db as db
@@ -18,7 +19,6 @@ from test_workbench_task_runtime_db import ScriptedAppServer, close, drive
 
 from app.application.workbench.delegation import DelegationService
 from app.application.workbench.ledger import Ledger
-from app.application.workbench.project_service import ProjectService
 from app.application.workbench.records import ProjectRecords
 from app.application.workbench.session_service import SessionService
 from app.bootstrap.workbench import build_runner
@@ -86,14 +86,15 @@ async def world(db, replies, *, records=False):
                 token_ref="inline:t",
                 codex_version="0.155.1",
             )
-        projects = ProjectService(repo)
-        hengrui = await projects.create(
+        hengrui = await seed_bound_project(
+            repo,
             owner_actor_id=OWNER,
             environment_id=env,
             workspace_root=WORKSPACE,
             path="hengrui",
         )
-        other = await projects.create(
+        other = await seed_bound_project(
+            repo,
             owner_actor_id=OWNER,
             environment_id=env,
             workspace_root=WORKSPACE,

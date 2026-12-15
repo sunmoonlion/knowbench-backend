@@ -28,6 +28,7 @@ from test_workbench_task_runtime_db import ScriptedAppServer, close, drive
 
 from app.application.workbench.incubations import (
     FOLDER,
+    AgentIncubationFolders,
     IncubationConductor,
     IncubationService,
 )
@@ -175,7 +176,7 @@ async def test_a_round_runs_in_the_authors_incubation_project_and_hands_back(db)
         got = await accept(db, request())
         assert got["status"] == "queued" and got["handback"] is None
         assert await accept(db, request()) == got  # 同样的内容再交一次：回原状态
-        conductor = IncubationConductor(workbench_stores(db))
+        conductor = IncubationConductor(workbench_stores(db), folders=FakeFolders())
         await conductor.tick()  # 建「孵化」项目、开对话、建委托、排驾驶
         running = await status(db)
         assert running["status"] == "running" and running["task_id"]
@@ -243,7 +244,7 @@ async def test_a_handback_that_fails_its_checks_is_redone_once(db):
     try:
         await setup_test_computer(db, fake)
         await accept(db, request())
-        conductor = IncubationConductor(workbench_stores(db))
+        conductor = IncubationConductor(workbench_stores(db), folders=FakeFolders())
         await conductor.tick()
         await drive(runner)
         await conductor.tick()
@@ -265,7 +266,7 @@ async def test_a_handback_that_fails_twice_ends_the_round(db):
     try:
         await setup_test_computer(db, fake)
         await accept(db, request())
-        conductor = IncubationConductor(workbench_stores(db))
+        conductor = IncubationConductor(workbench_stores(db), folders=FakeFolders())
         await conductor.tick()
         await drive(runner)
         await conductor.tick()  # 返工用完停下来等人：孵化里没人答，这一轮记失败
@@ -297,7 +298,7 @@ async def test_a_handback_off_the_contract_is_not_handed_on(db):
     try:
         await setup_test_computer(db, fake)
         await accept(db, request())
-        conductor = IncubationConductor(workbench_stores(db))
+        conductor = IncubationConductor(workbench_stores(db), folders=FakeFolders())
         await conductor.tick()
         await drive(runner)
         await conductor.tick()
@@ -318,7 +319,7 @@ async def test_the_round_stops_at_the_authors_limit(db, budget, tokens):
     try:
         await setup_test_computer(db, fake)
         await accept(db, request(budget=budget))
-        conductor = IncubationConductor(workbench_stores(db))
+        conductor = IncubationConductor(workbench_stores(db), folders=FakeFolders())
         await conductor.tick()
         await drive(runner)
         await conductor.tick()
@@ -339,7 +340,7 @@ async def test_cancel_stops_the_round_and_a_queued_one_never_starts(db):
     try:
         await setup_test_computer(db, fake)
         await accept(db, request())
-        conductor = IncubationConductor(workbench_stores(db))
+        conductor = IncubationConductor(workbench_stores(db), folders=FakeFolders())
         await conductor.tick()
         stopped = await cancel(db)
         assert stopped["status"] == "cancelled" and stopped["finished_at"]
@@ -368,7 +369,7 @@ async def test_one_round_at_a_time_on_one_computer_and_root(db):
         await setup_test_computer(db, fake)
         await accept(db, request("knowlab-inc-0001"))
         await accept(db, request("knowlab-inc-0002"))
-        await IncubationConductor(workbench_stores(db)).tick()
+        await IncubationConductor(workbench_stores(db), folders=FakeFolders()).tick()
         assert (await status(db, "knowlab-inc-0001"))["status"] == "running"
         assert (await status(db, "knowlab-inc-0002"))["status"] == "queued"
     finally:
@@ -385,7 +386,9 @@ async def test_an_offline_computer_waits_then_gives_up(db):
             await WorkbenchRepository(s).set_environment_status(ENV, "offline")
             await s.commit()
         await accept(db, request(timeout=600))
-        conductor = IncubationConductor(workbench_stores(db), now=clock)
+        conductor = IncubationConductor(
+            workbench_stores(db), now=clock, folders=FakeFolders()
+        )
         await conductor.tick()
         waiting = await status(db)
         assert waiting["status"] == "waiting", waiting
@@ -405,7 +408,17 @@ class FakeFolders:
         self.refuse = refuse
         self.calls: list[tuple[str, str, str]] = []
 
-    async def ensure(self, *, owner: str, root: str, folder: str) -> bool:
+    async def ensure(
+        self,
+        *,
+        owner: str,
+        root: str,
+        folder: str,
+        environment_id: str,
+        device_id: str | None,
+        incubation_id: str,
+    ) -> bool:
+        assert incubation_id and environment_id == ENV
         self.calls.append((owner, root, folder))
         if self.refuse:
             raise FolderRefused(f"{root}/{folder}: outside_whitelist")
@@ -496,7 +509,7 @@ async def test_selection_keeps_author_question_and_discards_premature_routing(db
             methods={}, patterns={"conditional": True}, partial=False
         )
         await accept(db, IncubationRequest.model_validate(wire))
-        conductor = IncubationConductor(workbench_stores(db))
+        conductor = IncubationConductor(workbench_stores(db), folders=FakeFolders())
         await conductor.tick()
         await drive(runner)
         await conductor.tick()
@@ -541,7 +554,7 @@ async def test_selection_is_checked_inside_the_bounded_incubation_round(db, mist
             methods={}, patterns={"conditional": True}, partial=False
         )
         await accept(db, IncubationRequest.model_validate(wire))
-        conductor = IncubationConductor(workbench_stores(db))
+        conductor = IncubationConductor(workbench_stores(db), folders=FakeFolders())
         await conductor.tick()
         await drive(runner)
         await conductor.tick()
@@ -571,4 +584,94 @@ async def test_selection_is_checked_inside_the_bounded_incubation_round(db, mist
             )
     finally:
         await close(runner)
+        await fake.close()
+
+
+async def test_unconfigured_link_never_creates_a_project_or_starts_incubation(db):
+    fake = ScriptedAppServer([])
+    await fake.start()
+    try:
+        await setup_test_computer(db, fake)
+        await accept(db, request())
+        await IncubationConductor(workbench_stores(db)).tick()
+        report = await status(db)
+        assert report["waiting_for"] == "folder_not_ready" and report["task_id"] is None
+        async with db() as session:
+            for table in (
+                "workbench_projects",
+                "workbench_tasks",
+                "workbench_commands",
+                "workbench_budget_ledger",
+            ):
+                assert (
+                    await session.execute(text(f"select count(*) from {table}"))
+                ).scalar_one() == 0
+    finally:
+        await fake.close()
+
+
+async def test_folder_response_lost_recovers_by_round_without_sending_a_second_command(
+    db,
+):
+    from app.application.workbench.agent_service import AgentOffline, AgentRefused
+
+    fake = ScriptedAppServer([])
+    await fake.start()
+    calls = []
+
+    class Lost:
+        reply = None
+
+        async def call(self, relay_user, method, params):
+            assert relay_user == "test-link-08"
+            calls.append(method)
+            if method == "incubations/receipt":
+                if not self.reply:
+                    raise AgentRefused(-32020, "project_receipt_missing")
+                assert self.reply == {**params, "created": True}
+                return self.reply
+            if method == "incubations/folder":
+                assert params["incubation_id"] == request().incubation_id
+                assert (
+                    params["device_id"] == "test-08"
+                    and params["path"] == WORKSPACE + "/" + FOLDER
+                )
+                self.reply = {**params, "operation": "folder", "created": True}
+                raise AgentOffline("lost")
+            assert method == "fs/getMetadata"
+            return {"type": "dir"}
+
+    try:
+        await setup_test_computer(db, fake)
+        async with db() as session:
+            repo = WorkbenchRepository(session)
+            async with repo.transaction():
+                await repo.put_relay_identity(
+                    OWNER,
+                    relay_user="test-link-08",
+                    agent_token_ciphertext="a",
+                    sandbox_token_ciphertext="s",
+                )
+                await session.execute(
+                    text(
+                        "update workbench_environments set device_id='test-08' where id=:env"
+                    ),
+                    {"env": ENV},
+                )
+        await accept(db, request())
+        conductor = IncubationConductor(
+            workbench_stores(db),
+            folders=AgentIncubationFolders(Lost(), workbench_stores(db)),
+        )
+        await conductor.advance(request().incubation_id)
+        assert (await status(db))["waiting_for"] == "folder_not_ready"
+        await conductor.advance(request().incubation_id)
+        assert (await status(db))["status"] == "running"
+        assert calls == [
+            "incubations/receipt",
+            "incubations/folder",
+            "incubations/receipt",
+            "fs/getMetadata",
+        ]
+    finally:
         await fake.close()

@@ -25,11 +25,12 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from bound_session_fixture import seed_bound_project  # noqa: E402
 from workbench_chain_driver import events_of, migrate, pump  # noqa: E402
 
 from app.application.workbench.ledger import Ledger  # noqa: E402
-from app.application.workbench.project_service import ProjectService  # noqa: E402
 from app.application.workbench.runner import SandboxLink  # noqa: E402
 from app.application.workbench.session_service import SessionService  # noqa: E402
 from app.bootstrap.workbench import build_runner  # noqa: E402
@@ -295,7 +296,8 @@ async def main() -> int:
                     await repo.put_prefs(
                         OWNER, model=None, approval_policy="on-request"
                     )
-                project = await ProjectService(repo).create(
+                project = await seed_bound_project(
+                    repo,
                     owner_actor_id=OWNER,
                     environment_id=env,
                     workspace_root=root,

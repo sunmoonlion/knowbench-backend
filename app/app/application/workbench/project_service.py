@@ -1,9 +1,8 @@
-"""工作区与项目（PRD/apps/investment.md 第二、七节）。只管账；用户机器上的目录由代理去建（0024），这里登记前问一声在不在。"""
+"""项目先按本人和名称登记，目录须单独核对后绑定。"""
 
 from __future__ import annotations
 
 import hashlib
-import logging
 from typing import Any
 
 from app.application.ports.workbench import WorkbenchStore
@@ -26,14 +25,13 @@ from app.domain.workbench.errors import (
 from app.domain.workbench.projects import (
     clean_relative_path,
     clean_title,
-    default_project_title,
     project_dir,
+    split_under_roots,
 )
 from app.domain.workbench.states import TASK_TERMINAL
 from app.domain.workbench.step_view import TERMINAL_WORDS, money
 
 ONLINE = "online"
-log = logging.getLogger(__name__)
 
 
 def plain(row: dict[str, Any]) -> dict[str, Any]:
@@ -52,15 +50,10 @@ class ProjectService:
         self.repo = repo
         self.agent = agent
 
-    async def directory_state(
-        self, owner_actor_id: str, directory: str, *, relay_user: str | None = None
-    ) -> str | None:
+    async def directory_state(self, directory: str, *, relay_user: str) -> str | None:
         """经会合点服务流问代理这个目录：dir / file / other / missing；问不到（没配通道、没配对、代理离线或旧版）给 None。"""
         if self.agent is None:
             return None
-        if relay_user is None:
-            identity = await self.repo.get_relay_identity(owner_actor_id)
-            relay_user = identity.get("relay_user") if identity else None
         if not relay_user:
             return None
         try:
@@ -164,6 +157,52 @@ class ProjectService:
             raise MachineNotConnected("reconnect the selected computer")
         return env, str(identity["relay_user"])
 
+    async def check_preparation(
+        self,
+        owner: str,
+        environment_id: str,
+        *,
+        project_id: str,
+        device_id: str,
+        path: str,
+        operation: str,
+    ) -> str:
+        """核对文件操作所指的现有项目及设备。绑定仍须另查目录实际状态。"""
+        project = await self.repo.get_project(project_id, owner_actor_id=owner)
+        if project["archived_at"]:
+            raise ProjectArchived("restore the project before preparing its directory")
+        env = await self.repo.get_environment(environment_id, owner_actor_id=owner)
+        match = split_under_roots(validate_path(path), list(env.get("roots") or []))
+        if not match:
+            raise RootOutsideWhitelist("choose a path under a current workspace")
+        root, relative = match
+        relative = clean_relative_path(relative)
+        if path != project_dir(root, relative) or (
+            operation == "clone" and not relative
+        ):
+            raise RootOutsideWhitelist("choose a concrete project directory")
+        env, relay = await self.online_workspace(
+            owner, environment_id, root, lock=False
+        )
+        if not env.get("device_id") or str(env["device_id"]) != device_id:
+            raise MachineNotConnected("the assigned device changed")
+        if (env.get("ceiling") or {}).get("sandbox") == "read-only":
+            raise AgentRefused(-32020, "local_read_only")
+        if project["environment_id"] is not None and (
+            str(project["environment_id"]) != environment_id
+            or project_dir(project["workspace_root"], project["path"]) != path
+        ):
+            raise ProjectExists("project is already bound to a different directory")
+        existing = await self.repo.find_project(
+            owner_actor_id=owner,
+            environment_id=environment_id,
+            workspace_root=root,
+            path=relative,
+        )
+        if existing and existing["id"] != project["id"]:
+            raise ProjectExists("another project uses this directory")
+        return relay
+
     async def bind_directory(
         self,
         project_id: str,
@@ -203,10 +242,7 @@ class ProjectService:
         # Only read metadata. The directory may have been prepared on a previous visit.
         _, before, relay = await check(lock=False)
         directory = validate_path(project_dir(workspace_root, relative))
-        if (
-            await self.directory_state(owner_actor_id, directory, relay_user=relay)
-            != "dir"
-        ):
+        if await self.directory_state(directory, relay_user=relay) != "dir":
             raise ProjectDirectoryMissing(
                 "could not confirm this directory on the selected computer"
             )
@@ -226,65 +262,6 @@ class ProjectService:
                     project_id, owner_actor_id=owner_actor_id
                 )
             return self._describe(current, env)
-
-    async def create(
-        self,
-        *,
-        owner_actor_id: str,
-        environment_id: str,
-        workspace_root: str,
-        path: str | None,
-        title: str | None = None,
-    ) -> dict[str, Any]:
-        relative = clean_relative_path(path)
-        env = await self.repo.get_environment(
-            environment_id, owner_actor_id=owner_actor_id
-        )
-        if env.get("status") == "removed":
-            raise NotFound("environment not found", environment_id=environment_id)
-        if workspace_root not in list(env.get("roots") or []):
-            raise RootOutsideWhitelist(
-                "this workspace is not one of the machine's whitelisted roots",
-                workspace_root=workspace_root,
-            )
-        # 先建后记（0024）：网页先请代理建好或拉好，这里再核一次。明确不在就不登记；问不到照登记（代理新版装上前不至于建不了）
-        directory = project_dir(workspace_root, relative)
-        state = await self.directory_state(owner_actor_id, directory)
-        if state is None:
-            log.warning("project directory not checked", extra={"code": "unchecked"})
-        elif state != "dir":
-            raise ProjectDirectoryMissing(
-                "this folder is not on the computer; create it from the new-project dialog",
-                directory=directory,
-                found=state,
-            )
-        async with self.repo.transaction():
-            env = await self.repo.get_environment(
-                environment_id, owner_actor_id=owner_actor_id, for_update=True
-            )
-            if env.get("status") == "removed":
-                raise NotFound("environment not found", environment_id=environment_id)
-            if workspace_root not in list(env.get("roots") or []):
-                raise RootOutsideWhitelist(
-                    "this workspace is not one of the machine's whitelisted roots",
-                    workspace_root=workspace_root,
-                )
-            if await self.repo.find_project(
-                owner_actor_id=owner_actor_id,
-                environment_id=environment_id,
-                workspace_root=workspace_root,
-                path=relative,
-            ):
-                raise ProjectExists("a project already exists for this directory")
-            project_id = await self.repo.create_project(
-                owner_actor_id=owner_actor_id,
-                environment_id=environment_id,
-                workspace_root=workspace_root,
-                path=relative,
-                title=clean_title(title)
-                or default_project_title(relative, workspace_root),
-            )
-            return self._describe(await self.repo.get_project(project_id), env)
 
     async def listing(
         self, *, owner_actor_id: str, include_archived: bool = False

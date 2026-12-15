@@ -207,9 +207,7 @@ class WorkConversion:
             raise StaleStateVersion("review the new work settings")
         # Only the server-resolved path goes to Link. No network calls under row locks.
         if (
-            await self.projects.directory_state(
-                owner, current.directory, relay_user=relay
-            )
+            await self.projects.directory_state(current.directory, relay_user=relay)
             != "dir"
         ):
             raise ProjectDirectoryMissing(

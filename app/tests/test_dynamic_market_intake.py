@@ -132,6 +132,7 @@ def test_market_owner_configuration_is_exact(owners):
 async def test_marketplace_pin_to_runner_executes_selected_methods_and_data_stage(
     db, review
 ):
+    from bound_session_fixture import seed_bound_project
     from knowbot_fixtures import KNOWBOT, FakeSummoner
     from method_plan_fixtures import proposal
     from test_knowbot_test_runs_db import (
@@ -150,7 +151,6 @@ async def test_marketplace_pin_to_runner_executes_selected_methods_and_data_stag
     from app.application.workbench.catalog import pin_knowbot
     from app.application.workbench.delegation import DelegationService
     from app.application.workbench.execution_plan import final_results
-    from app.application.workbench.project_service import ProjectService
 
     plan = proposal(review=review)
     # Synthetic document is part of the question, so the data stage needs no new data.
@@ -180,7 +180,8 @@ async def test_marketplace_pin_to_runner_executes_selected_methods_and_data_stag
                 ref=f"{KNOWBOT}@1",
                 dynamic_method_owners=frozenset({AUTHOR}),
             )
-            place = await ProjectService(repo).create(
+            place = await seed_bound_project(
+                repo,
                 owner_actor_id=OWNER,
                 environment_id=ENV,
                 workspace_root=WORKSPACE,

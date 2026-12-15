@@ -3,7 +3,7 @@
 作者在 knowlab 点「AI 起草」或「让 AI 改…」，knowlab 经服务关系 `knowbench:incubate` 把这一轮
 交过来。都在作者（`owner_subject`）的账号下跑（decisions ⑮⑯：钱是作者的）：他接入的电脑、
 他选的工作区根目录、他自己的沙箱与模型 key（`runner`，形状同测试）。在那个根目录下建固定的
-「孵化」子目录（经会合点服务流请他的本地 link 建，`projects/folder`）与同名项目，每一轮在里面开
+「孵化」子目录（经会合点服务流请他的本地 link 建，`incubations/folder`）与同名项目，每一轮在里面开
 一段新的专家对话，用内置的孵化方法（`packs.INCUBATE`，单步，不在请专家列表里）建一件委托，
 runner 照常驱动。作者在自己的工作台里看得到这件委托和花了多少钱。
 
@@ -22,6 +22,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Protocol
+from uuid import NAMESPACE_URL, uuid5
 
 from pydantic import ValidationError
 
@@ -221,36 +222,99 @@ async def view(repo: WorkbenchStore, row: dict[str, Any]) -> dict[str, Any]:
 
 
 class IncubationFolders(Protocol):
-    async def ensure(self, *, owner: str, root: str, folder: str) -> bool:
+    async def ensure(
+        self,
+        *,
+        owner: str,
+        environment_id: str,
+        device_id: str | None,
+        root: str,
+        folder: str,
+        incubation_id: str,
+    ) -> bool:
         """在作者那台电脑的根目录下建好（或认出已有的）这个子目录。建好了回 True；问不到回
         False（下一轮再试）；本地 link 明确拒了抛 FolderRefused。"""
         ...
 
 
 class AgentIncubationFolders:
-    """经会合点服务流请作者的本地 link 建「孵化」目录（`projects/folder`，账 165 的新建项目；
+    """经会合点服务流请作者的本地 link 建「孵化」目录（`incubations/folder`，账 165 的新建项目；
     已有就认出来，不清里面的东西）。"""
 
     def __init__(self, service: AgentService, stores: WorkbenchStores) -> None:
         self.service = service
         self.stores = stores
 
-    async def ensure(self, *, owner: str, root: str, folder: str) -> bool:
+    async def ensure(
+        self,
+        *,
+        owner: str,
+        environment_id: str,
+        device_id: str | None,
+        root: str,
+        folder: str,
+        incubation_id: str,
+    ) -> bool:
+        if folder != FOLDER or not device_id:
+            return False
         async with self.stores() as repo:
+            env = await repo.assigned_environment(owner)
+            if (
+                not env
+                or str(env["id"]) != environment_id
+                or env.get("device_id") != device_id
+                or env["status"] != ONLINE
+                or root not in (env.get("roots") or [])
+            ):
+                return False
+            if (env.get("ceiling") or {}).get("sandbox") == "read-only":
+                raise FolderRefused("local_read_only")
             identity = await repo.get_relay_identity(owner)
         relay_user = identity.get("relay_user") if identity else None
         if not relay_user:
             return False
         target = join_path(root, folder)
+        payload = {
+            "incubation_id": incubation_id,
+            "request_id": str(
+                uuid5(NAMESPACE_URL, "urn:sunmoon:incubation-folder:" + incubation_id)
+            ),
+            "device_id": device_id,
+            "path": target,
+        }
+        expected = {**payload, "operation": "folder"}
         try:
-            await self.service.call(
-                str(relay_user), "projects/folder", {"path": target}
+            try:
+                result = await self.service.call(
+                    str(relay_user), "incubations/receipt", expected
+                )
+            except AgentRefused as exc:
+                if exc.code != "project_receipt_missing":
+                    raise
+                result = await self.service.call(
+                    str(relay_user), "incubations/folder", payload
+                )
+            if any(result.get(k) != v for k, v in expected.items()) or not isinstance(
+                result.get("created"), bool
+            ):
+                return False
+            # A prior success says nothing about later deletion of the folder.
+            metadata = await self.service.call(
+                str(relay_user), "fs/getMetadata", {"path": target}
             )
+            return metadata.get("type") == "dir"
         except AgentRefused as exc:
+            if exc.code in {
+                "project_receipt_pending",
+                "project_target_busy",
+                "machine_not_connected",
+                "method_not_found",
+                "not_found",
+            }:
+                return False
             raise FolderRefused(f"{target}: {exc.code}") from None
         except WorkbenchError:
             return False
-        return True
 
 
 class IncubationConductor:
@@ -318,8 +382,13 @@ class IncubationConductor:
                 )
             return
         try:
-            ready = self.folders is None or await self.folders.ensure(
-                owner=actor, root=root, folder=FOLDER
+            ready = self.folders is not None and await self.folders.ensure(
+                owner=actor,
+                root=root,
+                folder=FOLDER,
+                environment_id=str(env["id"]),
+                device_id=env.get("device_id"),
+                incubation_id=request.incubation_id,
             )
         except FolderRefused as exc:
             await self._finish(
@@ -343,6 +412,16 @@ class IncubationConductor:
             async with repo.transaction():
                 fresh = await repo.get_incubation(row["incubation_id"], for_update=True)
                 if fresh is None or fresh["status"] != "queued":
+                    return
+                current = await repo.get_environment(
+                    str(env["id"]), owner_actor_id=actor, for_update=True
+                )
+                if (
+                    current["status"] != ONLINE
+                    or root not in (current.get("roots") or [])
+                    or current.get("device_id") != env.get("device_id")
+                    or (current.get("ceiling") or {}).get("sandbox") == "read-only"
+                ):
                     return
                 project = await repo.find_project(
                     owner_actor_id=actor,

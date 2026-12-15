@@ -6,6 +6,7 @@ import json
 from decimal import Decimal
 
 import pytest
+from bound_session_fixture import seed_bound_project
 from sample_replies import ALL, say
 from test_workbench_ledger_db import OWNER
 from test_workbench_ledger_db import db as db
@@ -13,7 +14,6 @@ from test_workbench_task_runtime_db import ScriptedAppServer, close, drive
 
 from app.application.workbench.delegation import DelegationService
 from app.application.workbench.expert_desk import ExpertDesk
-from app.application.workbench.project_service import ProjectService
 from app.bootstrap.workbench import build_runner
 from app.infrastructure.workbench.publisher import RedisPublisher
 from app.infrastructure.workbench.repository import WorkbenchRepository
@@ -55,7 +55,8 @@ async def test_a_new_conversation_gets_its_thread_and_the_expert_finishes(db):
                     token_ref="inline:t",
                     codex_version="0.155.1",
                 )
-            project = await ProjectService(repo).create(
+            project = await seed_bound_project(
+                repo,
                 owner_actor_id=OWNER,
                 environment_id=env,
                 workspace_root=WORKSPACE,

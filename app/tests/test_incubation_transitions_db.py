@@ -8,6 +8,7 @@ import pytest_asyncio
 from test_knowbot_incubations_db import (
     GOOD,
     HANDBACK,
+    FakeFolders,
     accept,
     cancel,
     request,
@@ -30,7 +31,9 @@ async def computer(db):
     await fake.start()
     try:
         await setup_test_computer(db, fake)
-        yield incubations.IncubationConductor(workbench_stores(db))
+        yield incubations.IncubationConductor(
+            workbench_stores(db), folders=FakeFolders()
+        )
     finally:
         await fake.close()
 

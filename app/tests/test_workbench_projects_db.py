@@ -11,7 +11,7 @@ from decimal import Decimal
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from bound_session_fixture import seed_bound_session
+from bound_session_fixture import seed_bound_project, seed_bound_session
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import IntegrityError
 from test_workbench_ledger_db import OTHER, OWNER, ROOT, seed
@@ -24,6 +24,7 @@ from app.application.workbench.session_service import SessionService
 from app.application.workbench.work_conversion import WorkConversion
 from app.domain.workbench.errors import (
     ConversationChangeRefused,
+    MachineNotConnected,
     MachineStillConnected,
     NoSandbox,
     NotFound,
@@ -68,7 +69,8 @@ async def machine(factory, *, owner=OWNER, roots=(WORKSPACE,), sandbox=True):
 
 async def project(factory, env, path="hengrui", *, owner=OWNER, title=None):
     async with factory() as s:
-        return await ProjectService(WorkbenchRepository(s)).create(
+        return await seed_bound_project(
+            WorkbenchRepository(s),
             owner_actor_id=owner,
             environment_id=env,
             workspace_root=WORKSPACE,
@@ -114,7 +116,7 @@ async def test_workspaces_come_from_the_machines_whitelist(db):
     assert found[0]["environment_name"] == "laptop"
 
 
-async def test_a_project_is_a_folder_under_a_workspace(db):
+async def test_legacy_project_retains_its_original_directory_and_title(db):
     env, _ = await machine(db)
     created = await project(db, env, "2025/恒瑞医药")
     assert created["directory"] == "/home/u/research/2025/恒瑞医药"
@@ -153,10 +155,14 @@ async def test_a_project_cannot_leave_its_workspace(db, path):
     """AT-INV-05"""
     env, _ = await machine(db)
     with pytest.raises(ProjectPathInvalid):
-        await project(db, env, path)
+        await create_with(db, env, FakeAgent({"type": "dir"}), path)
     async with db() as s:
         assert (
-            await s.execute(text("select count(*) from workbench_projects"))
+            await s.execute(
+                text(
+                    "select count(*) from workbench_projects where environment_id is not null"
+                )
+            )
         ).scalar() == 0
 
 
@@ -187,7 +193,12 @@ async def paired(factory, owner=OWNER):
 
 async def create_with(factory, env, agent, path="财务预测"):
     async with factory() as s:
-        return await ProjectService(WorkbenchRepository(s), agent).create(
+        service = ProjectService(WorkbenchRepository(s), agent)
+        created = await service.create_named(
+            owner_actor_id=OWNER, title="测试项目", request_id=str(uuid.uuid4())
+        )
+        return await service.bind_directory(
+            created["id"],
             owner_actor_id=OWNER,
             environment_id=env,
             workspace_root=WORKSPACE,
@@ -195,7 +206,7 @@ async def create_with(factory, env, agent, path="财务预测"):
         )
 
 
-async def test_a_project_is_registered_only_when_its_folder_is_on_the_computer(db):
+async def test_only_a_verified_folder_can_be_bound_to_an_existing_project(db):
     """2026-10-14 现网：只登记了路径，电脑上没有那个文件夹，工作对话写文件时代理一直报工作目录不存在。"""
     env, _ = await machine(db)
     await paired(db)
@@ -208,39 +219,63 @@ async def test_a_project_is_registered_only_when_its_folder_is_on_the_computer(d
         ]
     async with db() as s:
         assert (
-            await s.execute(text("select count(*) from workbench_projects"))
+            await s.execute(
+                text(
+                    "select count(*) from workbench_projects where environment_id is not null"
+                )
+            )
         ).scalar() == 0
     made = await create_with(db, env, FakeAgent({"type": "dir", "size": 0, "mtime": 1}))
     assert made["directory"] == WORKSPACE + "/财务预测"
 
 
-async def test_a_project_is_still_registered_when_the_computer_cannot_be_asked(db):
+async def test_cannot_bind_a_directory_when_the_computer_cannot_be_asked(db):
     env, _ = await machine(db)
     silent = FakeAgent({"type": "dir"})
-    assert (await create_with(db, env, silent, "a"))["path"] == "a"  # 没配对：不问
+    with pytest.raises(MachineNotConnected):
+        await create_with(db, env, silent, "a")
     assert silent.calls == []
     await paired(db)
     for answer, path in (
         (AgentOffline("agent offline"), "b"),
         (AgentRefused(-32010, "outside"), "c"),
     ):
-        assert (await create_with(db, env, FakeAgent(answer), path))["path"] == path
-    assert (await create_with(db, env, None, "d"))["path"] == "d"  # 没配通道
+        with pytest.raises(ProjectDirectoryMissing):
+            await create_with(db, env, FakeAgent(answer), path)
+    with pytest.raises(MachineNotConnected):
+        await create_with(db, env, None, "d")
+    async with db() as session:
+        assert (
+            await session.execute(
+                text(
+                    "select count(*) from workbench_projects where environment_id is null "
+                    "and directory_verified_at is null and creation_request_id is not null"
+                )
+            )
+        ).scalar_one() == 4
 
 
 async def test_a_workspace_must_be_on_the_whitelist_and_the_machine_mine(db):
     env, _ = await machine(db)
     async with db() as s:
         service = ProjectService(WorkbenchRepository(s))
+        project_a = await service.create_named(
+            owner_actor_id=OWNER, title="A", request_id=str(uuid.uuid4())
+        )
+        project_b = await service.create_named(
+            owner_actor_id=OTHER, title="B", request_id=str(uuid.uuid4())
+        )
         with pytest.raises(RootOutsideWhitelist):
-            await service.create(
+            await service.bind_directory(
+                project_a["id"],
                 owner_actor_id=OWNER,
                 environment_id=env,
                 workspace_root="/home/u",
                 path="research/x",
             )
         with pytest.raises(NotFound):
-            await service.create(
+            await service.bind_directory(
+                project_b["id"],
                 owner_actor_id=OTHER,
                 environment_id=env,
                 workspace_root=WORKSPACE,
@@ -714,20 +749,26 @@ async def test_the_next_expert_starts_when_the_first_one_ends(db):
 
 async def test_same_directory_has_one_live_project(db):
     env, _ = await machine(db, roots=("/research", "/research/2026"))
+    await paired(db)
     async with db() as session:
-        projects = ProjectService(WorkbenchRepository(session))
-        args = {"owner_actor_id": OWNER, "environment_id": env}
-        first = await projects.create(
-            **args, workspace_root="/research", path="2026/Q1"
+        projects = ProjectService(
+            WorkbenchRepository(session), FakeAgent({"type": "dir"})
         )
-        try:
-            second = await projects.create(
-                **args, workspace_root="/research/2026", path="Q1"
+        args = {"owner_actor_id": OWNER, "environment_id": env}
+        one, two = [
+            await projects.create_named(
+                owner_actor_id=OWNER, title="Q1", request_id=str(uuid.uuid4())
             )
-        except ProjectExists:
-            return
-        assert first["directory"] == second["directory"]
-        assert first["id"] == second["id"], "same directory has two live project IDs"
+            for _ in range(2)
+        ]
+        first = await projects.bind_directory(
+            one["id"], **args, workspace_root="/research", path="2026/Q1"
+        )
+        assert first["directory"] == "/research/2026/Q1"
+        with pytest.raises(ProjectExists):
+            await projects.bind_directory(
+                two["id"], **args, workspace_root="/research/2026", path="Q1"
+            )
 
 
 async def test_removed_machine_cannot_register_project_even_when_directory_probe_unavailable(
@@ -743,7 +784,12 @@ async def test_removed_machine_cannot_register_project_even_when_directory_probe
             )
             await repo.remove_environment(env, owner_actor_id=OWNER)
         with pytest.raises(NotFound):
-            await ProjectService(repo).create(
+            service = ProjectService(repo)
+            created = await service.create_named(
+                owner_actor_id=OWNER, title="new", request_id=str(uuid.uuid4())
+            )
+            await service.bind_directory(
+                created["id"],
                 owner_actor_id=OWNER,
                 environment_id=env,
                 workspace_root=WORKSPACE,

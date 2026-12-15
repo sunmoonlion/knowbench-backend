@@ -9,6 +9,7 @@ import uuid
 from typing import Any
 
 import pytest
+from sqlalchemy import text
 from test_workbench_ledger_db import db as db  # noqa: F401
 from test_workbench_routes import make_client as make_client  # noqa: F401
 from websockets.asyncio.server import serve
@@ -325,50 +326,180 @@ async def test_remote_calls_go_only_to_the_computer_connected_now(make_client, d
         assert fake.calls == []
 
 
+async def directory_request(http, db):  # noqa: F811
+    env = await paired_environment(http, db, A)
+    async with db() as session:
+        await session.execute(
+            text(
+                "update workbench_environments set device_id='device-08' where id=:id"
+            ),
+            {"id": env},
+        )
+        await session.commit()
+    result = await http.post(
+        "/api/workbench/projects",
+        json={"title": "目录联验", "request_id": str(uuid.uuid4())},
+    )
+    assert result.status_code == 201
+    return env, {
+        "project_id": result.json()["id"],
+        "request_id": str(uuid.uuid4()),
+        "device_id": "device-08",
+        "path": "C:\\r\\new",
+    }
+
+
 async def test_remote_projects_folder_and_clone(make_client, db):  # noqa: F811
-    """账 165：远程建文件夹、拉仓库。先不带令牌拉；要登录时回 401 auth_required，带上令牌再拉；拉仓库多等一会儿。"""
+    """远程和回环先验设备和项目。失联后只查回执。远程令牌不落盘。"""
     from app.application.workbench.agent_service import CLONE_TIMEOUT_SECONDS
 
     async with make_client(A) as http:
-        env = await paired_environment(http, db, A)
+        env, scope = await directory_request(http, db)
         base = f"/api/workbench/environments/{env}/remote/projects"
-        fake = FakeService({"path": "C:\\r\\new", "created": True})
+        query = {**scope, "operation": "folder"}
+        fake = FakeService({**query, "created": True, "untrusted": "discard"})
         use(http, fake)
-        r = await http.post(f"{base}/folder", json={"path": "C:\\r\\new"})
-        assert r.status_code == 200 and r.json()["created"] is True
-        assert fake.calls[-1][1:] == ("projects/folder", {"path": "C:\\r\\new"})
-        assert fake.waits[-1] is None
-        use(http, FakeService(raise_=AgentRefused(-32020, "auth_required")))
         r = await http.post(
-            f"{base}/clone", json={"url": "https://github.com/a/b", "path": "C:\\r\\b"}
+            f"/api/workbench/environments/{env}/projects/check", json=query
+        )
+        assert r.json() == query and not fake.calls
+        r = await http.post(f"{base}/folder", json=scope)
+        assert r.status_code == 200 and r.json() == {**query, "created": True}
+        assert fake.calls[-1][1:] == ("projects/folder", scope)
+        assert fake.waits[-1] is None
+        assert (await http.post(f"{base}/receipt", json=query)).json() == r.json()
+        assert fake.calls[-1][1:] == ("projects/receipt", query)
+        without_id = {k: v for k, v in query.items() if k != "request_id"}
+        found = await http.post(f"{base}/receipt", json=without_id)
+        assert found.status_code == 200 and found.json() == r.json()
+        assert fake.calls[-1][1:] == ("projects/receipt", without_id)
+        count = len(fake.calls)
+        assert (
+            await http.post(
+                f"{base}/folder",
+                json={k: v for k, v in scope.items() if k != "request_id"},
+            )
+        ).status_code == 422
+        assert len(fake.calls) == count
+        use(http, FakeService(raise_=AgentRefused(-32020, "auth_required")))
+        clone = {**scope, "path": "C:\\r\\b", "request_id": str(uuid.uuid4())}
+        r = await http.post(
+            f"{base}/clone", json={**clone, "url": "https://github.com/a/b"}
         )
         assert (r.status_code, r.json()["code"]) == (401, "auth_required")
-        fake = FakeService({"path": "C:\\r\\b", "branch": "main"})
+        clone["request_id"] = str(uuid.uuid4())
+        fake = FakeService({**clone, "operation": "clone", "branch": "main"})
         use(http, fake)
         r = await http.post(
             f"{base}/clone",
             json={
+                **clone,
                 "url": "https://github.com/a/b",
-                "path": "C:\\r\\b",
                 "auth": {"token": "ghp_secret", "remember": True},
             },
         )
         assert r.status_code == 200 and "ghp_secret" not in r.text
-        # 记不记住不转给那台电脑：远程的令牌只用这一次（Fable 评审 P1-4）
         assert fake.calls[-1][1:] == (
             "projects/clone",
             {
+                **clone,
                 "url": "https://github.com/a/b",
-                "path": "C:\\r\\b",
                 "auth": {"token": "ghp_secret"},
             },
         )
         assert fake.waits[-1] == CLONE_TIMEOUT_SECONDS
         use(http, FakeService(raise_=AgentRefused(-32020, "something new")))
-        r = await http.post(f"{base}/folder", json={"path": "C:\\r\\x"})
+        r = await http.post(
+            f"{base}/folder", json={**scope, "request_id": str(uuid.uuid4())}
+        )
         assert (r.status_code, r.json()["code"]) == (502, "project_failed")
-        r = await http.post(f"{base}/folder", json={"path": "C:\\r\\x", "extra": 1})
+        r = await http.post(f"{base}/folder", json={**scope, "extra": 1})
         assert r.status_code == 422
+
+
+async def test_directory_requests_are_bound_to_owner_device_project_and_roots(
+    make_client, db
+):  # noqa: F811
+    async with make_client(A) as http:
+        env, scope = await directory_request(http, db)
+        base = f"/api/workbench/environments/{env}/remote/projects"
+        fake = FakeService()
+        use(http, fake)
+        for fields, status in [
+            ({"path": scope["path"]}, 422),
+            ({**scope, "device_id": "different"}, 409),
+            ({**scope, "project_id": str(uuid.uuid4())}, 404),
+            ({**scope, "path": "C:\\another\\file"}, 400),
+            ({**scope, "path": "C:\\r\\..\\outside"}, 400),
+        ]:
+            r = await http.post(f"{base}/folder", json=fields)
+            assert r.status_code == status, (fields, r.text)
+            if fields["path"] == "C:\\another\\file":
+                assert r.json()["code"] == "root_outside_whitelist"
+        async with db() as session:
+            await session.execute(
+                text(
+                    """update workbench_environments set ceiling='{"sandbox":"read-only"}' where id=:id"""
+                ),
+                {"id": env},
+            )
+            await session.commit()
+        assert (await http.post(f"{base}/folder", json=scope)).status_code == 403
+        assert not fake.calls
+    async with make_client(B) as other:
+        use(other, fake)
+        assert (
+            await other.post(f"{base}/receipt", json={**scope, "operation": "folder"})
+        ).status_code == 404
+        assert not fake.calls
+
+
+async def test_directory_acknowledgement_needs_exact_scope_and_current_permission(
+    make_client, db
+):  # noqa: F811
+    async with make_client(A) as http:
+        env, scope = await directory_request(http, db)
+        base = f"/api/workbench/environments/{env}/remote/projects"
+        reply = {**scope, "operation": "folder", "created": True}
+        for wrong in (
+            {"path": "C:\\r\\wrong"},
+            {"request_id": str(uuid.uuid4())},
+            {"device_id": "other"},
+            {"created": "yes"},
+        ):
+            use(http, FakeService({**reply, **wrong}))
+            assert (
+                await http.post(
+                    f"{base}/receipt", json={**scope, "operation": "folder"}
+                )
+            ).status_code == 502
+
+        class Withdraw(FakeService):
+            async def call(self, *args, **kwargs):
+                async with db() as session:
+                    await session.execute(
+                        text(
+                            "update workbench_environments set status='offline' where id=:id"
+                        ),
+                        {"id": env},
+                    )
+                    await session.commit()
+                return await super().call(*args, **kwargs)
+
+        fake = Withdraw(reply)
+        use(http, fake)
+        assert (await http.post(f"{base}/folder", json=scope)).status_code == 409
+        assert (
+            await http.post(f"{base}/receipt", json={**scope, "operation": "folder"})
+        ).status_code == 409
+        assert len(fake.calls) == 1
+        async with db() as session:
+            assert not (
+                await session.execute(
+                    text("select environment_id from workbench_projects where id=:id"),
+                    {"id": scope["project_id"]},
+                )
+            ).scalar_one()
 
 
 def test_uuid_fixture_values_are_valid():

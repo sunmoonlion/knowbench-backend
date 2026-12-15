@@ -3,8 +3,41 @@
 from typing import Any
 
 from app.application.workbench import collaboration_runtime
+from app.application.workbench.project_service import ProjectService
 from app.domain.workbench.errors import NotFound, RootOutsideWhitelist
-from app.domain.workbench.projects import default_project_title, split_under_roots
+from app.domain.workbench.projects import (
+    clean_relative_path,
+    clean_title,
+    default_project_title,
+    split_under_roots,
+)
+
+
+async def seed_bound_project(
+    repo,
+    *,
+    owner_actor_id: str,
+    environment_id: str,
+    workspace_root: str,
+    path: str | None,
+    title: str | None = None,
+) -> dict[str, Any]:
+    """旧项目已登记路径，尚无核验时间。仅供历史数据和驱动使用。"""
+    relative = clean_relative_path(path)
+    async with repo.transaction():
+        env = await repo.get_environment(environment_id, owner_actor_id=owner_actor_id)
+        if env["status"] == "removed":
+            raise NotFound("environment removed")
+        if workspace_root not in env["roots"]:
+            raise RootOutsideWhitelist("outside fixture roots")
+        pid = await repo.create_project(
+            owner_actor_id=owner_actor_id,
+            environment_id=environment_id,
+            workspace_root=workspace_root,
+            path=relative,
+            title=clean_title(title) or default_project_title(relative, workspace_root),
+        )
+        return ProjectService(repo)._describe(await repo.get_project(pid), env)
 
 
 async def _fixture_project(
