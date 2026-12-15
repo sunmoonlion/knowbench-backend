@@ -687,6 +687,7 @@ class TaskRuntime:
                 return StepAssessment()
             if (
                 result.stopped_by_user
+                or result.file_retry_blocked
                 or result.lookup_failure
                 or result.lookup_stop_unconfirmed
                 or result.environment_lost
@@ -1043,6 +1044,8 @@ class TaskRuntime:
                     attempt,
                     cost_unknown=not cost_known,
                 )
+            if result.file_retry_blocked:
+                return await led.hold_file_retry(task, attempt_id, result)
             if result.idle_failure:
                 await led.attempt_transition(
                     attempt_id,
@@ -1587,6 +1590,8 @@ class TaskRuntime:
                         task_id, TaskState.CANCELLED, reason={"by": "user"}
                     )
                 )["state"]
+            if result.file_retry_blocked:
+                return await led.hold_file_retry(task, attempt_id, result)
             if result.planning_stop_unconfirmed:
                 # Do not requeue or release the project while the provider may still run.
                 await led.settle_unattended(
@@ -1778,7 +1783,11 @@ class TaskRuntime:
                 elif isinstance(answer, str):
                     note = answer
                 note = note or subject.get("note")
-                if note and response.get("decision") in ("rework", "proceed"):
+                if note and response.get("decision") in (
+                    "rework",
+                    "reviewed_rework",
+                    "proceed",
+                ):
                     out["change_request"] = str(note)
                 if (
                     subject.get("out_of_scope")

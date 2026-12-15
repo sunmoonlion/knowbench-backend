@@ -113,6 +113,7 @@ from app.domain.workbench.tool_policy import (
     dependents,
     grant_matches,
     grant_prefix,
+    requires_file_review,
 )
 
 log = logging.getLogger(__name__)
@@ -1143,6 +1144,7 @@ class SandboxLink:
             else None,
             "tool_failure": None,
             "tool_stop_unconfirmed": False,
+            "file_retry_blocked": False,
             "permission_failure": None,
             "permission_stop_unconfirmed": False,
         }
@@ -1412,6 +1414,7 @@ class SandboxLink:
             tool_stop_unconfirmed=waiter["tool_stop_unconfirmed"],
             idle_failure=waiter["idle_failure"],
             idle_stop_unconfirmed=waiter["idle_stop_unconfirmed"],
+            file_retry_blocked=waiter["file_retry_blocked"],
             permission_failure=waiter["permission_failure"],
             permission_stop_unconfirmed=waiter["permission_stop_unconfirmed"],
             platform_failure=bool(
@@ -1726,6 +1729,21 @@ class SandboxLink:
                 )
             ):
                 tier = "deny"
+            if requires_file_review(method, params):
+                tier = "deny"
+                summary["block_code"] = "file_retry_requires_review"
+                # Never transfer an earlier turn's rejection to its successor.
+                context = (waiter or {}).get("stall_context") or {}
+                if (
+                    waiter
+                    and thread_id
+                    and waiter["thread_id"] == thread_id
+                    and self.active_turns.get(thread_id) == turn_id
+                    and task
+                    and task.get("active_attempt_id")
+                    and context.get("attempt_id") == str(task["active_attempt_id"])
+                ):
+                    waiter["file_retry_blocked"] = True
             if granted and not after_decline and tier != "deny":
                 tier, source = "allow", "task_grant"
             elif tier == "allow":

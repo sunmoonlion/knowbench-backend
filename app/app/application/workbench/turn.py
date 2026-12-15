@@ -47,6 +47,7 @@ class TurnResult:
     usage_final: bool = False
     # A matching completion event or verified idle state, never just an RPC ack.
     completion_confirmed: bool = False
+    file_retry_blocked: bool = False
 
 
 class TurnDriver(Protocol):

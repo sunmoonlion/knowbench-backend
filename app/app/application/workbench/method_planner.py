@@ -227,6 +227,8 @@ class MethodPlanner:
             if attempt["status"] == AttemptState.CREATED:
                 await led.attempt_transition(attempt_id, AttemptState.RUNNING)
             task = await repo.get_task(task_id)
+            if result.file_retry_blocked and not task.get("cancel_requested_at"):
+                return await led.hold_file_retry(task, attempt_id, result)
             target = AttemptState.COMPLETED
             failure = None
             if task.get("cancel_requested_at"):

@@ -243,7 +243,17 @@ class FakeAppServer:
                 "reason": "write outside workspace",
             }
             file_ask = {"reason": "apply patch inside the project"}
-            if "NEED_APPROVAL_TWICE" in text:
+            if "RETRY_FILE_WRITE" in text:
+                asks = [
+                    (
+                        "file",
+                        {
+                            "reason": "command failed; retry without sandbox?",
+                            "grantRoot": None,
+                        },
+                    )
+                ]
+            elif "NEED_APPROVAL_TWICE" in text:
                 asks = [("command", command_ask), ("command", command_ask)]
             elif "NEED_APPROVAL_THEN_FILE" in text:
                 asks = [("command", command_ask), ("file", file_ask)]
@@ -1948,40 +1958,123 @@ async def _approval_rows(db, sid):
         return [tuple(x) for x in r.all()]
 
 
-async def test_task_runtime_policy_lets_in_project_file_changes_through_without_asking(
+@pytest.mark.parametrize(
+    ("retry", "granted"), [(False, False), (True, False), (True, True)]
+)
+async def test_task_file_policy_distinguishes_initial_patch_from_unrestricted_retry(
     db,
+    retry,
+    granted,
 ):
     fake = FakeAppServer()
     await fake.start()
     runner = None
     try:
-        _, sb, sid = await seed(db, fake, kind="expert")
+        _, _, sid = await seed(db, fake, kind="expert")
         runner = build_runner(
             db, publisher=RedisPublisher(None, "t"), runner_id="r1", poll_seconds=0.05
         )
         await runner.run_once()
-        await _task_runtime_task(db, sid, "NEED_FILE_APPROVAL", "pol-0001")
-        async with db() as s:
-            repo = WorkbenchRepository(s)
-            async with repo.transaction():
-                await repo.enqueue_command(
-                    session_id=sid, sandbox_id=sb, kind="noop", payload={}
-                )
+        tid = await _task_runtime_task(
+            db, sid, "RETRY_FILE_WRITE" if retry else "NEED_FILE_APPROVAL", "pol-0001"
+        )
+        if granted:
+            async with db() as s:
+                repo = WorkbenchRepository(s)
+                async with repo.transaction():
+                    await repo.insert_tool_grant(
+                        session_id=sid,
+                        task_id=tid,
+                        category="file_change_in_project",
+                        command_prefix=None,
+                        granted_by=OWNER,
+                    )
         await _pump(runner)
+
+        decision = "decline" if retry else "accept"
 
         async def decided():
             return any(
-                (d.get("result") or {}).get("decision") == "accept"
+                (d.get("result") or {}).get("decision") == decision
                 for d in fake.approval_decisions
             )
 
         assert await wait_for(decided)
         assert await _pending(db, sid, "tool_approval") == []
         rows = await _approval_rows(db, sid)
-        assert rows[0] == ("accept", "policy", "runtime", "plan")
+        assert rows[0] == (decision, "policy", "runtime", "plan")
         async with db() as s:
             events = await WorkbenchRepository(s).list_events(session_id=sid)
         assert any(e["type"] == "approval/policy" for e in events)
+
+        if retry:
+            from app.application.workbench.expert_desk import ExpertDesk
+            from app.application.workbench.interactions import answer_interaction
+            from app.domain.workbench.errors import InteractionRejected
+
+            await runner.wait_drivers(timeout=5)
+            await _pump(runner, times=2)
+            rows = await _approval_rows(db, sid)
+            [review] = await _pending(db, sid, "input")
+            async with db() as s:
+                details = await ExpertDesk(
+                    WorkbenchRepository(s, browser_view=True)
+                ).review(
+                    interaction_id=str(review["id"]),
+                    owner_actor_id=OWNER,
+                )
+                assert details["where"]["about"] == "文件写入待核对"
+                assert "原写入结果不明" in details["why"]
+                assert [o["id"] for o in details["pending"]["options"]] == [
+                    "stop",
+                    "reviewed_rework",
+                ]
+                assert "新费用" in details["pending"]["options"][1]["consequence"]
+            async with db() as s:
+                repo = WorkbenchRepository(s)
+                [attempt] = await repo.list_attempts(tid)
+                events = await repo.list_events(session_id=sid)
+                assert attempt["failure_code"] == "file_retry_requires_review"
+                assert attempt["refs"]["usage_pending"]
+                assert str(review["attempt_id"]) == str(attempt["id"])
+                assert not any(e["type"] == "step/rejected" for e in events)
+                token = next(
+                    e["payload"]["token"]
+                    for e in events
+                    if e["type"] == "interaction/opened"
+                    and e["payload"]["interaction_id"] == str(review["id"])
+                )
+                for choice in ("accept", "rework", None):
+                    with pytest.raises(InteractionRejected):
+                        await Ledger(repo).respond_interaction(
+                            str(review["id"]),
+                            token=token,
+                            response={"decision": choice},
+                            owner_actor_id=OWNER,
+                        )
+                choice = "reviewed_rework" if granted else "stop"
+                done = await answer_interaction(
+                    repo,
+                    str(review["id"]),
+                    token=token,
+                    response={"decision": choice},
+                    owner_actor_id=OWNER,
+                )
+                assert done["state"] == ("QUEUED" if granted else "FAILED")
+                with pytest.raises(InteractionRejected):
+                    await answer_interaction(
+                        repo,
+                        str(review["id"]),
+                        token=token,
+                        response={"decision": choice},
+                        owner_actor_id=OWNER,
+                    )
+            assert rows == [("decline", "policy", "runtime", "plan")]
+            [result] = [e for e in events if e["type"] == "approval/policy"]
+            assert (
+                result["payload"]["subject"]["block_code"]
+                == "file_retry_requires_review"
+            )
         await runner.wait_drivers(timeout=5)
     finally:
         try:

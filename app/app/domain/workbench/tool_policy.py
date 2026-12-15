@@ -115,6 +115,20 @@ def command_tokens(command: Any) -> tuple[str, ...]:
     return ()
 
 
+def requires_file_review(method: str, params: dict[str, Any]) -> bool:
+    """Pinned Codex retries a failed patch without sandbox on approval.
+
+    This request has no verified write result or base. Even grantRoot=null
+    does not make it an ordinary first project write.
+    """
+    if method != "item/fileChange/requestApproval":
+        return False
+    reason = params.get("reason")
+    return isinstance(reason, str) and "retry without sandbox" in " ".join(
+        reason.casefold().split()
+    )
+
+
 def classify(method: str, params: dict[str, Any]) -> tuple[str, tuple[str, ...]]:
     """请求 → 类别 + 命令参数。
 

@@ -306,6 +306,47 @@ async def test_concurrent_interaction_responses_only_one_wins(db):
     assert results.count("ok") == 1
 
 
+async def test_unconfirmed_file_retry_holds_project_without_offering_another_turn(db):
+    from app.application.workbench.turn import TurnResult
+
+    _, _, sid = await seed(db, kind="expert")
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        led = Ledger(repo)
+        tid = (await led.handover(handover(sid), owner_actor_id=OWNER))["task_id"]
+        await led.transition(tid, TaskState.VALIDATING)
+        await led.transition(tid, TaskState.QUEUED)
+        aid = (
+            await led.open_attempt(
+                tid,
+                human_role="not_required",
+                ai_role=NO_AI,
+                step_id="rewrite",
+                step_version="1",
+                reserve=Decimal("0.5"),
+            )
+        )["attempt_id"]
+        await led.attempt_transition(aid, AttemptState.RUNNING)
+        result = TurnResult(
+            turn_id="turn-1",
+            final_text="unconfirmed",
+            tokens={},
+            cost=Decimal("0.10"),
+            file_retry_blocked=True,
+            environment_lost=True,
+        )
+        async with repo.transaction():
+            task = await repo.get_task(tid, for_update=True)
+            assert await led.hold_file_retry(task, aid, result) == TaskState.FAILED
+        task = await repo.get_task(tid)
+        assert (
+            task["original_input"]["client_context"]["turn_open"]["attempt_id"] == aid
+        )
+        assert not task["active_interaction_id"]
+        assert (await repo.get_attempt(aid))["refs"]["usage_pending"]
+        assert Decimal(task["budget"]["reserved"]) == Decimal("0.5")
+
+
 async def test_budget_hard_stop_enters_waiting_resource_and_topup_resumes(db):
     _, _, sid = await seed(db, kind="expert")
     async with db() as s:

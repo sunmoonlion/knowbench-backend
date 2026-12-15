@@ -24,6 +24,7 @@ from app.application.workbench.catalog import (
     require_dynamic_owner,
     retired_fixed_task,
 )
+from app.application.workbench.turn import TurnResult
 from app.domain.workbench.ai_roles import ExecutionDuty
 from app.domain.workbench.errors import (
     BudgetExhausted,
@@ -496,6 +497,70 @@ class Ledger:
                 started = await self._start_next_queued(project_id, lane=lane)
                 first = first or started
             return first
+
+    async def hold_file_retry(
+        self, task: dict[str, Any], attempt_id: str, result: TurnResult
+    ) -> str:
+        """Settle the blocked attempt before acceptance, planning or automatic rework."""
+        if (
+            str(task.get("active_attempt_id")) != attempt_id
+            or not result.file_retry_blocked
+        ):
+            raise IdempotencyConflict("File review requires the active attempt")
+        task_id = str(task["id"])
+        attempt = await self.repo.get_attempt(attempt_id)
+        code = "file_retry_requires_review"
+        known = result.usage_final and result.cost is not None
+        await self.attempt_transition(
+            attempt_id,
+            AttemptState.FAILED,
+            consumed=result.cost if known and result.cost is not None else Decimal("0"),
+            usage_pending=not known,
+            pending_cost=None if known else result.cost,
+            tokens=result.tokens,
+            turn_id=result.turn_id,
+            failure_code=code,
+            retryable=False,
+        )
+        if not result.completion_confirmed:
+            return (
+                await self.transition(
+                    task_id,
+                    TaskState.FAILED,
+                    reason={"platform": True, "code": "file_retry_stop_unconfirmed"},
+                    original_input=_turn_open(task, attempt_id),
+                )
+            )["state"]
+        note = "已阻止放宽限制后重新写入。请核对本轮文件变更和当前版本。原写入结果不明时，请勿重做。"
+        await self.repo.append_event(
+            session_id=str(task["session_id"]),
+            kind="task",
+            event_type="step/stopped",
+            payload={
+                "step_id": attempt["step_id"],
+                "note": note,
+                "by": "policy",
+                "reason": code,
+            },
+            task_id=task_id,
+            attempt_id=attempt_id,
+        )
+        await self.open_interaction(
+            task_id,
+            kind="input",
+            waiting_reason=WaitingReason.INPUT,
+            attempt_id=attempt_id,
+            prompt=InteractionPrompt(
+                title="请核对文件后再决定是否重做",
+                question=note,
+                options=[
+                    {"id": "stop", "label": "停止"},
+                    {"id": "reviewed_rework", "label": "已核对，重做这一步"},
+                ],
+                subject={"step_id": attempt["step_id"], "block_code": code},
+            ),
+        )
+        return TaskState.WAITING
 
     async def settle_unattended(
         self,
@@ -1704,6 +1769,16 @@ class Ledger:
             ):
                 raise InteractionRejected(
                     "subject digest mismatch", interaction_id=interaction_id
+                )
+            if (
+                it["kind"] == "input"
+                and ((it.get("prompt") or {}).get("subject") or {}).get("block_code")
+                == "file_retry_requires_review"
+                and response.get("decision") not in ("stop", "reviewed_rework")
+            ):
+                raise InteractionRejected(
+                    "File review requires an explicit decision",
+                    interaction_id=interaction_id,
                 )
             if it["kind"] == "tool_approval":
                 # Use only the choices issued for this action. Only the runner can

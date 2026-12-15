@@ -60,6 +60,8 @@ def consequence(
         }.get(option, "")
     if kind == "question":
         return ""
+    if option == "reviewed_rework":
+        return "确认已核对原写入结果。专家在原限制下重新执行这一步，可能产生新费用。"
     if option == "rework":
         # 不说「预留多少」：请专家已经不填预算上限了，花多少页面上实时看得到
         return "专家重做这一步。重做要再花钱，花了多少顶部实时显示"
@@ -115,6 +117,9 @@ def review_view(
     kind = str(interaction["kind"])
     subject = dict(prompt.get("subject") or {})
     declined = bool(subject.get("out_of_scope"))
+    file_review = (
+        kind == "input" and subject.get("block_code") == "file_retry_requires_review"
+    )
     last = (step or {}).get("attempts") or []
     failed = [
         {"label": c["label"], "message": c["message"]}
@@ -148,7 +153,11 @@ def review_view(
         if step is None
         else {"index": step["index"], "title": step["title"]},
         "origin": origin,
-        "about": OUT_OF_SCOPE if declined else KIND_WORDS.get(kind, kind),
+        "about": "文件写入待核对"
+        if file_review
+        else OUT_OF_SCOPE
+        if declined
+        else KIND_WORDS.get(kind, kind),
     }
     view: dict[str, Any] = {
         "interaction_id": str(interaction["id"]),
@@ -161,6 +170,7 @@ def review_view(
         "where": where,
         "why": prompt.get("question", "")
         if subject.get("planning_failure")
+        or file_review
         or kind in ("review_adjudication", "review_route_confirmation")
         else why(
             kind,

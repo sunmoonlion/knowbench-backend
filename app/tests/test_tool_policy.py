@@ -15,6 +15,7 @@ from app.domain.workbench.tool_policy import (
     grant_matches,
     grant_prefix,
     merge_policy,
+    requires_file_review,
 )
 
 
@@ -101,3 +102,15 @@ def test_dependents_follow_input_refs():
     wf = [S("a", "A"), S("b", "B", ("A",)), S("c", "C", ("A", "B")), S("d", "D")]
     assert [d["step_id"] for d in dependents(wf, "a")] == ["b", "c"]
     assert dependents(wf, "d") == []
+
+
+def test_failed_patch_requires_review_even_with_no_grant_root():
+    method = "item/fileChange/requestApproval"
+    params = {"grantRoot": None, "reason": "command failed; retry without sandbox?"}
+    assert requires_file_review(method, params)
+    assert requires_file_review(
+        method, {**params, "reason": " RETRY   without Sandbox? "}
+    )
+    assert not requires_file_review(method, {"reason": "new patch"})
+    assert not requires_file_review(method, {})
+    assert not requires_file_review("item/commandExecution/requestApproval", params)
