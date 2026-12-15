@@ -24,7 +24,11 @@ from app.application.ports.workbench import (
     WorkbenchStore,
     WorkbenchStores,
 )
-from app.application.workbench import cleanup_observation, collaboration_runtime
+from app.application.workbench import (
+    cleanup_observation,
+    collaboration_runtime,
+    runner_observation,
+)
 from app.application.workbench.catalog import retirement_code
 from app.application.workbench.default_agent import Assignment
 from app.application.workbench.deliverable_check import DeliverableCheck
@@ -2626,6 +2630,7 @@ class Runner:
 
     async def run_forever(self) -> None:
         log.info("workbench runner starting id=%s", self.runner_id)
+        activity = runner_observation.RunnerObservation(self.stores, self.poll_seconds)
         observation = asyncio.create_task(
             cleanup_observation.watch(self.stores), name="cleanup-observation"
         )
@@ -2635,7 +2640,19 @@ class Runner:
                     n = await self.run_once()
                 except Exception:  # noqa: BLE001
                     log.exception("runner iteration failed")
+                    activity.completed(successful=False, connections=0)
                     n = 0
+                else:
+                    activity.completed(
+                        successful=not self.reconcile_failures,
+                        connections=sum(
+                            1
+                            for sid, link in self.links.items()
+                            if sid in self.leased
+                            and link.client
+                            and link.client.connected
+                        ),
+                    )
                 if n == 0:
                     try:
                         await asyncio.wait_for(
@@ -2646,7 +2663,10 @@ class Runner:
         finally:
             observation.cancel()
             await asyncio.gather(observation, return_exceptions=True)
-            await self._shutdown()
+            try:
+                await self._shutdown()
+            finally:
+                await activity.close()
 
     async def _shutdown(self) -> None:
         running = list(self.driving.values())

@@ -18,6 +18,9 @@ ACTIONS = {
     "cleanup": [
         "knowbench.runtime"
     ],
+    "platform_agent": [
+        "knowbench.runtime"
+    ],
     "runtime_queue": [
         "knowbench.runtime"
     ],
@@ -98,6 +101,9 @@ ACTIONS = {
     ]
 }
 PAGES = {
+    "platform-agent": [
+        "knowbench.runtime"
+    ],
     "runtime-issues": [
         "knowbench.runtime"
     ],
@@ -105,4 +111,4 @@ PAGES = {
         "knowbench.integration"
     ]
 }
-VERSION = "dadc330ab1b77e270e6eecae35ad5bb844579241e4c26430e92f5b950b45a204"
+VERSION = "d4d1341272539978f30ec20cbd2d53fb1f0d0b93d9623d3c0cb8eb5679f473ee"

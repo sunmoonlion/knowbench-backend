@@ -25,7 +25,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from app.application.dto.outbox import OutboxEvent
-from app.application.ports.workbench import ActivityPage
+from app.application.ports.workbench import COMMAND_BATCH, ActivityPage
 from app.application.workbench import collaboration_runtime
 from app.domain.workbench.ai_roles import INTERACTOR
 from app.domain.workbench.errors import (
@@ -4130,6 +4130,88 @@ class WorkbenchRepository(
         return cid
 
     # ---------- sandbox leases（runner 分片，F-LEDGER-02） ----------
+    async def record_runner_poll(
+        self,
+        instance: uuid.UUID,
+        *,
+        definition: str | None,
+        version: str | None,
+        successful: bool,
+        connections: int,
+        valid_seconds: int,
+    ) -> None:
+        await self.session.execute(
+            text("""
+            INSERT INTO workbench_runner_observations
+                (instance, definition, version, observed_at, valid_until, successful, connections)
+            VALUES (:instance, :definition, :version, statement_timestamp(),
+                statement_timestamp()+make_interval(secs => :ttl), :ok, :connections)
+            ON CONFLICT (instance) DO UPDATE SET
+                definition=excluded.definition, version=excluded.version,
+                observed_at=excluded.observed_at, valid_until=excluded.valid_until,
+                successful=excluded.successful, connections=excluded.connections
+        """),
+            dict(
+                instance=instance,
+                definition=definition,
+                version=version,
+                ttl=valid_seconds,
+                ok=successful,
+                connections=connections,
+            ),
+        )
+        await self.session.execute(
+            text("""
+            DELETE FROM workbench_runner_observations
+            WHERE valid_until < statement_timestamp() - interval '1 day'
+        """)
+        )
+
+    async def forget_runner(self, instance: uuid.UUID) -> None:
+        await self.session.execute(
+            text("""
+            DELETE FROM workbench_runner_observations WHERE instance=:instance
+        """),
+            dict(instance=instance),
+        )
+
+    async def platform_activity(
+        self, definition: str | None, version: str | None
+    ) -> dict[str, Any]:
+        # No lease acquisition, retry or reconciliation on the diagnostic path.
+        result = await self.session.execute(
+            text(f"""
+            WITH pulses AS (
+                SELECT observed_at, connections, successful,
+                       valid_until > statement_timestamp() AS recent,
+                       (definition=:definition AND version=:version) IS TRUE AS matches
+                FROM workbench_runner_observations
+            ), service AS (
+                SELECT max(observed_at) AS last_report,
+                       count(*) FILTER (WHERE recent AND matches AND successful) AS polling,
+                       count(*) FILTER (WHERE recent AND matches AND NOT successful) AS failing,
+                       count(*) FILTER (WHERE recent AND NOT matches) AS other_versions,
+                       count(*) FILTER (WHERE NOT recent) AS stale,
+                       sum(connections) FILTER (WHERE recent AND matches AND successful) AS connections
+                FROM pulses
+            ), commands AS (
+                SELECT count(*) FILTER (WHERE status='pending' AND dispatch_state='ready') AS waiting,
+                       count(*) FILTER (WHERE status='claimed' AND dispatch_state IN ('ready','sent')) AS claimed,
+                       count(*) FILTER (WHERE {_DISPATCH_HOLD}) AS needs_check,
+                       min(created_at) FILTER (WHERE status='pending' AND dispatch_state='ready') AS first_wait
+                FROM workbench_commands
+                WHERE status IN ('pending','claimed') OR {_DISPATCH_HOLD}
+            )
+            SELECT statement_timestamp() AS checked_at, service.*, waiting, claimed, needs_check,
+                greatest(0, floor(extract(epoch FROM statement_timestamp()-first_wait)))::bigint AS oldest_seconds,
+                (SELECT count(*) FROM workbench_sandbox_leases
+                 WHERE expires_at > statement_timestamp()) AS live_leases
+            FROM service CROSS JOIN commands
+        """),
+            dict(definition=definition, version=version),
+        )
+        return dict(result.mappings().one())
+
     async def acquire_leases(self, *, runner_id: str, ttl_seconds: int) -> list[str]:
         """给有待办命令、或有委托要人推（排队、在跑、等审批）的沙箱拿租约：没有租约、租约已过期、或本来就是这个名字的才拿得到；返回拿到的沙箱 id。哪些是本进程新拿到的，由 runner 自己记（0034）。"""
         r = await self.session.execute(
@@ -4338,7 +4420,7 @@ class WorkbenchRepository(
         ]
 
     async def claim_commands(
-        self, *, claimed_by: str, limit: int = 20
+        self, *, claimed_by: str, limit: int = COMMAND_BATCH
     ) -> list[dict[str, Any]]:
         r = await self.session.execute(
             text(

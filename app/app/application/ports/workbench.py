@@ -12,11 +12,15 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 from typing import Any, Protocol
+from uuid import UUID
 
 from app.domain.workbench.scheduling import ProjectLane
 
 NotificationHandler = Callable[[str, dict[str, Any]], Awaitable[None]]
 ServerRequestHandler = Callable[[Any, str, dict[str, Any]], Awaitable[None]]
+
+
+COMMAND_BATCH = 20
 
 
 @dataclass(frozen=True)
@@ -240,6 +244,23 @@ class WorkbenchStore(Protocol):
     ) -> AbstractAsyncContextManager[None]:
         """最外层退出时提交，出错时回滚。independent 要求进入时无外层事务块。"""
         ...
+
+    async def record_runner_poll(
+        self,
+        instance: UUID,
+        *,
+        definition: str | None,
+        version: str | None,
+        successful: bool,
+        connections: int,
+        valid_seconds: int,
+    ) -> None: ...
+
+    async def forget_runner(self, instance: UUID) -> None: ...
+
+    async def platform_activity(
+        self, definition: str | None, version: str | None
+    ) -> dict[str, Any]: ...
 
     async def cleanup_backlog(self) -> dict[str, dict[str, int]]: ...
 
@@ -998,7 +1019,7 @@ class WorkbenchStore(Protocol):
         ...
 
     async def claim_commands(
-        self, *, claimed_by: str, limit: int = 20
+        self, *, claimed_by: str, limit: int = COMMAND_BATCH
     ) -> list[dict[str, Any]]: ...
 
     async def require_dispatch(
