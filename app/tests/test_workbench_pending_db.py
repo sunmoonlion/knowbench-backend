@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy import text
 from test_workbench_ledger_db import OTHER, OWNER, handover, seed
 from test_workbench_ledger_db import db as db
+from test_workbench_native_waits_db import ask, start
 
 from app.application.workbench.expert_desk import ExpertDesk
 from app.application.workbench.ledger import Ledger
@@ -120,13 +121,12 @@ async def test_more_than_one_hundred_with_tied_deadline_and_changed_cursor(db):
 
 
 async def test_same_task_keeps_both_actions_separate(db):
-    _, _, sid = await seed(db)
+    sid, tid, aid = await start(db)
     async with db() as s:
         repo = WorkbenchRepository(s, browser_view=True)
-        task = await Ledger(repo).handover(handover(sid), owner_actor_id=OWNER)
+        a = (await ask(Ledger(repo), tid, aid, "a"))["interaction_id"]
+        b = (await ask(Ledger(repo), tid, aid, "b"))["interaction_id"]
         async with repo.transaction():
-            a, _ = await add(repo, sid, task_id=task["task_id"])
-            b, _ = await add(repo, sid, task_id=task["task_id"])
             await add(repo, sid)
         desk = ExpertDesk(repo)
         first = await desk.waiting_page(owner_actor_id=OWNER, limit=1, expert_only=True)
@@ -136,7 +136,7 @@ async def test_same_task_keeps_both_actions_separate(db):
         assert first["total"] == second["total"] == 2
         entries = first["interactions"] + second["interactions"]
         assert {row["interaction_id"] for row in entries} == {a, b}
-        assert {row["where"]["task"]["id"] for row in entries} == {task["task_id"]}
+        assert {row["where"]["task"]["id"] for row in entries} == {tid}
         assert all("token" not in row and "token_hash" not in row for row in entries)
         assert (await desk.waiting_page(owner_actor_id=OWNER))["total"] == 3
 

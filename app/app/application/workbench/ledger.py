@@ -73,6 +73,27 @@ from app.domain.workbench.tokens import token_hash
 INTERACTION_TTL = timedelta(hours=72)
 
 
+def _same_turn_waits(task: dict[str, Any], waits: list[dict[str, Any]]) -> bool:
+    """Only independent requests of the running native turn share its revision."""
+    attempt = task.get("active_attempt_id")
+    if not attempt or not waits or task.get("cancel_requested_at"):
+        return False
+    request_ids = {row["request_id"] for row in waits}
+    return (
+        task["state"] == TaskState.WAITING
+        and task["waiting_reason"] in (WaitingReason.APPROVAL, WaitingReason.INPUT)
+        and len(request_ids) == len(waits)
+        and all(request_ids)
+        and all(
+            row["kind"] in ("tool_approval", "question")
+            and row["attempt_id"] == attempt
+            and row["session_id"] == task["session_id"]
+            and row["target_state_version"] == task["state_version"]
+            for row in waits
+        )
+    )
+
+
 def _budget(row: dict[str, Any]) -> Budget:
     b = row["budget"]
     return Budget(
@@ -909,10 +930,17 @@ class Ledger:
 
     async def _waits_on_codex(self, task: dict[str, Any]) -> bool:
         """委托在等 Codex 那一轮里的请求（审批、反问，交互带 request_id）：那一轮还开着。"""
-        if task["state"] != TaskState.WAITING or not task.get("active_interaction_id"):
+        if task["state"] != TaskState.WAITING:
             return False
-        it = await self.repo.get_interaction(str(task["active_interaction_id"]))
-        return bool(((it.get("prompt") or {}).get("subject") or {}).get("request_id"))
+        waits = await self.repo.task_waits(str(task["id"]))
+        return bool(waits) and all(
+            row["request_id"]
+            and (
+                row["attempt_id"] is None
+                or row["attempt_id"] == task.get("active_attempt_id")
+            )
+            for row in waits
+        )
 
     async def release_turn(
         self, task_id: str, *, expired: bool = False, attempt_id: str | None = None
@@ -1535,9 +1563,25 @@ class Ledger:
         """Task 进 WAITING 与创建 Interaction 同一提交（state-machine.md「WAITING 与 Interaction」）。令牌只在事件里出现一次，表里只存哈希。"""
         async with self.repo.transaction():
             task = await self.repo.get_task(task_id, for_update=True)
-            validate_task_transition(
-                task["state"], TaskState.WAITING, waiting_reason=waiting_reason
-            )
+            additional = task["state"] == TaskState.WAITING
+            if additional:
+                waits = await self.repo.task_waits(task_id)
+                request_id = prompt.subject.get("request_id")
+                if not (
+                    _same_turn_waits(task, waits)
+                    and attempt_id == str(task["active_attempt_id"])
+                    and kind in ("tool_approval", "question")
+                    and waiting_reason in (WaitingReason.INPUT, WaitingReason.APPROVAL)
+                    and request_id
+                    and all(str(request_id) != row["request_id"] for row in waits)
+                ):
+                    raise InteractionRejected(
+                        "request does not belong to the waiting turn"
+                    )
+            else:
+                validate_task_transition(
+                    task["state"], TaskState.WAITING, waiting_reason=waiting_reason
+                )
             token = secrets.token_urlsafe(32)
             version = int(task["state_version"])
             iid = await self.repo.insert_interaction(
@@ -1548,28 +1592,29 @@ class Ledger:
                 prompt=prompt.model_dump(),
                 subject_digest=subject_digest,
                 token=token,
-                target_state_version=version + 1,
+                target_state_version=version if additional else version + 1,
                 expires_at=datetime.now(UTC) + ttl,
             )
-            await self.repo.cas_task(
-                task_id,
-                expected_version=version,
-                state=TaskState.WAITING,
-                waiting_reason=waiting_reason,
-                active_interaction_id=iid,
-            )
-            await self.repo.append_event(
-                session_id=str(task["session_id"]),
-                kind="task",
-                event_type="task/state",
-                payload={
-                    "task_id": task_id,
-                    "from": task["state"],
-                    "to": TaskState.WAITING,
-                    "waiting_reason": waiting_reason,
-                },
-                task_id=task_id,
-            )
+            if not additional:
+                await self.repo.cas_task(
+                    task_id,
+                    expected_version=version,
+                    state=TaskState.WAITING,
+                    waiting_reason=waiting_reason,
+                    active_interaction_id=iid,
+                )
+                await self.repo.append_event(
+                    session_id=str(task["session_id"]),
+                    kind="task",
+                    event_type="task/state",
+                    payload={
+                        "task_id": task_id,
+                        "from": task["state"],
+                        "to": TaskState.WAITING,
+                        "waiting_reason": waiting_reason,
+                    },
+                    task_id=task_id,
+                )
             ev = await self.repo.append_event(
                 session_id=str(task["session_id"]),
                 kind="interaction",
@@ -1596,9 +1641,10 @@ class Ledger:
         response: dict[str, Any],
         owner_actor_id: str,
         subject_digest: str | None = None,
+        target_state_version: int | None = None,
         resume_to: TaskState = TaskState.QUEUED,
     ) -> dict[str, Any]:
-        """原子消费（AT-07）：重复、过期、异键、跨 Task、摘要不符一律拒绝；成功后 Task 回 QUEUED（或 VALIDATING）。"""
+        """原子消费（AT-07）：重复、过期、异键、跨 Task、摘要不符一律拒绝；同轮其他请求仍等待，最后一项才允许推进委托。"""
         async with self.repo.transaction():
             it = await self.repo.get_interaction(
                 interaction_id, owner_actor_id=owner_actor_id
@@ -1613,6 +1659,13 @@ class Ledger:
             it = await self.repo.get_interaction(
                 interaction_id, for_update=True, owner_actor_id=owner_actor_id
             )
+            if (
+                target_state_version is not None
+                and target_state_version != it["target_state_version"]
+            ):
+                raise StaleStateVersion(
+                    "the decision changed while waiting for the task"
+                )
             questions = ((it.get("prompt") or {}).get("subject") or {}).get(
                 "questions"
             ) or []
@@ -1650,6 +1703,31 @@ class Ledger:
                         "decision not offered for this approval",
                         interaction_id=interaction_id,
                     )
+            remaining = []
+            if task is not None:
+                waits = await self.repo.task_waits(str(task["id"]))
+                current = any(str(w["id"]) == interaction_id for w in waits)
+                legacy = (
+                    len(waits) == 1
+                    and str(task["active_interaction_id"]) == interaction_id
+                )
+                if (
+                    not current
+                    or task["state"] != TaskState.WAITING
+                    or (not legacy and not _same_turn_waits(task, waits))
+                ):
+                    raise InteractionRejected(
+                        "interaction does not belong to the task's current wait",
+                        interaction_id=interaction_id,
+                    )
+                if it["target_state_version"] is not None and int(
+                    task["state_version"]
+                ) != int(it["target_state_version"]):
+                    raise InteractionRejected(
+                        "task moved on since this interaction was opened",
+                        interaction_id=interaction_id,
+                    )
+                remaining = [w for w in waits if str(w["id"]) != interaction_id]
             if not await self.repo.consume_interaction(
                 interaction_id, response=response, responded_by=owner_actor_id
             ):
@@ -1663,21 +1741,6 @@ class Ledger:
                 "consumed": True,
             }
             if task is not None:
-                if (
-                    task["active_interaction_id"] is None
-                    or str(task["active_interaction_id"]) != interaction_id
-                ):
-                    raise InteractionRejected(
-                        "interaction does not belong to the task's current wait",
-                        interaction_id=interaction_id,
-                    )
-                if it["target_state_version"] is not None and int(
-                    task["state_version"]
-                ) != int(it["target_state_version"]):
-                    raise InteractionRejected(
-                        "task moved on since this interaction was opened",
-                        interaction_id=interaction_id,
-                    )
                 await self.repo.append_event(
                     session_id=str(task["session_id"]),
                     kind="interaction",
@@ -1689,6 +1752,21 @@ class Ledger:
                     },
                     task_id=str(task["id"]),
                 )
+                if remaining:
+                    next_wait = remaining[0]
+                    await self.repo.point_to_wait(
+                        str(task["id"]),
+                        version=task["state_version"],
+                        interaction_id=str(next_wait["id"]),
+                        waiting_reason=WaitingReason.APPROVAL
+                        if next_wait["kind"] == "tool_approval"
+                        else WaitingReason.INPUT,
+                    )
+                    return {
+                        **result,
+                        "state": TaskState.WAITING,
+                        "state_version": task["state_version"],
+                    }
                 from app.application.workbench.formal_review_rework import (
                     ADJUDICATE,
                     CHANGE_ROUTE,

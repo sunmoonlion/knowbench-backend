@@ -1,0 +1,273 @@
+"""A native turn can ask two independent questions before either is answered."""
+
+from decimal import Decimal
+
+import pytest
+from sqlalchemy import text
+from test_workbench_ledger_db import OTHER, OWNER, handover, seed
+from test_workbench_ledger_db import db as db
+from test_workbench_routes import make_client as make_client
+
+from app.application.workbench.expert_desk import ExpertDesk
+from app.application.workbench.interactions import answer_interaction
+from app.application.workbench.ledger import Ledger
+from app.domain.workbench.ai_roles import NO_AI
+from app.domain.workbench.errors import InteractionRejected, NotFound
+from app.domain.workbench.models import InteractionPrompt
+from app.domain.workbench.states import AttemptState, TaskState, WaitingReason
+from app.infrastructure.workbench.repository import WorkbenchRepository
+
+
+async def start(db):
+    _, _, sid = await seed(db)
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        led = Ledger(repo)
+        tid = (await led.handover(handover(sid), owner_actor_id=OWNER))["task_id"]
+        await led.transition(tid, TaskState.VALIDATING)
+        await led.transition(tid, TaskState.QUEUED)
+        aid = (
+            await led.open_attempt(
+                tid,
+                human_role="not_required",
+                ai_role=NO_AI,
+                step_id="compare",
+                step_version="1",
+                reserve=Decimal("0.5"),
+            )
+        )["attempt_id"]
+        await led.attempt_transition(aid, AttemptState.RUNNING, turn_id="one-turn")
+        return sid, tid, aid
+
+
+async def ask(led, tid, aid, rid):
+    return await led.open_interaction(
+        tid,
+        kind="tool_approval",
+        attempt_id=aid,
+        waiting_reason=WaitingReason.APPROVAL,
+        subject_digest=rid * 64,
+        prompt=InteractionPrompt(
+            title="动作" + rid,
+            question="允许一次吗？",
+            subject={"request_id": rid},
+            options=[
+                {"id": "accept", "label": "允许一次"},
+                {"id": "decline", "label": "拒绝"},
+            ],
+        ),
+    )
+
+
+@pytest.mark.parametrize("order", ["ab", "ba"])
+async def test_two_questions_in_one_turn_can_be_decided_in_either_order(db, order):
+    sid, tid, aid = await start(db)
+    first, last = order
+    async with db() as s:
+        repo = WorkbenchRepository(s, browser_view=True)
+        led = Ledger(repo)
+        pair = {r: await ask(led, tid, aid, r) for r in "ab"}
+        desk = ExpertDesk(repo)
+        both = await desk.waiting_page(owner_actor_id=OWNER)
+        assert both["total"] == 2
+        assert {i["attempt_id"] for i in both["interactions"]} == {aid}
+        revision = (await repo.get_task(tid))["state_version"]
+        assert {i["target_state_version"] for i in both["interactions"]} == {revision}
+
+        async def respond(r, decision, **extra):
+            args = {
+                "token": pair[r]["token"],
+                "owner_actor_id": OWNER,
+                "subject_digest": r * 64,
+                "response": {"decision": decision},
+            }
+            return await answer_interaction(
+                repo, pair[r]["interaction_id"], **(args | extra)
+            )
+
+        with pytest.raises(NotFound):
+            await respond(first, "accept", owner_actor_id=OTHER)
+        with pytest.raises(InteractionRejected):
+            await respond(first, "accept", subject_digest=last * 64)
+        with pytest.raises(InteractionRejected):
+            await respond(first, "accept", token=pair[last]["token"])
+        assert (await desk.waiting_page(owner_actor_id=OWNER))["total"] == 2
+        result = await respond(first, "decline")
+        assert result["state"] == "WAITING"
+        task = await repo.get_task(tid)
+        assert str(task["active_interaction_id"]) == pair[last]["interaction_id"]
+        assert task["state"] == "WAITING"
+        assert (await desk.waiting_page(owner_actor_id=OWNER))["total"] == 1
+        with pytest.raises(InteractionRejected):
+            await respond(first, "accept")
+        original = await desk.review(
+            pair[first]["interaction_id"], owner_actor_id=OWNER
+        )
+        assert original["decision"]["chosen"] == "decline"
+        assert original["pending"]["options"] == []
+        assert (
+            await s.scalar(
+                text(
+                    "select count(*) from workbench_commands where session_id=:sid and kind='task.drive'"
+                ),
+                {"sid": sid},
+            )
+        ) == 0
+        result = await respond(last, "accept")
+        assert result["state"] == "QUEUED"
+        assert (await desk.waiting_page(owner_actor_id=OWNER))["total"] == 0
+        commands = (
+            await s.execute(
+                text(
+                    "select kind,payload from workbench_commands where session_id=:sid"
+                ),
+                {"sid": sid},
+            )
+        ).all()
+        assert sum(kind == "task.drive" for kind, _ in commands) == 1
+        answers = [p for k, p in commands if k == "approval.respond"]
+        assert len(answers) == 2
+        assert {p["request_id"]: p["decision"] for p in answers} == {
+            first: "decline",
+            last: "accept",
+        }
+        assert all("token" not in str(p) for p in answers)
+
+
+async def test_current_revision_after_late_usage_and_other_tab(db, make_client):
+    sid, tid, aid = await start(db)
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        first = await ask(Ledger(repo), tid, aid, "a")
+        second = await ask(Ledger(repo), tid, aid, "b")
+        task = await repo.get_task(tid)
+        revision = task["state_version"]
+        async with repo.transaction():
+            await repo.settle_task_budget(
+                tid, expected_version=revision, budget=task["budget"]
+            )
+    url = "/api/workbench/interactions/" + first["interaction_id"]
+    body = {"token": first["token"], "decision": "accept", "subject_digest": "a" * 64}
+    async with make_client(OWNER) as http:
+        for stale in (body, body | {"target_state_version": revision}):
+            assert (await http.post(url + "/respond", json=stale)).status_code == 409
+        page = (await http.get("/api/workbench/interactions")).json()
+        assert page["total"] == 2
+        assert {r["target_state_version"] for r in page["interactions"]} == {
+            revision + 1
+        }
+        async with db() as s:
+            assert (
+                await s.scalar(
+                    text("select count(*) from workbench_commands where session_id=:s"),
+                    {"s": sid},
+                )
+                == 0
+            )
+        valid = body | {"target_state_version": revision + 1}
+        reply = await http.post(url + "/respond", json=valid)
+        assert reply.status_code == 200
+        assert reply.json()["state"] == "WAITING"
+        assert "token" not in reply.text
+        assert (
+            await http.post(url + "/respond", json=valid | {"decision": "decline"})
+        ).status_code == 409
+        actual = (await http.get(url)).json()["interaction"]
+        assert actual["decision"]["chosen"] == "accept"
+        assert not actual["pending"]["options"] and not actual["subject"]
+        (other,) = (await http.get("/api/workbench/interactions")).json()[
+            "interactions"
+        ]
+        assert other["interaction_id"] == second["interaction_id"]
+
+
+@pytest.mark.parametrize("withdrawal", ["recipient", "expired"])
+async def test_one_unavailable_request_does_not_claim_its_sibling(
+    db, make_client, withdrawal
+):
+    sid, tid, aid = await start(db)
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        first = await ask(Ledger(repo), tid, aid, "a")
+        second = await ask(Ledger(repo), tid, aid, "b")
+        revision = (await repo.get_task(tid))["state_version"]
+        update = (
+            "audience='service'"
+            if withdrawal == "recipient"
+            else "expires_at=now()-interval '1 minute'"
+        )
+        async with repo.transaction():
+            await s.execute(
+                text("update workbench_interactions set " + update + " where id=:i"),
+                {"i": first["interaction_id"]},
+            )
+    async with make_client(OWNER) as http:
+        root = "/api/workbench"
+        for endpoint in ("/tasks", "/tasks/" + tid, "/tasks/" + tid + "/steps"):
+            page = await http.get(root + endpoint)
+            assert page.status_code == 200
+            assert first["interaction_id"] not in page.text
+            assert second["interaction_id"] in page.text
+        for key, item, status in (
+            ("a", first, 404 if withdrawal == "recipient" else 409),
+            ("b", second, 200),
+        ):
+            response = await http.post(
+                root + "/interactions/" + item["interaction_id"] + "/respond",
+                json={
+                    "target_state_version": revision,
+                    "decision": "decline",
+                    "token": item["token"],
+                    "subject_digest": key * 64,
+                },
+            )
+            assert response.status_code == status
+        actual = await http.get(root + "/tasks/" + tid)
+        assert actual.json()["task"]["state"] == "WAITING"
+        assert actual.json()["task"]["active_interaction_id"] is None
+    async with db() as s:
+        assert (
+            await s.execute(
+                text(
+                    "select kind,payload->>'request_id' from workbench_commands where session_id=:s"
+                ),
+                {"s": sid},
+            )
+        ).all() == [("approval.respond", "b")]
+
+
+async def test_late_completion_does_not_cancel_new_questions_and_real_turn_end_prevents_reply(
+    db,
+):
+    sid, tid, aid = await start(db)
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        led = Ledger(repo)
+        first = await ask(led, tid, aid, "a")
+        with pytest.raises(InteractionRejected):
+            await ask(led, tid, aid, "a")
+        with pytest.raises(InteractionRejected):
+            await ask(led, tid, OTHER, "b")
+        await ask(led, tid, aid, "b")
+        assert not await led.end_turn_waits(tid, attempt_id=OTHER)
+        assert len(await repo.list_interactions(session_id=sid)) == 2
+        assert await led.end_turn_waits(tid, attempt_id=aid)
+        assert not await led.end_turn_waits(tid, attempt_id=aid)
+        with pytest.raises(InteractionRejected):
+            await led.respond_interaction(
+                first["interaction_id"],
+                token=first["token"],
+                response={"decision": "accept"},
+                subject_digest="a" * 64,
+                owner_actor_id=OWNER,
+            )
+        assert (
+            len(await repo.list_interactions(session_id=sid, status="cancelled")) == 2
+        )
+        assert (
+            await s.scalar(
+                text("select count(*) from workbench_commands where session_id=:s"),
+                {"s": sid},
+            )
+            == 0
+        )

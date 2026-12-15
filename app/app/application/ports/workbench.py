@@ -596,6 +596,16 @@ class WorkbenchStore(Protocol):
         self, *, session_id: str, interaction_id: str, token: str
     ) -> bool: ...
 
+    async def task_waits(self, task_id: str) -> list[dict[str, Any]]:
+        """Outstanding decisions, including those awaiting timeout settlement. Lock the task first."""
+        ...
+
+    async def point_to_wait(
+        self, task_id: str, *, version: int, interaction_id: str, waiting_reason: str
+    ) -> None:
+        """Update the compatibility pointer, without advancing the task or other requests."""
+        ...
+
     async def consume_interaction(
         self, interaction_id: str, *, response: dict, responded_by: str
     ) -> bool:

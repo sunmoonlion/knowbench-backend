@@ -30,7 +30,9 @@ def unbalanced():
 
 async def desk(db, call, **kw):
     async with db() as s:
-        return await getattr(ExpertDesk(WorkbenchRepository(s)), call)(**kw)
+        return await getattr(
+            ExpertDesk(WorkbenchRepository(s, browser_view=True)), call
+        )(**kw)
 
 
 async def test_the_five_parts_of_a_review(db):

@@ -21,16 +21,17 @@ async def answer_interaction(
     response: dict[str, Any],
     owner_actor_id: str,
     subject_digest: str | None = None,
-    decision: str | None = None,
+    target_state_version: int | None = None,
 ) -> dict[str, Any]:
     async with repo.transaction():
-        it = await repo.get_interaction(interaction_id)
+        it = await repo.get_interaction(interaction_id, owner_actor_id=owner_actor_id)
         result = await Ledger(repo).respond_interaction(
             interaction_id,
             token=token,
             response=response,
             owner_actor_id=owner_actor_id,
             subject_digest=subject_digest,
+            target_state_version=target_state_version,
         )
         if it["task_id"] is not None and result.get("state") == "QUEUED":
             session = await repo.get_session(str(it["session_id"]))
@@ -49,7 +50,7 @@ async def answer_interaction(
                 kind="approval.respond",
                 payload={
                     "request_id": request_id,
-                    "decision": decision
+                    "decision": response.get("decision")
                     or ("answer" if it["kind"] == "question" else "decline"),
                     "response": response,
                 },

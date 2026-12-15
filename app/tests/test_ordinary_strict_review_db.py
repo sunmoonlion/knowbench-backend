@@ -370,6 +370,9 @@ async def test_author_strict_then_ordinary_cross_family(
             url = f"/api/workbench/interactions/{iid}/respond"
             payload = {
                 "decision": choice,
+                "target_state_version": view.json()["interaction"][
+                    "target_state_version"
+                ],
                 "token": token,
                 "subject_digest": it["subject_digest"],
             }

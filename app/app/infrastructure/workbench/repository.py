@@ -151,6 +151,19 @@ def _owner_wait(alias: str, browser: bool) -> str:
         if browser
         else ""
     )
+    # A review can refer to a completed step. Only a live native turn has
+    # to retain that step as its active attempt while waiting for the reply.
+    current = (
+        f"""and ({alias}.status<>'pending' or (
+        wt.state='WAITING' and (wt.state_version={alias}.target_state_version or
+            ({alias}.target_state_version is null and wt.active_interaction_id={alias}.id))
+        and ({alias}.attempt_id is null or {alias}.attempt_id=wt.active_attempt_id
+             or (wt.active_interaction_id={alias}.id
+                 and {alias}.prompt->'subject'->>'request_id' is null))
+    ))"""
+        if browser
+        else ""
+    )
     return f"""{alias}.audience = 'owner' and exists (
         select 1 from workbench_sessions ws
         where ws.id={alias}.session_id {visibility}
@@ -160,13 +173,34 @@ def _owner_wait(alias: str, browser: bool) -> str:
           and ({alias}.task_id is null or exists (
               select 1 from workbench_tasks wt where wt.id={alias}.task_id
                 and wt.session_id=ws.id and wt.owner_actor_id=ws.owner_actor_id
-                and wt.project_id is not distinct from ws.project_id
+                and wt.project_id is not distinct from ws.project_id {current}
                 {("and not " + _test_task("wt")) if browser else ""}))
           and ({alias}.attempt_id is null or exists (
               select 1 from workbench_attempts wa
               where wa.id={alias}.attempt_id and wa.task_id={alias}.task_id
                 and wa.session_id=ws.id))
     )"""
+
+
+def _task_projection(browser: bool) -> str:
+    if not browser:
+        return "t.*"
+    # The stored pointer is for reconciliation, including requests addressed to
+    # a service. In browser views select only a current request for this owner.
+    return f"""t.*, case when t.state='WAITING' then (
+        select i.id from workbench_interactions i
+        where i.task_id=t.id and i.session_id=t.session_id and i.status='pending'
+          and (i.expires_at is null or i.expires_at>statement_timestamp())
+          and {_owner_wait("i", True)}
+        order by i.expires_at nulls last, i.created_at, i.id limit 1
+    ) end as visible_interaction_id"""
+
+
+def _task_row(record: Any) -> dict[str, Any]:
+    row = dict(record)
+    if "visible_interaction_id" in row:
+        row["active_interaction_id"] = row.pop("visible_interaction_id")
+    return row
 
 
 def _visible_browser_event() -> str:
@@ -1105,8 +1139,9 @@ class WorkbenchRepository(
         owner_actor_id: str | None = None,
         for_update: bool = False,
     ) -> dict[str, Any]:
-        sql = "select * from workbench_tasks where id = :id" + (
-            " for update" if for_update else ""
+        sql = (
+            f"select {_task_projection(self.browser_view and not for_update)} from workbench_tasks t where t.id = :id"
+            + (" for update" if for_update else "")
         )
         r = await self.session.execute(text(sql), {"id": task_id})
         row = r.mappings().first()
@@ -1125,7 +1160,7 @@ class WorkbenchRepository(
                 raise NotFound("task not found", task_id=task_id)
             if row["pack_source"] in ("knowlab-test", "formal-test"):
                 raise TestManagedInKnowlab("Manage this test in knowlab")
-        return dict(row)
+        return _task_row(row)
 
     async def list_tasks(
         self,
@@ -1135,7 +1170,7 @@ class WorkbenchRepository(
         project_id: str | None = None,
     ) -> list[dict[str, Any]]:
         sql = (
-            "select t.* from workbench_tasks t where owner_actor_id = :o"
+            f"select {_task_projection(self.browser_view)} from workbench_tasks t where owner_actor_id = :o"
             + (" and not " + _test_task("t") if self.browser_view else "")
             + (" and session_id = :s" if session_id else "")
             + (" and project_id = :p" if project_id else "")
@@ -1144,7 +1179,7 @@ class WorkbenchRepository(
         r = await self.session.execute(
             text(sql), {"o": owner_actor_id, "s": session_id, "p": project_id}
         )
-        return [dict(m) for m in r.mappings().all()]
+        return [_task_row(m) for m in r.mappings().all()]
 
     async def active_task_of_project(
         self, project_id: str, *, lane: ProjectLane | None = None
@@ -1285,11 +1320,10 @@ class WorkbenchRepository(
             await self.session.execute(
                 text("""UPDATE workbench_interactions
                         SET target_state_version = :next_version
-                        WHERE id = :question AND task_id = :task AND status = 'pending'
+                        WHERE task_id = :task AND status = 'pending'
                           AND target_state_version = :previous_version"""),
                 {
                     "task": task_id,
-                    "question": row.active_interaction_id,
                     "previous_version": expected_version,
                     "next_version": expected_version + 1,
                 },
@@ -1545,6 +1579,39 @@ class WorkbenchRepository(
             {"id": interaction_id, "session": session_id, "digest": token_hash(token)},
         )
         return row is not None
+
+    async def task_waits(self, task_id: str) -> list[dict[str, Any]]:
+        rows = await self.session.execute(
+            text("""select id, session_id, task_id, attempt_id, audience, target_state_version,
+                           kind, prompt->'subject'->>'request_id' as request_id
+                    from workbench_interactions where task_id=:task and status='pending'
+                    order by created_at, id for update"""),
+            {"task": task_id},
+        )
+        return [dict(row) for row in rows.mappings()]
+
+    async def point_to_wait(
+        self, task_id: str, *, version: int, interaction_id: str, waiting_reason: str
+    ) -> None:
+        # A display pointer isn't an authorization or a new revision. Every
+        # remaining decision still addresses the same immutable turn.
+        result = await self.session.execute(
+            text("""update workbench_tasks t
+                    set active_interaction_id=:iid, waiting_reason=:reason
+                    where t.id=:task and state='WAITING' and state_version=:version
+                      and exists (select 1 from workbench_interactions i
+                          where i.id=:iid and i.task_id=t.id and i.session_id=t.session_id
+                            and i.status='pending' and i.target_state_version=:version)
+                    returning t.id"""),
+            {
+                "task": task_id,
+                "version": version,
+                "iid": interaction_id,
+                "reason": waiting_reason,
+            },
+        )
+        if result.scalar_one_or_none() is None:
+            raise StaleStateVersion("the remaining request changed", task_id=task_id)
 
     async def consume_interaction(
         self, interaction_id: str, *, response: dict, responded_by: str

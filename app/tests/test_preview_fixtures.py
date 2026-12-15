@@ -413,7 +413,11 @@ class World:
             "POST",
             f"/api/workbench/interactions/{waiting}/respond",
             expect=200,
-            json_body={"token": token, "decision": decision},
+            json_body={
+                "token": token,
+                "decision": decision,
+                "target_state_version": task["state_version"],
+            },
         )
 
 

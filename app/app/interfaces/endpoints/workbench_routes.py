@@ -61,7 +61,11 @@ from app.bootstrap.workbench import (
 )
 from app.domain.security import Principal
 from app.domain.workbench.ai_roles import DEFAULT_MODEL, REVIEWER, ROLES, role_models
-from app.domain.workbench.errors import MachineNotConnected, WorkbenchError
+from app.domain.workbench.errors import (
+    MachineNotConnected,
+    StaleStateVersion,
+    WorkbenchError,
+)
 from app.domain.workbench.models import HandoverRequest
 from app.domain.workbench.projects import approval_policy
 from app.domain.workbench.provider_url import (
@@ -153,6 +157,7 @@ class Handover(Strict):
 
 
 class RespondInteraction(Strict):
+    target_state_version: int | None = Field(default=None, strict=True, ge=0)
     token: str = Field(min_length=16)
     decision: str | None = None
     answer: dict[str, Any] | None = None
@@ -1545,6 +1550,8 @@ async def respond_interaction(
         interaction = await repo.get_interaction(
             interaction_id, owner_actor_id=_actor(principal)
         )
+        if body.target_state_version != interaction["target_state_version"]:
+            raise StaleStateVersion("Reload the original request before replying")
         capability_call = ((interaction.get("prompt") or {}).get("subject") or {}).get(
             "capability_call_id"
         )
@@ -1585,7 +1592,7 @@ async def respond_interaction(
             response=response,
             owner_actor_id=_actor(principal),
             subject_digest=body.subject_digest,
-            decision=body.decision,
+            target_state_version=body.target_state_version,
         )
     except WorkbenchError as exc:
         raise _http(exc) from exc

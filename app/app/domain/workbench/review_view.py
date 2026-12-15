@@ -242,6 +242,16 @@ def review_view(
         if status == "cancelled"
         else None,
     }
+    if decided:
+        chosen = view["decision"]["chosen"]
+        view["decision"]["label"] = next(
+            (
+                option["label"]
+                for option in view["pending"]["options"]
+                if option["id"] == chosen
+            ),
+            None,
+        )
     if status != "pending":
         # A resolved link shows the outcome, never the former input form.
         view["pending"] = {

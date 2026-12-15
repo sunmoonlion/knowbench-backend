@@ -1320,7 +1320,6 @@ class KnowbotTestConductor:
                 else:
                     return False
             response = {"answers": answers}
-            decision = None
         token = await repo.interaction_token(
             session_id=str(interaction["session_id"]), interaction_id=iid
         )
@@ -1332,7 +1331,7 @@ class KnowbotTestConductor:
             token=token,
             response=response,
             owner_actor_id=account.actor_id,
-            decision=decision,
+            target_state_version=interaction["target_state_version"],
         )
         return True
 
