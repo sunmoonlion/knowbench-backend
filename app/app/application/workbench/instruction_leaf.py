@@ -3,6 +3,7 @@
 from datetime import UTC, datetime
 
 from app.application.workbench.artifact_read_authority import EVENT, check, planned_read
+from app.application.workbench.collaboration_runtime import check_review_rules
 from app.application.workbench.formal_orchestration_execution import (
     instruction_phase,
     step_call_key,
@@ -112,6 +113,8 @@ async def leaf_quote(svc, owner, task, snapshot):
     slot = execution_slot(snapshot, int(task["current_step"]))
     procedure = snapshot.draft.definition.procedure
     edge = review_group(procedure)
+    if edge:
+        await check_review_rules(svc.repo, task)
     active_step = expanded_plan(snapshot).leaf_nodes[int(task["current_step"])].step
     role = active_step.role if isinstance(active_step, ReviewPhaseStep) else slot
     caller = ORDINARY_SOURCE if ordinary else "knowlab"

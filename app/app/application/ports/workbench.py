@@ -14,6 +14,7 @@ from decimal import Decimal
 from typing import Any, Protocol
 from uuid import UUID
 
+from app.domain.workbench.collaboration_rules import CollaborationRules
 from app.domain.workbench.scheduling import ProjectLane
 
 NotificationHandler = Callable[[str, dict[str, Any]], Awaitable[None]]
@@ -721,6 +722,8 @@ class WorkbenchStore(Protocol):
     async def save_reviewer_preference(
         self, owner: str, reviewer: dict | None
     ) -> None: ...
+
+    async def collaboration_rules(self, owner_actor_id: str) -> CollaborationRules: ...
 
     async def get_prefs(self, owner_actor_id: str) -> dict[str, Any]: ...
 

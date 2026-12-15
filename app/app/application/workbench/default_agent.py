@@ -18,6 +18,7 @@ from app.domain.workbench.ai_roles import (
     resolve_role,
 )
 from app.domain.workbench.capabilities import CapabilityError
+from app.domain.workbench.collaboration_rules import CollaborationRules
 from app.domain.workbench.review_routes import ReviewConnection, RouteKey
 
 
@@ -29,6 +30,7 @@ class Assignment(BaseModel):
     work_id: str = Field(min_length=1)
     participant_id: str | None = None
     agent_id: str | None = None  # reserved for a verified long-lived identity
+    collaboration: CollaborationRules | None = None  # absent on historical work
     human_role: Literal["session_owner", "not_required"] | None = None
     ai_role: str | None = None
     role_version: str | None = None

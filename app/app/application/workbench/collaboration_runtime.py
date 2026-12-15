@@ -24,6 +24,10 @@ from app.domain.workbench.ai_roles import (
     instruction_role,
     resolve_role,
 )
+from app.domain.workbench.collaboration_rules import (
+    CollaborationRules,
+    require_separate_member,
+)
 from app.domain.workbench.errors import RuntimeCapabilityGap, StaleStateVersion
 from app.domain.workbench.formal_execution import uses_host_driver
 from app.domain.workbench.states import TASK_TERMINAL, AttemptRole
@@ -178,11 +182,14 @@ class CollaborationRuntime:
         ).for_role(role, human_role="session_owner" if role == INTERACTOR else None)
         return definition.implementation(assignment)
 
-    def admit_conversation(self, target: str, *, ai_role: Role) -> Assignment:
+    def admit_conversation(
+        self, target: str, *, ai_role: Role, rules: CollaborationRules | None = None
+    ) -> Assignment:
         """The user conversation entry point always requests the interactor."""
         if ai_role != INTERACTOR:
             raise RoleUnavailable()
         assignment = self.create_agent(str(uuid4()), ai_role, target=target).assignment
+        assignment = assignment.model_copy(update={"collaboration": rules})
         _trace("assign_turn", assignment)
         return assignment
 
@@ -234,7 +241,14 @@ class CollaborationRuntime:
         if not continuation_of:
             assignment = self.create_agent(
                 str(task["id"]), None, target=target
-            ).assignment.model_copy(update={"participant_id": str(uuid4())})
+            ).assignment.model_copy(
+                update={
+                    "participant_id": str(uuid4()),
+                    "collaboration": await repo.collaboration_rules(
+                        str(task["owner_actor_id"])
+                    ),
+                }
+            )
             _trace("assign_task", assignment, str(task["id"]))
             return assignment
         # This argument only comes from a trusted in-process call. Never follow
@@ -355,6 +369,10 @@ class CollaborationRuntime:
             quote=meta.get("instruction_quote"),
         )
         if "instruction_quote" in meta and (member := meta.get("review_member")):
+            require_separate_member(
+                prior.collaboration,
+                await repo.collaboration_rules(str(task["owner_actor_id"])),
+            )
             # Only the approved graph introduces an independent participant.
             # Blind and comparison rounds keep the same reviewer in this work.
             assignment = assignment.model_copy(
@@ -395,6 +413,15 @@ async def assignment_for(
     return (
         Assignment.model_validate(data) if data is not None else None,
         last["type"] == "agent/paused",
+    )
+
+
+async def check_review_rules(repo: WorkbenchStore, task: dict) -> None:
+    """An older assignment keeps its terms. Later restrictions can still stop a new operation."""
+    prior, _ = await assignment_for(repo, str(task["id"]))
+    require_separate_member(
+        prior.collaboration if prior else None,
+        await repo.collaboration_rules(str(task["owner_actor_id"])),
     )
 
 

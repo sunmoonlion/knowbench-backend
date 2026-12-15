@@ -28,6 +28,7 @@ from app.application.dto.outbox import OutboxEvent
 from app.application.ports.workbench import COMMAND_BATCH, ActivityPage
 from app.application.workbench import collaboration_runtime
 from app.domain.workbench.ai_roles import INTERACTOR
+from app.domain.workbench.collaboration_rules import CollaborationRules
 from app.domain.workbench.errors import (
     IdempotencyConflict,
     KnowbotInvalid,
@@ -54,6 +55,7 @@ from app.infrastructure.workbench.capability_repository import (
     INSTRUCTION_CLEANUP,
     CapabilityRepositoryMixin,
 )
+from app.infrastructure.workbench.collaboration_rules import active_rules
 from app.infrastructure.workbench.expert_continuity import (
     ExpertContinuityRepositoryMixin,
 )
@@ -3212,6 +3214,9 @@ class WorkbenchRepository(
             {"o": owner, "reviewer": _j(reviewer) if reviewer else None},
         )
 
+    async def collaboration_rules(self, owner_actor_id: str) -> CollaborationRules:
+        return await active_rules(self.session, owner_actor_id)
+
     async def get_prefs(self, owner_actor_id: str) -> dict[str, Any]:
         r = await self.session.execute(
             text(
@@ -4181,7 +4186,9 @@ class WorkbenchRepository(
         collaboration_runtime.reject_identity(payload)
         if kind == "turn.start" and "agent_dispatch" not in payload:
             assigned = collaboration_runtime.runtime.admit_conversation(
-                target, ai_role=INTERACTOR
+                target,
+                ai_role=INTERACTOR,
+                rules=await self.collaboration_rules(str(owner)),
             ).bind(await self.get_prefs(str(owner)))
             payload = {**payload, "agent_dispatch": assigned.record()}
         payload = collaboration_runtime.runtime.prepare_command(target, kind, payload)

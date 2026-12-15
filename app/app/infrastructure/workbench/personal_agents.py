@@ -1,6 +1,5 @@
 """Private registrations only. No work item, model, memory or resource access."""
 
-from datetime import UTC, datetime
 from hashlib import sha256
 from uuid import UUID, uuid4
 
@@ -20,10 +19,10 @@ from app.application.dto.personal_agent import (
 )
 from app.application.errors.exceptions import (
     ConcurrencyConflictError,
-    ForbiddenError,
     NotFoundError,
 )
 from app.domain.security import Principal
+from app.infrastructure.workbench.registration_owner import verified_owner
 
 _PAGE = 20
 _ACTIONS: dict[State, list[Action]] = {
@@ -38,37 +37,6 @@ _CURRENT = """
         USING (owner_id,agent_id,revision)
     WHERE a.owner_id=:owner
 """
-
-
-async def _owner(db: AsyncSession, user: Principal, *, write: bool = False) -> UUID:
-    if (
-        user.actor_type != "user"
-        or user.surface != "web"
-        or user.app != "knowbench"
-        or not user.actor_id
-        or not user.session_epoch
-    ):
-        raise ForbiddenError()
-    # Serialize this owner's edits and receipts, including two simultaneous creates.
-    lock = " FOR UPDATE" if write else " FOR SHARE"
-    actor = await db.scalar(
-        text(
-            """
-        SELECT id FROM auth_user WHERE id=:id AND active AND session_epoch=:epoch
-        AND issuer=:issuer AND subject=:subject AND surface='web' AND organization='sunmoonai'
-    """
-            + lock
-        ),
-        dict(
-            id=user.actor_id,
-            epoch=user.session_epoch,
-            issuer=user.issuer,
-            subject=user.subject,
-        ),
-    )
-    if actor is None or user.expires_at <= datetime.now(UTC):
-        raise ForbiddenError()
-    return user.actor_id
 
 
 def _view(row) -> PersonalAgent:
@@ -92,7 +60,7 @@ async def directory(
     page: PageCursor | None = None,
 ) -> Directory:
     async with db.begin():
-        owner = await _owner(db, user)
+        owner = await verified_owner(db, user)
         sql = _CURRENT
         params: dict[str, object] = dict(owner=owner, limit=_PAGE + 1)
         if query.strip():
@@ -128,7 +96,7 @@ async def _current(db: AsyncSession, owner: UUID, agent: UUID) -> PersonalAgent:
 
 async def detail(db: AsyncSession, user: Principal, agent: UUID) -> PersonalAgent:
     async with db.begin():
-        return await _current(db, await _owner(db, user), agent)
+        return await _current(db, await verified_owner(db, user), agent)
 
 
 async def _receipt(
@@ -165,7 +133,7 @@ async def receipt(
     db: AsyncSession, user: Principal, action: Action, operation_id: UUID
 ) -> Receipt:
     async with db.begin():
-        found = await _receipt(db, await _owner(db, user), action, operation_id)
+        found = await _receipt(db, await verified_owner(db, user), action, operation_id)
         if not found:
             raise NotFoundError()
         return found
@@ -174,7 +142,7 @@ async def receipt(
 async def change(db: AsyncSession, user: Principal, body: Change) -> Receipt:
     digest = sha256(body.model_dump_json().encode()).digest()
     async with db.begin():
-        owner = await _owner(db, user, write=True)
+        owner = await verified_owner(db, user, write=True)
         action = body.action
         prior = await _receipt(db, owner, action, body.operation_id, digest)
         if prior:

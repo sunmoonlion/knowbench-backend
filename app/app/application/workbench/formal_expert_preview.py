@@ -241,6 +241,14 @@ async def execution_preview(
         if isinstance(definition.procedure, Orchestration)
         else None
     )
+    if review_edge:
+        from app.application.workbench.collaboration_runtime import check_review_rules
+        from app.domain.workbench.collaboration_rules import CollaborationConflict
+
+        try:
+            await check_review_rules(service.repo, task)
+        except CollaborationConflict:
+            issue("collaboration_conflict")
     for node in graph.nodes if graph else ():
         values, pending = project_arguments(node, *contexts[node.parent_path])
         if node.kind != "tool":

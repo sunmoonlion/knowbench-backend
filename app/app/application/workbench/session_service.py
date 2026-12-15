@@ -506,7 +506,9 @@ class SessionService:
                 raise NoSandbox("the original sandbox is unavailable")
             assignment = (
                 collaboration_runtime.runtime.admit_conversation(
-                    session["agent_target"], ai_role=INTERACTOR
+                    session["agent_target"],
+                    ai_role=INTERACTOR,
+                    rules=await self.repo.collaboration_rules(owner),
                 )
                 .bind(await self.repo.get_prefs(owner))
                 .record()

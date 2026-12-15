@@ -7,6 +7,7 @@ and forwards only after the claim transaction has committed.
 from decimal import Decimal
 from uuid import UUID
 
+from app.application.workbench.collaboration_runtime import check_review_rules
 from app.application.workbench.default_agent import verify_instruction_duty
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.tokens import InstructionGateway
@@ -287,6 +288,8 @@ class InstructionRequests:
             refs = dict(attempt["refs"])
             if refs.get("instruction_request"):
                 raise IdempotencyConflict("Instruction request already claimed")
+            if refs.get("review_member"):
+                await check_review_rules(self.repo, task)
             quote, job = await self.authority(owner, task, caller, grants=grants)
             verify_instruction_duty(refs, job)
             verify_instruction_body(body, job)
