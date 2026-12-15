@@ -16,7 +16,7 @@ from app.infrastructure.workbench.repository import WorkbenchRepository
 
 
 async def pending(db):
-    _, _, sid = await seed(db)
+    _, _, sid = await seed(db, kind="expert")
     async with db() as s:
         repo = WorkbenchRepository(s)
         led = Ledger(repo)
@@ -312,7 +312,7 @@ async def test_failed_answer_dispatch_rolls_back_the_question_and_allows_retry(
     from app.domain.workbench.models import InteractionPrompt
     from app.domain.workbench.states import TaskState, WaitingReason
 
-    _, _, sid = await seed(db)
+    _, _, sid = await seed(db, kind="expert")
     async with db() as session:
         repo = WorkbenchRepository(session)
         led = Ledger(repo)

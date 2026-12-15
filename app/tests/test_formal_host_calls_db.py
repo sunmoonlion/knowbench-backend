@@ -61,7 +61,7 @@ def host_service(repo, record, remote, *, operations=(FORMAL_OPERATION,)):
 
 async def setup(db):
     admission, asset = await admission_setup(db, licensed=True)
-    env, _, sid = await seed(db)
+    env, _, sid = await seed(db, kind="expert")
     body = admission.model_dump(mode="json", by_alias=True)
     body["draft"]["definition"]["access_requirements"] = [deepcopy(ACCESS)]
     body["draft"]["definition"]["procedure"]["implementation"]["requirement_ids"] = [

@@ -27,7 +27,7 @@ pytestmark = pytest.mark.asyncio
 @pytest.mark.parametrize("source", ["knowmart", "knowlab-test"])
 @pytest.mark.parametrize("command", ["task.drive", "task.reconnect"])
 async def test_retired_snapshot_never_dispatches_or_reserves_money(db, source, command):
-    _, sb, sid = await seed(db)
+    _, sb, sid = await seed(db, kind="expert")
     async with db() as session:
         repo = WorkbenchRepository(session)
         task_id = (await Ledger(repo).handover(handover(sid), owner_actor_id=OWNER))[
@@ -148,7 +148,7 @@ async def test_previously_accepted_fixed_trial_is_closed_before_work_starts(db):
 
 
 async def test_mixed_thread_exposes_only_current_task_evidence(db):
-    _, _, sid = await seed(db)
+    _, _, sid = await seed(db, kind="expert")
     async with db() as session:
         repo = WorkbenchRepository(session)
         ledger = Ledger(repo)

@@ -27,6 +27,7 @@ from app.application.workbench.catalog import (
 from app.domain.workbench.ai_roles import ExecutionDuty
 from app.domain.workbench.errors import (
     BudgetExhausted,
+    ConversationChangeRefused,
     DataChoiceInvalid,
     DataRequired,
     EnvironmentOffline,
@@ -268,6 +269,10 @@ class Ledger:
             session = await self.repo.get_session(
                 req.session_id, owner_actor_id=owner_actor_id, for_update=True
             )
+            if session["kind"] != "expert" or session["archived_at"] is not None:
+                raise ConversationChangeRefused(
+                    "start an independent expert conversation"
+                )
             if session["wheel"] != Wheel.user or session["active_task_id"] is not None:
                 raise WheelHeldByOther(
                     "the task runtime already holds the wheel of this session",
@@ -289,7 +294,18 @@ class Ledger:
                     environment_id=str(session["environment_id"]),
                 )
             # 项目内分析串行；只读目录查找用独立队列，同队列后到者等待。
-            await self.repo.get_project(str(session["project_id"]), for_update=True)
+            project = await self.repo.get_project(
+                str(session["project_id"]),
+                owner_actor_id=owner_actor_id,
+                for_update=True,
+            )
+            if (
+                project.get("archived_at")
+                or project["environment_id"] != session["environment_id"]
+            ):
+                raise ConversationChangeRefused(
+                    "restore and verify the original expert project"
+                )
             busy = await self.repo.active_task_of_project(
                 str(session["project_id"]), lane=lane_of(req.profile_id)
             )
@@ -412,10 +428,6 @@ class Ledger:
                 await self.repo.insert_task_resolution(
                     {**resolution, "task_id": task_id}
                 )
-            # 交给专家 = 这段对话从此是专家对话（原地转，同一条线）
-            from app.application.workbench.session_service import SessionService
-
-            await SessionService(self.repo).mark_expert(session)
             await self.repo.append_event(
                 session_id=req.session_id,
                 kind="task",

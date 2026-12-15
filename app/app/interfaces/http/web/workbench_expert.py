@@ -36,6 +36,7 @@ from app.application.workbench.expert_desk import ExpertDesk
 from app.application.workbench.formal_expert_preparation import (
     ExecutionConfirmation,
     Preparation,
+    check_materials,
     prepare,
 )
 from app.application.workbench.formal_handoff import Handoff, transfer
@@ -57,11 +58,13 @@ from app.bootstrap.workbench import (
 )
 from app.domain.security import Principal
 from app.domain.workbench.errors import (
+    NotFound,
     StaleStateVersion,
     UserDataUnavailable,
     WorkbenchError,
 )
 from app.domain.workbench.formal_method_generated import MethodRef
+from app.domain.workbench.ordinary_expert import MaterialPin
 from app.domain.workbench.pack_view import pack_view
 from app.domain.workbench.packs import listed_packs
 from app.domain.workbench.supply_prematch import eta_of
@@ -564,6 +567,8 @@ class FindExpertIn(BaseModel):
     directory_offset: int = Field(default=0, strict=True, ge=0, le=2147483647)
     revises: UUID | None = None
     source_session: UUID | None = None
+    source_event: UUID | None = None
+    source_materials: tuple[MaterialPin, ...] = Field(default=(), max_length=64)
 
 
 class FormalExpertReview(Strict):
@@ -574,14 +579,83 @@ class FormalExpertChoice(FormalExpertReview):
     reference: MethodRef
 
 
+@router.get("/projects/{project_id}/find-expert/requests/{request_id}")
+async def locate_expert_request(
+    project_id: UUID,
+    response: Response,
+    request_id: str = Path(min_length=8, max_length=128),
+    principal: Principal = Depends(get_web_current_user),
+    session: AsyncSession = Depends(get_db_session),
+):
+    """The expert intake reopens a receipt after losing its POST response."""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await find_expert_service(session).receipt(
+            _actor(principal), str(project_id), request_id
+        )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.get("/projects/{project_id}/expert-source/{session_id}/materials")
+async def source_materials(
+    project_id: UUID,
+    session_id: UUID,
+    event_id: UUID,
+    response: Response,
+    principal: Principal = Depends(get_web_current_user),
+    session: AsyncSession = Depends(get_db_session),
+    token: Callable[[], Awaitable[str]] = Depends(get_web_knowbase_token_provider),
+):
+    """The source preview opens the owner's library only on explicit request."""
+    response.headers["Cache-Control"] = "private, no-store"
+    service = find_expert_service(session)
+    owner = _actor(principal)
+    try:
+        async with service.repo.transaction():
+            target = await service.repo.get_project(
+                str(project_id), owner_actor_id=owner
+            )
+            if target["archived_at"] or not service.planning_enabled(
+                await service.repo.subject_of_actor(owner)
+            ):
+                raise NotFound("source preview unavailable")
+            await service.verify_source(
+                owner, str(project_id), str(session_id), str(event_id)
+            )
+        return {"materials": await knowbase_v2().preparation_shelf(await token())}
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+    except Exception as exc:
+        translated = refusal(exc)
+        if translated is None:
+            raise
+        raise _http(translated) from exc
+
+
 @router.post("/projects/{project_id}/find-expert", status_code=201)
 async def start_find_expert(
     project_id: str,
     body: FindExpertIn,
     principal: Principal = Depends(get_web_current_user),
     session: AsyncSession = Depends(get_db_session),
+    token: Callable[[], Awaitable[str]] = Depends(get_web_knowbase_token_provider),
 ) -> dict[str, Any]:
     """开「找专家」那一轮：用户的项目里、用户自己的模型读问题与专家的公开信息。"""
+
+    async def verify_materials(pins: list[dict]) -> None:
+        try:
+            _, missing = await check_materials(
+                knowbase_v2(), await token(), {pin["material_id"]: pin for pin in pins}
+            )
+        except Exception as exc:
+            translated = refusal(exc)
+            if translated is None:
+                raise
+            raise translated from exc
+        if missing:
+            raise StaleStateVersion("check the selected material versions")
+
     try:
         made = await find_expert_service(session).start(
             owner_actor_id=_actor(principal),
@@ -595,6 +669,9 @@ async def start_find_expert(
             retain_empty=body.retain_empty,
             revises=str(body.revises) if body.revises else None,
             source_session=str(body.source_session) if body.source_session else None,
+            source_event=str(body.source_event) if body.source_event else None,
+            source_materials=body.source_materials,
+            verify_materials=verify_materials,
         )
     except WorkbenchError as exc:
         raise _http(exc) from exc

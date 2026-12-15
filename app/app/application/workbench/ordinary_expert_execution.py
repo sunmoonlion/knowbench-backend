@@ -151,7 +151,8 @@ async def confirm_execution(
         payload=receipt,
     )
     source_id = task["original_input"]["input"].get("source_session")
-    if source_id:
+    if source_id and not task["original_input"]["input"].get("source_event"):
+        # Old matches predate the source receipt written during intake.
         source = await repo.get_session(source_id, owner_actor_id=owner)
         if source["kind"] == "work" and str(source["project_id"]) == str(
             task["project_id"]

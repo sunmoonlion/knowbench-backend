@@ -23,7 +23,9 @@ pytestmark = pytest.mark.asyncio
 
 
 async def new_task(db, *, owner=OWNER):
-    _, _, sid = await seed(db, owner=owner, root=f"/home/u/research/{uuid.uuid4()}")
+    _, _, sid = await seed(
+        db, owner=owner, root=f"/home/u/research/{uuid.uuid4()}", kind="expert"
+    )
     async with db() as session:
         return (
             await Ledger(WorkbenchRepository(session)).handover(

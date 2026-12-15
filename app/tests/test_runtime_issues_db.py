@@ -61,7 +61,7 @@ async def setup(factory, monkeypatch):
                     surface="admin" if who else "web",
                 ),
             )
-    _, _, sid = await seed(factory)
+    _, _, sid = await seed(factory, kind="expert")
     async with factory() as s:
         row = await Ledger(WorkbenchRepository(s)).handover(
             handover(sid), owner_actor_id=OWNER

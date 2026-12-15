@@ -41,7 +41,7 @@ ASKED = {
 
 
 async def _task(db) -> str:  # type: ignore[no-untyped-def]
-    _, _, sid = await seed(db)
+    _, _, sid = await seed(db, kind="expert")
     async with db() as s:
         return (
             await Ledger(WorkbenchRepository(s)).handover(

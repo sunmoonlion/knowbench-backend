@@ -21,7 +21,7 @@ async def test_bound_planner_dispatches_recursive_decision_contract(db, author):
     context, _ = setup(author=author)
     profile, version = ("INCUBATE", "2") if author else ("FIND_EXPERT", "7")
     question = {**context["original_input"]["input"], "planner": htn.PROTOCOL}
-    _, _, sid = await seed(db)
+    _, _, sid = await seed(db, kind="expert")
     async with db() as session:
         repo = WorkbenchRepository(session)
         ledger = Ledger(repo)
@@ -78,7 +78,7 @@ async def test_same_session_replan_gets_a_distinct_method_call(db):
     from app.application.workbench.method_calls import step_call
     from app.domain.workbench.capabilities import digest
 
-    _, _, sid = await seed(db)
+    _, _, sid = await seed(db, kind="expert")
     meta = dict(
         plan_version=1,
         plan_digest="plan",

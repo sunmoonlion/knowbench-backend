@@ -145,7 +145,7 @@ async def test_same_task_keeps_both_actions_separate(db):
 async def test_historical_wait_keeps_original_step_and_never_invents_options(
     db, options
 ):
-    _, _, sid = await seed(db)
+    _, _, sid = await seed(db, kind="expert")
     async with db() as s:
         repo = WorkbenchRepository(s, browser_view=True)
         ledger = Ledger(repo)
@@ -198,7 +198,7 @@ async def test_historical_wait_keeps_original_step_and_never_invents_options(
 
 
 async def test_mixed_conversation_does_not_disclose_lab_managed_wait(db):
-    _, _, sid = await seed(db)
+    _, _, sid = await seed(db, kind="expert")
     async with db() as s:
         repo = WorkbenchRepository(s, browser_view=True)
         task = await Ledger(repo).handover(handover(sid), owner_actor_id=OWNER)

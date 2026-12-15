@@ -905,7 +905,6 @@ async def handover(
     session: AsyncSession = Depends(get_db_session),
     user_token: Callable[[], Awaitable[str]] = Depends(get_web_knowbase_token_provider),
 ):
-    repo = workbench_store(session)
     req = HandoverRequest(session_id=session_id, **body.model_dump())
     try:
         result = await delegation_service(session).handover(
@@ -914,15 +913,6 @@ async def handover(
             user_token=user_token,
             expert_data=expert_data(),
         )
-        if result["created"] and not result.get("queued_behind"):
-            s = await repo.get_session(session_id)
-            async with repo.transaction():
-                await repo.enqueue_command(
-                    session_id=session_id,
-                    sandbox_id=str(s["sandbox_id"]),
-                    kind="task.drive",
-                    payload={"task_id": result["task_id"]},
-                )
     except WorkbenchError as exc:
         raise _http(exc) from exc
     await publish_commands_wakeup()

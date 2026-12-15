@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Protocol
@@ -17,6 +17,7 @@ from app.domain.workbench.expert_lookup import STOP_REASONS as LOOKUP_STOP_REASO
 from app.domain.workbench.expert_lookup import LegacyMatchRetired
 from app.domain.workbench.formal_method_generated import MethodRef
 from app.domain.workbench.models import HandoverRequest
+from app.domain.workbench.ordinary_expert import MaterialPin
 from app.domain.workbench.packs import FIND_EXPERT
 from app.domain.workbench.states import TASK_TERMINAL, TaskState
 
@@ -44,7 +45,12 @@ class IncubationDesk(Protocol):
     async def submit(self, request: dict[str, Any]) -> dict[str, Any]: ...
 
 
-def task_key(project_id: str, question: str, nonce: str) -> str:
+def operation_key(nonce: str) -> str:
+    # The owner and profile are part of the database uniqueness constraint.
+    return "expert-request-" + hashlib.sha256(nonce.encode()).hexdigest()
+
+
+def legacy_task_key(project_id: str, question: str, nonce: str) -> str:
     raw = f"{project_id}\n{question}\n{nonce}".encode()
     return "find-expert-" + hashlib.sha256(raw).hexdigest()[:40]
 
@@ -80,6 +86,55 @@ class FindExpertService:
             subject and (self.unified_entry_enabled or subject in self.planning_owners)
         )
 
+    async def _by_key(self, owner: str, key: str) -> dict | None:
+        return await self.repo.find_task_by_idempotency(
+            tenant="default",
+            owner_actor_id=owner,
+            profile_id=FIND_EXPERT.profile_id,
+            idempotency_key=key,
+        )
+
+    async def receipt(self, owner: str, project_id: str, nonce: str) -> dict[str, str]:
+        await self.repo.get_project(project_id, owner_actor_id=owner)
+        prior = await self._by_key(owner, operation_key(nonce))
+        if not prior or str(prior["project_id"]) != project_id:
+            raise NotFound("no such request")
+        await self.repo.get_session(
+            str(prior["session_id"]), owner_actor_id=owner, visible_only=True
+        )
+        await self._task(owner, str(prior["id"]))
+        return {
+            "task_id": str(prior["id"]),
+            "session_id": str(prior["session_id"]),
+            "question": _question(prior),
+        }
+
+    async def verify_source(
+        self,
+        owner: str,
+        project_id: str,
+        sid: str,
+        event_id: str | None,
+        *,
+        lock: bool = False,
+    ) -> None:
+        source = await self.repo.get_session(
+            sid, owner_actor_id=owner, for_update=lock, visible_only=True
+        )
+        if (
+            source["archived_at"]
+            or source["kind"] not in ("chat", "work")
+            or source["origin"] == "knowlab-test"
+            or (
+                source["project_id"] is not None
+                and str(source["project_id"]) != project_id
+            )
+        ):
+            raise NotFound("no such source conversation")
+        prompts = await self.repo.list_events(session_id=sid, latest_user_prompt=True)
+        if not event_id or not prompts or str(prompts[0]["id"]) != event_id:
+            raise FindExpertRefused("review the current source question first")
+
     async def start(
         self,
         *,
@@ -94,6 +149,9 @@ class FindExpertService:
         retain_empty: bool = False,
         revises: str | None = None,
         source_session: str | None = None,
+        source_event: str | None = None,
+        source_materials: tuple[MaterialPin, ...] = (),
+        verify_materials: Callable[[list[dict]], Awaitable[None]] | None = None,
         followup: dict | None = None,
         checked_directory: dict | None = None,
     ) -> dict[str, Any]:
@@ -122,11 +180,22 @@ class FindExpertService:
             raise FindExpertRefused(
                 "Pagination requires an unnamed formal expert search"
             )
-        key = task_key(project_id, text, idempotency_key)
+        key = operation_key(idempotency_key)
+        legacy = legacy_task_key(project_id, text, idempotency_key)
+        materials = [
+            pin.model_dump(mode="json")
+            for pin in sorted(source_materials, key=lambda m: str(m.material_id))
+        ]
+        if len({pin["material_id"] for pin in materials}) != len(materials):
+            raise FindExpertRefused("select each material only once")
+        if (source_event or materials) and not source_session:
+            raise FindExpertRefused("a source conversation is required")
+        if materials and not source_event:
+            raise FindExpertRefused("a source question is required")
 
-        def request(session_id: str) -> HandoverRequest:
+        def request(session_id: str, request_key: str = key) -> HandoverRequest:
             return HandoverRequest(
-                idempotency_key=key,
+                idempotency_key=request_key,
                 session_id=session_id,
                 profile_id=FIND_EXPERT.profile_id,
                 profile_version="5",
@@ -140,6 +209,8 @@ class FindExpertService:
                         else {}
                     ),
                     **({"source_session": source_session} if source_session else {}),
+                    **({"source_event": source_event} if source_event else {}),
+                    **({"source_materials": materials} if materials else {}),
                     **({"revises": revises} if revises else {}),
                     **(
                         {"reference": reference.model_dump(mode="json")}
@@ -151,28 +222,44 @@ class FindExpertService:
                 client_context={"entry": "find-expert"},
             )
 
+        async def prior_result() -> dict[str, str] | None:
+            prior = await self._by_key(owner_actor_id, key) or await self._by_key(
+                owner_actor_id, legacy
+            )
+            if not prior:
+                return None
+            if (
+                str(prior["project_id"]) != project_id
+                or prior["request_digest"]
+                != request(str(prior["session_id"]), prior["idempotency_key"]).digest()
+            ):
+                raise IdempotencyConflict(
+                    "same idempotency key with a different request"
+                )
+            await self.repo.get_session(
+                str(prior["session_id"]),
+                owner_actor_id=owner_actor_id,
+                visible_only=True,
+            )
+            return {"task_id": str(prior["id"]), "session_id": str(prior["session_id"])}
+
         directory = None
         async with self.repo.transaction():
-            await self.repo.get_project(project_id, owner_actor_id=owner_actor_id)
-            if source_session:
-                session = await self.repo.get_session(
-                    source_session, owner_actor_id=owner_actor_id
-                )
-                if (
-                    session.get("project_id") is not None
-                    and str(session["project_id"]) != project_id
-                ):
-                    raise NotFound("No such source session in this project")
-            existing = await self.repo.find_task_by_idempotency(
-                tenant="default",
-                owner_actor_id=owner_actor_id,
-                profile_id=FIND_EXPERT.profile_id,
-                idempotency_key=key,
+            project = await self.repo.get_project(
+                project_id, owner_actor_id=owner_actor_id
             )
-        if existing is None:
+            if prior := await prior_result():
+                return prior
+            if project["archived_at"]:
+                raise FindExpertRefused("restore the target project")
+            if source_session and not followup:
+                await self.verify_source(
+                    owner_actor_id, project_id, source_session, source_event
+                )
+        if checked_directory is None:
             if self.formal_registry is None:
                 raise ExpertDirectoryUnavailable("Formal expert directory unavailable")
-            directory = checked_directory or await formal_expert_intake.directory_for(
+            directory = await formal_expert_intake.directory_for(
                 self.formal_registry,
                 owner_actor_id,
                 text,
@@ -188,31 +275,24 @@ class FindExpertService:
                             self.repo, owner_actor_id, project_id, revises
                         )
                 return {"empty": True, "next": directory["next"]}
+        else:
+            directory = checked_directory
+        if materials:
+            if not verify_materials:
+                raise FindExpertRefused("material checks unavailable")
+            await verify_materials(materials)
         async with self.repo.transaction():
-            # 同项目的重复请求串行核幂等，再建新会话；会话、委托与派发命令同提交。
-            # 不能先建会话：session_id 参与摘要，重发会冲突并遗留空会话。
+            # Follow the conversion lock order. The directory and shelf reads
+            # above may have overlapped withdrawal or a competing submission.
+            if source_session and not followup:
+                await self.verify_source(
+                    owner_actor_id, project_id, source_session, source_event, lock=True
+                )
             await self.repo.get_project(
                 project_id, owner_actor_id=owner_actor_id, for_update=True
             )
-            prior = await self.repo.find_task_by_idempotency(
-                tenant="default",
-                owner_actor_id=owner_actor_id,
-                profile_id=FIND_EXPERT.profile_id,
-                idempotency_key=key,
-            )
-            if prior is not None:
-                if (
-                    prior["request_digest"]
-                    != request(str(prior["session_id"])).digest()
-                ):
-                    raise IdempotencyConflict(
-                        "same idempotency key with a different request",
-                        task_id=str(prior["id"]),
-                    )
-                return {
-                    "task_id": str(prior["id"]),
-                    "session_id": str(prior["session_id"]),
-                }
+            if prior := await prior_result():
+                return prior
             previous = None
             if revises:
                 previous = await formal_expert_intake.previous_round(
@@ -255,6 +335,18 @@ class FindExpertService:
                     event_type=formal_expert_intake.DIRECTORY,
                     payload=directory,
                 )
+            if source_session and source_event and not followup:
+                await self.repo.append_event(
+                    session_id=source_session,
+                    kind="session",
+                    event_type="expert/delegation",
+                    payload={
+                        "match_task_id": made["task_id"],
+                        "project_id": project_id,
+                        "source_event": source_event,
+                        "question": text,
+                    },
+                )
             if not host_result and not made.get("queued_behind"):
                 await self.repo.enqueue_command(
                     session_id=started["session_id"],
@@ -277,7 +369,7 @@ class FindExpertService:
         task = await self._task(owner_actor_id, task_id)
         state = TaskState(task["state"])
         question = _question(task)
-        base = {
+        base: dict[str, Any] = {
             "task_id": str(task["id"]),
             "project_id": str(task.get("project_id") or ""),
             "question": question,
@@ -286,6 +378,13 @@ class FindExpertService:
         from app.domain.workbench.ordinary_expert import CONFIRMED
 
         base["session_id"] = str(task["session_id"])
+        if selected := task["original_input"]["input"].get("source_materials"):
+            # Evidence of the chosen versions only. Names, contents and grants
+            # must still come from the library for each actual use.
+            base["source_materials"] = [
+                MaterialPin.model_validate(pin).model_dump(mode="json")
+                for pin in selected
+            ]
         if followup := task["original_input"]["input"].get("followup"):
             base["followup"] = followup
         execution = await self.repo.latest_task_payload(task_id, CONFIRMED)

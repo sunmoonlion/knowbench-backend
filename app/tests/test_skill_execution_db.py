@@ -45,7 +45,7 @@ class Executor:
 
 
 async def setup(db, *, method=False):
-    _, _, sid = await seed(db)
+    _, _, sid = await seed(db, kind="expert")
     archive = io.BytesIO()
     with zipfile.ZipFile(archive, "w") as z:
         z.writestr("SKILL.md", "Run scripts/calculate.py")

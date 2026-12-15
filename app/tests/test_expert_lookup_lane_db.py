@@ -50,7 +50,7 @@ async def execution(repo, project, key):
 
 @pytest.mark.parametrize("waiting", [False, True])
 async def test_lookup_runs_beside_analysis_but_each_lane_remains_serial(db, waiting):
-    _, _, sid = await seed(db)
+    _, _, sid = await seed(db, kind="expert")
     await lookup_owner(db)
     async with db() as s:
         repo = WorkbenchRepository(s)
@@ -111,7 +111,7 @@ async def test_lookup_runs_beside_analysis_but_each_lane_remains_serial(db, wait
 
 
 async def test_lookup_does_not_block_execution_or_interactive_work(db):
-    _, _, sid = await seed(db)
+    _, _, sid = await seed(db, kind="expert")
     await lookup_owner(db)
     async with db() as s:
         repo = WorkbenchRepository(s)
@@ -136,7 +136,7 @@ async def test_lookup_does_not_block_execution_or_interactive_work(db):
 
 
 async def test_legacy_lookup_queued_behind_analysis_recovers_via_ledger(db):
-    _, _, sid = await seed(db)
+    _, _, sid = await seed(db, kind="expert")
     await lookup_owner(db)
     async with db() as s:
         repo = WorkbenchRepository(s)
@@ -164,7 +164,7 @@ async def test_legacy_lookup_queued_behind_analysis_recovers_via_ledger(db):
 
 
 async def test_client_context_cannot_select_the_lookup_lane(db):
-    _, _, sid = await seed(db)
+    _, _, sid = await seed(db, kind="expert")
     await lookup_owner(db)
     async with db() as s:
         repo = WorkbenchRepository(s)
@@ -188,7 +188,7 @@ async def test_client_context_cannot_select_the_lookup_lane(db):
 
 
 async def test_concurrent_lookup_submissions_take_only_one_lane_slot(db):
-    _, _, sid = await seed(db)
+    _, _, sid = await seed(db, kind="expert")
     await lookup_owner(db)
     async with db() as s:
         repo = WorkbenchRepository(s)

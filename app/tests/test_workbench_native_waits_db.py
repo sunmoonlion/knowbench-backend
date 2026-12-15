@@ -19,7 +19,7 @@ from app.infrastructure.workbench.repository import WorkbenchRepository
 
 
 async def start(db):
-    _, _, sid = await seed(db)
+    _, _, sid = await seed(db, kind="expert")
     async with db() as s:
         repo = WorkbenchRepository(s)
         led = Ledger(repo)

@@ -8,6 +8,7 @@ import json
 import uuid
 
 import pytest
+from bound_session_fixture import seed_bound_session
 from sqlalchemy import text
 from test_workbench_ledger_db import OWNER  # noqa: F401  (fixture)
 from test_workbench_ledger_db import db as db
@@ -439,7 +440,7 @@ async def wait_for(pred, timeout=8.0, step=0.05):  # noqa: ASYNC109
     return False
 
 
-async def seed(db, fake):
+async def seed(db, fake, *, kind="work"):
     async with db() as s:
         repo = WorkbenchRepository(s)
         async with repo.transaction():
@@ -458,7 +459,9 @@ async def seed(db, fake):
                 codex_version="0.170.0",
             )
         sid = (
-            await SessionService(repo).create(
+            await seed_bound_session(
+                repo,
+                kind=kind,
                 owner_actor_id=OWNER,
                 environment_id=env,
                 sandbox_id=sb,
@@ -652,7 +655,7 @@ async def test_turn_refused_when_task_runtime_holds_wheel(db):
     fake = FakeAppServer()
     await fake.start()
     try:
-        _, sb, sid = await seed(db, fake)
+        _, sb, sid = await seed(db, fake, kind="expert")
         runner = build_runner(
             db, publisher=RedisPublisher(None, "t"), runner_id="r1", poll_seconds=0.05
         )
@@ -831,7 +834,7 @@ async def test_takeover_requeues_running_tasks(db):
     fake = FakeAppServer()
     await fake.start()
     try:
-        _, sb, sid = await seed(db, fake)
+        _, sb, sid = await seed(db, fake, kind="expert")
         from decimal import Decimal
 
         from app.domain.workbench.models import HandoverRequest
@@ -887,9 +890,9 @@ async def test_takeover_requeues_running_tasks(db):
         await fake.close()
 
 
-async def _started(db, fake, runner_id="r1"):
+async def _started(db, fake, runner_id="r1", *, kind="work"):
     """起线（租约归 runner_id），返回 (runner, sandbox, session, thread)。"""
-    _, sb, sid = await seed(db, fake)
+    _, sb, sid = await seed(db, fake, kind=kind)
     runner = build_runner(
         db, publisher=RedisPublisher(None, "t"), runner_id=runner_id, poll_seconds=0.05
     )
@@ -982,7 +985,7 @@ async def test_a_restarted_runner_with_the_same_name_settles_a_task_nobody_drive
     fake = FakeAppServer()
     await fake.start()
     try:
-        first, sb, sid, _ = await _started(db, fake)
+        first, sb, sid, _ = await _started(db, fake, kind="expert")
         task_id, _ = await _task(db, sid, "restart-0001")
         async with db() as s:
             await s.execute(
@@ -1009,7 +1012,7 @@ async def test_a_restarted_runner_fails_a_running_step_instead_of_running_it_twi
     fake = FakeAppServer()
     await fake.start()
     try:
-        first, sb, sid, thread = await _started(db, fake)
+        first, sb, sid, thread = await _started(db, fake, kind="expert")
         task_id, attempt_id = await _task(db, sid, "restart-0002", attempt=True)
         fake.in_progress[thread] = "turn-left"
         second = await _restart(db, first)
@@ -1048,7 +1051,7 @@ async def test_a_restarted_runner_settles_a_task_waiting_on_an_approval_of_the_o
     fake = FakeAppServer()
     await fake.start()
     try:
-        first, sb, sid, _ = await _started(db, fake)
+        first, sb, sid, _ = await _started(db, fake, kind="expert")
         task_id, _ = await _task(db, sid, "restart-0003")
         async with db() as s:
             it = await Ledger(WorkbenchRepository(s)).open_interaction(
@@ -1133,7 +1136,7 @@ async def test_reconcile_queues_one_drive_for_a_queued_task_however_many_rounds(
     fake = FakeAppServer()
     await fake.start()
     try:
-        runner, sb, sid, _ = await _started(db, fake)
+        runner, sb, sid, _ = await _started(db, fake, kind="expert")
         task_id, _ = await _task(db, sid, "queued-0001", to=("VALIDATING", "QUEUED"))
         for _ in range(3):  # 命令没被领走时不重复排
             assert await runner._reconcile() == []
@@ -1162,7 +1165,7 @@ async def test_reconcile_lets_the_next_task_in_when_the_one_ahead_ended_without_
     fake = FakeAppServer()
     await fake.start()
     try:
-        runner, sb, sid, _ = await _started(db, fake)
+        runner, sb, sid, _ = await _started(db, fake, kind="expert")
         ahead, _ = await _task(db, sid, "ahead-0001")
         async with db() as s:
             repo = WorkbenchRepository(s)
@@ -1204,7 +1207,7 @@ async def test_cancelling_a_running_task_settles_it_now_and_books_the_late_cost(
     fake = FakeAppServer()
     await fake.start()
     try:
-        runner, sb, sid, _ = await _started(db, fake)
+        runner, sb, sid, _ = await _started(db, fake, kind="expert")
         task_id, attempt_id = await _task(db, sid, "cancel-0001", attempt=True)
         async with db() as s:
             led = Ledger(WorkbenchRepository(s))
@@ -1247,7 +1250,7 @@ async def test_a_crash_of_a_task_that_was_being_cancelled_ends_it_as_cancelled(d
     fake = FakeAppServer()
     await fake.start()
     try:
-        runner, sb, sid, _ = await _started(db, fake)
+        runner, sb, sid, _ = await _started(db, fake, kind="expert")
         task_id, attempt_id = await _task(db, sid, "crash-0001", attempt=True)
         async with db() as s:
             await s.execute(
@@ -1280,7 +1283,7 @@ async def test_a_crash_fails_the_task_as_a_platform_failure(db):
     fake = FakeAppServer()
     await fake.start()
     try:
-        runner, sb, sid, _ = await _started(db, fake)
+        runner, sb, sid, _ = await _started(db, fake, kind="expert")
         task_id, attempt_id = await _task(db, sid, "crash-0002", attempt=True)
         await TaskRuntime(workbench_stores(db), None).fail_after_crash(task_id, "boom")  # type: ignore[arg-type]
         async with db() as s:
@@ -1313,7 +1316,9 @@ async def _other_project(db, sid, name):
         repo = WorkbenchRepository(s)
         talk = await repo.get_session(sid)
         return (
-            await SessionService(repo).create(
+            await seed_bound_session(
+                repo,
+                kind="expert",
                 owner_actor_id=OWNER,
                 environment_id=str(talk["environment_id"]),
                 sandbox_id=str(talk["sandbox_id"]),
@@ -1338,7 +1343,7 @@ async def test_cancelling_a_queued_task_does_not_let_the_next_run_beside_the_run
     fake = FakeAppServer()
     await fake.start()
     try:
-        runner, sb, sid, _ = await _started(db, fake)
+        runner, sb, sid, _ = await _started(db, fake, kind="expert")
         a, _ = await _task(db, sid, "q-a", attempt=True)
         b, _ = await _task(db, await _second_session(db, sid), "q-b", to=())
         c, _ = await _task(db, await _second_session(db, sid), "q-c", to=())
@@ -1362,7 +1367,7 @@ async def test_a_cancelled_turn_holds_the_project_until_it_ends(db):
     fake = FakeAppServer()
     await fake.start()
     try:
-        runner, sb, sid, _ = await _started(db, fake)
+        runner, sb, sid, _ = await _started(db, fake, kind="expert")
         a, attempt = await _task(db, sid, "hold-a", attempt=True)
         b, _ = await _task(db, await _second_session(db, sid), "hold-b", to=())
         async with db() as s:
@@ -1387,7 +1392,7 @@ async def test_the_same_late_cost_is_booked_once(db):
     fake = FakeAppServer()
     await fake.start()
     try:
-        runner, sb, sid, _ = await _started(db, fake)
+        runner, sb, sid, _ = await _started(db, fake, kind="expert")
         a, attempt = await _task(db, sid, "dup-a", attempt=True)
         async with db() as s:
             await Ledger(WorkbenchRepository(s)).request_cancel(a, owner_actor_id=OWNER)
@@ -1419,7 +1424,7 @@ async def test_tasks_left_before_their_first_turn_are_driven_again(db):
     fake = FakeAppServer()
     await fake.start()
     try:
-        runner, sb, sid, _ = await _started(db, fake)
+        runner, sb, sid, _ = await _started(db, fake, kind="expert")
         received, _ = await _task(db, sid, "left-r", to=())
         validating, _ = await _task(
             db, await _other_project(db, sid, "p2"), "left-v", to=("VALIDATING",)
@@ -1473,7 +1478,7 @@ async def test_a_turn_that_will_not_stop_holds_the_project_then_lets_go_and_says
     fake = FakeAppServer()
     await fake.start()
     try:
-        first, sb, sid, thread = await _started(db, fake)
+        first, sb, sid, thread = await _started(db, fake, kind="expert")
         a, _ = await _task(db, sid, "stuck-a", attempt=True)
         b, _ = await _task(db, await _second_session(db, sid), "stuck-b", to=())
         fake.in_progress[thread] = "turn-stuck"
@@ -1513,7 +1518,7 @@ async def test_one_bad_task_does_not_stop_the_round_for_the_others(db, monkeypat
     fake = FakeAppServer()
     await fake.start()
     try:
-        runner, sb, sid, _ = await _started(db, fake)
+        runner, sb, sid, _ = await _started(db, fake, kind="expert")
         bad, _ = await _task(db, sid, "bad-1", to=("VALIDATING", "QUEUED"))
         good, _ = await _task(
             db,
@@ -1566,7 +1571,7 @@ async def test_time_spent_waiting_for_an_answer_does_not_count_against_the_step(
     fake = FakeAppServer()
     await fake.start()
     try:
-        _, sb, sid = await seed(db, fake)
+        _, sb, sid = await seed(db, fake, kind="expert")
         runner = build_runner(
             db, publisher=RedisPublisher(None, "t"), runner_id="r1", poll_seconds=0.05
         )
@@ -1614,7 +1619,7 @@ async def test_a_question_left_open_when_its_turn_ends_is_dropped_and_the_task_m
     fake = FakeAppServer()
     await fake.start()
     try:
-        runner, sb, sid, _ = await _started(db, fake)
+        runner, sb, sid, _ = await _started(db, fake, kind="expert")
         task_id, _ = await _task(db, sid, "turn-ended-1", attempt=True)
         async with db() as s:
             led = Ledger(WorkbenchRepository(s))
@@ -1941,8 +1946,9 @@ async def test_task_runtime_policy_lets_in_project_file_changes_through_without_
 ):
     fake = FakeAppServer()
     await fake.start()
+    runner = None
     try:
-        _, sb, sid = await seed(db, fake)
+        _, sb, sid = await seed(db, fake, kind="expert")
         runner = build_runner(
             db, publisher=RedisPublisher(None, "t"), runner_id="r1", poll_seconds=0.05
         )
@@ -1970,11 +1976,14 @@ async def test_task_runtime_policy_lets_in_project_file_changes_through_without_
             events = await WorkbenchRepository(s).list_events(session_id=sid)
         assert any(e["type"] == "approval/policy" for e in events)
         await runner.wait_drivers(timeout=5)
-        for link in runner.links.values():
-            if link.client:
-                await link.client.close()
     finally:
-        await fake.close()
+        try:
+            # The driver wait is bounded. Join every writer before schema teardown.
+            if runner is not None:
+                await runner._shutdown()
+                assert all(task.done() for task in runner.driving.values())
+        finally:
+            await fake.close()
 
 
 async def test_task_runtime_command_asks_with_four_buttons_and_a_task_grant_covers_the_next(
@@ -1984,8 +1993,9 @@ async def test_task_runtime_command_asks_with_four_buttons_and_a_task_grant_cove
 
     fake = FakeAppServer()
     await fake.start()
+    runner = None
     try:
-        _, sb, sid = await seed(db, fake)
+        _, sb, sid = await seed(db, fake, kind="expert")
         runner = build_runner(
             db, publisher=RedisPublisher(None, "t"), runner_id="r1", poll_seconds=0.05
         )
@@ -2053,18 +2063,22 @@ async def test_task_runtime_command_asks_with_four_buttons_and_a_task_grant_cove
             grants = [tuple(x) for x in r.all()]
         assert grants == [("command", ["touch", "/home/u/x"])]
         await runner.wait_drivers(timeout=5)
-        for link in runner.links.values():
-            if link.client:
-                await link.client.close()
     finally:
-        await fake.close()
+        try:
+            # The driver wait is bounded. Join every writer before schema teardown.
+            if runner is not None:
+                await runner._shutdown()
+                assert all(task.done() for task in runner.driving.values())
+        finally:
+            await fake.close()
 
 
 async def test_after_a_decline_even_allowed_changes_ask_and_say_so(db):
     fake = FakeAppServer()
     await fake.start()
+    runner = None
     try:
-        _, sb, sid = await seed(db, fake)
+        _, sb, sid = await seed(db, fake, kind="expert")
         runner = build_runner(
             db, publisher=RedisPublisher(None, "t"), runner_id="r1", poll_seconds=0.05
         )
@@ -2100,11 +2114,14 @@ async def test_after_a_decline_even_allowed_changes_ask_and_say_so(db):
         rows = await _approval_rows(db, sid)
         assert [r[:2] for r in rows] == [("decline", "user"), ("accept", "user")]
         await runner.wait_drivers(timeout=5)
-        for link in runner.links.values():
-            if link.client:
-                await link.client.close()
     finally:
-        await fake.close()
+        try:
+            # The driver wait is bounded. Join every writer before schema teardown.
+            if runner is not None:
+                await runner._shutdown()
+                assert all(task.done() for task in runner.driving.values())
+        finally:
+            await fake.close()
 
 
 async def test_stop_interrupts_the_turn_and_parks_the_step_for_the_user(db):
@@ -2113,7 +2130,7 @@ async def test_stop_interrupts_the_turn_and_parks_the_step_for_the_user(db):
     fake = FakeAppServer()
     await fake.start()
     try:
-        _, sb, sid = await seed(db, fake)
+        _, sb, sid = await seed(db, fake, kind="expert")
         runner = build_runner(
             db, publisher=RedisPublisher(None, "t"), runner_id="r1", poll_seconds=0.05
         )
@@ -2179,7 +2196,7 @@ async def test_cancelling_while_the_step_waits_for_approval_stops_the_turn_now(d
     fake = FakeAppServer()
     await fake.start()
     try:
-        _, sb, sid = await seed(db, fake)
+        _, sb, sid = await seed(db, fake, kind="expert")
         runner = build_runner(
             db, publisher=RedisPublisher(None, "t"), runner_id="r1", poll_seconds=0.05
         )

@@ -14,6 +14,7 @@ import pytest
 import pytest_asyncio
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
+from bound_session_fixture import seed_bound_session
 from sqlalchemy import create_engine, text
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -97,7 +98,7 @@ OWNER = str(uuid.uuid4())
 OTHER = str(uuid.uuid4())
 
 
-async def seed(factory, *, owner=OWNER, root="/home/u/research/proj"):
+async def seed(factory, *, kind="work", owner=OWNER, root="/home/u/research/proj"):
     async with factory() as s:
         repo = WorkbenchRepository(s)
         async with repo.transaction():
@@ -116,7 +117,9 @@ async def seed(factory, *, owner=OWNER, root="/home/u/research/proj"):
                 codex_version="0.170.0",
             )
         sid = (
-            await SessionService(repo).create(
+            await seed_bound_session(
+                repo,
+                kind=kind,
                 owner_actor_id=owner,
                 environment_id=env,
                 sandbox_id=sb,
@@ -137,7 +140,7 @@ def handover(sid, key="k-0000-0001", budget="10", text="核对 2025 年报附注
 
 
 async def test_handover_creates_task_and_moves_wheel_atomically(db):
-    _, _, sid = await seed(db)
+    _, _, sid = await seed(db, kind="expert")
     async with db() as s:
         repo = WorkbenchRepository(s)
         r = await Ledger(repo).handover(handover(sid), owner_actor_id=OWNER)
@@ -147,10 +150,9 @@ async def test_handover_creates_task_and_moves_wheel_atomically(db):
             sess["wheel"] == "runtime" and str(sess["active_task_id"]) == r["task_id"]
         )
         types = [e["type"] for e in await repo.list_events(session_id=sid)]
-        # 交给专家 = 这段对话从此是专家对话（0017），所以多一条 kind_changed
+        assert sess["kind"] == "expert"
         assert types == [
             "session/created",
-            "session/kind_changed",
             "task/received",
             "wheel/handover",
         ]
@@ -160,7 +162,7 @@ async def test_handover_creates_task_and_moves_wheel_atomically(db):
 
 
 async def test_idempotent_handover_same_and_different_digest(db):
-    _, _, sid = await seed(db)
+    _, _, sid = await seed(db, kind="expert")
     async with db() as s:
         led = Ledger(WorkbenchRepository(s))
         a = await led.handover(handover(sid), owner_actor_id=OWNER)
@@ -171,7 +173,7 @@ async def test_idempotent_handover_same_and_different_digest(db):
 
 
 async def test_second_handover_while_task_runtime_holds_wheel_is_refused(db):
-    _, _, sid = await seed(db)
+    _, _, sid = await seed(db, kind="expert")
     async with db() as s:
         led = Ledger(WorkbenchRepository(s))
         await led.handover(handover(sid), owner_actor_id=OWNER)
@@ -180,7 +182,7 @@ async def test_second_handover_while_task_runtime_holds_wheel_is_refused(db):
 
 
 async def test_other_user_cannot_touch_session_or_task(db):
-    _, _, sid = await seed(db)
+    _, _, sid = await seed(db, kind="expert")
     async with db() as s:
         repo = WorkbenchRepository(s)
         led = Ledger(repo)
@@ -201,7 +203,7 @@ async def test_project_root_must_be_inside_environment_roots(db):
 
 
 async def test_terminal_state_returns_wheel_and_cancels_pending_interactions(db):
-    _, _, sid = await seed(db)
+    _, _, sid = await seed(db, kind="expert")
     async with db() as s:
         repo = WorkbenchRepository(s)
         led = Ledger(repo)
@@ -233,7 +235,7 @@ async def test_terminal_state_returns_wheel_and_cancels_pending_interactions(db)
 
 
 async def test_interaction_consumption_is_atomic_and_single_use(db):
-    _, _, sid = await seed(db)
+    _, _, sid = await seed(db, kind="expert")
     async with db() as s:
         led = Ledger(WorkbenchRepository(s))
         t = (await led.handover(handover(sid), owner_actor_id=OWNER))["task_id"]
@@ -275,7 +277,7 @@ async def test_interaction_consumption_is_atomic_and_single_use(db):
 
 
 async def test_concurrent_interaction_responses_only_one_wins(db):
-    _, _, sid = await seed(db)
+    _, _, sid = await seed(db, kind="expert")
     async with db() as s:
         led = Ledger(WorkbenchRepository(s))
         t = (await led.handover(handover(sid), owner_actor_id=OWNER))["task_id"]
@@ -305,7 +307,7 @@ async def test_concurrent_interaction_responses_only_one_wins(db):
 
 
 async def test_budget_hard_stop_enters_waiting_resource_and_topup_resumes(db):
-    _, _, sid = await seed(db)
+    _, _, sid = await seed(db, kind="expert")
     async with db() as s:
         repo = WorkbenchRepository(s)
         led = Ledger(repo)
@@ -381,7 +383,7 @@ async def test_budget_hard_stop_enters_waiting_resource_and_topup_resumes(db):
 
 
 async def test_declining_topup_fails_task_and_returns_wheel(db):
-    _, _, sid = await seed(db)
+    _, _, sid = await seed(db, kind="expert")
     async with db() as s:
         repo = WorkbenchRepository(s)
         led = Ledger(repo)
@@ -420,7 +422,7 @@ async def test_declining_topup_fails_task_and_returns_wheel(db):
 
 
 async def test_cancel_vs_complete_only_one_terminal_wins(db):
-    _, _, sid = await seed(db)
+    _, _, sid = await seed(db, kind="expert")
     async with db() as s:
         led = Ledger(WorkbenchRepository(s))
         t = (await led.handover(handover(sid), owner_actor_id=OWNER))["task_id"]
@@ -468,7 +470,7 @@ async def test_cancel_vs_complete_only_one_terminal_wins(db):
 
 
 async def test_restart_can_rebuild_nonterminal_state(db):
-    _, _, sid = await seed(db)
+    _, _, sid = await seed(db, kind="expert")
     async with db() as s:
         led = Ledger(WorkbenchRepository(s))
         t = (await led.handover(handover(sid), owner_actor_id=OWNER))["task_id"]
@@ -492,7 +494,7 @@ async def test_restart_can_rebuild_nonterminal_state(db):
 
 
 async def test_resumed_attempt_is_created_after_its_predecessor_ends(db):
-    _, _, sid = await seed(db)
+    _, _, sid = await seed(db, kind="expert")
     async with db() as first, db() as next_driver:
         led = Ledger(WorkbenchRepository(first))
         task = (await led.handover(handover(sid), owner_actor_id=OWNER))["task_id"]
@@ -532,7 +534,7 @@ async def test_resumed_attempt_is_created_after_its_predecessor_ends(db):
 async def test_stale_error_after_resume(db):
     from datetime import datetime, timedelta
 
-    _, _, sid = await seed(db)
+    _, _, sid = await seed(db, kind="expert")
     period = datetime.now(UTC)
     async with db() as session:
         repo = WorkbenchRepository(session)

@@ -87,7 +87,7 @@ async def test_the_release_loop_stops_when_asked() -> None:
 
 
 async def test_only_ended_delegations_give_their_grants_back(db) -> None:  # noqa: F811
-    _, _, sid = await seed(db)
+    _, _, sid = await seed(db, kind="expert")
     async with db() as s:
         task = (
             await Ledger(WorkbenchRepository(s)).handover(
@@ -144,7 +144,7 @@ async def test_only_ended_delegations_give_their_grants_back(db) -> None:  # noq
 
 async def test_a_test_task_is_left_to_knowlab(db) -> None:  # noqa: F811
     """测试的委托（没有 knowbase 清单，授权由 knowlab 撤）不在这里交还。"""
-    _, _, sid = await seed(db)
+    _, _, sid = await seed(db, kind="expert")
     async with db() as s:
         task = (
             await Ledger(WorkbenchRepository(s)).handover(
@@ -182,7 +182,7 @@ async def test_a_task_still_waiting_or_being_checked_is_not_released_yet(db) -> 
     的先不交还，免得交还之后又签出一条；放开了再交还。交还不成的往后排。"""
     from datetime import UTC, datetime, timedelta
 
-    _, _, sid = await seed(db)
+    _, _, sid = await seed(db, kind="expert")
     tasks = []
     for n in range(2):
         async with db() as s:

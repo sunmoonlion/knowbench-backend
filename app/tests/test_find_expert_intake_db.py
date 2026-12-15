@@ -1,6 +1,7 @@
 """找专家请求丢响应、并发重发及受理失败：真实 HTTP 与隔离 PostgreSQL。"""
 
 import asyncio
+import hashlib
 from unittest.mock import AsyncMock
 
 import pytest
@@ -92,6 +93,34 @@ async def test_retry_returns_the_original_task_session_and_only_one_command(
         assert commands[0]["kind"] == "task.drive"
         assert str(commands[0]["session_id"]) == first.json()["session_id"]
         assert commands[0]["payload"]["task_id"] == first.json()["task_id"]
+
+
+async def test_exact_retry_of_a_pre_upgrade_request_finds_the_existing_task(
+    make_client, db
+):
+    async with make_client(A) as http:
+        pid = (await project(http, await machine(http))).json()["id"]
+        url = f"/api/workbench/projects/{pid}/find-expert"
+        first = await http.post(url, json=BODY)
+        assert first.status_code == 201
+        # Reproduce the old stored key independently of the new code.
+        encoded = "\n".join((pid, BODY["question"], BODY["idempotency_key"])).encode()
+        async with db() as session:
+            await session.execute(
+                text("update workbench_tasks set idempotency_key=:key where id=:id"),
+                {
+                    "key": "find-expert-" + hashlib.sha256(encoded).hexdigest()[:40],
+                    "id": first.json()["task_id"],
+                },
+            )
+            await session.commit()
+        before = await counts(db)
+        replay = await http.post(url, json=BODY)
+        assert replay.status_code == 201 and replay.json() == first.json()
+        assert (
+            await http.post(url, json=BODY | {"budget_limit": "4"})
+        ).status_code == 409
+        assert await counts(db) == before
 
 
 async def test_changed_budget_conflicts_without_creating_an_empty_session(
@@ -202,3 +231,196 @@ async def test_another_owner_cannot_retry_or_read_the_round(make_client, db):
         hidden = await http.get(f"/api/workbench/find-expert/{first.json()['task_id']}")
         assert hidden.status_code == 404
     assert await counts(db) == before
+
+
+async def test_changed_question_or_project_must_not_fork_the_same_operation(
+    make_client, db
+):
+    async with make_client(A) as http:
+        env = await machine(http)
+        first = (await project(http, env, "first")).json()["id"]
+        other = (await project(http, env, "other")).json()["id"]
+        path = f"/api/workbench/projects/{first}/find-expert"
+        made = await http.post(path, json=BODY)
+        assert made.status_code == 201
+        before = await counts(db)
+        for pid, question in [(first, "修改问题"), (other, BODY["question"])]:
+            changed = await http.post(
+                f"/api/workbench/projects/{pid}/find-expert",
+                json=BODY | {"question": question},
+            )
+            assert changed.status_code == 409
+        assert await counts(db) == before
+        receipt = path + "/requests/" + BODY["idempotency_key"]
+        result = await http.get(receipt)
+        assert result.status_code == 200
+        assert result.json()["task_id"] == made.json()["task_id"]
+        assert result.json()["session_id"] == made.json()["session_id"]
+    async with make_client(B) as other_user:
+        assert (await other_user.get(receipt)).status_code == 404
+    assert await counts(db) == before
+
+
+async def source_question(db, owner=A):
+    from app.application.workbench.session_service import SessionService
+
+    async with db() as tx:
+        repo = WorkbenchRepository(tx)
+        sid = (await SessionService(repo).start(owner_actor_id=owner, kind="chat"))[
+            "session_id"
+        ]
+        async with repo.transaction():
+            for value in ["未勾选的历史内容", "源消息"]:
+                event = await repo.append_event(
+                    session_id=sid,
+                    kind="turn",
+                    event_type="turn/requested",
+                    payload={"text": value, "by": "user"},
+                )
+    return sid, str(event["id"])
+
+
+async def test_selected_materials_and_source_belong_to_one_independent_round(
+    make_client, db, monkeypatch
+):
+    from app.interfaces.http.middleware.auth import get_web_knowbase_token_provider
+
+    pin = {
+        "material_id": "ae72a287-4a40-40f6-9947-86da01f09c2a",
+        "version_no": 2,
+        "sha256": "b" * 64,
+    }
+    available = True
+    reads = []
+
+    class Library:
+        async def preparation_shelf(self, token):
+            reads.append("shelf")
+            return [{**pin, "name": "指定版本"}]
+
+        async def preparation_material(self, token, mid, versions):
+            assert mid == pin["material_id"] and versions == {2}
+            reads.append("pin")
+            return "指定版本", {(2, pin["sha256"])} if available else set()
+
+    monkeypatch.setattr(workbench_expert, "knowbase_v2", Library)
+    async with make_client(A) as http:
+        make_client.app.dependency_overrides[get_web_knowbase_token_provider] = lambda: (
+            AsyncMock(return_value="fixture")
+        )
+        env = await machine(http)
+        pid = (await project(http, env)).json()["id"]
+        sid, event = await source_question(db)
+        path = f"/api/workbench/projects/{pid}"
+        url = path + "/find-expert"
+        shelf = path + f"/expert-source/{sid}/materials?event_id={event}"
+        original = (await http.get("/api/workbench/sessions/" + sid)).json()["session"]
+        before = await counts(db)
+        assert (await http.get(shelf)).json() == {
+            "materials": [{**pin, "name": "指定版本"}]
+        }
+        assert await counts(db) == before
+        answer = BODY | {
+            "source_session": sid,
+            "source_event": event,
+            "source_materials": [pin],
+        }
+        for invalid in [
+            {"source_event": None},
+            {"source_event": pin["material_id"]},
+            {"source_materials": [pin, pin]},
+        ]:
+            assert (await http.post(url, json=answer | invalid)).status_code == 409
+        assert reads == ["shelf"]
+        available = False
+        assert (await http.post(url, json=answer)).status_code == 409
+        assert await counts(db) == before
+        available = True
+        one, two = await asyncio.gather(
+            http.post(url, json=answer), http.post(url, json=answer)
+        )
+        assert one.status_code == two.status_code == 201 and one.json() == two.json()
+        assert one.json()["session_id"] != sid
+        after = await counts(db)
+        assert after[:3] == (2, 1, 1)
+        available = False
+        amount = len(reads)
+        saved = await http.get("/api/workbench/find-expert/" + one.json()["task_id"])
+        assert saved.json()["source_materials"] == [pin]
+        assert (await http.post(url, json=answer)).json() == one.json()
+        assert (
+            await http.post(url, json=answer | {"source_materials": []})
+        ).status_code == 409
+        assert len(reads) == amount and await counts(db) == after
+        assert (await http.get("/api/workbench/sessions/" + sid)).json()[
+            "session"
+        ] == original
+        async with db() as tx:
+            repo = WorkbenchRepository(tx)
+            linked = await repo.get_session(one.json()["session_id"])
+            assert linked["kind"] == "expert" and str(linked["project_id"]) == pid
+            task = await repo.get_task(one.json()["task_id"])
+            assert task["original_input"]["input"] == {
+                "text": BODY["question"],
+                "source_event": event,
+                "source_session": sid,
+                "source_materials": [pin],
+            }
+            links = await repo.list_record_events(
+                session_id=sid, types=("expert/delegation",)
+            )
+            assert (
+                len(links) == 1
+                and links[0]["payload"]["match_task_id"] == one.json()["task_id"]
+            )
+            assert "未勾选的历史内容" not in str(task)
+            assert str((await repo.get_session(sid))["wheel"]) == "user"
+            web = WorkbenchRepository(tx, browser_view=True)
+            before_scope = await web.browser_event_scope(sid, owner_actor_id=A)
+            assert any(
+                row["type"] == "expert/delegation"
+                for row in await web.list_events(session_id=sid)
+            )
+            await tx.execute(
+                text(
+                    "update workbench_projects set owner_actor_id=:owner where id=:pid"
+                ),
+                {"pid": pid, "owner": B},
+            )
+            assert not any(
+                row["type"] == "expert/delegation"
+                for row in await web.list_events(session_id=sid)
+            )
+            assert await web.browser_event_scope(sid, owner_actor_id=A) != before_scope
+            await tx.rollback()
+
+
+async def test_source_access_rechecked_after_directory_lookup(
+    make_client, db, monkeypatch
+):
+    original = Registry.planning_versions
+    async with make_client(A) as http:
+        env = await machine(http)
+        pid = (await project(http, env)).json()["id"]
+        sid, event = await source_question(db)
+        url = f"/api/workbench/projects/{pid}/find-expert"
+        before = await counts(db)
+
+        async def revoke(*args, **kwargs):
+            page = await original(*args, **kwargs)
+            async with db() as tx:
+                await tx.execute(
+                    text(
+                        "update workbench_sessions set archived_at=now() where id=:sid"
+                    ),
+                    {"sid": sid},
+                )
+                await tx.commit()
+            return page
+
+        monkeypatch.setattr(Registry, "planning_versions", revoke)
+        response = await http.post(
+            url, json=BODY | {"source_session": sid, "source_event": event}
+        )
+        assert response.status_code == 404
+        assert await counts(db) == before

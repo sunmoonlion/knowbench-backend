@@ -114,7 +114,7 @@ async def test_recovery_and_claim_follow_the_delegated_task(db, monkeypatch):
         second = (
             await SessionService(repo).start(
                 owner_actor_id=OWNER,
-                kind="work",
+                kind="expert",
                 project_id=str(project),
                 agent_target=DELEGATE,
             )

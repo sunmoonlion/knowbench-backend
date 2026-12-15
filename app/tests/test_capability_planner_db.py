@@ -62,7 +62,7 @@ def requirements():
 
 
 async def create(db, *, claim=True, legacy=False):
-    _, _, sid = await seed(db)
+    _, _, sid = await seed(db, kind="expert")
     req = handover(sid, key=f"capability-{sid}", text=QUESTION)
     async with db() as session:
         repo = WorkbenchRepository(session)

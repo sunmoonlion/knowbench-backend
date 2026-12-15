@@ -234,7 +234,10 @@ async def test_a_chat_is_put_into_a_project_becomes_work_and_is_renamed(
                 "budget_limit": "2",
             },
         )
-        assert ask.status_code == 409 and ask.json()["code"] == "project_required"
+        assert (
+            ask.status_code == 409
+            and ask.json()["code"] == "conversation_change_refused"
+        )
 
         attached = await http.post(
             f"/api/workbench/sessions/{sid}/project", json={"project_id": one["id"]}
@@ -293,7 +296,7 @@ async def test_the_two_rules_over_http(make_client, db):  # noqa: F811
             return created.json()["session_id"]
 
         handed, working, chatting = (
-            await new("work"),
+            await new("expert"),
             await new("work"),
             await new("chat"),
         )
@@ -302,8 +305,9 @@ async def test_the_two_rules_over_http(make_client, db):  # noqa: F811
             json={**body, "idempotency_key": "k-0000-0001"},
         )
         assert first.status_code == 201
+        another = await new("expert")
         second = await http.post(
-            f"/api/workbench/sessions/{working}/handover",
+            f"/api/workbench/sessions/{another}/handover",
             json={**body, "idempotency_key": "k-0000-0002"},
         )
         # 同一项目第二位专家排队，不再拒绝（0017：一次一位，其余排队）
@@ -334,7 +338,8 @@ async def test_the_two_rules_over_http(make_client, db):  # noqa: F811
         )
         assert cancelled.status_code in (200, 202)
         # 排队的第二位自动开始：它那段对话的方向盘到了专家手里；聊天照常
-        taken = await say(working)
+        assert (await say(working)).json()["code"] == "project_held_by_expert"
+        taken = await say(another)
         assert (
             taken.status_code == 409 and taken.json()["code"] == "wheel_held_by_other"
         )
@@ -496,7 +501,7 @@ async def test_refused_archive_keeps_original_title(make_client, db):
         made = (await project(http, env)).json()
         path = f"/api/workbench/projects/{made['id']}"
         created = await http.post(
-            "/api/workbench/sessions", json={"kind": "work", "project_id": made["id"]}
+            "/api/workbench/sessions", json={"kind": "expert", "project_id": made["id"]}
         )
         assert created.status_code == 201
         session = created.json()["session_id"]
@@ -719,3 +724,57 @@ async def test_unattached_chat_converts_only_with_the_reviewed_scope(make_client
                 )
                 == 1  # only the original session.start_thread
             )
+
+
+async def test_direct_handover_never_takes_control_of_the_source_conversation(
+    make_client, db
+):
+    async with make_client(A) as http:
+        env = await machine(http)
+        pid = (await project(http, env, "untouched")).json()["id"]
+        for kind in ("work", "chat"):
+            sid = (
+                await http.post(
+                    "/api/workbench/sessions", json={"project_id": pid, "kind": kind}
+                )
+            ).json()["session_id"]
+            path = "/api/workbench/sessions/" + sid
+            original = (await http.get(path)).json()["session"]
+            body = {
+                "profile_id": "DATA_QUERY",
+                "original_input": {"text": "独立委托"},
+                "idempotency_key": "direct-attempt-" + kind,
+                "budget_limit": "2",
+            }
+            denied = await http.post(path + "/handover", json=body)
+            assert (
+                denied.status_code == 409
+                and denied.json()["code"] == "conversation_change_refused"
+            )
+            assert (await http.get(path)).json()["session"] == original
+            async with db() as session:
+                assert (
+                    await session.execute(
+                        text(
+                            "select kind from workbench_commands where session_id=:sid"
+                        ),
+                        {"sid": sid},
+                    )
+                ).scalars().all() == ["session.start_thread"]
+                assert [
+                    r[0]
+                    for r in await session.execute(
+                        text(
+                            "select event_type from workbench_session_events where session_id=:sid"
+                        ),
+                        {"sid": sid},
+                    )
+                ] == ["session/created"]
+                for table in (
+                    "workbench_tasks",
+                    "workbench_budget_ledger",
+                    "workbench_task_data",
+                ):
+                    assert (
+                        await session.scalar(text(f"select count(*) from {table}")) == 0
+                    )

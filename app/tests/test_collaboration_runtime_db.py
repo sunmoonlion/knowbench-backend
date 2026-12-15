@@ -119,7 +119,7 @@ async def test_api_turn_replay_and_worker_use_same_bound_agent(db, monkeypatch, 
 
 
 async def test_no_default_no_intake_or_hidden_queue(db, monkeypatch):
-    _, _, sid = await seed(db)
+    _, _, sid = await seed(db, kind="expert")
     monkeypatch.setattr(upper, "runtime", CollaborationRuntime(None))
     async with db() as s:
         repo = WorkbenchRepository(s)
@@ -200,8 +200,8 @@ async def test_task_dispatch_after_incompatible_pause_preserves_cost_and_attempt
 
 
 async def test_users_tasks_and_requested_identities_are_isolated(db):
-    _, _, sid = await seed(db)
-    _, _, second = await seed(db, owner=OTHER)
+    _, _, sid = await seed(db, kind="expert")
+    _, _, second = await seed(db, owner=OTHER, kind="expert")
     async with db() as s:
         repo = WorkbenchRepository(s)
         ledger = Ledger(repo)
@@ -229,7 +229,7 @@ async def test_users_tasks_and_requested_identities_are_isolated(db):
 
 
 async def test_active_attempt_is_not_restarted_on_upgrade(db):
-    _, _, sid = await seed(db)
+    _, _, sid = await seed(db, kind="expert")
     async with db() as s:
         repo = WorkbenchRepository(s)
         ledger = Ledger(repo)
@@ -267,7 +267,7 @@ async def test_active_attempt_is_not_restarted_on_upgrade(db):
 
 
 async def test_role_change_does_not_fork_participant(db):
-    _, _, sid = await seed(db)
+    _, _, sid = await seed(db, kind="expert")
     async with db() as s:
         repo = WorkbenchRepository(s)
         tid = (await Ledger(repo).handover(handover(sid), owner_actor_id=OWNER))[

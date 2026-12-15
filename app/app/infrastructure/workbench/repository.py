@@ -213,10 +213,27 @@ def _task_row(record: Any) -> dict[str, Any]:
     return row
 
 
+def _visible_delegation(alias: str) -> str:
+    # A source can be an unbound chat. Its event cannot grant access to the
+    # separate task after a project or session leaves the owner's scope.
+    return f"""exists (
+        select 1 from workbench_sessions src
+        join workbench_tasks mt on mt.owner_actor_id=src.owner_actor_id
+        join workbench_sessions ms on ms.id=mt.session_id and ms.owner_actor_id=src.owner_actor_id
+        join workbench_projects mp on mp.id=mt.project_id and mp.owner_actor_id=src.owner_actor_id
+        where src.id={alias}.session_id and mt.id::text={alias}.payload->>'match_task_id'
+          and mt.project_id::text={alias}.payload->>'project_id' and ms.project_id=mt.project_id
+          and ms.kind='expert' and mt.profile_id='FIND_EXPERT'
+          and mt.original_input->'input'->>'source_session'=src.id::text
+          and not {_test_task("mt")} and not {_test_session("ms")} and mp.purpose<>'knowlab-test'
+    )"""
+
+
 def _visible_browser_event() -> str:
     # The opening event carries the reply token. Guard the stream and replay
     # with the same recipient rule as the list, drill-down and decision.
     return f"""{_visible_session_entry("e")}
+        and (e.event_type<>'expert/delegation' or {_visible_delegation("e")})
         and (e.event_type not like 'interaction/%' or exists (
             select 1 from workbench_interactions wi
             where wi.session_id=e.session_id and wi.id::text=e.payload->>'interaction_id'
@@ -852,14 +869,6 @@ class WorkbenchRepository(
         if changed is None:
             raise StaleStateVersion("chat changed before work could start")
 
-    async def set_session_kind(self, session_id: str, kind: str) -> None:
-        await self.session.execute(
-            text(
-                "update workbench_sessions set kind = :k, last_active_at = now() where id = :id"
-            ),
-            {"k": kind, "id": session_id},
-        )
-
     async def set_session_title(self, session_id: str, title: str | None) -> None:
         await self.session.execute(
             text("update workbench_sessions set title = :t where id = :id"),
@@ -1076,6 +1085,9 @@ class WorkbenchRepository(
                 text(f"""select s.id, s.owner_actor_id, s.project_id,
                    array(select wt.id from workbench_tasks wt
                          where wt.session_id=s.id and {_test_task("wt")} order by wt.id),
+                   array(select e.id from workbench_session_events e
+                         where e.session_id=s.id and e.event_type='expert/delegation'
+                           and not {_visible_delegation("e")} order by e.id),
                    array(select wi.id from workbench_interactions wi
                          where wi.session_id=s.id and ({_owner_wait("wi", True)}) is not true
                          order by wi.id),

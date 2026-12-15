@@ -116,6 +116,12 @@ def web_app(db, registry, monkeypatch):
     async def wake():
         pass
 
+    async def no_library_access():
+        raise AssertionError("no material was selected")
+
+    app.dependency_overrides[routes.get_web_knowbase_token_provider] = lambda: (
+        no_library_access
+    )
     app.dependency_overrides[routes.get_db_session] = session
     monkeypatch.setattr(
         routes,

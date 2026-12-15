@@ -28,7 +28,6 @@ from app.domain.workbench.projects import (
     clean_title,
     default_project_title,
     project_dir,
-    split_under_roots,
 )
 from app.domain.workbench.states import TASK_TERMINAL
 from app.domain.workbench.step_view import TERMINAL_WORDS, money
@@ -286,42 +285,6 @@ class ProjectService:
                 or default_project_title(relative, workspace_root),
             )
             return self._describe(await self.repo.get_project(project_id), env)
-
-    async def ensure_for_directory(
-        self, *, owner_actor_id: str, environment_id: str, directory: str
-    ) -> dict[str, Any]:
-        """按完整目录找项目，没有就建。给仍按完整目录建会话的旧入口用。"""
-        env = await self.repo.get_environment(
-            environment_id, owner_actor_id=owner_actor_id, for_update=True
-        )
-        if env.get("status") == "removed":
-            raise NotFound("environment not found", environment_id=environment_id)
-        roots: list[str] = list(env.get("roots") or [])
-        found = split_under_roots(directory, roots)
-        if found is None:
-            if roots:
-                raise RootOutsideWhitelist(
-                    "project root is outside the environment's whitelisted roots",
-                    project_root=directory,
-                )
-            found = (directory, "")  # 这台机器没有登记白名单：目录自己当工作区
-        root, relative = found
-        existing = await self.repo.find_project(
-            owner_actor_id=owner_actor_id,
-            environment_id=environment_id,
-            workspace_root=root,
-            path=relative,
-        )
-        if existing is not None:
-            return existing
-        project_id = await self.repo.create_project(
-            owner_actor_id=owner_actor_id,
-            environment_id=environment_id,
-            workspace_root=root,
-            path=relative,
-            title=default_project_title(relative, root),
-        )
-        return await self.repo.get_project(project_id)
 
     async def listing(
         self, *, owner_actor_id: str, include_archived: bool = False

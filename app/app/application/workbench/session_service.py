@@ -33,48 +33,6 @@ class SessionService:
     def __init__(self, repo: WorkbenchStore):
         self.repo = repo
 
-    async def create(
-        self,
-        *,
-        owner_actor_id: str,
-        environment_id: str,
-        sandbox_id: str,
-        project_root: str,
-        thread_settings: dict | None = None,
-    ) -> dict[str, Any]:
-        """旧入口：按完整目录建一段「工作」。目录对应的项目没有就建一个。"""
-        async with self.repo.transaction():
-            await self.repo.get_sandbox(sandbox_id, owner_actor_id=owner_actor_id)
-            project = await ProjectService(self.repo).ensure_for_directory(
-                owner_actor_id=owner_actor_id,
-                environment_id=environment_id,
-                directory=project_root,
-            )
-            sid = await self.repo.create_session(
-                owner_actor_id=owner_actor_id,
-                environment_id=environment_id,
-                sandbox_id=sandbox_id,
-                project_root=project_root,
-                agent_target=collaboration_runtime.runtime.select().definition_id,
-                thread_settings=thread_settings
-                or {"approvalPolicy": "on-request", "sandbox": "workspace-write"},
-                kind=ConversationKind.WORK.value,
-                project_id=str(project["id"]),
-            )
-            await self.repo.append_event(
-                session_id=sid,
-                kind="session",
-                event_type="session/created",
-                payload={
-                    "environment_id": environment_id,
-                    "sandbox_id": sandbox_id,
-                    "project_root": project_root,
-                    "kind": ConversationKind.WORK.value,
-                    "project_id": str(project["id"]),
-                },
-            )
-            return {"session_id": sid, "project_id": str(project["id"])}
-
     async def start(
         self,
         *,
@@ -171,20 +129,6 @@ class SessionService:
                 payload={"project_id": str(project["id"])},
             )
             return await self.repo.get_session(session_id)
-
-    async def mark_expert(self, session: dict[str, Any]) -> None:
-        """交给专家 = 这段对话从此是专家对话（原地转，同一条线；0017「转建」）。调用方持有事务与行锁。"""
-        if session["kind"] == ConversationKind.EXPERT:
-            return
-        await self.repo.set_session_kind(
-            str(session["id"]), ConversationKind.EXPERT.value
-        )
-        await self.repo.append_event(
-            session_id=str(session["id"]),
-            kind="session",
-            event_type="session/kind_changed",
-            payload={"from": str(session["kind"]), "to": ConversationKind.EXPERT.value},
-        )
 
     async def rename(
         self, session_id: str, *, owner_actor_id: str, title: str | None

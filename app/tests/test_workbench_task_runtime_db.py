@@ -7,6 +7,7 @@ import json
 import uuid
 from decimal import Decimal
 
+from bound_session_fixture import seed_bound_session
 from sample_packs import FIN_FORECAST
 from test_workbench_ledger_db import OWNER  # noqa: F401
 from test_workbench_ledger_db import db as db
@@ -15,7 +16,6 @@ from websockets.asyncio.server import serve
 
 from app.application.workbench.acceptance import judge
 from app.application.workbench.ledger import Ledger
-from app.application.workbench.session_service import SessionService
 from app.bootstrap.workbench import build_runner
 from app.domain.workbench.models import HandoverRequest
 from app.domain.workbench.packs import SMOKE, AcceptanceRule, find_pack
@@ -164,7 +164,9 @@ async def seed(db, fake, *, profile="SMOKE", budget="10", version=None):
                 codex_version="0.155.1",
             )
         sid = (
-            await SessionService(repo).create(
+            await seed_bound_session(
+                repo,
+                kind="expert",
                 owner_actor_id=OWNER,
                 environment_id=env,
                 sandbox_id=sb,

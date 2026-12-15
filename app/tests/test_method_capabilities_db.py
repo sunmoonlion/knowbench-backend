@@ -34,7 +34,7 @@ from app.infrastructure.workbench.repository import WorkbenchRepository
 
 
 async def setup_method(db, *, access=None, remote=None, operation=None):
-    _, _, sid = await seed(db)
+    _, _, sid = await seed(db, kind="expert")
     remote = remote or Remote()
     entry = operation.tool_name if operation else "send"
     async with db() as s:

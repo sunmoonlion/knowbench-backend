@@ -222,6 +222,16 @@ async def test_session_turn_handover_and_events(make_client, db):  # noqa: F811
         ] and r.json()["next_cursor"] == 2
         r = await http.get(f"/api/workbench/sessions/{sid}/events", params={"after": 2})
         assert r.json()["events"] == [] and r.json()["next_cursor"] == 2
+        source = sid
+        project = (await http.get(f"/api/workbench/sessions/{source}")).json()[
+            "session"
+        ]["project_id"]
+        sid = (
+            await http.post(
+                "/api/workbench/sessions",
+                json={"kind": "expert", "project_id": project},
+            )
+        ).json()["session_id"]
         body = {
             "idempotency_key": "k-0000-0001",
             "profile_id": "DATA_QUERY",
@@ -255,11 +265,14 @@ async def test_session_turn_handover_and_events(make_client, db):  # noqa: F811
             ),
             {"s": sid},
         )
-        assert [x[0] for x in rows.all()] == [
-            "session.start_thread",
-            "turn.start",
-            "task.drive",
-        ]
+        assert [x[0] for x in rows.all()] == ["session.start_thread", "task.drive"]
+        commands = await s.execute(
+            text(
+                "select kind from workbench_commands where session_id=:s order by created_at"
+            ),
+            {"s": source},
+        )
+        assert commands.scalars().all() == ["session.start_thread", "turn.start"]
 
 
 async def test_other_user_sees_nothing(make_client):

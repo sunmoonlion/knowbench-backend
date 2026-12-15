@@ -9,6 +9,7 @@ import uuid
 from decimal import Decimal
 
 import pytest
+from bound_session_fixture import seed_bound_session
 from sqlalchemy import text
 from test_workbench_ledger_db import OWNER
 from test_workbench_ledger_db import db as db
@@ -20,7 +21,7 @@ from app.application.workbench.session_service import SessionService
 from app.application.workbench.work_conversion import WorkConversion
 from app.bootstrap.workbench import build_runner
 from app.domain.workbench.capabilities import disabled_mcp_config
-from app.domain.workbench.errors import ProjectDirectoryMissing
+from app.domain.workbench.errors import ConversationChangeRefused
 from app.domain.workbench.models import HandoverRequest
 from app.infrastructure.workbench.publisher import RedisPublisher
 from app.infrastructure.workbench.repository import WorkbenchRepository
@@ -309,7 +310,7 @@ async def test_old_project_chat_does_not_lend_its_directory_to_an_expert(db):
         await say(db, runner, sandbox, chat, "恒瑞医药的毛利率")
         async with db() as s:
             repo = WorkbenchRepository(s)
-            with pytest.raises(ProjectDirectoryMissing):
+            with pytest.raises(ConversationChangeRefused):
                 await Ledger(repo).handover(
                     HandoverRequest(
                         idempotency_key="chat-0001",
@@ -384,7 +385,8 @@ async def test_sessions_made_the_old_way_keep_working(db):
         async with db() as s:
             repo = WorkbenchRepository(s)
             sid = (
-                await SessionService(repo).create(
+                await seed_bound_session(
+                    repo,
                     owner_actor_id=OWNER,
                     environment_id=env,
                     sandbox_id=sandbox,

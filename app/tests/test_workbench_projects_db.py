@@ -11,6 +11,7 @@ from decimal import Decimal
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
+from bound_session_fixture import seed_bound_session
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import IntegrityError
 from test_workbench_ledger_db import OTHER, OWNER, ROOT, seed
@@ -364,7 +365,7 @@ async def test_a_chat_is_put_into_a_project_once_and_then_becomes_work(db):
         change = WorkConversion(WorkbenchRepository(s), FakeAgent({"type": "dir"}))
         with pytest.raises(NotFound):
             await change.preview(sid, OWNER, str(uuid.uuid4()))
-        with pytest.raises(ProjectRequired):
+        with pytest.raises(ConversationChangeRefused):
             await Ledger(WorkbenchRepository(s)).handover(
                 ask(sid, "k-0000-0001"), owner_actor_id=OWNER
             )
@@ -406,9 +407,9 @@ async def test_one_expert_per_project_at_a_time(db):
     """所有者 2026-09-29 定（I4）"""
     env, _ = await machine(db)
     made, other = await project(db, env, "a"), await project(db, env, "b")
-    first = await start(db, "work", made["id"])
+    first = await start(db, "expert", made["id"])
     second = await start(db, "expert", made["id"])
-    elsewhere = await start(db, "work", other["id"])
+    elsewhere = await start(db, "expert", other["id"])
     async with db() as s:
         led = Ledger(WorkbenchRepository(s))
         task = await led.handover(
@@ -454,8 +455,8 @@ async def test_one_expert_per_project_at_a_time(db):
 async def test_the_database_itself_refuses_a_second_running_delegation(db):
     env, _ = await machine(db)
     made = await project(db, env)
-    first = await start(db, "work", made["id"])
-    second = await start(db, "work", made["id"])
+    first = await start(db, "expert", made["id"])
+    second = await start(db, "expert", made["id"])
     async with db() as s:
         await Ledger(WorkbenchRepository(s)).handover(
             ask(first["session_id"], "k-0000-0001"), owner_actor_id=OWNER
@@ -478,7 +479,7 @@ async def test_the_database_itself_refuses_a_second_running_delegation(db):
 async def test_two_requests_for_the_same_project_at_once(db):
     env, _ = await machine(db)
     made = await project(db, env)
-    sessions = [await start(db, "work", made["id"]) for _ in range(3)]
+    sessions = [await start(db, "expert", made["id"]) for _ in range(3)]
 
     async def one(index):
         async with db() as s:
@@ -497,7 +498,7 @@ async def test_while_the_expert_works_others_may_chat_but_not_work(db):
     """所有者 2026-09-29 定（I5）"""
     env, _ = await machine(db)
     made = await project(db, env)
-    handed = await start(db, "work", made["id"])
+    handed = await start(db, "expert", made["id"])
     working = await start(db, "work", made["id"])
     chatting = await start(db, "chat", made["id"])
     outside = await start(db, "chat")
@@ -550,7 +551,8 @@ async def test_the_old_way_of_creating_a_session_still_works_and_gets_a_project(
     assert str(again["environment_id"]) != str(first["environment_id"])
     async with db() as s:
         with pytest.raises(RootOutsideWhitelist):
-            await SessionService(WorkbenchRepository(s)).create(
+            await seed_bound_session(
+                WorkbenchRepository(s),
                 owner_actor_id=OWNER,
                 environment_id=env,
                 sandbox_id=str(first["sandbox_id"]),
@@ -673,7 +675,7 @@ async def test_the_next_expert_starts_when_the_first_one_ends(db):
 
     env, _ = await machine(db)
     made = await project(db, env, "q")
-    first = await start(db, "work", made["id"])
+    first = await start(db, "expert", made["id"])
     second = await start(db, "expert", made["id"])
     async with db() as s:
         repo = WorkbenchRepository(s)

@@ -91,8 +91,8 @@ def body(key="create-connection-1", **changes):
     )
 
 
-async def prepared(db):
-    _, _, sid = await seed(db)
+async def prepared(db, *, kind="work"):
+    _, _, sid = await seed(db, kind=kind)
     async with db() as s:
         repo = WorkbenchRepository(s)
         remote = Remote()
@@ -674,7 +674,7 @@ async def test_method_panel_projects_frozen_tools_without_chat_authority(db):
 
     from app.application.workbench.ledger import Ledger
 
-    sid, _, key, _, _ = await prepared(db)
+    sid, _, key, _, _ = await prepared(db, kind="expert")
     async with db() as s:
         repo = WorkbenchRepository(s)
         await Ledger(repo).handover(handover(sid), owner_actor_id=OWNER)

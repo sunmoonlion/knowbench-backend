@@ -20,11 +20,10 @@ from app.infrastructure.workbench.repository import WorkbenchRepository
 
 
 async def setup(db, kind, script="print(1)"):
-    _, sandbox, sid = await seed(db)
+    _, sandbox, sid = await seed(db, kind="expert")
     async with db() as session:
         repo = WorkbenchRepository(session)
         async with repo.transaction():
-            await repo.set_session_kind(sid, "expert")
             if kind == "instruction":
                 await repo.add_credential(
                     owner_actor_id=OWNER,

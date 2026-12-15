@@ -56,7 +56,7 @@ async def setup(
     license, req, asset = await install(
         db, registered=registered, review_fixture=review_fixture
     )
-    env, sandbox, sid = await seed(db)
+    env, sandbox, sid = await seed(db, kind="expert")
     snapshot = FormalTaskSnapshot(
         runtime_contract=FORMAL_RUNTIME,
         run_id=req.run_id,

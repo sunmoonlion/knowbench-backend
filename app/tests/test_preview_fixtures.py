@@ -668,8 +668,8 @@ async def build_full(world: World) -> None:
         also={1: changed_files_with_a_patch()},
     )
 
-    # 打回：在对话里请了一位不存在的专家
-    await world.conversation("refused", Plan(), kind="work", project="中国平安")
+    # 打回：在独立专家会话里请了一位不存在的专家
+    await world.conversation("refused", Plan(), kind="expert", project="中国平安")
     asked = await rec.call(
         http,
         "POST",

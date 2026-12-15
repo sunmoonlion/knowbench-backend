@@ -298,7 +298,7 @@ async def test_fixed_task_keeps_existing_pack_identity_and_has_no_dynamic_dispat
 
     from app.application.workbench.catalog import pack_for_task
 
-    _, _, sid = await seed(db)
+    _, _, sid = await seed(db, kind="expert")
     async with db() as session:
         repo = WorkbenchRepository(session)
         tid = (

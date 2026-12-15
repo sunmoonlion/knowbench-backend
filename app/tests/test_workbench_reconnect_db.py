@@ -20,7 +20,7 @@ from app.infrastructure.workbench.repository import WorkbenchRepository
 
 
 async def waiting(factory, reason=WaitingReason.ENVIRONMENT):
-    env, sb, sid = await seed(factory)
+    env, sb, sid = await seed(factory, kind="expert")
     async with factory() as s:
         repo = WorkbenchRepository(s)
         led = Ledger(repo)

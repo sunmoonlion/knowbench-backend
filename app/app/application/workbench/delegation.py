@@ -26,6 +26,7 @@ from app.application.workbench.expert_data import ExpertData, Prepared, refusal
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.session_service import SessionService
 from app.domain.workbench.errors import (
+    ConversationChangeRefused,
     DataChoiceInvalid,
     Forbidden,
     IdempotencyConflict,
@@ -136,6 +137,11 @@ class DelegationService:
         """对话里把方向盘交给专家（工作台接口 /sessions/{id}/handover）：同上先签再建委托。"""
         if req.profile_id == "FIND_EXPERT":
             raise Forbidden("Start formal matching through the project expert intake")
+        target = await self.repo.get_session(
+            req.session_id, owner_actor_id=owner_actor_id
+        )
+        if target["kind"] != "expert" or target["archived_at"] is not None:
+            raise ConversationChangeRefused("start an independent expert conversation")
         prepared = await self._prepare(
             owner_actor_id=owner_actor_id,
             profile_id=req.profile_id,
@@ -145,15 +151,23 @@ class DelegationService:
             user_token=user_token,
         )
         try:
-            made = await Ledger(
-                self.repo, dynamic_method_owners=self.dynamic_method_owners
-            ).handover(
-                req,
-                owner_actor_id=owner_actor_id,
-                tenant=tenant,
-                pins=(prepared.pins if prepared else None) or None,
-                resolution=prepared.resolution_row if prepared else None,
-            )
+            async with self.repo.transaction():
+                made = await Ledger(
+                    self.repo, dynamic_method_owners=self.dynamic_method_owners
+                ).handover(
+                    req,
+                    owner_actor_id=owner_actor_id,
+                    tenant=tenant,
+                    pins=(prepared.pins if prepared else None) or None,
+                    resolution=prepared.resolution_row if prepared else None,
+                )
+                if made["created"] and not made.get("queued_behind"):
+                    await self.repo.enqueue_command(
+                        session_id=req.session_id,
+                        sandbox_id=str(target["sandbox_id"]),
+                        kind="task.drive",
+                        payload={"task_id": made["task_id"]},
+                    )
         except BaseException:
             await self._release(expert_data, prepared)
             raise

@@ -31,7 +31,7 @@ pytestmark = pytest.mark.asyncio
 
 
 async def task(db):
-    _, _, sid = await seed(db)
+    _, _, sid = await seed(db, kind="expert")
     async with db() as session:
         repo = WorkbenchRepository(session)
         led = Ledger(repo)

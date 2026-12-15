@@ -365,7 +365,17 @@ async def selected_match(
                 source = await SessionService(repo).start(
                     owner_actor_id=owner, project_id=project, kind="work"
                 )
-                origin = {"source_session": source["session_id"]}
+                async with repo.transaction():
+                    prompt = await repo.append_event(
+                        session_id=source["session_id"],
+                        kind="turn",
+                        event_type="turn/requested",
+                        payload={"text": "source question", "by": "user"},
+                    )
+                origin = {
+                    "source_session": source["session_id"],
+                    "source_event": str(prompt["id"]),
+                }
         from test_workbench_routes import principal
 
         from app.interfaces.http.middleware.auth import get_web_current_user
