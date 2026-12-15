@@ -174,6 +174,21 @@ async def get_project(
     return {"contract_version": CONTRACT_VERSION, **view}
 
 
+@router.get("/tasks/{task_id}/location")
+async def task_location(
+    task_id: UUID,
+    principal: Principal = Depends(get_web_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    """工作台首页从旧 ref 重开本人原委托，只返回导航所需的编号。"""
+    try:
+        return await commission_view.task_location(
+            workbench_store(session), _actor(principal), str(task_id)
+        )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
 @router.get("/projects/{project_id}/sessions/{session_id}/commissions")
 async def session_commissions(
     project_id: UUID,

@@ -142,6 +142,47 @@ async def visible(
     )
 
 
+async def task_location(repo: WorkbenchStore, owner: str, task_id: str) -> Task:
+    """Resolve a legacy return reference without reading attempts or delivered content."""
+    task = await repo.get_task(task_id, owner_actor_id=owner)
+    session_id = str(task["session_id"])
+    session = await repo.get_session(
+        session_id, owner_actor_id=owner, visible_only=True
+    )
+    if session["archived_at"] or task["project_id"] != session["project_id"]:
+        raise NotFound("task location unavailable")
+    project_id = None
+    if session["project_id"] is not None:
+        project_id = str(session["project_id"])
+        project = await repo.get_project(project_id, owner_actor_id=owner)
+        if project["archived_at"]:
+            raise NotFound("task location unavailable")
+    elif session["kind"] != "chat":
+        raise NotFound("task location unavailable")
+    commission_id = None
+    if session["kind"] == "expert":
+        matches = [
+            c
+            for c in await visible(repo, owner, project_id)
+            if c.verified
+            and any(
+                str(t["id"]) == task_id and str(t["session_id"]) == session_id
+                for t in c.tasks
+            )
+        ]
+        if len(matches) != 1:
+            raise NotFound("commission unavailable")
+        commission_id = matches[0].id
+    return {
+        "actor_id": owner,
+        "task_id": task_id,
+        "kind": session["kind"],
+        "project_id": project_id,
+        "session_id": session_id,
+        "commission_id": commission_id,
+    }
+
+
 async def for_session(
     repo: WorkbenchStore,
     owner: str,

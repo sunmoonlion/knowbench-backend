@@ -348,6 +348,19 @@ async def test_the_two_rules_over_http(make_client, db):  # noqa: F811
         assert (
             await http.get(entries, params={"selected": second.json()["task_id"]})
         ).status_code == 404
+        location = f"/api/workbench/tasks/{first.json()['task_id']}/location"
+        for _ in range(2):
+            assert (await http.get(location)).json() == {
+                "actor_id": A,
+                "task_id": first.json()["task_id"],
+                "session_id": handed,
+                "kind": "expert",
+                "project_id": made["id"],
+                "commission_id": first.json()["task_id"],
+            }
+        assert (
+            await http.get("/api/workbench/tasks/invalid/location")
+        ).status_code == 422
         busy = await http.patch(
             f"/api/workbench/projects/{made['id']}", json={"archived": True}
         )
@@ -366,6 +379,51 @@ async def test_the_two_rules_over_http(make_client, db):  # noqa: F811
         assert (await say(chatting)).status_code == 202
         seen = (await http.get(f"/api/workbench/projects/{made['id']}")).json()
         assert seen["active_task_id"] == second.json()["task_id"]
+    async with make_client(B) as other:
+        assert (await other.get(location)).status_code == 404
+
+
+@pytest.mark.parametrize("parent", ["session", "project"])
+async def test_legacy_link_does_not_follow_a_same_name_replacement(
+    make_client, db, parent
+):
+    async with make_client(A) as http:
+        env = await machine(http)
+        made = (await project(http, env, "legacy", title="同名")).json()
+        await project(http, env, "other", title="同名")
+        session = (
+            await http.post(
+                "/api/workbench/sessions",
+                json={"kind": "expert", "project_id": made["id"]},
+            )
+        ).json()["session_id"]
+        start = await http.post(
+            f"/api/workbench/sessions/{session}/handover",
+            json={
+                "profile_id": "DATA_QUERY",
+                "original_input": {"text": "毛利率"},
+                "budget_limit": "2",
+                "idempotency_key": "k-0000-0001",
+            },
+        )
+        assert start.status_code == 201
+        task = start.json()["task_id"]
+        assert (await http.post(f"/api/workbench/tasks/{task}/cancel")).status_code in (
+            200,
+            202,
+        )
+        ref = f"/api/workbench/tasks/{task}/location"
+        assert (await http.get(ref)).json()["project_id"] == made["id"]
+        archived = (
+            f"sessions/{session}" if parent == "session" else f"projects/{made['id']}"
+        )
+        assert (await http.delete("/api/workbench/" + archived)).status_code == 204
+        assert (await http.get(ref)).status_code == 404
+        if parent == "project":
+            assert (
+                await http.patch("/api/workbench/" + archived, json={"archived": False})
+            ).status_code == 200
+            assert (await http.get(ref)).json()["commission_id"] == task
 
 
 async def test_nobody_reaches_somebody_elses_projects_or_conversations(

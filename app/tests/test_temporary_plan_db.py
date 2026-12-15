@@ -151,6 +151,17 @@ async def test_empty_intake_temporary_plan_runs_only_after_confirmation(
                 planning_id,
                 tid,
             ]
+            for source in (planning["work_id"], planning_id, tid):
+                route = await client.get(f"/api/workbench/tasks/{source}/location")
+                assert route.status_code == 200
+                assert route.json() == {
+                    "actor_id": str(current["owner_actor_id"]),
+                    "task_id": source,
+                    "project_id": str(current["project_id"]),
+                    "session_id": str(current["session_id"]),
+                    "kind": "expert",
+                    "commission_id": planning["work_id"],
+                }
             assert dto["selected"]["task_id"] == tid
             assert dto["selected"]["phase"] == "execution"
             assert dto["selected"]["delivered_at"] is None
