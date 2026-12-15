@@ -98,11 +98,8 @@ PAGES = {
     "runtime-issues": [
         "knowbench.runtime"
     ],
-    "research-runtime": [
-        "knowbench.runtime"
-    ],
     "method-skill-center": [
         "knowbench.integration"
     ]
 }
-VERSION = "af9a1109620adbd863f85081cab534b7a03b5cbbf8ec59b2c234c1dfe53ea969"
+VERSION = "e6571c56c65bb810c1b56cd11c8c3106d13b42231d1b6248c0908766f78f2275"
