@@ -247,6 +247,7 @@ class CommandClaim(Strict):
     claimed_at: datetime
     dispatch_started_at: datetime | None
     closed_at: datetime | None
+    recovered_at: datetime | None = None
     state: Literal[
         "claimed", "dispatching", "requeued", "confirmed", "cancelled", "check"
     ]

@@ -28,6 +28,7 @@ from app.application.workbench import (
     cleanup_observation,
     collaboration_runtime,
     runner_observation,
+    turn_recovery,
 )
 from app.application.workbench.catalog import retirement_code
 from app.application.workbench.default_agent import Assignment
@@ -2594,6 +2595,7 @@ class Runner:
         self.links: dict[str, SandboxLink] = {}
         self.driving: dict[str, asyncio.Task] = {}
         self._stop = asyncio.Event()
+        self.turn_lookup: asyncio.Task[None] | None = None
         self.handled = 0
         self.lease_ttl_seconds = max(10, int(poll_seconds * 30))
         self.leased: set[str] = set()
@@ -2678,6 +2680,8 @@ class Runner:
             running.append(self.instruction_cleanup)
         if self.script_receipts:
             running.append(self.script_receipts)
+        if self.turn_lookup:
+            running.append(self.turn_lookup)
         for task in running:
             task.cancel()
         await asyncio.gather(*running, return_exceptions=True)
@@ -2968,7 +2972,18 @@ class Runner:
                     else []
                 )
                 commands = await repo.claim_commands(claimed_by=self.runner_id)
+                lookup = None
+                if (
+                    held
+                    and self.connector is not None
+                    and (not self.turn_lookup or self.turn_lookup.done())
+                ):
+                    lookup = await repo.take_turn_lookup(self.runner_id)
             self.leased = held
+        if lookup:
+            self.turn_lookup = asyncio.create_task(
+                turn_recovery.recover(self, lookup), name="turn-history"
+            )
         await self._publish_expirations(expirations)
         for task_id in source_tasks:
             if not self._busy(task_id):
@@ -3202,6 +3217,20 @@ class Runner:
                         },
                     )
                     return
+                if (
+                    row
+                    and row.get("tracks_claims")
+                    and not prepared_scope
+                    and not capability_inputs
+                    and session["kind"] in ("chat", "work")
+                    and link.sandbox.get("codex_version") == CODEX_VERSION
+                ):
+                    await repo.bind_native_turn(
+                        cmd,
+                        turn_recovery.native_binding(
+                            current, link.sandbox, payload, agent.assignment.record()
+                        ),
+                    )
             result = await agent.start_turn(
                 client, session["thread_id"], payload, capability_inputs, plan.settings
             )

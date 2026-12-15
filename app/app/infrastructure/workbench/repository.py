@@ -42,7 +42,12 @@ from app.domain.workbench.errors import (
     TestCleanupPending,
     TestManagedInKnowlab,
 )
-from app.domain.workbench.projects import HANDS_ON, is_windows_root, project_dir
+from app.domain.workbench.projects import (
+    CODEX_VERSION,
+    HANDS_ON,
+    is_windows_root,
+    project_dir,
+)
 from app.domain.workbench.scheduling import LOOKUP_PROFILE, ProjectLane
 from app.domain.workbench.states import TURN_HOLD_SECONDS
 from app.domain.workbench.tokens import token_hash
@@ -235,6 +240,57 @@ _PROJECT_HOLDER = f"""
 _EXECUTABLE = f"""({_COMMAND_ROUTE}) AND {_TURN_SUPPORTED}
     AND NOT EXISTS (SELECT 1 {_PROJECT_HOLDER})
     AND (c.kind<>'turn.start' OR s.archived_at IS NULL)"""
+
+
+# Re-read the exact native thread only for an unresolved *sent* claim.
+# The old delivery outcome stays on its claim. Reading history grants no
+# authority to send another model turn, interrupt or approve anything.
+_LOOKUP_SOURCE = """
+    FROM workbench_turn_claims h
+    JOIN workbench_commands c ON c.id=h.command_id AND c.session_id=h.session_id
+        AND c.agent_target=h.agent_target AND c.sandbox_id=h.sandbox_id
+        AND c.lease_generation=h.generation AND c.claimed_at=h.claimed_at
+        AND c.dispatched_at=h.dispatch_started_at
+    JOIN workbench_turn_requests r ON r.command_id=h.command_id AND r.session_id=h.session_id
+        AND r.owner_actor_id=h.owner_actor_id AND r.request_id=h.request_id
+    JOIN workbench_sessions s ON s.id=r.session_id AND s.owner_actor_id=r.owner_actor_id
+        AND s.agent_target=c.agent_target AND s.sandbox_id=c.sandbox_id
+    JOIN workbench_sandboxes b ON b.id=c.sandbox_id AND b.owner_actor_id=s.owner_actor_id
+    JOIN workbench_session_events submitted ON submitted.session_id=s.id AND submitted.cursor=r.cursor
+        AND submitted.event_type='turn/requested' AND submitted.payload->>'command_id'=c.id::text
+        AND submitted.payload->>'request_id'=r.request_id AND submitted.payload->>'by'='user'
+        AND submitted.payload->'agent_dispatch'=c.payload->'agent_dispatch'
+        AND submitted.payload->>'text'=c.payload->>'text'
+"""
+
+_LOOKUP_BOUND = f"""
+    h.outcome='check' AND h.native_binding IS NOT NULL AND h.recovered_at IS NULL
+    AND c.status='failed' AND c.kind='turn.start' AND c.dispatch_state='check'
+    AND c.capability_scope IS NULL AND h.request_id=c.payload->>'request_id'
+    AND r.tracks_claims AND NOT EXISTS (
+        SELECT 1 FROM workbench_interactions i WHERE i.session_id=s.id AND i.status='pending'
+    )
+    AND b.status IN ('registered','ready') AND b.codex_version=:native_version
+    AND s.wheel='user' AND s.active_task_id IS NULL AND s.kind IN ('chat','work')
+    AND s.thread_id=h.native_binding->>'thread_id' AND s.state_version=r.session_revision
+    AND s.project_id IS NOT DISTINCT FROM r.project_id AND s.kind=r.kind
+    AND c.agent_target=ANY(:targets) AND {_EXECUTABLE}
+    AND NOT EXISTS (
+        SELECT 1 FROM workbench_session_events e
+        WHERE e.session_id=s.id AND e.cursor > r.cursor
+          AND e.event_type IN ('turn/requested','turn/accepted','turn/cancelled')
+    )
+"""
+_LOOKUP_DUE = f"""{_LOOKUP_BOUND} AND h.lookup_attempts<3
+    AND (h.lookup_after IS NULL OR h.lookup_after<=clock_timestamp())"""
+
+
+def _lookup_parameters() -> dict:
+    return {
+        **_route_parameters(),
+        "targets": list(collaboration_runtime.runtime.targets),
+        "native_version": CODEX_VERSION,
+    }
 
 
 def _owner_wait(alias: str, browser: bool) -> str:
@@ -4326,6 +4382,12 @@ class WorkbenchRepository(
                      where c.status = 'pending' and c.dispatch_state='ready' and c.agent_target=any(:targets)
                        and {_EXECUTABLE}
                      union
+                     select h.sandbox_id {_LOOKUP_SOURCE}
+                     where {_LOOKUP_DUE}
+                       and not exists (
+                         select 1 from workbench_interactions i join workbench_sessions x on x.id=i.session_id
+                         where x.sandbox_id=h.sandbox_id and i.status='pending' and i.kind in ('tool_approval','question'))
+                     union
                      -- 有委托要人推的沙箱：上一任 runner 死了或同名重启了，没有待办命令也要拿下来对账（0034）
                      select s.sandbox_id from workbench_tasks t join workbench_sessions s on s.id = t.session_id
                      where s.agent_target=any(:targets) and t.state in ('RECEIVED', 'VALIDATING', 'QUEUED', 'RUNNING', 'WAITING')
@@ -4354,8 +4416,7 @@ class WorkbenchRepository(
             {
                 "r": runner_id,
                 "ttl": ttl_seconds,
-                **_route_parameters(),
-                "targets": list(collaboration_runtime.runtime.targets),
+                **_lookup_parameters(),
             },
         )
         return [str(x[0]) for x in r.all()]
@@ -4587,6 +4648,105 @@ class WorkbenchRepository(
         )
         if row is None:
             raise StaleStateVersion("Command claim expired or target changed")
+
+    async def bind_native_turn(self, cmd: dict, binding: dict) -> None:
+        # require_dispatch already checked and locked this exact claim.
+        bound = await self.session.scalar(
+            text("""
+            UPDATE workbench_turn_claims SET native_binding=CAST(:binding AS jsonb)
+            WHERE command_id=:id AND session_id=:session_id AND generation=:lease_generation
+                AND claimed_at=:claimed_at AND dispatch_started_at IS NOT NULL
+                AND closed_at IS NULL AND native_binding IS NULL
+            RETURNING ordinal
+        """),
+            {**cmd, "binding": _j(binding)},
+        )
+        if not bound:
+            raise StaleStateVersion("Original turn claim changed")
+
+    async def take_turn_lookup(self, runner_id: str) -> dict | None:
+        row = (
+            (
+                await self.session.execute(
+                    text(f"""
+            WITH due AS (
+                SELECT h.command_id,h.ordinal,l.generation AS reader_generation
+                {_LOOKUP_SOURCE}
+                JOIN workbench_sandbox_leases l ON l.sandbox_id=h.sandbox_id
+                WHERE {_LOOKUP_DUE} AND l.runner_id=:reader AND l.expires_at>clock_timestamp()
+                ORDER BY h.closed_at,h.command_id LIMIT 1 FOR UPDATE OF h SKIP LOCKED
+            )
+            UPDATE workbench_turn_claims h
+            SET lookup_attempts=h.lookup_attempts+1, lookup_generation=d.reader_generation,
+                lookup_after=clock_timestamp()+CASE WHEN h.lookup_attempts=0 THEN interval '15 seconds'
+                                                      ELSE interval '60 seconds' END
+            FROM due d, workbench_commands c
+            WHERE h.command_id=d.command_id AND h.ordinal=d.ordinal AND c.id=h.command_id
+            RETURNING h.command_id,h.ordinal,h.session_id,h.sandbox_id,h.owner_actor_id,
+                      h.request_id,h.native_binding,h.lookup_attempts,h.lookup_generation,c.payload
+        """),
+                    {**_lookup_parameters(), "reader": runner_id},
+                )
+            )
+            .mappings()
+            .first()
+        )
+        return dict(row) if row else None
+
+    async def verify_turn_lookup(
+        self, ticket: dict, runner_id: str, turn_id: str
+    ) -> int | None:
+        # Caller holds Session, then sandbox. Reject a stale reader even if the
+        # new process reuses its runner name or the old reply finally arrived.
+        return await self.session.scalar(
+            text(f"""
+            SELECT r.cursor
+            {_LOOKUP_SOURCE}
+            JOIN workbench_sandbox_leases l ON l.sandbox_id=h.sandbox_id
+            WHERE h.command_id=:command_id AND h.ordinal=:ordinal
+                AND h.lookup_generation=:lookup_generation AND h.lookup_attempts=:lookup_attempts
+                AND h.lookup_generation=l.generation AND h.lookup_after>clock_timestamp()
+                AND h.native_binding=CAST(:binding AS jsonb) AND c.payload=CAST(:payload AS jsonb)
+                AND l.runner_id=:reader AND l.expires_at>clock_timestamp()
+                AND {_LOOKUP_BOUND}
+                AND NOT EXISTS (SELECT 1 FROM workbench_session_events e WHERE e.session_id=h.session_id
+                    AND e.event_type='turn/accepted' AND (e.payload#>>'{{turn,id}}'=:turn_id
+                        OR e.payload->>'request_id'=h.request_id OR e.payload->>'command_id'=c.id::text))
+                AND NOT EXISTS (SELECT 1 FROM workbench_attempts a WHERE a.session_id=h.session_id
+                    AND (a.refs->>'runtime_turn_id'=:turn_id OR a.turn_ids ? :turn_id))
+            FOR UPDATE OF c,h,l
+        """),
+            {
+                **_lookup_parameters(),
+                **ticket,
+                "reader": runner_id,
+                "turn_id": turn_id,
+                "payload": _j(ticket["payload"]),
+                "binding": _j(ticket["native_binding"]),
+            },
+        )
+
+    async def finish_turn_lookup(self, ticket: dict, runner_id: str) -> None:
+        found = await self.session.scalar(
+            text("""
+            WITH matched AS (
+              UPDATE workbench_turn_claims h SET recovered_at=clock_timestamp()
+              FROM workbench_sandbox_leases l
+              WHERE h.command_id=:command_id AND h.ordinal=:ordinal
+               AND l.sandbox_id=h.sandbox_id AND l.generation=h.lookup_generation
+               AND l.runner_id=:reader AND l.expires_at>clock_timestamp()
+               AND h.lookup_generation=:lookup_generation AND h.lookup_attempts=:lookup_attempts
+               AND h.lookup_after>clock_timestamp() AND h.recovered_at IS NULL AND h.outcome='check'
+              RETURNING h.command_id
+            )
+            UPDATE workbench_commands c SET status='done',dispatch_state='confirmed',error=NULL
+            FROM matched WHERE c.id=matched.command_id AND c.status='failed' AND c.dispatch_state='check'
+            RETURNING c.id
+        """),
+            {**ticket, "reader": runner_id},
+        )
+        if not found:
+            raise StaleStateVersion("Turn lookup no longer held")
 
     async def defer_unsent_claim(self, cmd: dict) -> None:
         # This worker observed a local refusal before marking dispatch. Never

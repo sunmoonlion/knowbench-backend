@@ -434,7 +434,7 @@ async def _claim_history(
         (
             await db.execute(
                 text("""
-        SELECT h.ordinal,h.claimed_at,h.dispatch_started_at,h.closed_at,
+        SELECT h.ordinal,h.claimed_at,h.dispatch_started_at,h.closed_at,h.recovered_at,
                coalesce(h.outcome, CASE WHEN h.dispatch_started_at IS NOT NULL THEN 'dispatching'
                                        ELSE 'claimed' END) AS state,
                p.generation<>h.generation AS changed_generation,
