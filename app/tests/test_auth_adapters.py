@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 import app.infrastructure.repositories.auth_user as auth_user_module
 import app.infrastructure.storage.session_store as session_store_module
+from app.application.errors.exceptions import ForbiddenError
 from app.application.services.auth_service import AuthService
 from app.bootstrap.auth import build_auth_service
 from app.infrastructure.repositories.auth_user import SqlUserDirectory
@@ -146,6 +147,8 @@ async def test_user_directory_creates_once_then_refreshes_the_same_user(
     created = await directory.upsert(
         issuer="https://identity.example.test",
         subject="user-123",
+        organization="customers",
+        surface="web",
         username="first",
         email="first@example.test",
         display_name="First",
@@ -153,12 +156,21 @@ async def test_user_directory_creates_once_then_refreshes_the_same_user(
         scopes=["profile:read"],
     )
     assert isinstance(created["id"], uuid.UUID)
-    assert set(created) == {"id", "email", "display_name", "roles", "scopes"}
+    assert set(created) == {
+        "id",
+        "session_epoch",
+        "email",
+        "display_name",
+        "roles",
+        "scopes",
+    }
     assert (created["roles"], created["scopes"]) == (["editor"], ["profile:read"])
 
     refreshed = await directory.upsert(
         issuer="https://identity.example.test",
         subject="user-123",
+        organization="customers",
+        surface="web",
         username="second",
         email=None,
         display_name="Second",
@@ -170,32 +182,56 @@ async def test_user_directory_creates_once_then_refreshes_the_same_user(
     assert refreshed["roles"] == []
     assert refreshed["scopes"] == ["profile:read", "profile:write"]
 
-    other = await directory.upsert(
-        issuer="https://other.example.test",
+    binding = dict(
+        issuer="https://identity.example.test",
         subject="user-123",
-        username="third",
+        organization="customers",
+        surface="web",
+        username="second",
         email=None,
         display_name=None,
         roles=[],
         scopes=[],
     )
-    # 换了 issuer 还是同一个人（账 175：换域名不再切出第二份）
-    assert other["id"] == created["id"]
+    for override in (
+        dict(issuer="https://other.example.test"),
+        dict(organization="staff"),
+        dict(surface="admin"),
+    ):
+        with pytest.raises(ForbiddenError):
+            await directory.upsert(**{**binding, **override})
     async with db() as session:
         rows = (
-            await session.execute(
-                text(
-                    "SELECT issuer, username FROM auth_user"
-                    " ORDER BY created_at, username"
-                )
-            )
+            await session.execute(text("SELECT issuer, username FROM auth_user"))
         ).all()
-        assert [tuple(row) for row in rows] == [("https://other.example.test", "third")]
+        assert [tuple(row) for row in rows] == [
+            ("https://identity.example.test", "second")
+        ]
+    check = dict(
+        actor_id=str(created["id"]),
+        session_epoch=refreshed["session_epoch"],
+        issuer=binding["issuer"],
+        subject="user-123",
+        surface="web",
+        organizations=["customers"],
+    )
+    assert await directory.is_active(**check)
+    async with db() as session:
+        await session.execute(
+            text("UPDATE auth_user SET active=false WHERE subject='user-123'")
+        )
+        await session.commit()
+    assert not await directory.is_active(**check)
+    with pytest.raises(ForbiddenError):
+        await directory.upsert(**binding)
+    other = await directory.upsert(**{**binding, "subject": "different"})
+    assert other["id"] != created["id"]
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("during_disable", [True, False])
 async def test_login_stores_the_user_through_the_directory(
-    db, monkeypatch: pytest.MonkeyPatch
+    during_disable, db, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The whole service against a real table: claims are filtered before storing."""
     from urllib.parse import parse_qs, urlsplit
@@ -238,3 +274,49 @@ async def test_login_stores_the_user_through_the_directory(
         ["editor"],
         ["profile:read"],
     )
+
+    async with db() as s:
+        await s.execute(
+            text("UPDATE auth_user SET active=false WHERE id=:id"),
+            {"id": principal.actor_id},
+        )
+        await s.commit()
+    if during_disable:
+        assert await service.get_browser_session(created.session_id) is None
+    async with db() as s:
+        await s.execute(
+            text("UPDATE auth_user SET active=true WHERE id=:id"),
+            {"id": principal.actor_id},
+        )
+        await s.commit()
+    assert await service.get_browser_session(created.session_id) is None
+
+
+@pytest.mark.asyncio
+async def test_migration_never_merges_accounts(db):
+    async with db() as session:
+        connection = await session.connection()
+
+        def migration(conn, direction):
+            with Operations.context(MigrationContext.configure(conn)):
+                path = next(
+                    (ROOT / "alembic/versions").glob("*auth_user_by_subject.py")
+                )
+                spec = importlib.util.spec_from_file_location(path.stem, path)
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                getattr(module, direction)()
+
+        await connection.run_sync(migration, "downgrade")
+        ids = [uuid.uuid4(), uuid.uuid4()]
+        for i, actor in enumerate(ids):
+            await session.execute(
+                text(
+                    "INSERT INTO auth_user (id, issuer, subject) "
+                    "VALUES (:id, :issuer, 'same')"
+                ),
+                {"id": actor, "issuer": f"https://idp{i}.example.test"},
+            )
+        with pytest.raises(RuntimeError, match="verified reconciliation"):
+            await connection.run_sync(migration, "upgrade")
+        assert set(await session.scalars(text("SELECT id FROM auth_user"))) == set(ids)

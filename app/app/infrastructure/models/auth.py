@@ -1,6 +1,15 @@
 from __future__ import annotations
 
-from sqlalchemy import Index, String, Text, UniqueConstraint
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    Index,
+    String,
+    Text,
+    UniqueConstraint,
+    false,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -12,6 +21,14 @@ class AuthUser(UUIDMixin, TimestampMixin, Base):
 
     __tablename__ = "auth_user"
 
+    session_epoch: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, server_default="1"
+    )
+    organization: Mapped[str | None] = mapped_column(Text)
+    surface: Mapped[str | None] = mapped_column(Text)
+    active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=false()
+    )
     issuer: Mapped[str] = mapped_column(Text, nullable=False)
     subject: Mapped[str] = mapped_column(String(512), nullable=False)
     username: Mapped[str | None] = mapped_column(String(255))
@@ -21,7 +38,12 @@ class AuthUser(UUIDMixin, TimestampMixin, Base):
     scopes: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
 
     __table_args__ = (
-        # 只按 subject 认人（账 175）：换了 Casdoor 地址同一个人还是同一份
+        CheckConstraint(
+            "NOT active OR (organization IS NOT NULL "
+            "AND btrim(organization) <> '' AND surface IS NOT NULL "
+            "AND surface IN ('web','admin'))",
+            name="verified_binding",
+        ),
         UniqueConstraint("subject", name="uq_auth_user_subject"),
         Index("ix_auth_user_subject", "subject"),
     )

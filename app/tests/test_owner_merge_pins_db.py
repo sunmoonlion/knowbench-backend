@@ -1,4 +1,4 @@
-"""Replay owner consolidation with one non-conflicting immutable pin on PostgreSQL."""
+"""Ambiguous historic subjects must not transfer even one immutable pin."""
 
 import os
 from importlib.util import module_from_spec, spec_from_file_location
@@ -10,7 +10,7 @@ from alembic.operations import Operations
 from sqlalchemy import create_engine, text
 
 
-def test_owner_merge_retains_only_pin():
+def test_subject_conflict_keeps_original_owner_and_pin():
     import pytest
 
     url = os.environ.get("AGENT_TEST_DATABASE_URL")
@@ -46,7 +46,8 @@ def test_owner_merge_retains_only_pin():
                         """),
                             {"old": old, "expert": uuid4()},
                         )
-                        module.upgrade()
+                        with pytest.raises(RuntimeError, match="verified reconciliation"):
+                            module.upgrade()
                         owners = list(
                             connection.scalars(
                                 text(
@@ -54,7 +55,7 @@ def test_owner_merge_retains_only_pin():
                                 )
                             )
                         )
-                        assert owners == [new], f"owners after transfer: {owners}"
+                        assert owners == [old]
                         break
                     module.upgrade()
                 else:

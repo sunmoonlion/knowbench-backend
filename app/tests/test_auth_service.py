@@ -74,6 +74,9 @@ class UnreachableLogoutOidc(FakeOidc):
 
 
 class NoUserDirectory:
+    async def is_active(self, **_: object) -> bool:
+        return True
+
     async def upsert(self, **_: object) -> dict[str, object]:
         raise AssertionError("the user directory must not be reached in this test")
 
@@ -95,6 +98,7 @@ class StubAuthService(AuthService):
         del issuer, subject, claims
         return {
             "id": uuid.UUID("00000000-0000-4000-8000-000000000001"),
+            "session_epoch": 1,
             "display_name": "Test User",
             "email": "user@example.test",
             "roles": ["editor"],
@@ -219,6 +223,7 @@ async def test_policy_or_surface_change_invalidates_existing_session(
             surface="admin",
             audience=profile.client_id,
             actor_id=uuid.UUID("00000000-0000-4000-8000-000000000001"),
+            session_epoch=1,
             authenticated_at=now,
             expires_at=now + timedelta(minutes=5),
             policy_version=profile.policy_version,

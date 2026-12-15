@@ -182,9 +182,9 @@ class AuthService:
         principal = await self._principal_from_verified_claims(claims)
         session_id = self._new_secret()
         browser_session = BrowserSession(
-            principal=principal,
             staff_org=claims.get("owner") if self.surface == "admin" else None,
             staff_name=claims.get("name") if self.surface == "admin" else None,
+            principal=principal,
             csrf_token=self._new_secret(),
         )
         ttl = max(1, int((principal.expires_at - datetime.now(UTC)).total_seconds()))
@@ -253,6 +253,7 @@ class AuthService:
             surface=self.surface,
             audience=self._profile.client_id,
             actor_id=local_user["id"],
+            session_epoch=local_user["session_epoch"],
             display_name=local_user.get("display_name"),
             email=local_user.get("email"),
             roles=tuple(local_user.get("roles") or ()),
@@ -287,6 +288,8 @@ class AuthService:
         return await self._users.upsert(
             issuer=issuer,
             subject=subject,
+            organization=claims["owner"],
+            surface=self.surface,
             username=username,
             email=email,
             display_name=display_name,
@@ -358,6 +361,20 @@ class AuthService:
             or principal.policy_version != self._profile.policy_version
         ):
             await self._sessions.delete(key)
+            return None
+        if (
+            principal.actor_id is None
+            or principal.session_epoch is None
+            or not await self._users.is_active(
+                actor_id=str(principal.actor_id),
+                session_epoch=principal.session_epoch,
+                issuer=principal.issuer,
+                subject=principal.subject,
+                surface=self.surface,
+                organizations=list(self._settings.allowed_organizations(self.surface)),
+            )
+        ):
+            await self.delete_session(session_id)
             return None
         return session
 

@@ -17,6 +17,7 @@ class Principal(BaseModel):
     surface: Literal["admin", "web", "internal"]
     audience: str = Field(min_length=1, max_length=512)
     actor_id: UUID | None = None
+    session_epoch: int | None = Field(default=None, ge=1)
     display_name: str | None = Field(default=None, max_length=256)
     email: str | None = Field(default=None, max_length=320)
     roles: tuple[str, ...] = ()

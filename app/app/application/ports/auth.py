@@ -81,18 +81,31 @@ class SessionStore(Protocol):
 
 
 class UserDirectory(Protocol):
-    """Local users keyed by the provider subject; the issuer is recorded, not a key."""
+    """A subject collision must never replace a verified identity binding."""
+
+    async def is_active(
+        self,
+        *,
+        actor_id: str,
+        issuer: str,
+        subject: str,
+        surface: str,
+        organizations: list[str],
+        session_epoch: int,
+    ) -> bool: ...
 
     async def upsert(
         self,
         *,
         issuer: str,
         subject: str,
+        organization: str,
+        surface: str,
         username: str,
         email: str | None,
         display_name: str | None,
         roles: list[str],
         scopes: list[str],
     ) -> dict[str, Any]:
-        """Create or refresh; return id, email, display_name, roles, scopes."""
+        """Create or refresh; return identity, session epoch and filtered profile."""
         ...
