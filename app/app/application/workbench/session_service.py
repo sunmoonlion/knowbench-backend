@@ -10,12 +10,15 @@ from app.application.workbench.project_service import ProjectService
 from app.domain.workbench.ai_roles import INTERACTOR
 from app.domain.workbench.errors import (
     ConversationChangeRefused,
+    EnvironmentOffline,
     IdempotencyConflict,
     NoSandbox,
+    NotFound,
     ProjectBusy,
     ProjectDirectoryMissing,
     ProjectHeldByExpert,
     ProjectRequired,
+    RootOutsideWhitelist,
     WheelHeldByOther,
 )
 from app.domain.workbench.pricing import PriceList, conversation_usage
@@ -33,6 +36,54 @@ class SessionService:
     def __init__(self, repo: WorkbenchStore):
         self.repo = repo
 
+    async def _start_project(
+        self,
+        owner: str,
+        kind: ConversationKind,
+        project_id: str | None,
+        *,
+        session: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        """Resolve only the requested place. Project chat never inherits its filesystem."""
+        project = None
+        if project_id is not None:
+            project = await ProjectService(self.repo).usable(
+                project_id, owner_actor_id=owner, lock=True
+            )
+        if kind not in HANDS_ON:
+            return project
+        if not project:
+            raise ProjectRequired("work and expert need a project")
+        if project["environment_id"] is None or not project["workspace_root"]:
+            raise ProjectDirectoryMissing("choose a working directory first")
+        env_id = str(project["environment_id"])
+        if session is not None and (
+            str(session["environment_id"]) != env_id
+            or session["project_root"]
+            != project_dir(project["workspace_root"], project["path"])
+        ):
+            raise ConversationChangeRefused("verify the original working directory")
+        environment = await self.repo.get_environment(
+            env_id, owner_actor_id=owner, for_update=True
+        )
+        if environment["status"] != "online":
+            raise EnvironmentOffline(
+                "reconnect the selected computer", environment_id=env_id
+            )
+        if project["workspace_root"] not in (environment.get("roots") or []):
+            raise RootOutsideWhitelist("verify the original workspace")
+        return project
+
+    async def start_sandbox(
+        self, owner: str, *, lock: bool = False
+    ) -> dict[str, Any] | None:
+        sandbox = await self.repo.current_sandbox(owner, for_update=lock)
+        return (
+            sandbox
+            if sandbox and sandbox["status"] in ("registered", "ready")
+            else None
+        )
+
     async def start(
         self,
         *,
@@ -47,25 +98,11 @@ class SessionService:
         origin：怎么来的（direct_answer：找专家没找到、用户让自己的模型直接答）。"""
         chosen = ConversationKind(kind)
         async with self.repo.transaction():
-            sandbox = await self.repo.current_sandbox(owner_actor_id)
+            project = await self._start_project(owner_actor_id, chosen, project_id)
+            bound = project if chosen in HANDS_ON else None
+            sandbox = await self.start_sandbox(owner_actor_id, lock=True)
             if sandbox is None:
-                raise NoSandbox("no sandbox yet; register a model key and start one")
-            project = None
-            if project_id is not None:
-                project = await ProjectService(self.repo).usable(
-                    project_id, owner_actor_id=owner_actor_id
-                )
-            elif chosen in HANDS_ON:
-                raise ProjectRequired("work and expert need a project")
-            bound = (
-                project
-                if chosen in HANDS_ON
-                and project
-                and project["environment_id"] is not None
-                else None
-            )
-            if not bound and chosen in HANDS_ON:
-                raise ProjectDirectoryMissing("choose a working directory first")
+                raise NoSandbox("no available sandbox")
             sid = await self.repo.create_session(
                 owner_actor_id=owner_actor_id,
                 environment_id=str(bound["environment_id"]) if bound else None,
@@ -258,6 +295,21 @@ class SessionService:
                     "command_id": prior["command_id"],
                 }
             await self.assert_user_may_drive(session_id, owner_actor_id=owner)
+            if session["archived_at"]:
+                raise NotFound("session unavailable")
+            await self._start_project(
+                owner,
+                ConversationKind(session["kind"]),
+                str(session["project_id"])
+                if session["project_id"] is not None
+                else None,
+                session=session,
+            )
+            sandbox = await self.repo.get_sandbox(
+                str(session["sandbox_id"]), owner_actor_id=owner, for_update=True
+            )
+            if sandbox["status"] not in ("registered", "ready"):
+                raise NoSandbox("the original sandbox is unavailable")
             assignment = (
                 collaboration_runtime.runtime.admit_conversation(
                     session["agent_target"], ai_role=INTERACTOR

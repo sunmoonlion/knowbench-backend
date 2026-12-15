@@ -323,7 +323,11 @@ class WorkbenchStore(Protocol):
     ) -> str: ...
 
     async def get_sandbox(
-        self, sandbox_id: str, *, owner_actor_id: str | None = None
+        self,
+        sandbox_id: str,
+        *,
+        owner_actor_id: str | None = None,
+        for_update: bool = False,
     ) -> dict[str, Any]: ...
 
     async def list_sandboxes(self, *, owner_actor_id: str) -> list[dict[str, Any]]: ...

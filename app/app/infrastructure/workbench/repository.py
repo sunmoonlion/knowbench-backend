@@ -547,10 +547,18 @@ class WorkbenchRepository(
         return sb_id
 
     async def get_sandbox(
-        self, sandbox_id: str, *, owner_actor_id: str | None = None
+        self,
+        sandbox_id: str,
+        *,
+        owner_actor_id: str | None = None,
+        for_update: bool = False,
     ) -> dict[str, Any]:
         r = await self.session.execute(
-            text("select * from workbench_sandboxes where id = :id"), {"id": sandbox_id}
+            text(
+                "select * from workbench_sandboxes where id = :id"
+                + (" for update" if for_update else "")
+            ),
+            {"id": sandbox_id},
         )
         row = r.mappings().first()
         if row is None or (

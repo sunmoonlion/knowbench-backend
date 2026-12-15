@@ -902,6 +902,7 @@ async def run(
                     view = await recorder.get(http, url, limit=20)
                     for item in view["commissions"]:
                         await recorder.get(http, url, limit=20, selected=item["id"])
+            await recorder.get(http, "/api/workbench/sandboxes", for_start="true")
         for response in recorder.responses:
             recorder.steady(response["text"])
             recorder.steady(response["path"])

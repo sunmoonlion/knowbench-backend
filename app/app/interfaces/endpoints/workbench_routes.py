@@ -683,10 +683,20 @@ async def local_agent_ticket(
 
 @router.get("/sandboxes")
 async def list_sandboxes(
+    for_start: bool = Query(default=False),
     principal: Principal = Depends(get_web_current_user),
     session: AsyncSession = Depends(get_db_session),
 ):
     repo = workbench_store(session)
+    if for_start:
+        # 首页及请专家入口仅需知道本次能否开始。设置页仍可查完整登记历史。
+        current = await SessionService(repo).start_sandbox(_actor(principal))
+        return {
+            "contract_version": CONTRACT_VERSION,
+            "sandboxes": [{"id": str(current["id"]), "status": current["status"]}]
+            if current
+            else [],
+        }
     return {
         "contract_version": CONTRACT_VERSION,
         "sandboxes": [
@@ -705,14 +715,14 @@ async def create_session(
 ):
     repo = workbench_store(session)
     try:
-        result = await SessionService(repo).start(
-            owner_actor_id=_actor(principal),
-            kind=body.kind,
-            project_id=body.project_id,
-            title=body.title,
-        )
-        created = await repo.get_session(result["session_id"])
         async with repo.transaction():
+            result = await SessionService(repo).start(
+                owner_actor_id=_actor(principal),
+                kind=body.kind,
+                project_id=body.project_id,
+                title=body.title,
+            )
+            created = await repo.get_session(result["session_id"])
             await repo.enqueue_command(
                 session_id=result["session_id"],
                 sandbox_id=str(created["sandbox_id"]),

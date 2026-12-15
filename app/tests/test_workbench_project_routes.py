@@ -856,3 +856,121 @@ async def test_direct_handover_never_takes_control_of_the_source_conversation(
                     assert (
                         await session.scalar(text(f"select count(*) from {table}")) == 0
                     )
+
+
+@pytest.mark.parametrize("kind", ["work", "expert"])
+async def test_start_checks_only_the_chosen_machine_and_does_not_queue_when_offline(
+    make_client, db, kind
+):
+    async with make_client(A) as http:
+        env = await machine(http)
+        made = (await project(http, env)).json()
+        url = "/api/workbench/sessions"
+        args = {"project_id": made["id"], "kind": kind}
+        async with db() as s:
+            await s.execute(
+                text("update workbench_environments set status='offline' where id=:id"),
+                {"id": env},
+            )
+            await s.commit()
+        refused = await http.post(url, json=args)
+        assert refused.status_code == 409
+        assert refused.json()["code"] == "environment_offline"
+        async with db() as s:
+            for table in (
+                "workbench_sessions",
+                "workbench_commands",
+                "workbench_budget_ledger",
+            ):
+                assert not await s.scalar(text(f"select count(*) from {table}"))
+        chat = await http.post(url, json={**args, "kind": "chat"})
+        assert chat.status_code == 201
+        where = await http.get(url + "/" + chat.json()["session_id"])
+        assert where.json()["session"]["project_id"] == made["id"]
+        assert where.json()["session"]["environment_id"] is None
+        assert where.json()["session"]["project_root"] is None
+
+
+async def test_retry_after_loss_of_access_returns_the_old_turn_but_cannot_start_another(
+    make_client, db
+):
+    async with make_client(A) as http:
+        env = await machine(http)
+        made = (await project(http, env)).json()
+        opened = await http.post(
+            "/api/workbench/sessions", json={"kind": "work", "project_id": made["id"]}
+        )
+        sid = opened.json()["session_id"]
+        url = "/api/workbench/sessions/" + sid + "/turns"
+        first = {"text": "核对原文", "request_id": "turn-first"}
+        sent = await http.post(url, json=first)
+        assert sent.status_code == 202
+        async with db() as s:
+            await s.execute(
+                text("update workbench_environments set status='offline' where id=:id"),
+                {"id": env},
+            )
+            await s.commit()
+        again = await http.post(url, json=first)
+        assert again.status_code == 202 and again.json() == sent.json()
+        refused = await http.post(url, json={**first, "request_id": "turn-second"})
+        assert (
+            refused.status_code == 409
+            and refused.json()["code"] == "environment_offline"
+        )
+        async with db() as s:
+            assert (
+                await s.scalar(
+                    text(
+                        "select count(*) from workbench_commands where kind='turn.start'"
+                    )
+                )
+                == 1
+            )
+            await s.execute(
+                text("update workbench_environments set status='online' where id=:id"),
+                {"id": env},
+            )
+            await s.commit()
+        resumed = await http.post(url, json={**first, "request_id": "turn-second"})
+        assert resumed.status_code == 202
+        assert resumed.json()["command_id"] != sent.json()["command_id"]
+
+
+@pytest.mark.parametrize("status", ["starting", "deleted"])
+async def test_cannot_start_on_an_unavailable_sandbox_or_change_an_existing_target(
+    make_client, db, status
+):
+    async with make_client(A) as http:
+        await http.seed_sandbox()
+        url = "/api/workbench/sessions"
+        where = "/api/workbench/sandboxes"
+        live = where + "?for_start=true"
+        available = (await http.get(live)).json()["sandboxes"]
+        assert len(available) == 1 and set(available[0]) == {"id", "status"}
+        opened = await http.post(url, json={"kind": "chat"})
+        assert opened.status_code == 201
+        sid = opened.json()["session_id"]
+        async with db() as s:
+            await s.execute(
+                text(
+                    "update workbench_sandboxes set status=:state where owner_actor_id=:owner"
+                ),
+                {"state": status, "owner": A},
+            )
+            await s.commit()
+        assert (await http.get(live)).json()["sandboxes"] == []
+        history = (await http.get(where)).json()["sandboxes"]
+        assert len(history) == 1 and history[0]["status"] == status
+        rejected = await http.post(url, json={"kind": "chat"})
+        assert rejected.status_code == 409 and rejected.json()["code"] == "no_sandbox"
+        await http.seed_sandbox(url="ws://other:47800")
+        assert (await http.get(live)).json()["sandboxes"][0]["id"] != available[0]["id"]
+        old = await http.post(f"{url}/{sid}/turns", json={"text": "仍在原会话"})
+        assert old.status_code == 409 and old.json()["code"] == "no_sandbox"
+        async with db() as s:
+            assert await s.scalar(text("select count(*) from workbench_sessions")) == 1
+            assert await s.scalar(text("select count(*) from workbench_commands")) == 1
+            assert not await s.scalar(
+                text("select count(*) from workbench_budget_ledger")
+            )
