@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -17,15 +18,34 @@ def celery_probe_config(tmp_path, monkeypatch):
     """Use the deployed Celery queue policy in opt-in real broker probes."""
     if not os.environ.get("CELERY_PROBE_TEST_BROKER_URL"):
         return
-    root = Path(__file__).resolve().parents[4]
-    manifest = root / (
-        "sunmoonun/gitops/components/app-platform/knowbench-app/"
-        "knowbench-backend/runtime/workload.yaml"
+    platform = (
+        Path(__file__).resolve().parents[4] / "sunmoonun/gitops/components/app-platform"
     )
-    assert manifest.is_file(), "broker probes require the platform deployment source"
+    runtime = platform / "common/backend/runtime"
+    config = platform / "knowbench-app/knowbench-backend/config.yaml"
+    deployment = yaml.safe_load(config.read_text())["knowbench_backend_deployment"]
+    inputs = yaml.safe_load((runtime / "chart-inputs.yaml").read_text())
+    # Render the shared chart offline with only the queue settings from KnowBench.
+    values: dict[str, str | bool] = {
+        "applicationName": "knowbench",
+        "appNamespace": "test",
+    }
+    for queue in ("control", "event"):
+        field = f"celery_{queue}_queue_exclusive"
+        key = f"celery{queue.title()}QueueExclusive"
+        assert inputs[key] == "{{ cfg." + field + " | bool }}"
+        assert isinstance(deployment[field], bool)
+        values[key] = deployment[field]
+    rendered = subprocess.run(
+        ["helm", "template", "probe", str(runtime / "chart"), "--values", "-"],
+        input=yaml.safe_dump(values),
+        capture_output=True,
+        check=True,
+        text=True,
+    )
     configs = [
         doc["data"]["celeryconfig.py"]
-        for doc in yaml.safe_load_all(manifest.read_text())
+        for doc in yaml.safe_load_all(rendered.stdout)
         if isinstance(doc, dict)
         and doc.get("kind") == "ConfigMap"
         and "celeryconfig.py" in doc.get("data", {})
