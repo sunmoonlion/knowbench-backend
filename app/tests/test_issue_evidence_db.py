@@ -406,3 +406,90 @@ async def test_issue_preview_uses_only_active_attempt_and_excludes_model_names(
     snap = await call(db, evidence.preview, USER, task, None)
     assert snap.execution and snap.execution.duty == "planner"
     assert "kimi" not in snap.model_dump_json()
+
+
+@pytest.mark.parametrize("kind", ["accepted", "task"])
+async def test_refresh_checks_only_bound_work_and_gives_no_restart_right(
+    db, monkeypatch, kind
+):
+    from dataclasses import replace
+
+    from app.application.workbench import collaboration_runtime as upper
+
+    a, b, issue, first, _, ledger = await start(db, monkeypatch, kind)
+    view = first.continuation
+    assert view and view.definition == "original"
+    assert view.state == ("queued" if kind == "accepted" else "pending")
+
+    async def refresh(who=a):
+        return await call(db, desk.inspect_issue, who, issue)
+
+    with pytest.raises(AppException):
+        await refresh(b)
+    assert (
+        await call(db, desk.inspect_issue, a, issue, first.assignment_id, "receipt")
+    ).continuation is None
+    old = upper.runtime.default
+    newer = replace(old, version="2")
+    monkeypatch.setattr(upper, "runtime", upper.CollaborationRuntime(newer))
+    frozen = await refresh()
+    assert (
+        frozen.continuation.state == "version_hold"
+        and frozen.continuation.definition == "unavailable"
+    )
+    assert frozen.facts == first.facts and frozen.observed_state == first.observed_state
+    monkeypatch.setattr(
+        upper, "runtime", upper.CollaborationRuntime(newer, retained=(old,))
+    )
+    assert (await refresh()).continuation.definition == "retained"
+    monkeypatch.setattr(
+        upper,
+        "runtime",
+        upper.CollaborationRuntime(replace(newer, compatible_from=frozenset({"1"}))),
+    )
+    compatible = await refresh()
+    assert (
+        compatible.continuation.definition == "compatible"
+        and compatible.continuation.state == view.state
+    )
+    assert (
+        compatible.execution is None
+        and "NEVER DISCLOSE" not in compatible.model_dump_json()
+    )
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        if kind == "accepted":
+            await SessionService(repo).interrupt_user_turn(
+                str(first.source_session),
+                OWNER,
+                None,
+                request_id=str(first.turn_request_id),
+                operation_id=str(uuid4()),
+            )
+        else:
+            async with repo.transaction():
+                await s.execute(
+                    text(
+                        "UPDATE workbench_tasks SET state_version=state_version+1 WHERE id=:id"
+                    ),
+                    {"id": first.task_id},
+                )
+    after = await refresh()
+    assert after.continuation.state == (
+        "cancelled" if kind == "accepted" else "changed"
+    )
+    assert (
+        after.facts == first.facts and after.summary.revision == first.summary.revision
+    )
+    async with db() as s:
+        assert not await s.scalar(text("SELECT count(*) FROM workbench_calls"))
+        assert not await s.scalar(
+            text(
+                "SELECT count(*) FROM workbench_commands WHERE dispatched_at IS NOT NULL"
+            )
+        )
+        assert ledger == await s.scalar(
+            text(
+                "SELECT jsonb_agg(to_jsonb(l) ORDER BY to_jsonb(l)::text) FROM workbench_budget_ledger l"
+            )
+        )

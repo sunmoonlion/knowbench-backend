@@ -1038,3 +1038,76 @@ async def test_work_conversion_keeps_only_reviewed_tools_and_rechecks_withdrawal
         unchanged = await repo.get_session(second)
         assert unchanged["project_id"] is None and unchanged["kind"] == "chat"
         assert await session.scalar(text("select count(*) from workbench_calls")) == 0
+
+
+@pytest.mark.parametrize("claimed", [False, True])
+async def test_turn_waits_for_new_project_owner_before_dispatch(db, claimed):
+    from app.domain.workbench.errors import StaleStateVersion
+
+    env, _ = await machine(db)
+    made = await project(db, env)
+    handed = await start(db, "expert", made["id"])
+    working = await start(db, "work", made["id"])
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        service = SessionService(repo)
+        _, receipt = await service.accept_user_turn(
+            working["session_id"], OWNER, "continue", "hold-turn"
+        )
+        async with repo.transaction():
+            await repo.acquire_leases(runner_id="first", ttl_seconds=60)
+            if claimed:
+                picked = next(
+                    c
+                    for c in await repo.claim_commands(claimed_by="first")
+                    if c["kind"] == "turn.start"
+                )
+        task = await Ledger(repo).handover(
+            ask(handed["session_id"], "claim-hold-key"), owner_actor_id=OWNER
+        )
+        async with repo.transaction():
+            if claimed:
+                with pytest.raises(StaleStateVersion):
+                    await repo.require_dispatch(picked, begin=True)
+                await repo.defer_unsent_claim(picked)
+                assert (await repo.accepted_request(OWNER, "hold-turn"))[
+                    "command_status"
+                ] == "pending"
+            else:
+                assert receipt["command_id"] not in [
+                    c["id"] for c in await repo.claim_commands(claimed_by="first")
+                ]
+        held = await service.lookup_turn(OWNER, "hold-turn")
+        assert held["status"] == "project_hold"
+        assert held["blocking_session"] == str(handed["session_id"])
+        with pytest.raises(ProjectHeldByExpert):
+            await service.interrupt_user_turn(
+                working["session_id"],
+                OWNER,
+                None,
+                request_id="hold-turn",
+                operation_id=str(uuid.uuid4()),
+            )
+        await Ledger(repo).request_cancel(task["task_id"], owner_actor_id=OWNER)
+        current = await service.lookup_turn(OWNER, "hold-turn")
+        assert current["status"] == "accepted" and "blocking_session" not in current
+        async with repo.transaction():
+            await repo.acquire_leases(runner_id="first", ttl_seconds=60)
+            [permitted] = [
+                c
+                for c in await repo.claim_commands(claimed_by="first")
+                if c["kind"] == "turn.start"
+            ]
+            assert permitted["id"] == receipt["command_id"]
+            if claimed:
+                await repo.defer_unsent_claim(picked)
+                assert (await repo.accepted_request(OWNER, "hold-turn"))[
+                    "command_status"
+                ] == "claimed"
+            await repo.require_dispatch(permitted, begin=True)
+            await repo.defer_unsent_claim(permitted)
+            original = await repo.accepted_request(OWNER, "hold-turn")
+            assert (
+                original["dispatch_state"] == "sent"
+                and original["command_status"] == "claimed"
+            )

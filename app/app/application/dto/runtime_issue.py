@@ -219,7 +219,39 @@ class Progress(Strict):
     feedback: list[Feedback]
 
 
+ContinuationState = Literal[
+    "unverified",
+    "returned",
+    "started",
+    "cancelled",
+    "stopping",
+    "check",
+    "queued",
+    "claimed",
+    "version_hold",
+    "project_hold",
+    "task_closed",
+    "changed",
+    "awaiting",
+    "attempt",
+    "paused",
+    "pending",
+]
+DefinitionStatus = Literal[
+    "original", "retained", "compatible", "unavailable", "unknown"
+]
+
+
+class ContinuationCheck(Strict):
+    """Current limited conclusion, never a dispatch or recovery permit."""
+
+    checked_at: datetime
+    state: ContinuationState
+    definition: DefinitionStatus = "unknown"
+
+
 class Inspection(Strict):
+    continuation: ContinuationCheck | None = None
     execution: ExecutionSummary | None = None
     summary: Overview
     assignment_id: UUID

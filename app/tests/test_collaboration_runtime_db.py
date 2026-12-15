@@ -5,8 +5,10 @@ import logging
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
+from sqlalchemy import text
 from test_workbench_ledger_db import OTHER, OWNER, handover, seed
 from test_workbench_ledger_db import db as db
 from test_workbench_runner_db import FakeAppServer, _started
@@ -466,3 +468,199 @@ async def test_named_identity_attempt_is_rejected_before_reserving(db, duty):
             )
         assert not await repo.list_attempts(tid)
         assert (await repo.get_task(tid))["budget"] == before["budget"]
+
+
+@pytest.mark.parametrize("preserve", [True, False])
+async def test_unavailable_turn_version_stays_unsent_until_compatible(
+    db, monkeypatch, preserve
+):
+    fake = FakeAppServer()
+    await fake.start()
+    runner, _, sid, _ = await _started(db, fake)
+    try:
+        async with db() as s:
+            service = SessionService(WorkbenchRepository(s))
+            _, original = await service.accept_user_turn(
+                sid, OWNER, "hello", "version-hold"
+            )
+        before = len(fake.requests)
+        monkeypatch.setattr(upper, "runtime", CollaborationRuntime(installed("2")))
+        handled = await runner.run_once()
+        async with db() as s:
+            repo = WorkbenchRepository(s)
+            service = SessionService(repo)
+            state = (
+                await s.execute(
+                    text(
+                        "SELECT status,dispatch_state,claimed_by IS NULL,dispatched_at IS NULL FROM workbench_commands WHERE id=:id"
+                    ),
+                    {"id": original["command_id"]},
+                )
+            ).one()
+            assert tuple(state) == ("pending", "ready", True, True)
+            assert handled == 0 and len(fake.requests) == before
+            _, replay = await service.accept_user_turn(
+                sid, OWNER, "hello", "version-hold"
+            )
+            assert replay["command_id"] == original["command_id"] and replay["_replay"]
+            assert (await service.lookup_turn(OWNER, "version-hold"))[
+                "status"
+            ] == "version_hold"
+        installed_now = (
+            CollaborationRuntime(installed("2"), retained=(installed(),))
+            if preserve
+            else CollaborationRuntime(installed("2", compatible=("1",)))
+        )
+        monkeypatch.setattr(upper, "runtime", installed_now)
+        assert await runner.run_once() == 1
+        assert await runner.run_once() == 0
+        async with db() as s:
+            repo = WorkbenchRepository(s)
+            request, receipt = await repo.list_record_events(
+                session_id=sid, types=("turn/requested", "turn/accepted")
+            )
+            assert (
+                request["payload"]["command_id"]
+                == receipt["payload"]["command_id"]
+                == str(original["command_id"])
+            )
+            assignment = request["payload"]["agent_dispatch"]
+            assert receipt["payload"]["agent_dispatch"] == {
+                **assignment,
+                "definition_version": "1" if preserve else "2",
+            }
+            assert (await repo.accepted_request(OWNER, "version-hold"))[
+                "ack_count"
+            ] == 1
+            assert await s.scalar(text("SELECT count(*) FROM workbench_calls")) == 0
+        assert len([r for r in fake.requests if r["method"] == "turn/start"]) == 1
+    finally:
+        await close(runner)
+        await fake.close()
+
+
+async def test_compatible_release_cannot_restore_withdrawn_role_or_cancelled_work(
+    db, monkeypatch
+):
+    from app.domain.workbench import ai_roles
+
+    _, _, sid = await seed(db)
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        service = SessionService(repo)
+        _, original = await service.accept_user_turn(
+            sid, OWNER, "unchanged", "role-hold"
+        )
+        monkeypatch.setattr(
+            upper, "runtime", CollaborationRuntime(installed("2", compatible=("1",)))
+        )
+        with monkeypatch.context() as retired:
+            retired.setattr(ai_roles, "ROLES", {})
+            assert (await service.lookup_turn(OWNER, "role-hold"))[
+                "status"
+            ] == "version_hold"
+            async with repo.transaction():
+                assert not await repo.acquire_leases(
+                    runner_id="blocked", ttl_seconds=20
+                )
+                assert not await repo.claim_commands(claimed_by="blocked")
+            stopped = await service.interrupt_user_turn(
+                sid, OWNER, None, request_id="role-hold", operation_id=str(uuid4())
+            )
+            assert stopped["status"] == "cancelled" and not stopped["_wake"]
+        async with repo.transaction():
+            assert not await repo.acquire_leases(runner_id="resumed", ttl_seconds=20)
+            assert not await repo.claim_commands(claimed_by="resumed")
+        now = await service.lookup_turn(OWNER, "role-hold")
+        assert (
+            now["status"] == "cancelled" and now["command_id"] == original["command_id"]
+        )
+        assert (
+            await s.scalar(
+                text(
+                    "SELECT count(*) FROM workbench_commands WHERE dispatched_at IS NOT NULL"
+                )
+            )
+            == 0
+        )
+        assert not await s.scalar(text("SELECT count(*) FROM workbench_calls"))
+
+
+async def test_changed_definition_after_claim_blocks_mark_sent(db, monkeypatch):
+    _, _, sid = await seed(db)
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        service = SessionService(repo)
+        _, receipt = await service.accept_user_turn(
+            sid, OWNER, "original", "claimed-before-change"
+        )
+        async with repo.transaction():
+            await repo.acquire_leases(runner_id="first", ttl_seconds=20)
+            [cmd] = await repo.claim_commands(claimed_by="first")
+        monkeypatch.setattr(upper, "runtime", CollaborationRuntime(installed("2")))
+        with pytest.raises(StaleStateVersion):
+            async with repo.transaction():
+                await repo.require_dispatch(cmd, begin=True)
+        async with repo.transaction():
+            await repo.release_leases(runner_id="first")
+            assert await repo.requeue_stale_commands() == 1
+            assert not await repo.acquire_leases(runner_id="second", ttl_seconds=20)
+            assert not await repo.claim_commands(claimed_by="second")
+        assert (await service.lookup_turn(OWNER, "claimed-before-change"))[
+            "status"
+        ] == "version_hold"
+        monkeypatch.setattr(
+            upper,
+            "runtime",
+            CollaborationRuntime(installed("2"), retained=(installed(),)),
+        )
+        async with repo.transaction():
+            await repo.acquire_leases(runner_id="third", ttl_seconds=20)
+            [waiting] = await repo.claim_commands(claimed_by="third")
+            assert str(waiting["id"]) == str(receipt["command_id"])
+            assert waiting["dispatched_at"] is None
+            assert cmd["lease_generation"] != waiting["lease_generation"]
+
+
+@pytest.mark.parametrize("conflict", ["command", "request", "none"])
+async def test_ready_with_existing_ack_never_taken_even_on_version_change(
+    db, monkeypatch, conflict
+):
+    _, _, sid = await seed(db)
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        service = SessionService(repo)
+        _, original = await service.accept_user_turn(sid, OWNER, "hello", "ack-held")
+        async with repo.transaction():
+            await repo.append_event(
+                session_id=sid,
+                kind="turn",
+                event_type="turn/accepted",
+                payload={
+                    "turn": {"id": "seen"},
+                    "command_id": str(uuid4())
+                    if conflict == "command"
+                    else str(original["command_id"]),
+                    "request_id": "other" if conflict == "request" else "ack-held",
+                },
+            )
+            monkeypatch.setattr(
+                upper,
+                "runtime",
+                CollaborationRuntime(installed("2", compatible=("1",))),
+            )
+            assert not await repo.acquire_leases(runner_id="no-replay", ttl_seconds=20)
+            assert not await repo.claim_commands(claimed_by="no-replay")
+        progress = await service.lookup_turn(OWNER, "ack-held")
+        if conflict == "none":
+            assert progress["status"] == "started" and progress["turn_id"] == "seen"
+        else:
+            assert (
+                progress["status"] == "verification_required"
+                and progress["turn_id"] is None
+            )
+            with pytest.raises(StaleStateVersion):
+                await service.interrupt_user_turn(
+                    sid, OWNER, None, request_id="ack-held", operation_id=str(uuid4())
+                )
+            assert not await s.scalar(text("select count(*) from workbench_turn_stops"))

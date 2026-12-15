@@ -106,6 +106,22 @@ class CollaborationRuntime:
             agent.definition_id for agent in (self.default, *self.delegates) if agent
         )
 
+    def turn_versions(self) -> dict[str, list[str]]:
+        """Versions a user turn can still enter on this worker, grouped by target."""
+        try:
+            if resolve_role(INTERACTOR.id, INTERACTOR.version) != INTERACTOR:
+                return {}
+        except RoleUnavailable:
+            return {}
+        versions = {}
+        for target in self.targets:
+            active = self.select(target=target)
+            retained = {d.version for d in self.retained if d.definition_id == target}
+            versions[target] = sorted(
+                {active.version, *active.compatible_from, *retained}
+            )
+        return versions
+
     def select(
         self, prior: Assignment | None = None, *, target: str | None = None
     ) -> AgentDefinition:

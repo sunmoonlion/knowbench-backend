@@ -2992,7 +2992,13 @@ class Runner:
             uncertain = False
             try:
                 async with self.stores() as repo, repo.transaction():
-                    await repo.require_dispatch(cmd, begin=True)
+                    try:
+                        await repo.require_dispatch(cmd, begin=True)
+                    except StaleStateVersion:
+                        if cmd["kind"] != "turn.start":
+                            raise
+                        await repo.defer_unsent_claim(cmd)
+                        continue
                 await self.handle(cmd)
             except Exception as exc:  # noqa: BLE001
                 log.exception("command failed id=%s kind=%s", cmd["id"], cmd["kind"])

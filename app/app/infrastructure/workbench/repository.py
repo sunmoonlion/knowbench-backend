@@ -41,7 +41,7 @@ from app.domain.workbench.errors import (
     TestCleanupPending,
     TestManagedInKnowlab,
 )
-from app.domain.workbench.projects import is_windows_root, project_dir
+from app.domain.workbench.projects import HANDS_ON, is_windows_root, project_dir
 from app.domain.workbench.scheduling import LOOKUP_PROFILE, ProjectLane
 from app.domain.workbench.states import TURN_HOLD_SECONDS
 from app.domain.workbench.tokens import token_hash
@@ -100,6 +100,12 @@ _COMMAND_ROUTE = """
     AND (c.kind <> 'turn.start' OR (
         c.payload->'agent_dispatch'->>'definition_id'=c.agent_target
         AND length(c.payload->'agent_dispatch'->>'definition_version')>0
+        AND (c.dispatch_state <> 'ready' OR (c.dispatched_at IS NULL AND NOT EXISTS (
+            SELECT 1 FROM workbench_session_events ack
+            WHERE ack.session_id=c.session_id AND ack.event_type='turn/accepted'
+              AND (ack.payload->>'command_id'=c.id::text
+                   OR ack.payload->>'request_id'=c.payload->>'request_id')
+        )))
         AND NOT EXISTS (
             SELECT 1 FROM workbench_turn_requests req
             LEFT JOIN workbench_session_events original ON original.session_id=req.session_id
@@ -116,6 +122,35 @@ _COMMAND_ROUTE = """
         )
     ))
 """
+
+
+# A worker without the accepted definition or role must not acquire the
+# sandbox on this turn's behalf or convert a local hold into a sent command.
+_TURN_SUPPORTED = """
+    (c.kind <> 'turn.start' OR (
+        c.payload->'agent_dispatch' @> cast(:turn_duty as jsonb)
+        AND jsonb_typeof(c.payload->'agent_dispatch'->'definition_version')='string'
+        AND jsonb_exists(cast(:turn_versions as jsonb)->c.agent_target,
+            c.payload->'agent_dispatch'->>'definition_version')
+    ))
+"""
+
+
+def _route_parameters() -> dict:
+    return {
+        "target_fields": list(collaboration_runtime.TARGET_FIELDS),
+        "hands_on": list(HANDS_ON),
+        "hold": TURN_HOLD_SECONDS,
+        "lookup_profile": LOOKUP_PROFILE,
+        "turn_versions": _j(collaboration_runtime.runtime.turn_versions()),
+        "turn_duty": _j(
+            {
+                "ai_role": INTERACTOR.id,
+                "role_version": INTERACTOR.version,
+                "human_role": "session_owner",
+            }
+        ),
+    }
 
 
 def _j(v: Any) -> str:
@@ -183,6 +218,21 @@ def _test_session(alias: str) -> str:
     return (
         f"(coalesce({alias}.origin, '') = 'knowlab-test' or {_retired_session(alias)})"
     )
+
+
+# Match the execution lane used by SessionService at submission. A task
+# admitted while a turn is queued must also stop the later worker claim.
+# Same-session wheel violations are terminal refusals in Runner.handle
+# before it connects. Leaving them pending would run them after handback.
+_PROJECT_HOLDER = f"""
+    FROM workbench_tasks a
+    WHERE c.kind='turn.start' AND s.kind=ANY(:hands_on)
+      AND a.project_id=s.project_id AND a.session_id<>s.id
+      AND a.profile_id<>:lookup_profile AND {_OCCUPYING}
+"""
+_EXECUTABLE = f"""({_COMMAND_ROUTE}) AND {_TURN_SUPPORTED}
+    AND NOT EXISTS (SELECT 1 {_PROJECT_HOLDER})
+    AND (c.kind<>'turn.start' OR s.archived_at IS NULL)"""
 
 
 def _owner_wait(alias: str, browser: bool) -> str:
@@ -3955,33 +4005,55 @@ class WorkbenchRepository(
     async def accepted_request(self, owner: str, request_id: str) -> dict | None:
         result = await self.session.execute(
             text(f"""
-            SELECT r.*, c.status AS command_status,
+            SELECT r.*, c.status AS command_status, c.agent_target AS command_target,
+                   c.payload->'agent_dispatch'->>'definition_version' AS requested_version,
                    CASE WHEN c.dispatch_state='ready' AND (
                      s.agent_target=c.agent_target AND s.sandbox_id=c.sandbox_id AND {_COMMAND_ROUTE}
                    ) IS NOT TRUE THEN 'check' ELSE c.dispatch_state END AS dispatch_state,
+                   (c.status='pending' AND c.dispatch_state='ready' AND c.dispatched_at IS NULL
+                    AND ({_TURN_SUPPORTED}) IS NOT TRUE) AS version_hold,
+                   blocker.active AS project_hold, blocker.visible_session AS blocking_session,
                    c.capability_scope,
                    st.operation_id,st.requested_turn,st.interrupt_id,si.dispatch_state AS interrupt_state,
                    ack.turn_id, ack.ack_count,
                    EXISTS(SELECT 1 FROM workbench_session_events e
                        WHERE e.session_id=r.session_id AND e.event_type='turn/completed'
-                        AND e.payload#>>'{{turn,id}}'=ack.turn_id) AS finished
+                        AND ack.ack_count=1 AND e.payload#>>'{{turn,id}}'=ack.turn_id) AS finished
             FROM workbench_turn_requests r
             JOIN workbench_sessions s ON s.id=r.session_id AND s.owner_actor_id=r.owner_actor_id
             LEFT JOIN workbench_commands c ON c.id=r.command_id AND c.session_id=r.session_id
+            LEFT JOIN LATERAL (
+                SELECT true AS active,
+                    CASE WHEN a.owner_actor_id=r.owner_actor_id AND NOT {_test_task("a")}
+                        AND EXISTS (SELECT 1 FROM workbench_sessions holder
+                             WHERE holder.id=a.session_id AND holder.owner_actor_id=r.owner_actor_id
+                               AND holder.project_id=s.project_id AND holder.archived_at IS NULL
+                               AND NOT {_test_session("holder")})
+                        THEN a.session_id END AS visible_session
+                {_PROJECT_HOLDER}
+                  AND c.dispatch_state='ready' AND c.dispatched_at IS NULL
+                  AND c.status IN ('pending','claimed')
+                ORDER BY a.created_at,a.id LIMIT 1
+            ) blocker ON TRUE
             LEFT JOIN workbench_turn_stops st ON st.owner_actor_id=r.owner_actor_id AND st.request_id=r.request_id
             LEFT JOIN workbench_commands si ON si.id=st.interrupt_id
             LEFT JOIN LATERAL (
-                SELECT count(*) AS ack_count,min(e.payload#>>'{{turn,id}}') AS turn_id
+                SELECT count(*) AS ack_count,
+                    min(nullif(e.payload#>>'{{turn,id}}','')) FILTER (
+                      WHERE e.payload->>'request_id'=r.request_id AND
+                       (NOT (e.payload ? 'command_id') OR e.payload->>'command_id'=r.command_id::text)
+                    ) AS turn_id
                 FROM workbench_session_events e
                 WHERE e.session_id=r.session_id AND e.event_type='turn/accepted'
-                  AND e.payload->>'request_id'=r.request_id AND coalesce(e.payload->>'by','user')='user'
+                  AND (e.payload->>'request_id'=r.request_id OR e.payload->>'command_id'=r.command_id::text)
+                  AND coalesce(e.payload->>'by','user')='user'
             ) ack ON TRUE
             WHERE r.owner_actor_id=:owner AND r.request_id=:request
         """),
             {
                 "owner": owner,
                 "request": request_id,
-                "target_fields": list(collaboration_runtime.TARGET_FIELDS),
+                **_route_parameters(),
             },
         )
         row = result.mappings().first()
@@ -4220,7 +4292,7 @@ class WorkbenchRepository(
                      select c.sandbox_id from workbench_commands c join workbench_sessions s
                        on s.id=c.session_id and s.sandbox_id=c.sandbox_id and s.agent_target=c.agent_target
                      where c.status = 'pending' and c.dispatch_state='ready' and c.agent_target=any(:targets)
-                       and {_COMMAND_ROUTE}
+                       and {_EXECUTABLE}
                      union
                      -- 有委托要人推的沙箱：上一任 runner 死了或同名重启了，没有待办命令也要拿下来对账（0034）
                      select s.sandbox_id from workbench_tasks t join workbench_sessions s on s.id = t.session_id
@@ -4250,7 +4322,7 @@ class WorkbenchRepository(
             {
                 "r": runner_id,
                 "ttl": ttl_seconds,
-                "target_fields": list(collaboration_runtime.TARGET_FIELDS),
+                **_route_parameters(),
                 "targets": list(collaboration_runtime.runtime.targets),
             },
         )
@@ -4434,14 +4506,14 @@ class WorkbenchRepository(
                      join workbench_sessions s on s.id=c.session_id and s.sandbox_id=c.sandbox_id
                           and s.agent_target=c.agent_target
                      where c.status = 'pending' and c.dispatch_state='ready' and l.runner_id = :by and l.expires_at > clock_timestamp()
-                       and c.agent_target=any(:targets) and {_COMMAND_ROUTE}
+                       and c.agent_target=any(:targets) and {_EXECUTABLE}
                      order by c.created_at limit :l for update of c skip locked
                    ) returning workbench_commands.*"""
             ),
             {
                 "by": claimed_by,
                 "l": limit,
-                "target_fields": list(collaboration_runtime.TARGET_FIELDS),
+                **_route_parameters(),
                 "targets": list(collaboration_runtime.runtime.targets),
             },
         )
@@ -4470,19 +4542,39 @@ class WorkbenchRepository(
                 AND c.lease_generation=:lease_generation AND c.lease_generation=l.generation
                 AND l.runner_id=c.claimed_by AND l.sandbox_id=c.sandbox_id AND l.expires_at>clock_timestamp()
                 AND s.id=c.session_id AND s.agent_target=c.agent_target AND s.sandbox_id=c.sandbox_id
-                AND {_COMMAND_ROUTE}
+                AND {_EXECUTABLE}
                 RETURNING c.id
             """),
             {
                 **cmd,
                 "body": _j(cmd["payload"]),
-                "target_fields": list(collaboration_runtime.TARGET_FIELDS),
+                **_route_parameters(),
                 "scope": scope,
                 "phase": "ready" if begin else "sent",
             },
         )
         if row is None:
             raise StaleStateVersion("Command claim expired or target changed")
+
+    async def defer_unsent_claim(self, cmd: dict) -> None:
+        # This worker observed a local refusal before marking dispatch. Never
+        # free a sent operation, a different claim or a newer lease generation.
+        await self.session.execute(
+            text("""
+            UPDATE workbench_commands c SET status='pending', claimed_at=NULL,
+                claimed_by=NULL,lease_generation=NULL
+            FROM workbench_sandbox_leases l
+            WHERE c.id=:id AND c.kind='turn.start' AND c.session_id=:session_id
+              AND c.sandbox_id=:sandbox_id AND c.agent_target=:agent_target
+              AND c.payload=CAST(:body AS jsonb) AND c.status='claimed'
+              AND c.dispatch_state='ready' AND c.dispatched_at IS NULL
+              AND c.claimed_by=:claimed_by AND c.claimed_at=:claimed_at
+              AND c.lease_generation=:lease_generation AND l.sandbox_id=c.sandbox_id
+              AND l.runner_id=c.claimed_by AND l.generation=c.lease_generation
+              AND l.expires_at>clock_timestamp()
+        """),
+            {**cmd, "body": _j(cmd["payload"])},
+        )
 
     async def finish_command(
         self,

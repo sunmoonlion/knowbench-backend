@@ -256,7 +256,11 @@ class SessionService:
                 or session["archived_at"]
             ):
                 raise NotFound("Turn request not available")
-            if row["ack_count"] > 1 or (turn_id and turn_id != row["turn_id"]):
+            if (
+                row["ack_count"] > 1
+                or (row["ack_count"] and not row["turn_id"])
+                or (turn_id and turn_id != row["turn_id"])
+            ):
                 raise StaleStateVersion("Turn does not match the original request")
             if (
                 row["operation_id"]
@@ -387,6 +391,10 @@ class SessionService:
             status = "cancelled"
         elif row.get("dispatch_state") == "check" and not turn_id:
             status = "verification_required"
+        elif row.get("project_hold") and not row.get("ack_count"):
+            status = "project_hold"
+        elif row.get("version_hold") and not row.get("ack_count"):
+            status = "version_hold"
         elif turn_id:
             status = "finished" if row.get("finished") else "started"
         elif row.get("ack_count") or row.get("command_status") not in (
@@ -398,6 +406,11 @@ class SessionService:
             status = "accepted"
         return {
             "request_id": row["request_id"],
+            **(
+                {"blocking_session": str(row["blocking_session"])}
+                if status == "project_hold" and row.get("blocking_session")
+                else {}
+            ),
             "entry": row["entry"],
             "session_id": str(row["session_id"]),
             "session_revision": row["session_revision"],

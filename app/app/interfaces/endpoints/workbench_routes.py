@@ -152,9 +152,19 @@ class TurnReceipt(Strict):
     command_id: uuid.UUID
     cursor: int
     status: Literal[
-        "accepted", "started", "finished", "cancelled", "verification_required"
+        "accepted",
+        "started",
+        "finished",
+        "cancelled",
+        "verification_required",
+        "version_hold",
+        "project_hold",
     ]
     turn_id: str | None
+
+
+class TurnProgress(TurnReceipt):
+    blocking_session: uuid.UUID | None = None
 
 
 class StartTurn(Strict):
@@ -889,7 +899,11 @@ async def first_turn(
     )
 
 
-@router.get("/turn-requests/{request_id}", response_model=TurnReceipt)
+@router.get(
+    "/turn-requests/{request_id}",
+    response_model=TurnProgress,
+    response_model_exclude_unset=True,
+)
 async def lookup_turn(
     request_id: uuid.UUID,
     principal: Principal = Depends(get_web_current_user),

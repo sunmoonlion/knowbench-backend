@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from hashlib import sha256
 from uuid import UUID, uuid4
 
+from pydantic import ValidationError as ModelError
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -14,7 +15,10 @@ from app.application.dto.runtime_issue import (
     Category,
     Change,
     Claim,
+    ContinuationCheck,
+    ContinuationState,
     Cursor,
+    DefinitionStatus,
     Feedback,
     Handover,
     History,
@@ -30,10 +34,19 @@ from app.application.errors.exceptions import (
     ForbiddenError,
     NotFoundError,
 )
+from app.application.workbench import collaboration_runtime
+from app.application.workbench.session_service import SessionService
 from app.domain.security import Principal
 from app.domain.security.staff_policy import VERSION
+from app.domain.workbench.ai_roles import RoleUnavailable
+from app.domain.workbench.errors import StaleStateVersion
+from app.domain.workbench.states import TASK_TERMINAL
 from app.infrastructure.external.relationship import verify_relationship
-from app.infrastructure.workbench.repository import _test_session, _test_task
+from app.infrastructure.workbench.repository import (
+    WorkbenchRepository,
+    _test_session,
+    _test_task,
+)
 
 ROLE = "knowbench.runtime"
 # Link by original owner AND task. A subsequent reassignment of the underlying
@@ -79,7 +92,7 @@ async def _task(db, owner, task):
     return await _one(
         db,
         f"""
-        SELECT t.state,t.state_version,t.active_attempt_id,t.current_step,t.updated_at
+        SELECT t.state,t.state_version,t.active_attempt_id,t.current_step,t.updated_at,t.active_interaction_id,s.agent_target
         FROM workbench_tasks t JOIN workbench_sessions s ON s.id=t.session_id
         WHERE t.owner_actor_id=:owner AND s.owner_actor_id=:owner AND t.id=:task
           AND NOT {_test_session("s")} AND NOT {_test_task("t")} AND s.archived_at IS NULL
@@ -385,6 +398,99 @@ async def feedback(db, row, *, staff: bool = False, available: bool = True):
     return result, pending
 
 
+async def _continuation(db: AsyncSession, issue) -> ContinuationCheck:
+    """Re-read a bound issue only. Keep the report and attachment immutable."""
+    repo = WorkbenchRepository(db, browser_view=True)
+    now = datetime.now(UTC)
+    runtime = collaboration_runtime.runtime
+
+    def result(state: ContinuationState, definition: DefinitionStatus = "unknown"):
+        return ContinuationCheck(checked_at=now, state=state, definition=definition)
+
+    state: ContinuationState
+    if issue.turn_request_id:
+        if not issue.source_session:
+            return result("unverified")
+        receipt = await repo.accepted_request(
+            str(issue.owner_id), str(issue.turn_request_id)
+        )
+        if (
+            not receipt
+            or receipt["session_id"] != issue.source_session
+            or str(receipt["command_id"]) != issue.facts.get("command_id")
+            or str(receipt["cursor"]) != issue.facts.get("cursor")
+        ):
+            return result("unverified")
+        status = SessionService._turn_receipt(receipt, progress=True)["status"]
+        if status == "finished":
+            return result("returned")
+        if status == "cancelled":
+            return result("cancelled")
+        if status == "verification_required" or receipt["interrupt_state"] == "check":
+            return result("check")
+        if receipt["operation_id"]:
+            return result("stopping")
+        if status == "started":
+            return result("started")
+        if status == "project_hold":
+            return result("project_hold")
+        if status == "version_hold":
+            return result("version_hold", "unavailable")
+        if receipt["dispatch_state"] != "ready":
+            return result("check")
+        if receipt["command_status"] == "claimed":
+            return result("claimed")
+        target, original = receipt["command_target"], receipt["requested_version"]
+        if not original or not target:
+            return result("unverified")
+        state = "queued"
+    else:
+        task = await _task(db, issue.owner_id, issue.task_id)
+        if task.state in TASK_TERMINAL:
+            return result("task_closed")
+        if (
+            task.state_version != issue.task_revision
+            or task.current_step != issue.step_index
+            or task.active_attempt_id != issue.attempt_id
+        ):
+            return result("changed")
+        if task.active_interaction_id:
+            return result("awaiting")
+        if task.active_attempt_id:
+            return result("attempt")
+        try:
+            prior, paused = await collaboration_runtime.assignment_for(
+                repo, str(issue.task_id)
+            )
+            if (
+                not prior
+                or prior.definition_id != task.agent_target
+                or prior.agent_id is not None
+            ):
+                return result("unverified")
+            if prior.ai_role is not None or prior.role_version is not None:
+                prior.require_role()
+            runtime.select(prior, target=task.agent_target)
+        except (ModelError, StaleStateVersion):
+            return result("unverified")
+        except (RoleUnavailable, collaboration_runtime.AgentUnavailable):
+            return result("version_hold", "unavailable")
+        state = "paused" if paused else "pending"
+        target, original = prior.definition_id, prior.definition_version
+    active = runtime.default
+    if not active or target != active.definition_id:
+        return result("unverified")
+    if original == active.version:
+        return result(state, "original")
+    if any(
+        d.definition_id == target and d.version == original for d in runtime.retained
+    ):
+        return result(state, "retained")
+    if original in active.compatible_from:
+        return result(state, "compatible")
+    return result("version_hold", "unavailable")
+
+
 async def inspect_issue(
     db: AsyncSession,
     staff: Principal,
@@ -425,7 +531,16 @@ async def inspect_issue(
             .scalars()
             .all()
         )
+        continuation = (
+            await _continuation(db, row)
+            if action == "inspect" and assignment is None
+            else None
+        )
+        _runtime(staff)
+        if row.assigned_until <= datetime.now(UTC):
+            raise NotFoundError()
         return Inspection(
+            continuation=continuation,
             source_session=row.source_session,
             turn_request_id=row.turn_request_id,
             facts={

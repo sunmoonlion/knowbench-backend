@@ -1026,6 +1026,8 @@ class WorkbenchStore(Protocol):
         self, cmd: dict, *, begin: bool = False, scope: str | None = None
     ) -> None: ...
 
+    async def defer_unsent_claim(self, cmd: dict) -> None: ...
+
     async def finish_command(
         self,
         command_id: str,
