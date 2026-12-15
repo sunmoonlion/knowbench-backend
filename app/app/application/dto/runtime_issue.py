@@ -112,9 +112,33 @@ def _plain_note(value: str) -> str:
 Note = Annotated[str, Field(min_length=1, max_length=360), AfterValidator(_plain_note)]
 
 
+class ReportedAttempt(Strict):
+    """The reporter chose this opening event. The task can have moved on."""
+
+    number: int = Field(ge=1, strict=True)
+    opened_at: datetime
+    member: Literal["original", "separate"] | None
+    isolation: Literal["verified", "unverified"] | None
+    comparison: Literal["different", "same", "unverified", "model_changed"] | None
+    operation: (
+        Literal[
+            "awaiting_approval",
+            "dispatching",
+            "succeeded",
+            "failed",
+            "declined",
+            "cancelled",
+            "expired",
+            "unknown",
+        ]
+        | None
+    )
+
+
 class ExecutionSummary(Strict):
     """A fixed, non-identifying projection reviewed by the reporter."""
 
+    selected: ReportedAttempt | None = None
     duty: Literal[
         "program",
         "interactor",

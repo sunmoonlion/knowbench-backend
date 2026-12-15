@@ -408,6 +408,116 @@ async def test_issue_preview_uses_only_active_attempt_and_excludes_model_names(
     assert "kimi" not in snap.model_dump_json()
 
 
+async def test_chosen_opening_report_never_substitutes_the_active_attempt(
+    db, monkeypatch
+):
+    from app.application.workbench.ledger import Ledger
+    from app.domain.workbench.ai_roles import EXECUTOR, PLANNER
+    from app.domain.workbench.states import AttemptState, TaskState
+
+    staff, peer, task, _ = await setup(db, monkeypatch)
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        ledger = Ledger(repo)
+        await ledger.transition(str(task), TaskState.VALIDATING)
+        await ledger.transition(str(task), TaskState.QUEUED)
+        first = await ledger.open_attempt(
+            str(task),
+            step_id="draft",
+            step_version="1",
+            human_role="not_required",
+            ai_role=PLANNER,
+        )
+        await ledger.attempt_transition(first["attempt_id"], AttemptState.RUNNING)
+        await ledger.attempt_transition(first["attempt_id"], AttemptState.COMPLETED)
+        second = await ledger.open_attempt(
+            str(task),
+            step_id="next",
+            step_version="1",
+            human_role="not_required",
+            ai_role=EXECUTOR,
+        )
+        original, active = await repo.list_task_events(
+            str(task), types=("attempt/opened",)
+        )
+        event = UUID(str(original["id"]))
+        other = UUID(str(active["id"]))
+        [received] = await repo.list_task_events(str(task), types=("task/received",))
+
+    async def preview(key):
+        return await call(db, evidence.preview, USER, task, None, key)
+
+    old = await preview(event)
+    now = await preview(None)
+    assert now.execution.duty == "executor" and not now.execution.selected
+    assert old.execution.duty == "planner" and old.execution.selected.number == 1
+    assert old.execution.selected.member == "original"
+    assert (await preview(other)).execution.selected.number == 2
+    assert str(event) not in old.model_dump_json()
+    for wrong in (uuid4(), UUID(str(received["id"])), UUID(first["attempt_id"])):
+        with pytest.raises(AppException):
+            await preview(wrong)
+    with pytest.raises(AppException):
+        await call(db, evidence.preview, uuid4(), task, None, event)
+    with pytest.raises(AppException):
+        await call(db, evidence.preview, USER, None, uuid4(), event)
+
+    async def submit(body, key=event):
+        return await call(db, evidence.original_report, USER, task, None, body, key)
+
+    body = OriginalReport(
+        category="progress",
+        snapshot=old.snapshot,
+        operation_id=uuid4(),
+        include_execution=True,
+    )
+    for mismatch in (other, None):
+        with pytest.raises(AppException):
+            await submit(body, mismatch)
+    ack = await submit(body)
+    assert (await submit(body)).issue_id == ack.issue_id
+    with pytest.raises(AppException):
+        await submit(body, other)
+    with pytest.raises(AppException):
+        await submit(
+            body.model_copy(
+                update={
+                    "operation_id": uuid4(),
+                    "snapshot": (await preview(other)).snapshot,
+                }
+            ),
+            other,
+        )
+    await call(
+        db, desk.assign, staff, ack.issue_id, Claim(operation_id=uuid4(), revision=1)
+    )
+    with pytest.raises(AppException):
+        await call(db, desk.inspect_issue, peer, ack.issue_id)
+    saved = await call(db, desk.inspect_issue, staff, ack.issue_id)
+    assert saved.execution == old.execution
+    assert (
+        str(saved.attempt_id) == second["attempt_id"]
+        and saved.continuation.state == "attempt"
+    )
+    assert (
+        str(event) not in saved.model_dump_json()
+        and first["attempt_id"] not in saved.model_dump_json()
+    )
+    plain = await submit(
+        body.model_copy(
+            update={
+                "category": "decision",
+                "operation_id": uuid4(),
+                "include_execution": False,
+            }
+        )
+    )
+    await call(
+        db, desk.assign, staff, plain.issue_id, Claim(operation_id=uuid4(), revision=1)
+    )
+    assert (await call(db, desk.inspect_issue, staff, plain.issue_id)).execution is None
+
+
 @pytest.mark.parametrize("kind", ["accepted", "task"])
 async def test_refresh_checks_only_bound_work_and_gives_no_restart_right(
     db, monkeypatch, kind

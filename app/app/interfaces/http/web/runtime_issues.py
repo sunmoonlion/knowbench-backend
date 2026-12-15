@@ -61,9 +61,12 @@ async def issue_preview(
     response: Response,
     task_id: UUID | None = None,
     request_id: UUID | None = None,
+    event_id: UUID | None = None,
 ) -> Snapshot:
     """Chat, Work, Home and Expert. Preview an original status without sending a report."""
-    return await issue_evidence.preview(db, _owner(user, response), task_id, request_id)
+    return await issue_evidence.preview(
+        db, _owner(user, response), task_id, request_id, event_id
+    )
 
 
 @router.post("/issues")
@@ -74,9 +77,10 @@ async def submit_issue(
     body: OriginalReport,
     task_id: UUID | None = None,
     request_id: UUID | None = None,
+    event_id: UUID | None = None,
 ) -> Acknowledgement:
     return await issue_evidence.original_report(
-        db, _owner(user, response), task_id, request_id, body
+        db, _owner(user, response), task_id, request_id, body, event_id
     )
 
 

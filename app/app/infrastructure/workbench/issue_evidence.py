@@ -23,6 +23,7 @@ from app.application.dto.runtime_issue import (
 from app.application.errors.exceptions import (
     ConcurrencyConflictError,
     ForbiddenError,
+    NotFoundError,
     ValidationError,
 )
 from app.application.workbench.execution_evidence import execution_evidence
@@ -37,7 +38,7 @@ def fingerprint(*args) -> str:
     return sha256(json.dumps(args, sort_keys=True, default=str).encode()).hexdigest()
 
 
-async def _execution_summary(db, owner, task, request, attempt, session):
+async def _execution_summary(db, owner, task, request, attempt, session, selected):
     # Resolve only the exact attempt/acknowledgement the owner is reporting.
     # Do not select a neighbouring attempt when this one is missing or ended.
     if not (attempt or (request and session)):
@@ -69,6 +70,8 @@ async def _execution_summary(db, owner, task, request, attempt, session):
     if len(rows) != 1:
         return None
     source = rows[0]
+    if selected and source.id != selected.id:
+        return None
     try:
         record = await execution_evidence(
             WorkbenchRepository(db, browser_view=True),
@@ -100,6 +103,20 @@ async def _execution_summary(db, owner, task, request, attempt, session):
     try:
         return ExecutionSummary.model_validate(
             {
+                **(
+                    {
+                        "selected": {
+                            "number": selected.number,
+                            "opened_at": selected.created_at,
+                            "member": record.member,
+                            "isolation": record.isolation_check,
+                            "comparison": record.family_check,
+                            "operation": record.operation_status,
+                        }
+                    }
+                    if selected
+                    else {}
+                ),
                 "duty": "program" if record.path == "program" else duty.get("ai_role"),
                 "phase": duty.get("role_phase"),
                 "definition_version": duty.get("definition_version"),
@@ -118,8 +135,32 @@ async def _execution_summary(db, owner, task, request, attempt, session):
         return None
 
 
-async def _snapshot(db, owner, task, request, *, lock=False):
-    if (task is None) == (request is None):
+async def _selected_attempt(db, owner, task, event):
+    # The assignment and visibility checks still run against the original
+    # receipt in execution_evidence. Never use current_step to locate it.
+    return await issues._one(
+        db,
+        """
+        SELECT e.id, e.attempt_id, e.created_at, (
+            SELECT count(*) FROM workbench_session_events earlier
+            WHERE earlier.session_id=e.session_id AND earlier.task_id=e.task_id
+              AND earlier.kind='task' AND earlier.event_type='attempt/opened'
+              AND earlier.cursor<=e.cursor
+        ) AS number
+        FROM workbench_session_events e
+        JOIN workbench_tasks t ON t.id=e.task_id AND t.session_id=e.session_id
+        JOIN workbench_attempts a ON a.task_id=t.id AND a.id=e.attempt_id AND a.session_id=t.session_id
+        WHERE t.owner_actor_id=:owner AND t.id=:task AND e.id=:event
+          AND e.kind='task' AND e.event_type='attempt/opened'
+        """,
+        owner=owner,
+        task=task,
+        event=event,
+    )
+
+
+async def _snapshot(db, owner, task, request, event=None, *, lock=False):
+    if (task is None) == (request is None) or (event and not task):
         raise ValidationError()
     facts = {}
     session = None
@@ -192,9 +233,18 @@ async def _snapshot(db, owner, task, request, *, lock=False):
     """),
         dict(owner=owner, task=task, turn=request),
     )
+    selected = await _selected_attempt(db, owner, task, event) if event else None
     execution = await _execution_summary(
-        db, owner, task, request, facts.get("attempt_id"), session
+        db,
+        owner,
+        task,
+        request,
+        selected.attempt_id if selected else facts.get("attempt_id"),
+        session,
+        selected,
     )
+    if selected and not execution:
+        raise NotFoundError()
     preview = Snapshot(
         execution=execution,
         status=status,
@@ -207,7 +257,12 @@ async def _snapshot(db, owner, task, request, *, lock=False):
             status,
             observed,
             facts,
-            *([execution.model_dump()] if execution else []),
+            *([event] if event else []),
+            *(
+                [execution.model_dump(mode="json", exclude_unset=True)]
+                if execution
+                else []
+            ),
         ),
         items=[issues._ack(r) for r in rows.mappings()],
     )
@@ -215,9 +270,13 @@ async def _snapshot(db, owner, task, request, *, lock=False):
 
 
 async def preview(
-    db: AsyncSession, owner: UUID, task: UUID | None, request: UUID | None
+    db: AsyncSession,
+    owner: UUID,
+    task: UUID | None,
+    request: UUID | None,
+    event: UUID | None = None,
 ) -> Snapshot:
-    return (await _snapshot(db, owner, task, request))[0]
+    return (await _snapshot(db, owner, task, request, event))[0]
 
 
 async def original_report(
@@ -226,11 +285,13 @@ async def original_report(
     task: UUID | None,
     request: UUID | None,
     body: OriginalReport,
+    event: UUID | None = None,
 ) -> Acknowledgement:
     # Keep pre-upgrade operation digests valid when no new disclosure is requested.
     digest = fingerprint(
         task,
         request,
+        *([event] if event else []),
         body.model_dump(
             exclude=set() if body.include_execution else {"include_execution"}
         ),
@@ -254,14 +315,16 @@ async def original_report(
             if replay.request_digest != digest:
                 raise ConcurrencyConflictError(code="report_conflict")
             return issues._ack(replay)
-        snap, facts, session = await _snapshot(db, owner, task, request, lock=True)
+        snap, facts, session = await _snapshot(
+            db, owner, task, request, event, lock=True
+        )
         if body.snapshot != snap.snapshot:
             raise ConcurrencyConflictError(code="source_changed")
         summary = None
         if body.include_execution:
             if snap.execution is None:
                 raise ConcurrencyConflictError(code="source_changed")
-            summary = snap.execution.model_dump()
+            summary = snap.execution.model_dump(mode="json", exclude_unset=True)
         new = uuid4()
         args = dict(
             id=new,
