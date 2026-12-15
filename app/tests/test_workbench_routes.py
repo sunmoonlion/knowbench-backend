@@ -220,6 +220,8 @@ async def test_session_turn_handover_and_events(make_client, db):  # noqa: F811
             "session/created",
             "turn/requested",
         ] and r.json()["next_cursor"] == 2
+        assert r.json()["linked_cursors"] is True
+        assert [e["previous_visible_cursor"] for e in r.json()["events"]] == [0, 1]
         r = await http.get(f"/api/workbench/sessions/{sid}/events", params={"after": 2})
         assert r.json()["events"] == [] and r.json()["next_cursor"] == 2
         source = sid

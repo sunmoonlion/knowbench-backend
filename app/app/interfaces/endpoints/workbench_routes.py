@@ -946,6 +946,7 @@ async def list_events(
     return {
         "contract_version": CONTRACT_VERSION,
         "access_revision": stamp,
+        "linked_cursors": not latest_user_prompt,
         "events": events,
         "next_cursor": events[-1]["cursor"] if events else after,
     }

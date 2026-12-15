@@ -293,3 +293,55 @@ async def test_elapsed_deadline_invalidates_live_view_and_keeps_history_without_
         after = await repo.list_events(session_id=sid)
         assert iid in str(after)
         assert token not in str(after)
+
+
+async def test_visible_predecessors_cross_pages_without_disclosing_service_events(db):
+    _, _, sid = await seed(db)
+    async with db() as s:
+        repo = WorkbenchRepository(s, browser_view=True)
+        async with repo.transaction():
+            before = await repo.append_event(
+                session_id=sid,
+                kind="turn",
+                event_type="turn/requested",
+                payload={"request_id": "one"},
+            )
+            iid, token = await add(repo, sid)
+            hidden = await repo.append_event(
+                session_id=sid,
+                kind="interaction",
+                event_type="interaction/opened",
+                payload={"interaction_id": iid, "token": token},
+            )
+            await s.execute(
+                text(
+                    "update workbench_interactions set audience='service' where id=:i"
+                ),
+                {"i": iid},
+            )
+            after = await repo.append_event(
+                session_id=sid,
+                kind="turn",
+                event_type="turn/accepted",
+                payload={"request_id": "one", "turn": {"id": "a"}},
+            )
+        events = await repo.list_events(session_id=sid)
+        assert events[0]["previous_visible_cursor"] == 0 and token not in str(events)
+        assert events[-1]["previous_visible_cursor"] == before["cursor"]
+        assert events[-1]["cursor"] == after["cursor"] == before["cursor"] + 2
+        for cursor in (before["cursor"], hidden["cursor"]):
+            assert (
+                await repo.list_events(session_id=sid, after_cursor=cursor, limit=1)
+                == events[-1:]
+            )
+        internal = await WorkbenchRepository(s).list_events(session_id=sid)
+        assert len(internal) == len(events) + 1 and not any(
+            "previous_visible_cursor" in e for e in internal
+        )
+        async with repo.transaction():
+            await s.execute(
+                text("update workbench_interactions set audience='owner' where id=:i"),
+                {"i": iid},
+            )
+        [last] = await repo.list_events(session_id=sid, after_cursor=hidden["cursor"])
+        assert last["previous_visible_cursor"] == hidden["cursor"]

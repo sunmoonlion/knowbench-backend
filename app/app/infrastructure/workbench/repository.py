@@ -1197,7 +1197,27 @@ class WorkbenchRepository(
                 "l": 1 if latest_user_prompt else limit,
             },
         )
-        return [_event(m) for m in r.mappings().all()]
+        events = [_event(m) for m in r.mappings().all()]
+        if self.browser_view and events and not latest_user_prompt:
+            # Physical cursor gaps can be private events. Match the page and SSE
+            # filters, including the visible predecessor across a page boundary.
+            previous = 0
+            if after_cursor:
+                previous = (
+                    await self.session.scalar(
+                        text(f"""
+                    select e.cursor from workbench_session_events e
+                    where e.session_id=:s and e.cursor<=:c and {_visible_browser_event()}
+                    order by e.cursor desc limit 1
+                """),
+                        {"s": session_id, "c": after_cursor},
+                    )
+                    or 0
+                )
+            for event in events:
+                event["previous_visible_cursor"] = previous
+                previous = event["cursor"]
+        return events
 
     async def latest_activity_events(
         self, *, session_id: str, after_cursor: int
