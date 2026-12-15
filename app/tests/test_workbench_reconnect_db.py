@@ -9,18 +9,23 @@ import pytest
 from sqlalchemy import text
 from test_workbench_ledger_db import OTHER, OWNER, handover, seed
 from test_workbench_ledger_db import db as db  # noqa: F401
+from test_workbench_machines_db import DEV_A, DEV_B, Relay, agent, identity
 
 from app.application.workbench.ledger import Ledger
+from app.application.workbench.machines import MachineSync
 from app.application.workbench.runner import SandboxLink
 from app.bootstrap.workbench import build_runner
 from app.domain.workbench.ai_roles import NO_AI
 from app.domain.workbench.states import AttemptState, TaskState, WaitingReason
 from app.infrastructure.workbench.publisher import RedisPublisher
-from app.infrastructure.workbench.repository import WorkbenchRepository
+from app.infrastructure.workbench.repository import (
+    SqlWorkbenchStores,
+    WorkbenchRepository,
+)
 
 
-async def waiting(factory, reason=WaitingReason.ENVIRONMENT):
-    env, sb, sid = await seed(factory, kind="expert")
+async def waiting(factory, reason=WaitingReason.ENVIRONMENT, *, device_id=None):
+    env, sb, sid = await seed(factory, kind="expert", device_id=device_id)
     async with factory() as s:
         repo = WorkbenchRepository(s)
         led = Ledger(repo)
@@ -250,3 +255,30 @@ def test_environment_notifications_are_thread_scoped_and_short_recovery_is_not_f
         not link.turn_waiters["thread-a", "a"]["env_lost"]
         and link.turn_waiters["thread-a", "a"]["error"] is None
     )
+
+
+@pytest.mark.parametrize("other", [DEV_B, None])
+async def test_only_original_device_can_queue_reconnect(db, other):
+    env, _, sid, task, _ = await waiting(db, device_id=DEV_A)
+    await identity(db, OWNER, "u-owner")
+    async with db() as session:
+        await session.execute(
+            text(
+                "update workbench_environments set status='offline', "
+                "first_host='PC', host='PC' where id=:env"
+            ),
+            {"env": env},
+        )
+        await session.commit()
+    connected = agent("laptop", ["/home/u/research"])
+    connected["machine"].update(device_id=other, host="PC")
+    sync = MachineSync(SqlWorkbenchStores(db), Relay({"u-owner": connected}))
+    await sync.sync_once()
+    assert await commands(db, "task.reconnect") == []
+    connected["machine"]["device_id"] = DEV_A
+    await sync.sync_once()
+    await sync.sync_once()
+    probes = await commands(db, "task.reconnect")
+    assert len(probes) == 1 and str(probes[0]["session_id"]) == sid
+    assert probes[0]["payload"] == {"task_id": task, "environment_id": env}
+    assert await commands(db, "task.drive") == []

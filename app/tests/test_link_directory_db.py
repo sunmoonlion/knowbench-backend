@@ -17,7 +17,10 @@ from test_workbench_projects_db import machine, paired
 from test_workbench_routes import make_client as make_client
 from websockets.asyncio.server import serve
 
+from app.application.workbench.machines import MachineSync
 from app.infrastructure.workbench.agent_service_ws import WsAgentService
+from app.infrastructure.workbench.relay_admin import WsRelayAdmin
+from app.infrastructure.workbench.repository import SqlWorkbenchStores
 from app.interfaces.endpoints.workbench_routes import optional_agent_service
 
 
@@ -32,12 +35,13 @@ async def test_link_checks_the_device_even_before_machine_sync(
         str(base.parents[4] / "sunmoonun/infrastructure/build/component-images/relay")
     )
     authority = issuer()
+    admin = uuid4().hex
     relay = importlib.import_module("relay").Relay(
         tokens={},
         public_key_pem=authority.public_pem(),
         jwt_issuer=authority.issuer,
         state_path="",
-        admin_token="",
+        admin_token=admin,
     )
     root = tmp_path / "workspace"
     await asyncio.to_thread((root / "same").mkdir, parents=True)
@@ -55,7 +59,7 @@ async def test_link_checks_the_device_even_before_machine_sync(
                 disconnected.set()
 
     @asynccontextmanager
-    async def online(device):
+    async def online(device, requests=1):
         disconnected.clear()
         proc = await asyncio.create_subprocess_exec(
             "node",
@@ -93,8 +97,8 @@ async def test_link_checks_the_device_even_before_machine_sync(
                     await proc.wait()
         assert proc.returncode == 0
         assert json.loads(out.splitlines()[-1]) == {
-            "metadataRequests": 1,
-            "denied": int(device != chosen),
+            "metadataRequests": requests,
+            "denied": requests if device != chosen else 0,
         }
         await asyncio.wait_for(disconnected.wait(), 3)
         assert not relay.agents
@@ -147,4 +151,33 @@ async def test_link_checks_the_device_even_before_machine_sync(
             assert work["kind"] == "work" and work["project_id"] == pid
         replay = await http.post(session + "/kind", json=review.json())
         assert replay.status_code == 200
+        assert relay.stats["service_paired"] == 4 and relay.stats["paired"] == 0
+
+        # A real heartbeat, disconnection, then the same name, host and path on
+        # another installation. MachineSync must not transfer the binding.
+        sync = MachineSync(SqlWorkbenchStores(db), WsRelayAdmin(url, admin))
+        async with online(chosen, requests=0):
+            await sync.sync_once()
+        await sync.sync_once()
+        async with online(other, requests=0):
+            for _ in range(2):
+                await sync.sync_once()
+            detail = (await http.get(f"{projects}/{pid}")).json()["project"]
+            assert detail["environment_id"] == env and not detail["online"]
+            for kind in ("work", "expert"):
+                blocked = await http.post(
+                    sessions, json={"kind": kind, "project_id": pid}
+                )
+                assert (
+                    blocked.status_code == 409
+                    and blocked.json()["code"] == "environment_offline"
+                )
+            seen = (await http.get(f"{projects}/{pid}")).json()["conversations"]
+            assert [item["id"] for item in seen] == [sid]
+            repeat = await http.post(session + "/kind", json=review.json())
+            assert repeat.status_code == 200
+        async with online(chosen, requests=0):
+            await sync.sync_once()
+            detail = (await http.get(f"{projects}/{pid}")).json()["project"]
+            assert detail["environment_id"] == env and detail["online"]
         assert relay.stats["service_paired"] == 4 and relay.stats["paired"] == 0

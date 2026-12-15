@@ -3,10 +3,10 @@
 代理不直接找工作台：它只出站连会合点，hello 里带上机器名、白名单目录和它自己定的上限。
 会合点记着现在谁在线；这里隔一会儿问它一次，对一遍账：
 
-- 在线而且报了机器名的：报了设备编号（0.5.2 起）按编号认，没报按名字认；有就更新、没有就建，置为在线；这个人名下别的机器置为离线
+- 在线而且报了机器名的：按设备编号认原机。未编号的登记只在没有绑定项目和会话时按名称更新。该账号的其他机器置为离线
   （一个人同一时刻只有一个代理连得上，新的会把旧的顶掉）。
 - 不在线的：这个人名下的机器全部置为离线。
-- 在线但没报机器名的（老代理）：不动。它的机器是手工登记的，分不清是哪一台。
+- 在线但没报机器名的（老代理）：无法确认所选设备，原机器置为离线。
 
 会合点问不到时什么都不改：宁可显示旧状态，也不把所有人的机器一齐标成离线。
 白名单目录在这里只是显示和建项目时的核对；真正拦住越界的是代理自己。
@@ -98,7 +98,9 @@ class MachineSync:
                         continue
                     report = machine_report(agent)
                     if report is None:
-                        counts["untouched"] += 1
+                        changed = await repo.set_environments_offline(owner)
+                        counts["offline"] += changed
+                        counts["untouched"] += int(not changed)
                         continue
                     env_id = await repo.report_environment(
                         owner_actor_id=owner,
@@ -117,7 +119,10 @@ class MachineSync:
                     )
                     # 在线心跳只排执行环境探测，不直接把 Task 改成可运行。
                     # runner 核对 app-server 的环境已 ready 后才经账房恢复。
-                    await repo.queue_environment_recovery(env_id, owner_actor_id=owner)
+                    if report["device_id"]:
+                        await repo.queue_environment_recovery(
+                            env_id, owner_actor_id=owner
+                        )
                     receipts.extend(
                         await record_agent_reports(
                             repo,

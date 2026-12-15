@@ -10,6 +10,7 @@ import pytest
 from sqlalchemy import text
 from test_workbench_agent_reports import envelope
 from test_workbench_ledger_db import OWNER, db, seed  # noqa: F401
+from test_workbench_machines_db import DEV_A, DEV_B
 
 from app.application.workbench.agent_reports import record_agent_reports
 from app.application.workbench.machines import MachineSync
@@ -20,7 +21,7 @@ from app.infrastructure.workbench.repository import (
 
 
 async def prepare(factory):
-    env, _, sid = await seed(factory)
+    env, _, sid = await seed(factory, device_id=DEV_A)
     item = envelope()
     async with factory() as s:
         repo = WorkbenchRepository(s)
@@ -47,12 +48,14 @@ async def test_receipt_observes_committed_audit_and_retry_has_one_event(db):
 
     class Relay:
         receipts = []
+        device = None
 
         async def agents(self):
             return {
                 "stage2-test": {
                     "machine": {
                         "name": "laptop",
+                        "device_id": self.device,
                         "roots": ["/home/u/research"],
                         "ceiling": {"sandbox": "workspace-write", "network": False},
                     },
@@ -63,13 +66,20 @@ async def test_receipt_observes_committed_audit_and_retry_has_one_event(db):
         async def permission_receipts(self, receipts):
             # A different connection must see the committed record before ack.
             rows = await records(db, sid)
-            assert len(rows) == 1 and rows[0]["payload"] == item["report"]
+            if self.device == DEV_A:
+                assert len(rows) == 1 and rows[0]["payload"] == item["report"]
+            else:
+                assert rows == []
             self.receipts.extend(receipts)
 
     relay = Relay()
-    for _ in range(2):
+    for device in (None, DEV_B, DEV_A, DEV_A):
+        relay.device = device
         await MachineSync(SqlWorkbenchStores(db), relay).sync_once()
-    assert relay.receipts == [{"receipt": item["receipt"], "status": "recorded"}] * 2
+    assert relay.receipts == [
+        {"receipt": item["receipt"], "status": status}
+        for status in ("rejected", "rejected", "recorded", "recorded")
+    ]
     assert len(await records(db, sid)) == 1
 
 

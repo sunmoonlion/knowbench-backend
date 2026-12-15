@@ -18,6 +18,7 @@ from sqlalchemy import text
 from test_workbench_agent_reports_db import prepare, records
 from test_workbench_ledger_db import db as db
 from test_workbench_ledger_db import seed
+from test_workbench_machines_db import DEV_A
 from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 
@@ -31,6 +32,7 @@ import {createInterface} from 'node:readline'
 const o=process.env
 const client=new RelayClient({userId:'stage2-test',token:o.SYNTHETIC,
  relayUrl:o.RELAY_URL,codexVersion:'0.170.0',softwareVersion:'isolated',
+ identity:()=>({deviceId:o.DEVICE,host:'fixture',os:'linux'}),
  localUrl:()=>o.LOCAL,roots:()=>[o.HOME],machineName:()=> 'laptop',
  ceiling:()=>({network:false,sandbox:'read-only'}),codexHome:o.HOME})
 client.start()
@@ -82,6 +84,7 @@ async def exercise_link(db, tmp_path):
                 "HOME": str(tmp_path),
                 "SUNMOON_AGENT_HOME": str(tmp_path / "isolated"),
                 "LOCAL": local_url,
+                "DEVICE": DEV_A,
                 "RELAY_URL": url,
                 "SYNTHETIC": agent,
             },

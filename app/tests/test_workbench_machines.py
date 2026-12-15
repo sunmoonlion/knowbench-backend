@@ -190,16 +190,17 @@ async def test_a_person_whose_agent_is_gone_has_every_machine_offline():
     assert store.environments[f"{OWNER_B}/desk"]["status"] == "online"
 
 
-async def test_an_old_agent_without_machine_info_leaves_the_books_alone():
+async def test_an_old_agent_without_machine_info_cannot_keep_a_manual_entry_online():
     store = Store(
         [(OWNER_A, "u-a")],
         {f"{OWNER_A}/manual": {"owner": OWNER_A, "name": "manual", "status": "online"}},
     )
     old = {"codex": "0.155.1", "software": "0.1.0", "since": 1, "machine": {}}
     sync = MachineSync(Stores(store), Relay({"u-a": old}))
+    assert await sync.sync_once() == {"online": 0, "offline": 1, "untouched": 0}
+    assert store.calls == [("offline", OWNER_A, None)]
+    assert store.environments[f"{OWNER_A}/manual"]["status"] == "offline"
     assert await sync.sync_once() == {"online": 0, "offline": 0, "untouched": 1}
-    assert store.calls == []
-    assert store.environments[f"{OWNER_A}/manual"]["status"] == "online"
 
 
 async def test_agents_of_people_we_never_issued_an_identity_to_are_ignored():

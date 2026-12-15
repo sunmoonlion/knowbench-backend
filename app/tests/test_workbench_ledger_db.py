@@ -98,13 +98,16 @@ OWNER = str(uuid.uuid4())
 OTHER = str(uuid.uuid4())
 
 
-async def seed(factory, *, kind="work", owner=OWNER, root="/home/u/research/proj"):
+async def seed(
+    factory, *, kind="work", owner=OWNER, root="/home/u/research/proj", device_id=None
+):
     async with factory() as s:
         repo = WorkbenchRepository(s)
         async with repo.transaction():
             env = await repo.register_environment(
                 owner_actor_id=owner,
                 name="laptop",
+                device_id=device_id or str(uuid.uuid4()),
                 agent_version="0.1.0",
                 codex_version="0.170.0",
                 roots=["/home/u/research"],

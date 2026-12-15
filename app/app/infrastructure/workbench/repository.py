@@ -641,28 +641,33 @@ class WorkbenchRepository(
             )
             row = r.first()
         if row is None:
-            # 老代理按名字认；新代理第一次报到时认领同名、还没编号的那条（项目挂在它上面，不能另起一条）
+            # A display name or host is not a device identity. An unnumbered
+            # registration can only be upgraded before it has any work attached.
             r = await self.session.execute(
                 text(
-                    """select id from workbench_environments where owner_actor_id = :o and name = :n
-                         and (cast(:d as text) is null or device_id is null)
+                    """select id from workbench_environments
+                       where owner_actor_id = :o and name = :n and device_id is null
+                         and not exists (select 1 from workbench_projects p
+                                         where p.environment_id=workbench_environments.id)
+                         and not exists (select 1 from workbench_sessions s
+                                         where s.environment_id=workbench_environments.id)
                        order by created_at limit 1 for update"""
                 ),
-                {"o": owner_actor_id, "n": name, "d": device_id},
+                {"o": owner_actor_id, "n": name},
             )
             row = r.first()
-        if row is None and device_id and host:
-            # 同一台电脑上重新 init 换了编号（老的 link 会这样）：认领同名、同一台主机、已经离线
-            # 的那条，项目挂在它上面，不另起一条（Fable 评审 P2-15）
-            r = await self.session.execute(
-                text(
-                    """select id from workbench_environments where owner_actor_id = :o and name = :n
-                         and first_host = :h and status <> 'online'
-                       order by last_seen_at desc nulls last limit 1 for update"""
-                ),
-                {"o": owner_actor_id, "n": name, "h": host},
-            )
-            row = r.first()
+            if row is not None:
+                # Fresh snapshot after taking the lock, including a project bound
+                # by a transaction we just waited for.
+                attached = await self.session.scalar(
+                    text(
+                        """select exists(select 1 from workbench_projects where environment_id=:env)
+                               or exists(select 1 from workbench_sessions where environment_id=:env)"""
+                    ),
+                    {"env": row[0]},
+                )
+                if attached:
+                    row = None
         if row is None:
             return await self.register_environment(
                 owner_actor_id=owner_actor_id,
