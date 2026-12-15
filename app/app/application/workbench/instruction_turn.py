@@ -8,6 +8,7 @@ from app.application.workbench.turn import merge_turn_messages
 from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.formal_model import PROBE_PASSIVE_ITEMS
 from app.domain.workbench.instruction_requests import instruction_guidance
+from app.domain.workbench.native_target import target_agrees, thread_agrees
 from app.domain.workbench.skill_execution import unique_output_object
 
 
@@ -39,6 +40,8 @@ async def run_instruction_turn(
 
     def observe_turn(reply):
         nonlocal turn_id
+        if not target_agrees(reply, thread_id=thread_id):
+            raise CapabilityError("Instruction turn target changed")
         turn_id = reply["turn"]["id"]
         if not isinstance(turn_id, str) or not 0 < len(turn_id) <= 128:
             raise CapabilityError("Instruction turn identity is missing")
@@ -46,6 +49,12 @@ async def run_instruction_turn(
     async def notice(method, params):
         nonlocal failed
         if not thread_id or params.get("threadId") != thread_id or not turn_id:
+            return
+        if not target_agrees(params, thread_id=thread_id, turn_id=turn_id):
+            if not failed:
+                failed = True
+                completed.set()
+                await reject(thread_id)
             return
         if method == "turn/completed" and params.get("turn", {}).get("id") == turn_id:
             failed |= params["turn"].get("status") != "completed"
@@ -109,6 +118,7 @@ async def run_instruction_turn(
         if (
             not isinstance(thread_id, str)
             or not 0 < len(thread_id) <= 128
+            or not thread_agrees(opened, thread_id)
             or opened.get("model") != model
             or opened.get("modelProvider") != "instruction"
             or opened.get("approvalPolicy") != "never"
@@ -172,10 +182,21 @@ async def read_instruction_turn(connector, worker, thread_id, turn_id):
             {"threadId": thread_id, "limit": 2, "itemsView": "full"},
             timeout=10,
         )
+        if not target_agrees(page, thread_id=thread_id, turn_id=turn_id):
+            raise CapabilityError("Instruction history target changed")
         turns = page.get("data", [])
         if not turns:
             return None
-        if len(turns) != 1 or page.get("nextCursor") or turns[0].get("id") != turn_id:
+        if (
+            not isinstance(turns, list)
+            or len(turns) != 1
+            or page.get("nextCursor")
+            or not isinstance(turns[0], dict)
+            or turns[0].get("id") != turn_id
+            or not target_agrees(
+                {"turn": turns[0]}, thread_id=thread_id, turn_id=turn_id
+            )
+        ):
             raise CapabilityError("Instruction history has another turn")
         turn = turns[0]
         if turn.get("status") == "inProgress":

@@ -76,6 +76,7 @@ from app.domain.workbench.method_plan import PLAN_STEP
 from app.domain.workbench.models import InteractionPrompt
 from app.domain.workbench.native_permissions import inside, permission_profile
 from app.domain.workbench.native_registry import NATIVE_REQUESTS, native_event_payload
+from app.domain.workbench.native_target import target_agrees, thread_agrees
 from app.domain.workbench.packs import SEALED_INPUT
 from app.domain.workbench.pricing import (
     DEFAULT_PRICES,
@@ -174,7 +175,11 @@ def thread_id_of(params: dict[str, Any]) -> str | None:
 def _start_receipt(result: object, thread_id: str) -> dict[str, Any] | None:
     # Codex may omit the thread on this RPC. Any echoed id must agree with
     # the request, including on bridges that include it on both levels.
-    if not isinstance(result, dict) or result.get("threadId", thread_id) != thread_id:
+    if (
+        not isinstance(result, dict)
+        or not target_agrees(result, thread_id=thread_id)
+        or result.get("threadId", thread_id) != thread_id
+    ):
         return None
     turn = result.get("turn")
     if not isinstance(turn, dict) or turn.get("threadId", thread_id) != thread_id:
@@ -339,7 +344,7 @@ class SandboxLink:
             {"threadId": thread_id, "config": dict(THREAD_CONFIG)},
             timeout=60,
         )
-        if ((resumed or {}).get("thread") or {}).get("id") != thread_id:
+        if not thread_agrees(resumed, thread_id):
             raise RuntimeError("Sandbox resumed an unexpected thread")
         self.remember_model(thread_id, resumed)
         # 还在跑的那一轮（上一任 runner 开的）：记下来，接手时才停得下它（0034 §三.2）
@@ -394,7 +399,7 @@ class SandboxLink:
         resumed = await client.request(
             "thread/resume", {"threadId": thread_id, "config": config}, timeout=60
         )
-        if ((resumed or {}).get("thread") or {}).get("id") != thread_id:
+        if not thread_agrees(resumed, thread_id):
             raise RuntimeError("stage tools resumed an unexpected thread")
         self.remember_model(thread_id, resumed)
         self.live_threads.add(thread_id)
@@ -425,7 +430,7 @@ class SandboxLink:
         )
         thread = (state or {}).get("thread") or {}
         if (
-            thread.get("id") != thread_id
+            not thread_agrees(state, thread_id)
             or (thread.get("status") or {}).get("type") != "idle"
         ):
             raise RuntimeError("Cannot verify idle model probe thread")
@@ -466,7 +471,7 @@ class SandboxLink:
         resumed = await client.request(
             "thread/resume", {"threadId": thread_id, "config": config}, timeout=60
         )
-        if ((resumed or {}).get("thread") or {}).get("id") != thread_id:
+        if not thread_agrees(resumed, thread_id):
             raise RuntimeError("Candidate configuration resumed another thread")
         self.remember_model(thread_id, resumed)
         self.live_threads.add(thread_id)
@@ -538,7 +543,7 @@ class SandboxLink:
         thread = (state or {}).get("thread")
         if (
             not isinstance(thread, dict)
-            or thread.get("id") != thread_id
+            or not thread_agrees(state, thread_id)
             or (thread.get("status") or {}).get("type") != "idle"
             or thread_id in self.active_turns
         ):
@@ -799,6 +804,26 @@ class SandboxLink:
         sid = self.bind_session(row)
         return sid if self.threads.setdefault(thread_id, sid) == sid else None
 
+    async def _record_identity_conflict(self, params: dict[str, Any]) -> None:
+        # A malformed request/notification is not proof that an interrupted
+        # turn was text-only. Keep no identifiers or body from the disputed report.
+        primary = params.get("threadId")
+        if not isinstance(primary, str) or not primary.strip() or len(primary) > 128:
+            return
+        async with self.runner.stores() as repo, repo.transaction():
+            sid = await self.session_for_thread(primary, repo, for_update=True)
+            if not sid:
+                return
+            event = await repo.append_event(
+                session_id=sid,
+                kind="turn",
+                event_type="turn/identity_conflict",
+                payload={},
+            )
+        await self.runner.publisher.publish(
+            self.runner.publisher.session_channel(sid), event
+        )
+
     # ---- 通知 → Session 事件 ----
     async def on_notification(self, method: str, params: dict[str, Any]) -> None:
         # Host notifications cannot manufacture a KnowBench dispatch,
@@ -819,9 +844,12 @@ class SandboxLink:
             )
         ):
             return
+        thread_id = thread_id_of(params)
+        if not target_agrees(params):
+            await self._record_identity_conflict(params)
+            return
         if method in {"turn/started", "turn/completed"}:
             params = with_family(params, self.runner.model_families)
-        thread_id = thread_id_of(params)
         if not thread_id:
             return
         async with self.runner.stores() as repo:
@@ -1566,7 +1594,7 @@ class SandboxLink:
         except Exception:  # noqa: BLE001
             return None
         thread = read.get("thread") if isinstance(read, dict) else None
-        if not isinstance(thread, dict) or thread.get("id") != thread_id:
+        if not isinstance(thread, dict) or not thread_agrees(read, thread_id):
             return None
         status_object = thread.get("status")
         status = status_object.get("type") if isinstance(status_object, dict) else None
@@ -1630,6 +1658,14 @@ class SandboxLink:
     ) -> None:
         client = self.client
         assert client is not None
+        if not target_agrees(params):
+            try:
+                await self._record_identity_conflict(params)
+            finally:
+                await client.respond_error(
+                    rid, -32600, "Conflicting native request identity"
+                )
+            return
         # A native request can immediately follow turn/start on the socket.
         # Opening its interaction changes RUNNING to WAITING, so it must follow
         # the durable binding of this exact expert attempt.
@@ -3726,7 +3762,11 @@ class Runner:
         except AppServerError as exc:
             raise RuntimeError(f"thread/start rejected: {exc}") from exc
         thread_id = ((result or {}).get("thread") or {}).get("id")
-        if not isinstance(thread_id, str) or not thread_id.strip():
+        if (
+            not isinstance(thread_id, str)
+            or not thread_id.strip()
+            or not thread_agrees(result, thread_id)
+        ):
             raise RuntimeError("thread/start returned no thread id")
         sid = link.bind_session(session)
         if link.threads.get(thread_id, sid) != sid:

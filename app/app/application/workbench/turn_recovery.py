@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 from app.application.workbench import collaboration_runtime
 from app.application.workbench.default_agent import Assignment
 from app.domain.workbench.ai_roles import INTERACTOR
+from app.domain.workbench.native_target import target_agrees
 from app.domain.workbench.projects import CODEX_VERSION
 from app.domain.workbench.turn_history import OriginalReply, original_reply
 
@@ -75,7 +76,9 @@ def _missing(
     for event in events:
         kind = event["type"]
         data = event["payload"]
-        if kind.startswith(("approval/", "interaction/", "turn/diff/", "turn/plan/")):
+        if kind == "turn/identity_conflict" or kind.startswith(
+            ("approval/", "interaction/", "turn/diff/", "turn/plan/")
+        ):
             return None
         if kind not in {
             "item/started",
@@ -87,7 +90,8 @@ def _missing(
             continue
         turn = data.get("turn") or {}
         if (
-            data.get("threadId") != thread
+            not target_agrees(data, thread_id=thread, turn_id=reply.turn_id)
+            or data.get("threadId") != thread
             or (data.get("turnId") or turn.get("id")) != reply.turn_id
             or data.get("turnId", reply.turn_id) != reply.turn_id
             or turn.get("id", reply.turn_id) != reply.turn_id

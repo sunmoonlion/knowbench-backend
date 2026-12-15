@@ -31,6 +31,27 @@ class LostStart(FakeAppServer):
         method, params = msg["method"], msg.get("params") or {}
         if method == "turn/start":
             self.original = params
+            if self.mode == "prompt_conflict":
+                reply = asyncio.get_running_loop().create_future()
+                self._pending[912] = reply
+                await ws.send(
+                    json.dumps(
+                        {
+                            "id": 912,
+                            "method": "item/permissions/requestApproval",
+                            "params": {
+                                "threadId": params["threadId"],
+                                "turnId": "actual",
+                                "turn": {"id": "other"},
+                            },
+                        }
+                    )
+                )
+                try:
+                    await asyncio.wait_for(reply, timeout=3)
+                finally:
+                    await ws.close()
+                return
             if self.mode in ("client_conflict", "turn_conflict"):
                 data = {"threadId": params["threadId"], "turnId": "actual"}
                 if self.mode == "client_conflict":
@@ -128,6 +149,7 @@ class LostStart(FakeAppServer):
         "submitted",
         "client_conflict",
         "turn_conflict",
+        "prompt_conflict",
     ],
 )
 async def test_original_reply_is_recovered_without_repeating_turn_or_action(db, mode):
@@ -204,6 +226,18 @@ async def test_original_reply_is_recovered_without_repeating_turn_or_action(db, 
             service = SessionService(repo)
             progress = await service.lookup_turn(OWNER, "client-1")
             events = await repo.list_events(session_id=sid)
+            if mode == "prompt_conflict":
+                [rejected] = host.approval_decisions
+                assert rejected["id"] == 912 and rejected["error"]["code"] == -32600
+            if mode in ("prompt_conflict", "turn_conflict"):
+                assert [
+                    e["payload"]
+                    for e in events
+                    if e["type"] == "turn/identity_conflict"
+                ] == [{}]
+                assert not await session.scalar(
+                    text("select count(*) from workbench_interactions")
+                )
             answered = [e for e in events if e["type"] == "item/completed"]
             accepted = [e for e in events if e["type"] == "turn/accepted"]
             if mode == "prior_thread":

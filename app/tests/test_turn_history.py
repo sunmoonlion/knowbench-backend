@@ -63,6 +63,7 @@ def test_equal_text_does_not_mix_orders():
         {"error": {"message": "partial"}},
         {"rootTurnId": "2"},
         {"threadId": "other"},
+        {"turnId": "other"},
         {"itemsView": "summary"},
         {"id": None},
         {"items": []},
@@ -80,6 +81,8 @@ def test_no_recovery_of_external_operations_or_private_intermediate_items():
         assert lookup(turn) is None
     for i, changes in (
         (0, {"clientId": None, "id": "key"}),
+        (0, {"threadId": "other"}),
+        (1, {"turnId": "other"}),
         (0, {"content": [{"type": "text", "text": "different", "text_elements": []}]}),
         (1, {"id": "u1"}),
         (1, {"text": "  "}),
@@ -89,3 +92,10 @@ def test_no_recovery_of_external_operations_or_private_intermediate_items():
         turn = deepcopy(base)
         turn["items"][i].update(changes)
         assert lookup(turn) is None
+
+
+def test_history_reply_cannot_disagree_with_the_requested_thread():
+    data = {"threadId": "two", "thread": {"id": "one", "turns": [record("key", "1")]}}
+    assert (
+        original_reply(data, thread_id="one", request_id="key", question="same") is None
+    )

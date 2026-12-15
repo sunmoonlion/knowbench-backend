@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from app.domain.workbench.native_target import target_agrees
+
 
 @dataclass(frozen=True)
 class OriginalReply:
@@ -21,7 +23,11 @@ def original_reply(
     if not thread_id or not request_id or not question:
         return None
     thread = result.get("thread") if isinstance(result, dict) else None
-    if not isinstance(thread, dict) or thread.get("id") != thread_id:
+    if (
+        not isinstance(thread, dict)
+        or thread.get("id") != thread_id
+        or not target_agrees(result, thread_id=thread_id)
+    ):
         return None
     turns = thread.get("turns")
     if not isinstance(turns, list):
@@ -48,6 +54,7 @@ def original_reply(
             or turn.get("status") != "completed"
             or turn.get("error") is not None
             or turn.get("threadId", thread_id) != thread_id
+            or not target_agrees({"turn": turn}, thread_id=thread_id, turn_id=tid)
             or len(items) != 2
         ):
             return None
