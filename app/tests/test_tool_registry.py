@@ -163,7 +163,10 @@ def test_session_and_formal_resolution_reject_the_same_ambiguous_connector():
     with pytest.raises(CapabilityError, match="Duplicate"):
         registered_call(asset, {"tool": TOOL})
     asset["detail"].update(tools=[TOOL], oauth={"protocol": "a2a"})
-    assert registered_call(asset, {"tool": TOOL}).source == "a2a"
+    with pytest.raises(CapabilityError, match="External delegation"):
+        registered_call(asset, {"tool": TOOL})
+    with pytest.raises(CapabilityError, match="External delegation"):
+        mcp_catalog(URL, [TOOL], protocol="a2a")
     with pytest.raises(CapabilityError):
         live_registration(draft, asset)
 

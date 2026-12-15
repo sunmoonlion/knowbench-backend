@@ -657,8 +657,6 @@ class FormalMethodCatalog:
                     else function_evidence_adapter(frozen.draft)
                     if frozen.draft.source
                     and frozen.draft.source.kind == "service_function"
-                    else "knowbench/formal-a2a-host/v1"
-                    if frozen.draft.source and frozen.draft.source.kind == "a2a"
                     else "knowbench/formal-mcp-caller-probe/v1"
                     if "model" in frozen.draft.allowed_callers
                     else "knowbench/formal-script-host/v1"
@@ -750,7 +748,7 @@ class FormalMethodCatalog:
                     and source.kind == "service_function"
                 )
                 or source.kind == "registered_script"
-                or source.kind in ("mcp", "a2a", "skill_script")
+                or source.kind in ("mcp", "skill_script")
                 and source.asset_id is not None
             ),
             "Formal method has no pinned executable source",
@@ -1063,13 +1061,13 @@ class FormalMethodCatalog:
             seen = set(definitions)
             while pending:
                 refs = {
-                    r
+                    _version_key(r): r
                     for doc in pending
                     if isinstance(doc.draft.definition.procedure, Orchestration)
                     for step in doc.draft.definition.procedure.steps
                     for r in step.candidates
                     if _version_key(r) not in seen
-                }
+                }.values()
                 if not refs:
                     break
                 seen.update(_version_key(r) for r in refs)

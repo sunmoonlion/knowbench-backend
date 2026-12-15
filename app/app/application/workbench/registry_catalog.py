@@ -2,7 +2,7 @@
 
 from uuid import UUID
 
-from app.domain.workbench.capabilities import CapabilityError
+from app.domain.workbench.capabilities import CapabilityError, require_open_protocol
 from app.domain.workbench.formal_method_admission_generated import (
     FormalMethodSource,
     FrozenFormalMethod,
@@ -148,6 +148,7 @@ class SceneRegistry:
         }
 
     async def execution_asset(self, owner, source):
+        require_open_protocol(source.kind)
         if source.kind == "service_function":
             from app.domain.workbench.source_licenses import SourceIdentity
 
@@ -628,7 +629,7 @@ class SceneRegistry:
         for vf in parsed:
             assert vf.draft.variant is not None
             by_parent.setdefault(vf.draft.variant.variant_of, []).append(vf)
-        for parent_ref, group in by_parent.items():
+        for group in by_parent.values():
             group.sort(
                 key=lambda vf: (
                     0
@@ -812,7 +813,7 @@ class SceneRegistry:
                 frozen.owner_subject != grant.owner_subject
                 or frozen.visibility != "public"
                 or frozen.draft.source is None
-                or frozen.draft.source.kind not in ("mcp", "a2a", "skill_script")
+                or frozen.draft.source.kind not in ("mcp", "skill_script")
                 or "host" not in frozen.draft.allowed_callers
             )
         ):
@@ -861,7 +862,7 @@ class SceneRegistry:
             installed_digests = {
                 source.digest
                 for source, _, _ in preloaded_sources
-                if source.kind in ("mcp", "a2a", "skill_script")
+                if source.kind in ("mcp", "skill_script")
             }
             if not installed_digests:
                 return {"items": [], "next": None, "partial": False}

@@ -1,6 +1,10 @@
 """API registration projections for platform definitions and user discovery snapshots."""
 
-from app.domain.workbench.capabilities import CapabilityError, tool_key
+from app.domain.workbench.capabilities import (
+    CapabilityError,
+    require_open_protocol,
+    tool_key,
+)
 from app.domain.workbench.errors import NotFound
 from app.domain.workbench.formal_method_admission_generated import FrozenFormalMethod
 from app.domain.workbench.formal_method_generated import MethodRef
@@ -89,7 +93,8 @@ async def registered_functions(repo, *, data_available, name=None):
 
 def mcp_catalog(url: str, tools: list[dict], *, protocol="mcp") -> ToolRegistry:
     """Generic discovery cannot assert a verified business operation or read scope."""
-    if protocol not in ("mcp", "a2a"):
+    require_open_protocol(protocol)
+    if protocol != "mcp":
         raise CapabilityError("Unsupported registered connection protocol")
     return ToolRegistry.snapshot(protocol, url, tools)
 

@@ -9,7 +9,11 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.domain.workbench.capabilities import CapabilityError, digest
+from app.domain.workbench.capabilities import (
+    CapabilityError,
+    digest,
+    require_open_protocol,
+)
 from app.domain.workbench.tool_registry import ToolRegistration
 
 Name = Annotated[str, Field(strict=True, min_length=1, max_length=128)]
@@ -251,7 +255,8 @@ class OperationCatalog:
         return policy
 
     def require(self, tool: ToolRegistration) -> McpOperation:
-        if tool.source not in ("mcp", "a2a", "service_function"):
+        require_open_protocol(tool.source, tool.name)
+        if tool.source not in ("mcp", "service_function"):
             raise CapabilityError(
                 "Tool has no matching reviewed operation; contact the administrator"
             )
@@ -264,21 +269,31 @@ class OperationCatalog:
                 "Registered service functions have a dedicated dispatch path"
             )
         policy = self.require_source(tool.service, tool.name, tool.descriptor_digest)
-        if tool.source == "a2a" and policy.effect != {
-            "a2a_get_task": "read",
-            "a2a_reconcile_task": "read",
-            "a2a_submit_task": "send",
-            "a2a_cancel_task": "write",
-        }.get(tool.name):
-            raise CapabilityError(
-                "The reviewed policy differs from the A2A operation effect"
-            )
         return policy
 
     def require_source(
         self, service_url: str, tool_name: str, descriptor_digest: str
     ) -> McpOperation:
         """Resolve an exact reviewed MCP descriptor without fabricating discovery."""
+        require_open_protocol("", tool_name)
+        return self._reviewed(service_url, tool_name, descriptor_digest)
+
+    def history_policy(
+        self, service_url: str, name: str, descriptor_digest: str
+    ) -> McpOperation:
+        effect = {
+            "a2a_get_task": "read",
+            "a2a_reconcile_task": "read",
+            "a2a_cancel_task": "write",
+        }.get(name)
+        policy = self._reviewed(service_url, name, descriptor_digest)
+        if not effect or policy.effect != effect:
+            raise CapabilityError("External receipt action is unavailable")
+        return policy
+
+    def _reviewed(
+        self, service_url: str, tool_name: str, descriptor_digest: str
+    ) -> McpOperation:
         policy = self._operations.get((service_url, tool_name))
         if policy is None or policy.descriptor_digest != descriptor_digest:
             raise CapabilityError(

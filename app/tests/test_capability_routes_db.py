@@ -28,6 +28,12 @@ from app.domain.workbench.capability_contract import (
     Selection,
 )
 from app.domain.workbench.connection_oauth import OAuthStart
+from app.domain.workbench.external_history import (  # noqa: E402
+    HistoricalAccounts,
+    HistoricalSubmission,
+    HistoricalSubmissions,
+    ReceiptAction,
+)
 from app.domain.workbench.formal_method_calls import (
     FormalMethodCallRequest,
     FormalMethodCatalogResponse,
@@ -156,6 +162,10 @@ ROOT = Path(__file__).resolve().parents[1]
 MODELS = (
     ConnectionCreate,
     OAuthStart,
+    HistoricalAccounts,
+    HistoricalSubmissions,
+    HistoricalSubmission,
+    ReceiptAction,
     ConnectionRenew,
     SkillCreate,
     SkillPackageCreate,

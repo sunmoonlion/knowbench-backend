@@ -1,6 +1,6 @@
 """Resolve the identity of a frozen direct implementation and its reviewed policy."""
 
-from app.domain.workbench.capabilities import CapabilityError
+from app.domain.workbench.capabilities import CapabilityError, require_open_protocol
 from app.domain.workbench.tool_registry import (
     ToolRegistration,
     connection_registration,
@@ -11,7 +11,6 @@ from app.domain.workbench.tool_registry import (
 # require a reviewed host adapter before they can be dispatched as a method.
 DIRECT_HOST_ADAPTERS = {
     "mcp": "formal_mcp",
-    "a2a": "formal_a2a",
     "service_function": "formal_function",
     "skill_script": "formal_script",
     "registered_script": "formal_script",
@@ -21,6 +20,7 @@ DIRECT_HOST_ADAPTERS = {
 
 
 def host_kind(source, *, instruction_leaf=False):
+    require_open_protocol(source.kind)
     adapter = DIRECT_HOST_ADAPTERS.get(source.kind)
     if adapter is None or (adapter == "formal_instruction" and not instruction_leaf):
         raise CapabilityError("No formal host adapter for this implementation")
@@ -81,6 +81,7 @@ def retained_registration(draft, tool):
 
 def live_registration(draft, asset):
     source = draft.source
+    require_open_protocol(source.kind)
     if source.kind == "service_function" and asset["kind"] == "service_function":
         from app.domain.workbench.data_function import descriptor, registration
 
@@ -91,7 +92,7 @@ def live_registration(draft, asset):
         # The licensed manifest and exact asset revision are verified by FormalMethods._source.
         return script_registration(draft)
     if (
-        source.kind in ("mcp", "a2a")
+        source.kind == "mcp"
         and asset["kind"] == "connection"
         and asset["detail"]["url"] == source.source
     ):

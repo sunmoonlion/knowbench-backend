@@ -575,3 +575,32 @@ async def test_host_size_checked_before_success(db):
         assert (await repo.get_task(result["task_id"]))["state"] == "FAILED"
         attempt = await repo.get_attempt(result["attempt_id"])
         assert not attempt["refs"]["formal_result"].get("outputs")
+
+
+async def test_preclosure_external_trial_never_opens_an_attempt(db):
+    request, _, remote, _, conductor = await setup(db)
+    run_id = str(request.run_id)
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        async with repo.transaction():
+            queued = await repo.get_test_run(run_id)
+            document = queued["request"]
+            draft = document["draft"]
+            draft["source"]["kind"] = "a2a"
+            draft["definition"]["procedure"]["implementation"]["kind"] = "a2a"
+            FormalMethodExecutionRequest.model_validate(document)
+            await s.execute(
+                text(
+                    "UPDATE workbench_test_runs SET request=cast(:doc AS jsonb) WHERE run_id=:r"
+                ),
+                {"r": run_id, "doc": json.dumps(document)},
+            )
+    await conductor.advance(run_id)
+    await conductor.advance(run_id)
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        run = await repo.get_test_run(run_id)
+        assert run["blocked_reason"] == "external_delegation_closed"
+        assert run["started_at"] is None and not remote.calls
+        assert all(not row["task_id"] for row in await repo.list_test_cases(run_id))
+        assert not await repo.test_run_spent(run_id)

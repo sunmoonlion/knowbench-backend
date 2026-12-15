@@ -405,23 +405,20 @@ async def test_method_awaits_owner_once_and_reuses_only_its_live_step_grant(db):
         assert len(remote.calls) == 2
 
 
-async def test_a2a_account_switch_cannot_inherit_another_accounts_read_approval(
+async def test_oauth_account_switch_cannot_inherit_another_accounts_read_approval(
     db, monkeypatch
 ):
-    from test_connection_oauth_db import AGENT_OP, Provider
+    from test_connection_oauth_db import Provider
 
     from app.domain.workbench.tool_operations import OperationCatalog
 
     p = Provider(db, monkeypatch)
     _, _, sid = await seed(db)
-    policy = McpOperation.model_validate(
-        AGENT_OP.model_dump()
-        | {
-            "resources": [ResourceBinding(resource_role="task", argument_path=("id",))],
-            "read_result_id_field": "id",
-            "read_result_fields": ["state"],
-        }
+    p.remote = Records()
+    p.providers[1] = p.providers[1].model_copy(
+        update={"tool_scopes": {READ["name"]: ("use",)}}
     )
+    policy = READ_POLICY
     args = {"id": "external-task"}
     async with db() as s:
         svc = p.service(s)
@@ -455,12 +452,12 @@ async def test_a2a_account_switch_cannot_inherit_another_accounts_read_approval(
                 )
                 assert repeat["result"]["structuredContent"] == {
                     "id": "external-task",
-                    "state": "TASK_STATE_COMPLETED",
+                    "value": 10,
                 }
             else:
                 with pytest.raises(Forbidden):
                     await svc.decide(OWNER, call["id"], approved)
-        assert p.tasks == ["external-task"] * 2
+        assert p.remote.calls == [(READ["name"], args)] * 2
 
 
 async def test_set_scope_covers_subsets_without_combining_approvals_and_filters_outputs(

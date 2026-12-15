@@ -123,6 +123,488 @@
     "title": "OAuthStart",
     "type": "object"
   },
+  "HistoricalAccounts": {
+    "$defs": {
+      "HistoricalAccount": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "service": {
+            "title": "Service",
+            "type": "string"
+          },
+          "account": {
+            "title": "Account",
+            "type": "string"
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Scopes",
+            "type": "array"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "activity": {
+            "format": "date-time",
+            "title": "Activity",
+            "type": "string"
+          },
+          "bindings": {
+            "title": "Bindings",
+            "type": "integer"
+          },
+          "calls": {
+            "title": "Calls",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "name",
+          "service",
+          "account",
+          "scopes",
+          "status",
+          "activity",
+          "bindings",
+          "calls"
+        ],
+        "title": "HistoricalAccount",
+        "type": "object"
+      },
+      "HistoryCursor": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "id"
+        ],
+        "title": "HistoryCursor",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "accounts": {
+        "items": {
+          "$ref": "#/$defs/HistoricalAccount"
+        },
+        "title": "Accounts",
+        "type": "array"
+      },
+      "next": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/HistoryCursor"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "accounts",
+      "next"
+    ],
+    "title": "HistoricalAccounts",
+    "type": "object"
+  },
+  "HistoricalSubmissions": {
+    "$defs": {
+      "HistoricalSubmission": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
+          "work_visible": {
+            "title": "Work Visible",
+            "type": "boolean"
+          },
+          "session_id": {
+            "format": "uuid",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "submitted_at": {
+            "format": "date-time",
+            "title": "Submitted At",
+            "type": "string"
+          },
+          "original_status": {
+            "title": "Original Status",
+            "type": "string"
+          },
+          "remote_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remote Id"
+          },
+          "remote_state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remote State"
+          },
+          "latest_action": {
+            "anyOf": [
+              {
+                "enum": [
+                  "check",
+                  "cancel"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Action"
+          },
+          "latest_status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "unknown",
+                  "checking",
+                  "confirmed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Status"
+          },
+          "cancel_requested": {
+            "title": "Cancel Requested",
+            "type": "boolean"
+          },
+          "snapshot": {
+            "title": "Snapshot",
+            "type": "string"
+          },
+          "can_check": {
+            "title": "Can Check",
+            "type": "boolean"
+          },
+          "can_cancel": {
+            "title": "Can Cancel",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "work_visible",
+          "session_id",
+          "task_id",
+          "submitted_at",
+          "original_status",
+          "remote_id",
+          "remote_state",
+          "latest_action",
+          "latest_status",
+          "cancel_requested",
+          "snapshot",
+          "can_check",
+          "can_cancel"
+        ],
+        "title": "HistoricalSubmission",
+        "type": "object"
+      },
+      "HistoryCursor": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "id"
+        ],
+        "title": "HistoryCursor",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "submissions": {
+        "items": {
+          "$ref": "#/$defs/HistoricalSubmission"
+        },
+        "title": "Submissions",
+        "type": "array"
+      },
+      "next": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/HistoryCursor"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "submissions",
+      "next"
+    ],
+    "title": "HistoricalSubmissions",
+    "type": "object"
+  },
+  "HistoricalSubmission": {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "format": "uuid",
+        "title": "Id",
+        "type": "string"
+      },
+      "project_id": {
+        "anyOf": [
+          {
+            "format": "uuid",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Project Id"
+      },
+      "work_visible": {
+        "title": "Work Visible",
+        "type": "boolean"
+      },
+      "session_id": {
+        "format": "uuid",
+        "title": "Session Id",
+        "type": "string"
+      },
+      "task_id": {
+        "anyOf": [
+          {
+            "format": "uuid",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Task Id"
+      },
+      "submitted_at": {
+        "format": "date-time",
+        "title": "Submitted At",
+        "type": "string"
+      },
+      "original_status": {
+        "title": "Original Status",
+        "type": "string"
+      },
+      "remote_id": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Remote Id"
+      },
+      "remote_state": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Remote State"
+      },
+      "latest_action": {
+        "anyOf": [
+          {
+            "enum": [
+              "check",
+              "cancel"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Latest Action"
+      },
+      "latest_status": {
+        "anyOf": [
+          {
+            "enum": [
+              "unknown",
+              "checking",
+              "confirmed"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Latest Status"
+      },
+      "cancel_requested": {
+        "title": "Cancel Requested",
+        "type": "boolean"
+      },
+      "snapshot": {
+        "title": "Snapshot",
+        "type": "string"
+      },
+      "can_check": {
+        "title": "Can Check",
+        "type": "boolean"
+      },
+      "can_cancel": {
+        "title": "Can Cancel",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "id",
+      "project_id",
+      "work_visible",
+      "session_id",
+      "task_id",
+      "submitted_at",
+      "original_status",
+      "remote_id",
+      "remote_state",
+      "latest_action",
+      "latest_status",
+      "cancel_requested",
+      "snapshot",
+      "can_check",
+      "can_cancel"
+    ],
+    "title": "HistoricalSubmission",
+    "type": "object"
+  },
+  "ReceiptAction": {
+    "additionalProperties": false,
+    "properties": {
+      "session_id": {
+        "format": "uuid",
+        "title": "Session Id",
+        "type": "string"
+      },
+      "revision": {
+        "minimum": 1,
+        "title": "Revision",
+        "type": "integer"
+      },
+      "snapshot": {
+        "pattern": "^[a-f0-9]{64}$",
+        "title": "Snapshot",
+        "type": "string"
+      },
+      "action": {
+        "enum": [
+          "check",
+          "cancel"
+        ],
+        "title": "Action",
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id",
+      "revision",
+      "snapshot",
+      "action"
+    ],
+    "title": "ReceiptAction",
+    "type": "object"
+  },
   "ConnectionRenew": {
     "additionalProperties": false,
     "properties": {

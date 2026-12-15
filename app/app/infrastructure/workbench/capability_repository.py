@@ -383,6 +383,115 @@ class CapabilityRepositoryMixin:
             },
         )
 
+    async def external_accounts(self, owner, status, at, after, limit):
+        records = await self.session.execute(
+            text("""
+            SELECT a.id,a.name,a.status,a.revision,a.detail->>'url' AS service,
+              a.detail->>'account_label' AS account,a.detail#>'{oauth,scopes}' AS scopes,
+              greatest(a.updated_at,history.activity) AS activity,history.calls,
+              (SELECT count(*) FROM workbench_capability_selections b
+               WHERE b.owner_actor_id=a.owner_actor_id AND jsonb_exists(b.detail->'bindings',a.id::text)) AS bindings
+            FROM workbench_capability_assets a
+            CROSS JOIN LATERAL (
+              SELECT count(DISTINCT c.id) AS calls, greatest(max(c.updated_at),max(h.created_at)) AS activity
+              FROM workbench_calls c
+              LEFT JOIN workbench_external_checks h ON h.call_id=c.id
+              WHERE c.connection_id=a.id AND c.origin='managed' AND c.owner_actor_id=a.owner_actor_id
+                AND c.detail#>>'{tool,name}'='a2a_submit_task'
+            ) history
+            WHERE a.owner_actor_id=:o AND a.kind='connection' AND a.detail#>>'{oauth,protocol}'='a2a'
+              AND (cast(:status AS text) IS NULL OR a.status=:status)
+              AND (cast(:at AS timestamptz) IS NULL OR
+                  (greatest(a.updated_at,history.activity),a.id)<(:at,cast(:after AS uuid)))
+            ORDER BY activity DESC,a.id DESC LIMIT :limit
+        """),
+            {"o": owner, "status": status, "at": at, "after": after, "limit": limit},
+        )
+        return [dict(r) for r in records.mappings()]
+
+    async def external_submissions(self, owner, connection, at, after, limit):
+        records = await self.session.execute(
+            text("""
+           SELECT c.* FROM workbench_calls c
+           JOIN workbench_sessions s ON s.id=c.session_id AND s.owner_actor_id=c.owner_actor_id
+           WHERE c.owner_actor_id=:o AND c.connection_id=:a AND c.origin='managed'
+             AND c.detail#>>'{tool,name}'='a2a_submit_task'
+             AND (cast(:at AS timestamptz) IS NULL OR (c.created_at,c.id)<(:at,cast(:after AS uuid)))
+           ORDER BY c.created_at DESC,c.id DESC LIMIT :limit
+        """),
+            {"o": owner, "a": connection, "at": at, "after": after, "limit": limit},
+        )
+        return [row(r) for r in records.mappings()]
+
+    async def external_evidence(self, call):
+        # A pre-upgrade reconciliation counts only on the original account and work.
+        result = await self.session.execute(
+            text("""
+          SELECT recent.id,recent.status,recent.action,recent.created_at,known.remote_id,known.remote_state,
+              EXISTS(SELECT 1 FROM workbench_external_checks h WHERE h.call_id=c.id AND h.action='cancel') AS canceled,
+              ARRAY(SELECT DISTINCT r.detail#>>'{result,structuredContent,id}'
+                FROM workbench_calls r
+                WHERE r.owner_actor_id=c.owner_actor_id AND r.connection_id=c.connection_id AND r.session_id=c.session_id
+                  AND r.origin='managed' AND r.status='succeeded'
+                  AND r.detail->>'revision'=c.detail->>'revision'
+                  AND r.detail#>>'{tool,name}'='a2a_reconcile_task'
+                  AND r.detail#>>'{arguments,call_id}'=c.id::text
+                  AND r.detail#>>'{result,structuredContent,submission_call_id}'=c.id::text LIMIT 2) AS reconciled
+          FROM workbench_calls c
+          LEFT JOIN LATERAL (SELECT * FROM workbench_external_checks h WHERE h.call_id=c.id
+               ORDER BY created_at DESC,id DESC LIMIT 1) recent ON TRUE
+          LEFT JOIN LATERAL (SELECT * FROM workbench_external_checks h WHERE h.call_id=c.id
+               AND status='confirmed' ORDER BY created_at DESC,id DESC LIMIT 1) known ON TRUE
+          WHERE c.id=:id AND c.owner_actor_id=:o
+        """),
+            {"id": call["id"], "o": call["owner_actor_id"]},
+        )
+        return dict(result.mappings().one())
+
+    async def legacy_cancellation(self, call, remote_id):
+        return await self.session.scalar(
+            text("""
+            SELECT EXISTS(SELECT 1 FROM workbench_calls r WHERE r.owner_actor_id=:owner
+              AND r.connection_id=:connection AND r.origin='managed'
+              AND r.detail#>>'{tool,name}'='a2a_cancel_task' AND r.detail#>>'{arguments,id}'=:remote
+              AND r.status IN ('dispatching','unknown','succeeded'))
+        """),
+            {
+                "owner": call["owner_actor_id"],
+                "connection": call["connection_id"],
+                "remote": remote_id,
+            },
+        )
+
+    async def claim_external_check(self, check_id, call_id, body):
+        result = await self.session.scalar(
+            text("""
+          INSERT INTO workbench_external_checks (id,call_id,action,snapshot,status)
+          VALUES (:id,:call,:action,:snapshot,'checking') ON CONFLICT DO NOTHING RETURNING id
+        """),
+            {
+                "id": check_id,
+                "call": call_id,
+                "action": body.action,
+                "snapshot": body.snapshot,
+            },
+        )
+        return bool(result)
+
+    async def finish_external_check(self, check_id, receipt):
+        await self.session.execute(
+            text("""
+            UPDATE workbench_external_checks SET status=:status,remote_id=:remote,remote_state=:state
+            WHERE id=:id AND status='checking'
+        """),
+            {
+                "id": check_id,
+                "remote": receipt[0] if receipt else None,
+                "state": receipt[1] if receipt else None,
+                "status": "confirmed" if receipt else "unknown",
+            },
+        )
+
     async def capability_calls(self, owner, session_id, call_id=None):
         await self.get_session(session_id, owner_actor_id=owner)
         return [

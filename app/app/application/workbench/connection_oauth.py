@@ -18,10 +18,10 @@ from app.domain.workbench.capabilities import (
     CapabilityError,
     CapabilityReauthRequired,
     digest,
+    external_account,
     public_asset,
+    require_open_protocol,
 )
-from app.domain.workbench.connection_oauth import A2A_TASK as A2A_TASK
-from app.domain.workbench.connection_oauth import A2A_TOOLS
 
 
 class ConnectionOAuth:
@@ -68,6 +68,7 @@ class ConnectionOAuth:
 
     async def start(self, owner, body):
         p = self.provider(body.provider_id)
+        require_open_protocol(p.protocol)
         verifier, state = secrets.token_urlsafe(48), secrets.token_urlsafe(32)
         origin = urlsplit(self.origin)
         if origin.scheme != "https" and not (
@@ -88,7 +89,8 @@ class ConnectionOAuth:
                 )
                 info = asset["detail"].get("oauth") or {}
                 if (
-                    info.get("provider_id") != p.provider_id
+                    info.get("protocol") != p.protocol
+                    or info.get("provider_id") != p.provider_id
                     or info.get("issuer") != p.issuer
                     or asset["detail"]["url"] != p.service_url
                     or asset["status"] == "disconnected"
@@ -172,11 +174,8 @@ class ConnectionOAuth:
         )
 
     async def tools(self, p, access, scopes):
-        tools = (
-            list(A2A_TOOLS.values())
-            if p.protocol == "a2a"
-            else await self.remote.discover(p.service_url, access)
-        )
+        require_open_protocol(p.protocol)
+        tools = await self.remote.discover(p.service_url, access)
         return mcp_catalog(
             p.service_url,
             [
@@ -190,6 +189,7 @@ class ConnectionOAuth:
 
     async def finish(self, owner, provider_id, state, issuer, code, denied):
         p = self.provider(provider_id)
+        require_open_protocol(p.protocol)
         async with self.repo.transaction():
             tx = await self.repo.consume_connection_oauth(
                 owner, provider_id, digest(state)
@@ -214,7 +214,8 @@ class ConnectionOAuth:
             async with self.repo.transaction():
                 target = await self.repo.capability_asset(owner, ctx["connection_id"])
                 if (
-                    target["revision"] != ctx["revision"]
+                    external_account(target)
+                    or target["revision"] != ctx["revision"]
                     or target["status"] == "disconnected"
                 ):
                     raise CapabilityError("The connection changed before authorization")
@@ -332,7 +333,12 @@ class ConnectionOAuth:
                 info = asset["detail"]["oauth"]
                 p = self.provider(info["provider_id"])
                 creds = self.decrypt(asset["secret"])
-                if creds["binding"] != p.binding():
+                if (
+                    creds["binding"] != p.binding()
+                    or info.get("issuer") != p.issuer
+                    or info.get("protocol") != p.protocol
+                    or asset["detail"].get("url") != p.service_url
+                ):
                     raise CapabilityReauthRequired("The provider configuration changed")
                 if tool is not None and (
                     tool not in p.tool_scopes
@@ -464,6 +470,8 @@ class ConnectionOAuth:
         asset_id = asset["id"]
         if body.action == "disconnect":
             return await self.disconnect(owner, asset_id, body.revision)
+        if external_account(asset) and body.action != "disable":
+            require_open_protocol("a2a")
         if body.action == "refresh":
             p, token, sealed = await self.credential(owner, asset_id, body.revision)
             try:
@@ -504,38 +512,15 @@ class ConnectionOAuth:
 
     async def call(self, owner, connection, intent, *, call=None, before_send=None):
         name = intent["tool"]["name"]
+        require_open_protocol(
+            (connection["detail"].get("oauth") or {}).get("protocol", ""), name
+        )
+        require_open_protocol(intent.get("execution_kind", ""))
         p, token, sealed = await self.credential(
             owner, connection["id"], intent["revision"], name
         )
         try:
-            if p.protocol == "a2a":
-                arguments = intent["arguments"]
-                submission = None
-                if name in ("a2a_submit_task", "a2a_reconcile_task"):
-                    if call is None:
-                        raise CapabilityError("A2A submission requires a recorded call")
-                    submission = call["id"]
-                    if name == "a2a_reconcile_task":
-                        original = await self.repo.capability_call(
-                            owner, arguments["call_id"]
-                        )
-                        if (
-                            original["session_id"] != call["session_id"]
-                            or original["connection_id"] != connection["id"]
-                            or original["detail"].get("revision") != intent["revision"]
-                            or original["detail"].get("tool", {}).get("name")
-                            != "a2a_submit_task"
-                            or original["status"] not in ("dispatching", "unknown")
-                        ):
-                            raise CapabilityError(
-                                "No matching uncertain A2A submission"
-                            )
-                        submission = original["id"]
-                if before_send is not None:
-                    await before_send()
-                return await self.transport.a2a_task(
-                    p, token, name, arguments, submission
-                )
+            require_open_protocol(p.protocol)
             return await send_mcp(
                 self.remote,
                 p.service_url,

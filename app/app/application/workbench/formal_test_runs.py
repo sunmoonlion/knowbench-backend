@@ -19,7 +19,7 @@ from app.application.workbench.formal_partial_delivery import (
 from app.application.workbench.interactions import cancel_task
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.session_service import SessionService
-from app.domain.workbench.capabilities import CapabilityError
+from app.domain.workbench.capabilities import CapabilityError, require_open_protocol
 from app.domain.workbench.errors import (
     Forbidden,
     IdempotencyConflict,
@@ -106,6 +106,7 @@ class FormalExecutions:
             raise CapabilityError(
                 "Formal execution requires a reviewed implementation source"
             )
+        require_open_protocol(source.kind)
         asset = await self.formal.registry.execution_asset(owner, source)
         if source.kind == "service_function" and (
             self.capabilities.data_function is None
@@ -944,6 +945,7 @@ async def advance_formal(conductor, run_id):
             if not initial or initial["status"] not in ACTIVE:
                 return
             planning = FormalMethodExecutionRequest.model_validate(initial["request"])
+            closed = bool(planning.draft.source and planning.draft.source.kind == "a2a")
             rows = await reader.list_test_cases(run_id)
             upcoming = next((row for row in rows if not row.get("result")), None)
             needs_plan = not upcoming or not upcoming.get("task_id")
@@ -954,7 +956,7 @@ async def advance_formal(conductor, run_id):
                 conductor.now() - initial["created_at"]
             ).total_seconds() > deadline
         grants = {}
-        if needs_plan and not expired:
+        if needs_plan and not expired and not closed:
             grants = await factory(reader).formal_sources.registry.request_grants(
                 planning.owner_subject, planning.dependencies
             )
@@ -967,6 +969,14 @@ async def advance_formal(conductor, run_id):
         request = FormalMethodExecutionRequest.model_validate(run["request"])
         if request != planning:
             raise IdempotencyConflict("Execution request changed during authorization")
+        # A pre-closure trial may already have an outstanding remote action.
+        # Keep that record available for verification and never create a new attempt.
+        if closed:
+            if run.get("blocked_reason") != "external_delegation_closed":
+                await repo.update_test_run(
+                    run_id, blocked_reason="external_delegation_closed"
+                )
+            return
         now = conductor.now()
         if (
             (now - run["created_at"]).total_seconds()

@@ -13,7 +13,11 @@ from app.application.workbench.call_policy import authorize_operation
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.method_calls import root_call
 from app.application.workbench.task_output_reader import TOOL as TASK_OUTPUT_TOOL
-from app.domain.workbench.capabilities import CapabilityError, digest
+from app.domain.workbench.capabilities import (
+    CapabilityError,
+    digest,
+    require_open_protocol,
+)
 from app.domain.workbench.errors import Forbidden
 from app.domain.workbench.formal_adapter import host_kind, live_registration
 from app.domain.workbench.formal_execution import (
@@ -213,6 +217,7 @@ class FormalHostCalls:
         )
         if source is None:
             raise CapabilityError("Formal action has no licensed source")
+        require_open_protocol(source.kind)
         host = {
             "task_id": task_id,
             "attempt_id": attempt_id,
@@ -579,7 +584,7 @@ class FormalHostCalls:
             return False
         operation = context.operation
         exec_kind = context.intent.get("execution_kind")
-        if exec_kind in ("formal_mcp", "formal_a2a", "formal_function"):
+        if exec_kind in ("formal_mcp", "formal_function"):
             if operation.get("effect") != "read":
                 return False
         elif exec_kind not in ("formal_script", "formal_instruction"):
@@ -725,7 +730,11 @@ class FormalHostCalls:
             quote = context.intent.get("script_quote")
             model_quote = context.intent.get("instruction_quote")
             envelope_dispatch = None
-            if model is None and self._can_auto_authorize_envelope(snapshot, context):
+            if (
+                model is None
+                and isinstance(snapshot, ConsumerPlan)
+                and self._can_auto_authorize_envelope(snapshot, context)
+            ):
                 call = await self.repo.add_call(
                     {
                         "id": call_id,
@@ -759,7 +768,7 @@ class FormalHostCalls:
                     from app.application.workbench.script_budget import reserve
 
                     await reserve(self.repo, owner, call_id, intent["script_quote"])
-                extra_refs = {
+                extra_refs: dict[str, Any] = {
                     "capability_call_id": call_id,
                     "envelope_approval_ref": snapshot.preview_digest,
                 }

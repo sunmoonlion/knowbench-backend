@@ -11,6 +11,7 @@ from app.domain.workbench.capabilities import (
     CapabilityOutcomeUnknown,
     CapabilityReauthRequired,
 )
+from app.domain.workbench.external_history import EXTERNAL_STATES
 from app.infrastructure.workbench.capability_mcp import MAX_BYTES, public_address
 
 
@@ -113,38 +114,26 @@ class OAuthTransport:
         )
         return True
 
-    async def a2a_task(self, provider, access, name, arguments, submission):
+    async def check_external_task(
+        self, provider, access, action, submission, expected_id
+    ):
+        """The caller derives both ids from the original local submission."""
+        if provider.protocol != "a2a" or not submission:
+            raise CapabilityError("Missing external submission")
         rpc_id = str(uuid4())
         context = str(uuid5(NAMESPACE_URL, f"knowbench:a2a:context:{submission}"))
         message = str(uuid5(NAMESPACE_URL, f"knowbench:a2a:message:{submission}"))
-        expected_id = arguments.get("id")
-        if name == "a2a_get_task":
+        if action == "check" and expected_id:
             method, params = "GetTask", {"id": expected_id, "historyLength": 0}
-        elif name == "a2a_cancel_task":
+        elif action == "cancel" and expected_id:
             method, params = "CancelTask", {"id": expected_id}
-        elif name == "a2a_submit_task":
-            method, params = (
-                "SendMessage",
-                {
-                    "message": {
-                        "role": "ROLE_USER",
-                        "contextId": context,
-                        "messageId": message,
-                        "parts": [{"text": arguments["text"]}],
-                    },
-                    "configuration": {
-                        "returnImmediately": True,
-                        "acceptedOutputModes": ["text/plain"],
-                    },
-                },
-            )
-        elif name == "a2a_reconcile_task":
+        elif action == "check" and expected_id is None:
             method, params = (
                 "ListTasks",
                 {"contextId": context, "pageSize": 2, "historyLength": 100},
             )
         else:
-            raise CapabilityError("Unknown A2A operation")
+            raise CapabilityError("Unknown external receipt action")
         try:
             response = await self.request(
                 "POST",
@@ -165,9 +154,7 @@ class OAuthTransport:
             ):
                 raise CapabilityError("The A2A service returned no matching receipt")
             task = response["result"]
-            if method == "SendMessage":
-                task = task.get("task")
-            elif method == "ListTasks":
+            if method == "ListTasks":
                 tasks = task.get("tasks")
                 if (
                     not isinstance(tasks, list)
@@ -185,21 +172,24 @@ class OAuthTransport:
                 or not 1 <= len(task["id"]) <= 512
                 or expected_id is not None
                 and expected_id != task["id"]
-                or method in ("SendMessage", "ListTasks")
-                and task.get("contextId") != context
+                or task.get("contextId") != context
+                or not task["id"].isprintable()
                 or not isinstance(task.get("status"), dict)
                 or not isinstance(task["status"].get("state"), str)
-                or not 1 <= len(task["status"]["state"]) <= 128
+                or task["status"]["state"] not in EXTERNAL_STATES
             ):
                 raise CapabilityError(
                     "The A2A service returned no matching task status"
                 )
-            if method == "ListTasks" and not any(
-                isinstance(entry, dict)
-                and entry.get("messageId") == message
-                and entry.get("role") == "ROLE_USER"
-                and entry.get("contextId", context) == context
-                for entry in (task.get("history") or [])
+            if method == "ListTasks" and (
+                not isinstance(task.get("history"), list)
+                or not any(
+                    isinstance(entry, dict)
+                    and entry.get("messageId") == message
+                    and entry.get("role") == "ROLE_USER"
+                    and entry.get("contextId", context) == context
+                    for entry in task["history"]
+                )
             ):
                 raise CapabilityError(
                     "The A2A task has no matching submission evidence"
@@ -207,15 +197,9 @@ class OAuthTransport:
         except CapabilityReauthRequired:
             raise
         except CapabilityError as exc:
-            if method in ("SendMessage", "CancelTask"):
+            if method == "CancelTask":
                 raise CapabilityOutcomeUnknown(
                     "The A2A action outcome is unknown. Check the original task."
                 ) from exc
             raise
-        result = {"id": task["id"], "state": task["status"]["state"]}
-        if submission is not None:
-            result["submission_call_id"] = submission
-        return {
-            "content": [{"type": "text", "text": json.dumps(result)}],
-            "structuredContent": result,
-        }
+        return task["id"], task["status"]["state"]

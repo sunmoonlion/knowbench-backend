@@ -30,6 +30,7 @@ from app.application.workbench.artifact_read_authority import (
 from app.application.workbench.artifact_read_authority import (
     manage as manage_artifact_read,
 )
+from app.application.workbench.external_history import ExternalHistory
 from app.application.workbench.gateway_helpers import (
     available_helpers,
     check_output,
@@ -49,6 +50,7 @@ from app.domain.security import Principal
 from app.domain.workbench.capabilities import (
     ActionDecision,
     AssetAction,
+    CapabilityError,
     ConnectionCreate,
     ConnectionRenew,
     MethodPermissionRevoke,
@@ -64,6 +66,12 @@ from app.domain.workbench.capability_contract import (
 )
 from app.domain.workbench.connection_oauth import OAuthStart
 from app.domain.workbench.errors import Forbidden, TestManagedInKnowlab, WorkbenchError
+from app.domain.workbench.external_history import (
+    HistoricalAccounts,
+    HistoricalSubmission,
+    HistoricalSubmissions,
+    ReceiptAction,
+)
 from app.domain.workbench.formal_method_calls import (
     FormalMethodCatalogResponse,
     FormalMethodInvocation,
@@ -439,12 +447,87 @@ async def list_capabilities(
                 "protocol": p.protocol,
             }
             for p in svc.oauth.providers.values()
-            if svc.cipher is not None
+            if svc.cipher is not None and p.protocol == "mcp"
         ],
         "skill_formats": ["instruction-markdown", "skill-package-zip"],
         "runtime_enabled": bool(svc.runtime_url),
         "script_execution_enabled": svc.script_executor is not None,
     }
+
+
+def history_page(at, after):
+    if (at is None) != (after is None):
+        raise CapabilityError("Incomplete history cursor")
+
+
+@router.get(
+    "/workbench/capabilities/external-accounts", response_model=HistoricalAccounts
+)
+async def external_accounts(
+    response: Response,
+    status: Literal["active", "disabled", "reauth_required", "disconnected"]
+    | None = None,
+    at: AwareDatetime | None = None,
+    after: UUID | None = None,
+    limit: int = Query(20, ge=1, le=50),
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    """Workbench external agents panel. Only the signed-in person's retained accounts."""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        history_page(at, after)
+        return await ExternalHistory(svc).accounts(
+            _actor(user), status, at, after, limit
+        )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.get(
+    "/workbench/capabilities/external-accounts/{connection_id}/submissions",
+    response_model=HistoricalSubmissions,
+)
+async def external_submissions(
+    connection_id: UUID,
+    response: Response,
+    at: AwareDatetime | None = None,
+    after: UUID | None = None,
+    limit: int = Query(20, ge=1, le=50),
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    """Show original work and receipt status without exposing submission inputs."""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        history_page(at, after)
+        return await ExternalHistory(svc).submissions(
+            _actor(user), str(connection_id), at, after, limit
+        )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.post(
+    "/workbench/capabilities/external-accounts/{connection_id}/submissions/{call_id}",
+    response_model=HistoricalSubmission,
+)
+async def external_receipt(
+    connection_id: UUID,
+    call_id: UUID,
+    body: ReceiptAction,
+    response: Response,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    """Check one existing submission or explicitly request cancellation from its history."""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await ExternalHistory(svc).act(
+            _actor(user), str(connection_id), str(call_id), body
+        )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
 
 
 @router.post("/workbench/capabilities/oauth/start")

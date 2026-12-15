@@ -39,7 +39,9 @@ from app.domain.workbench.capabilities import (
     CapabilityOutcomeUnknown,
     digest,
     disabled_mcp_config,
+    external_account,
     public_asset,
+    require_open_protocol,
     tool_key,
 )
 from app.domain.workbench.errors import Forbidden, WorkbenchError
@@ -391,6 +393,8 @@ class Capabilities:
             async with self.repo.transaction():
                 asset = await self.repo.capability_asset(owner, asset_id, lock=True)
                 enabled = body.action == "default_on"
+                if enabled and external_account(asset):
+                    require_open_protocol("a2a")
                 if enabled and asset["status"] != "active":
                     raise CapabilityError(
                         "Only active capabilities can be selected by default"
@@ -678,7 +682,8 @@ class Capabilities:
                     **t,
                 }
                 for key, (a, t) in by_tool.items()
-                if not scope or matches_tool(scope["requirements"], a, t)
+                if not external_account(a)
+                and (not scope or matches_tool(scope["requirements"], a, t))
             ],
             "available_skills": [
                 public_skill_asset(a, assets, detail.get("tools", []))
@@ -2001,6 +2006,11 @@ class Capabilities:
         # The caller supplies only the common approval decision. Dispatch identity
         # comes from the persisted call, never a browser-selected execution mode.
         peek = await self.repo.capability_call(owner, call_id)
+        if body.decision == "accept" and peek["status"] == "awaiting_approval":
+            require_open_protocol(
+                peek["detail"].get("execution_kind", ""),
+                peek["detail"].get("tool", {}).get("name", ""),
+            )
         if peek["detail"].get("execution_kind") in (
             "formal_method",
             "formal_method_model",
@@ -2304,6 +2314,11 @@ class Capabilities:
         self, owner, call, connection, intent, knowbase_read=None, *, script_input=None
     ):
         """One adapter path; callers must have committed exact approved dispatch."""
+        require_open_protocol(
+            intent.get("execution_kind", ""), intent.get("tool", {}).get("name", "")
+        )
+        if connection and external_account(connection):
+            require_open_protocol("a2a")
         call_id = call["id"]
         # Receipt is committed before outbound I/O. No automatic retry after a crash.
         try:

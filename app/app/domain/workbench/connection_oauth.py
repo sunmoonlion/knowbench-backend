@@ -6,63 +6,9 @@ from uuid import UUID
 
 from pydantic import Field, SecretStr, model_validator
 
-from app.domain.workbench.capabilities import Strict, digest
+from app.domain.workbench.capabilities import LEGACY_AGENT_OPERATIONS, Strict, digest
 
 Scope = Annotated[str, Field(pattern=r"^[\x21\x23-\x5B\x5D-\x7E]{1,128}$")]
-
-
-A2A_TASK = {
-    "name": "a2a_get_task",
-    "description": "Read the status of a specified external A2A task",
-    "inputSchema": {
-        "type": "object",
-        "properties": {"id": {"type": "string", "minLength": 1, "maxLength": 512}},
-        "required": ["id"],
-        "additionalProperties": False,
-    },
-}
-
-
-def _a2a_tool(name, description, field, schema):
-    return {
-        "name": name,
-        "description": description,
-        "inputSchema": {
-            "type": "object",
-            "properties": {field: schema},
-            "required": [field],
-            "additionalProperties": False,
-        },
-    }
-
-
-A2A_TOOLS = {
-    tool["name"]: tool
-    for tool in (
-        A2A_TASK,
-        _a2a_tool(
-            "a2a_submit_task",
-            "Submit one text task to the connected A2A service",
-            "text",
-            {"type": "string", "minLength": 1, "maxLength": 16384},
-        ),
-        _a2a_tool(
-            "a2a_cancel_task",
-            "Request cancellation of the specified external A2A task",
-            "id",
-            A2A_TASK["inputSchema"]["properties"]["id"],
-        ),
-        _a2a_tool(
-            "a2a_reconcile_task",
-            "Look up the external task for an uncertain submission in this session",
-            "call_id",
-            {
-                "type": "string",
-                "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
-            },
-        ),
-    )
-}
 
 
 class OAuthProvider(Strict):
@@ -118,7 +64,10 @@ class OAuthProvider(Strict):
             not set(scopes) <= set(self.scopes) for scopes in self.tool_scopes.values()
         ):
             raise ValueError("Tool scopes exceed the provider scope")
-        if self.protocol == "a2a" and not set(self.tool_scopes) <= A2A_TOOLS.keys():
+        if (
+            self.protocol == "a2a"
+            and not set(self.tool_scopes) <= LEGACY_AGENT_OPERATIONS
+        ):
             raise ValueError("Unknown operation in the A2A connection profile")
         return self
 

@@ -173,6 +173,23 @@ def tool_key(connection_id: str, name: str) -> str:
     )
 
 
+def require_open_protocol(protocol: str | None, name: str = "") -> None:
+    """Old external-agent bindings are evidence only, including in frozen plans."""
+    if protocol in ("a2a", "formal_a2a") or name in LEGACY_AGENT_OPERATIONS:
+        raise CapabilityError(
+            "External delegation is closed. Use the original call history."
+        )
+
+
+LEGACY_AGENT_OPERATIONS = frozenset(
+    ("a2a_submit_task", "a2a_get_task", "a2a_cancel_task", "a2a_reconcile_task")
+)
+
+
+def external_account(asset: dict) -> bool:
+    return (asset.get("detail", {}).get("oauth") or {}).get("protocol") == "a2a"
+
+
 def public_asset(asset: dict) -> dict:
     public = {
         k: v
@@ -186,6 +203,7 @@ def public_asset(asset: dict) -> dict:
             "tools": [
                 {**t, "key": tool_key(asset["id"], t["name"])}
                 for t in asset["detail"].get("tools", [])
+                if not external_account(asset)
             ],
         }
     return public
@@ -193,7 +211,11 @@ def public_asset(asset: dict) -> dict:
 
 def default_selection(assets: list[dict]) -> dict:
     """Freeze defaults once, when the conversation is created."""
-    chosen = [a for a in assets if a["status"] == "active" and a["default_selected"]]
+    chosen = [
+        a
+        for a in assets
+        if a["status"] == "active" and a["default_selected"] and not external_account(a)
+    ]
     tools = [
         tool_key(a["id"], t["name"])
         for a in chosen

@@ -10,7 +10,12 @@ from typing import Any, Literal
 from pydantic import ValidationError
 from referencing.exceptions import Unresolvable
 
-from app.domain.workbench.capabilities import CapabilityError, digest, tool_key
+from app.domain.workbench.capabilities import (
+    CapabilityError,
+    digest,
+    require_open_protocol,
+    tool_key,
+)
 from app.domain.workbench.formal_method_generated import MethodRef
 from app.domain.workbench.tool_schema import schema_validator
 
@@ -38,6 +43,7 @@ class ToolRegistration:
     ) -> ToolRegistration:
         """Copy supported discovery fields; remote policy claims are not imported."""
         name = descriptor.get("name")
+        require_open_protocol(source, name if isinstance(name, str) else "")
         description = descriptor.get("description", "")
         schema = descriptor.get("inputSchema")
         if (
@@ -160,6 +166,8 @@ def check_session_entry(key: str, spec: dict, *, probe: bool) -> None:
     from app.domain.workbench.formal_model import PROBE_TOOL
 
     kind = spec.get("execution_kind")
+    require_open_protocol(kind, spec.get("tool", {}).get("name", ""))
+    require_open_protocol((spec.get("registered_source") or {}).get("kind", ""))
     if probe:
         if kind == "formal_probe" and key == PROBE_TOOL == spec.get("tool", {}).get(
             "name"

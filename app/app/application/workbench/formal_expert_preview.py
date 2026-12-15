@@ -3,7 +3,7 @@
 from decimal import Decimal
 
 from app.application.workbench.method_access import check_requirement
-from app.domain.workbench.capabilities import CapabilityError
+from app.domain.workbench.capabilities import CapabilityError, require_open_protocol
 from app.domain.workbench.formal_method_compiler_generated import FrozenMethod
 from app.domain.workbench.formal_method_generated import (
     CallerValue,
@@ -261,7 +261,8 @@ async def execution_preview(
         reviewing = bool(review_edge and role == review_edge.reviewer)
         kind = proc.implementation.kind
         quote = None
-        if kind in ("mcp", "a2a"):
+        require_open_protocol(kind)
+        if kind == "mcp":
             accounts = {
                 k: p
                 for k, p in bindings["accounts"].items()

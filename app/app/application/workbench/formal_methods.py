@@ -10,7 +10,11 @@ from datetime import UTC, datetime
 from typing import Any
 
 from app.application.workbench.registry_catalog import SceneRegistry
-from app.domain.workbench.capabilities import CapabilityError, digest
+from app.domain.workbench.capabilities import (
+    CapabilityError,
+    digest,
+    require_open_protocol,
+)
 from app.domain.workbench.errors import Forbidden, NotFound, RuntimeCapabilityGap
 from app.domain.workbench.formal_adapter import function_evidence_adapter
 from app.domain.workbench.formal_execution import validate_values
@@ -72,6 +76,10 @@ class FormalMethods:
     @staticmethod
     def require_supported_graph(draft):
         graph = draft.definition.procedure
+        if draft.source is not None:
+            require_open_protocol(draft.source.kind)
+        if not isinstance(graph, Orchestration):
+            require_open_protocol(graph.implementation.kind)
         if (
             isinstance(graph, Orchestration)
             and graph.collaboration
@@ -126,6 +134,8 @@ class FormalMethods:
         }
         if asset["kind"] == "connection":
             protocol = connection_source(asset)
+            if protocol == "a2a":
+                return []
             result = []
             catalog = ToolRegistry.snapshot(
                 protocol, detail["url"], detail.get("tools", [])
@@ -218,6 +228,7 @@ class FormalMethods:
     ) -> bool:
         if source is None:
             return True
+        require_open_protocol(source.kind)
         if source.kind in ("registered_script", "registered_instruction"):
             await self.registry.check_direct_source(owner, source)
             if source.kind == "registered_script":
@@ -985,19 +996,6 @@ class FormalMethods:
             ):
                 raise Forbidden(
                     "Registered script methods require verified script execution"
-                )
-            if (
-                frozen.draft.source
-                and frozen.draft.source.kind == "a2a"
-                and (
-                    frozen.draft.allowed_callers != ("host",)
-                    or frozen.validation.execution is None
-                    or (run.get("execution_evidence") or {}).get("adapter")
-                    != "knowbench/formal-a2a-host/v1"
-                )
-            ):
-                raise Forbidden(
-                    "An A2A method requires approved host execution evidence"
                 )
             if frozen.draft.source and frozen.draft.source.kind == "service_function":
                 if (

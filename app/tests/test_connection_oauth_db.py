@@ -6,6 +6,7 @@ import hashlib
 import json
 from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, urlsplit
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import httpx
 import pytest
@@ -17,16 +18,17 @@ from test_workbench_ledger_db import db as db
 from tool_invocation_support import request_call
 
 from app.application.workbench.capabilities import Capabilities
-from app.application.workbench.connection_oauth import A2A_TASK
+from app.application.workbench.external_history import ExternalHistory
 from app.domain.workbench.capabilities import (
     AssetAction,
     CapabilityError,
     CapabilityReauthRequired,
     SelectionPut,
+    digest,
     tool_key,
 )
 from app.domain.workbench.connection_oauth import OAuthProvider, OAuthStart
-from app.domain.workbench.tool_registry import ToolRegistration
+from app.domain.workbench.external_history import ReceiptAction
 from app.infrastructure.workbench import connection_oauth as adapter
 from app.infrastructure.workbench.repository import WorkbenchRepository
 from app.interfaces.endpoints import capability_routes
@@ -35,15 +37,68 @@ from app.interfaces.http.middleware.auth import get_web_current_user
 A2A = "https://agent.example.test/rpc"
 ORIGIN = "https://bench.example.test"
 BASE = "/api/workbench/capabilities"
+# Pre-closure descriptors. Test data only.
+A2A_TASK = {
+    "name": "a2a_get_task",
+    "description": "Read the status of a specified external A2A task",
+    "inputSchema": {
+        "type": "object",
+        "properties": {"id": {"type": "string", "minLength": 1, "maxLength": 512}},
+        "required": ["id"],
+        "additionalProperties": False,
+    },
+}
+
+
+def _a2a_tool(name, description, field, schema):
+    return {
+        "name": name,
+        "description": description,
+        "inputSchema": {
+            "type": "object",
+            "properties": {field: schema},
+            "required": [field],
+            "additionalProperties": False,
+        },
+    }
+
+
+A2A_TOOLS = {
+    tool["name"]: tool
+    for tool in (
+        A2A_TASK,
+        _a2a_tool(
+            "a2a_submit_task",
+            "Submit one text task to the connected A2A service",
+            "text",
+            {"type": "string", "minLength": 1, "maxLength": 16384},
+        ),
+        _a2a_tool(
+            "a2a_cancel_task",
+            "Request cancellation of the specified external A2A task",
+            "id",
+            A2A_TASK["inputSchema"]["properties"]["id"],
+        ),
+        _a2a_tool(
+            "a2a_reconcile_task",
+            "Look up the external task for an uncertain submission in this session",
+            "call_id",
+            {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            },
+        ),
+    )
+}
+
+
 AGENT_OP = OPERATION.model_copy(
     update={
         "service_url": A2A,
         "tool_name": A2A_TASK["name"],
         "effect": "read",
         "operation": "read",
-        "descriptor_digest": ToolRegistration.discover(
-            "a2a", A2A, A2A_TASK
-        ).descriptor_digest,
+        "descriptor_digest": digest(A2A_TASK),
         "resources": (),
     }
 )
@@ -58,6 +113,7 @@ class Provider:
         self.grants = []
         self.revoked = []
         self.tasks = []
+        self.context = None
         self.operations = (OPERATION, AGENT_OP)
         self.requests = {}
         self.started = asyncio.Event()
@@ -155,6 +211,7 @@ class Provider:
                     "id": call["params"]["id"],
                     "status": {"state": "TASK_STATE_COMPLETED"},
                     "artifacts": ["private"],
+                    "contextId": self.context,
                 },
             },
         )
@@ -180,7 +237,7 @@ class Provider:
         self.requests[state] = (query["code_challenge"][0], query["redirect_uri"][0])
         return state
 
-    async def connect(self, protocol="a2a", asset=None):
+    async def connect(self, protocol="mcp", asset=None):
         async with self.db() as s:
             svc = self.service(s)
             target = (
@@ -306,11 +363,10 @@ async def test_callback_ownership_expiry_pkce_replay_and_account_switch(
         await provider.lease(asset)
 
 
-@pytest.mark.parametrize("protocol", ["mcp", "a2a"])
-async def test_actual_approved_operation_uses_bound_account(db, monkeypatch, protocol):
+async def test_actual_approved_operation_uses_bound_account(db, monkeypatch):
     p = Provider(db, monkeypatch)
     _, _, sid = await seed(db)
-    asset = await p.connect(protocol)
+    asset = await p.connect()
     key = tool_key(asset["id"], asset["detail"]["tools"][0]["name"])
     async with db() as s:
         svc = p.service(s)
@@ -326,7 +382,7 @@ async def test_actual_approved_operation_uses_bound_account(db, monkeypatch, pro
         token = runtime["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
             "Authorization"
         ].split()[1]
-        args = {"to": "recipient"} if protocol == "mcp" else {"id": "task-1"}
+        args = {"to": "recipient"}
         req = await request_call(svc, sid, token, key, args)
         call = await svc.repo.capability_call(OWNER, req["call_id"])
         assert not p.tasks and not p.remote.calls
@@ -335,10 +391,7 @@ async def test_actual_approved_operation_uses_bound_account(db, monkeypatch, pro
         assert done["status"] == "succeeded", done
         assert "private" not in json.dumps(done, default=str)
         await svc.decide(OWNER, call["id"], approval(call))
-        if protocol == "a2a":
-            assert p.tasks == ["task-1"]
-        else:
-            assert p.remote.calls == [(URL, "test-access-2", "send", args)]
+        assert p.remote.calls == [(URL, "test-access-2", "send", args)]
         assert p.grants == ["authorization_code", "refresh_token"]
 
 
@@ -391,7 +444,10 @@ async def test_expired_or_revoked_grant_cannot_authorize_next_call(
     if mode != "remote_401":
         p.expire()
     p.deny_refresh = mode == "revoked"
-    p.deny_call = mode == "remote_401"
+    if mode == "remote_401":
+        from unittest.mock import AsyncMock
+
+        p.remote.call = AsyncMock(side_effect=CapabilityReauthRequired("401"))
     if mode == "account_change":
         p.account = "external-two"
     if mode == "scope_change":
@@ -405,7 +461,7 @@ async def test_expired_or_revoked_grant_cannot_authorize_next_call(
             await svc.oauth.call(
                 OWNER,
                 asset,
-                {"revision": 1, "tool": A2A_TASK, "arguments": {"id": "one"}},
+                {"revision": 1, "tool": TOOLS[0], "arguments": {"to": "one"}},
             )
         current = await svc.repo.capability_asset(OWNER, asset["id"])
         assert current["status"] == "reauth_required" and current["secret"] is None
@@ -445,9 +501,9 @@ async def test_rewrap_preserves_pending_authorization_rotating_claim_and_old_bea
             await svc.oauth.start(OWNER, OAuthStart(provider_id="mcp", name="Pending"))
         )
         first = p.grant(
-            await svc.oauth.start(OWNER, OAuthStart(provider_id="a2a", name="First"))
+            await svc.oauth.start(OWNER, OAuthStart(provider_id="mcp", name="First"))
         )
-        await svc.oauth.finish(OWNER, "a2a", first, None, first, False)
+        await svc.oauth.finish(OWNER, "mcp", first, None, first, False)
         asset = (await svc.assets(OWNER))[0]
         legacy = Capabilities(WorkbenchRepository(s), Remote(), old)
         bearer = await legacy.create_connection(OWNER, body())
@@ -591,7 +647,7 @@ async def test_local_tls_exchange_account_task_and_revocation(
     p = Provider(db, monkeypatch)
     key = ec.generate_private_key(ec.SECP256R1())
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "oauth fixture")])
-    hosts = ["issuer.example.test", "agent.example.test"]
+    hosts = ["issuer.example.test", "agent.example.test", "tools.example.test"]
     cert = (
         x509.CertificateBuilder()
         .subject_name(name)
@@ -663,25 +719,37 @@ async def test_local_tls_exchange_account_task_and_revocation(
 
     p.transport = adapter.OAuthTransport(transport=LoopbackPort())
     async with server:
-        asset = await p.connect()
+        await p.connect()
+        _, _, sid = await seed(db)
+        asset, sent = await historical(p, sid, remote_id="wire-task")
         p.expire()
         async with db() as session:
             svc = p.service(session)
-            result = await svc.oauth.call(
-                OWNER,
-                asset,
-                {"tool": A2A_TASK, "revision": 1, "arguments": {"id": "wire-task"}},
+            history = ExternalHistory(svc)
+            view = await current(history, asset)
+            result = await history.act(
+                OWNER, asset["id"], sent["id"], receipt_action(view)
             )
-            assert result["structuredContent"] == {
-                "id": "wire-task",
-                "state": "TASK_STATE_COMPLETED",
-            }
+            assert (
+                result["remote_id"] == "wire-task"
+                and result["remote_state"] == "TASK_STATE_COMPLETED"
+            )
+            assert not result["can_cancel"] and not result["can_check"]
             receipt = await svc.action(
                 OWNER, asset["id"], AssetAction(revision=1, action="disconnect")
             )
             assert receipt["detail"]["revocation"] == "provider_revoked"
-    assert paths == ["/token", "/me", "/token", "/me", "/rpc", "/revoke", "/revoke"]
-    assert sni == [hosts[i] for i in (0, 1, 0, 1, 1, 0, 0)]
+    assert paths == [
+        "/token",
+        "/me",
+        "/token",
+        "/me",
+        "/me",
+        "/rpc",
+        "/revoke",
+        "/revoke",
+    ]
+    assert sni == [hosts[i] for i in (0, 2, 0, 1, 1, 1, 0, 0)]
 
 
 async def test_provider_revocation_unconfirmed_still_disables_account_and_old_prompt(
@@ -730,17 +798,12 @@ async def test_provider_revocation_unconfirmed_still_disables_account_and_old_pr
         ) == removed
 
 
-@pytest.mark.parametrize("lost_reply", [True, False])
-async def test_a2a_dispatch_and_recover_without_duplicate_send(
-    db, monkeypatch, lost_reply
-):
-    from app.domain.workbench.connection_oauth import A2A_TOOLS
-
-    p = Provider(db, monkeypatch)
-    p.providers[0] = p.providers[0].model_copy(
+async def historical(p, sid, *, remote_id="remote-id", status=None):
+    """Insert a pre-closure submission without invoking any external tool."""
+    provider = p.providers[0] = p.providers[0].model_copy(
         update={"tool_scopes": {n: ("use",) for n in A2A_TOOLS}}
     )
-    p.operations = tuple(
+    p.operations = (OPERATION,) + tuple(
         AGENT_OP.model_copy(
             update={
                 "tool_name": name,
@@ -748,18 +811,128 @@ async def test_a2a_dispatch_and_recover_without_duplicate_send(
                 "effect": {"a2a_submit_task": "send", "a2a_cancel_task": "write"}.get(
                     name, "read"
                 ),
-                "descriptor_digest": ToolRegistration.discover(
-                    "a2a", A2A, descriptor
-                ).descriptor_digest,
+                "descriptor_digest": digest(descriptor),
             }
         )
         for name, descriptor in A2A_TOOLS.items()
     )
+    account = p.account
+    aid, cid = str(uuid4()), str(uuid4())
+    p.context = str(uuid5(NAMESPACE_URL, f"knowbench:a2a:context:{cid}"))
+    async with p.db() as session:
+        svc = p.service(session)
+        auth = {
+            "provider_id": provider.provider_id,
+            "protocol": "a2a",
+            "issuer": provider.issuer,
+            "account_id": account,
+            "scopes": ["use"],
+        }
+        secret = svc.oauth.encrypt(
+            {
+                "binding": provider.binding(),
+                "access": "test-access-old",
+                "refresh": "test-refresh-old",
+                "expires": (p.now + timedelta(seconds=60)).timestamp(),
+            }
+        )
+        asset = await svc.repo.capability_insert(
+            {
+                "id": aid,
+                "owner_actor_id": OWNER,
+                "kind": "connection",
+                "name": "Account",
+                "status": "active",
+                "secret": secret,
+                "request_id": "old:" + aid,
+                "request_digest": digest(aid),
+                "detail": {
+                    "account_label": account,
+                    "url": A2A,
+                    "oauth": auth,
+                    "tools": list(A2A_TOOLS.values()),
+                    "auth": "oauth",
+                    "checked_at": p.now.isoformat(),
+                },
+            }
+        )
+        tool = A2A_TOOLS["a2a_submit_task"]
+        detail = {
+            "approval_token": "opaque-historical-approval",
+            "revision": 1,
+            "tool": tool,
+            "arguments": {"text": "Private content"},
+            "account_label": account,
+            "connection_id": aid,
+            "source_asset_id": aid,
+            "operation": {"data_transfer": {"destination": A2A}},
+        }
+        if remote_id:
+            detail["result"] = {
+                "structuredContent": {
+                    "id": remote_id,
+                    "state": "TASK_STATE_WORKING",
+                    "submission_call_id": cid,
+                }
+            }
+        async with svc.repo.transaction():
+            sent = await svc.repo.add_call(
+                {
+                    "kind": "tool",
+                    "origin": "managed",
+                    "owner_actor_id": OWNER,
+                    "session_id": sid,
+                    "id": cid,
+                    "call_key": "old:" + cid,
+                    "source_asset_id": aid,
+                    "connection_id": aid,
+                    "registration_id": digest(["a2a", A2A, tool["name"]]),
+                    "registration_digest": digest(tool),
+                    "digest": digest(detail),
+                    "status": status or ("succeeded" if remote_id else "unknown"),
+                    "detail": detail,
+                }
+            )
+    return asset, sent
+
+
+async def current(history, asset):
+    return (await history.submissions(OWNER, asset["id"], None, None, 10))[
+        "submissions"
+    ][0]
+
+
+def receipt_action(view, action="check"):
+    return ReceiptAction(
+        action=action,
+        session_id=view["session_id"],
+        snapshot=view["snapshot"],
+        revision=1,
+    )
+
+
+@pytest.mark.parametrize("lost_reply", [True, False])
+async def test_a2a_dispatch_and_recover_without_duplicate_send(
+    db, monkeypatch, lost_reply
+):
+    p = Provider(db, monkeypatch)
+    _, _, sid = await seed(db)
+    asset, sent = await historical(
+        p, sid, remote_id=None if lost_reply else "remote-id"
+    )
     events = []
     task = {
         "id": "remote-id",
+        "contextId": p.context,
         "status": {"state": "TASK_STATE_WORKING"},
-        "artifacts": ["private"],
+        "history": [
+            {
+                "role": "ROLE_USER",
+                "messageId": str(
+                    uuid5(NAMESPACE_URL, "knowbench:a2a:message:" + sent["id"])
+                ),
+            }
+        ],
     }
 
     async def respond(req):
@@ -770,22 +943,15 @@ async def test_a2a_dispatch_and_recover_without_duplicate_send(
         method, params = call["method"], call["params"]
         events.append(method)
         result = task
-        if method == "SendMessage":
-            message = params["message"]
-            assert message["parts"] == [{"text": "Summarize the meeting"}]
-            task.update(contextId=message["contextId"], history=[message])
-            if lost_reply:
-                raise httpx.ReadTimeout("Lost after acceptance")
-            result = {"task": task}
-        elif method == "ListTasks":
-            assert params["contextId"] == task["contextId"]
+        if method == "ListTasks":
+            assert params["contextId"] == p.context
             result = {"tasks": [task], "totalSize": 1}
         elif method == "CancelTask":
-            assert params == {"id": task["id"]}
+            assert params == {"id": "remote-id"}
             task["status"]["state"] = "TASK_STATE_CANCELED"
         else:
             assert method == "GetTask" and params == {
-                "id": task["id"],
+                "id": "remote-id",
                 "historyLength": 0,
             }
         return httpx.Response(
@@ -793,83 +959,108 @@ async def test_a2a_dispatch_and_recover_without_duplicate_send(
         )
 
     p.transport = adapter.OAuthTransport(transport=httpx.MockTransport(respond))
-    _, _, sid = await seed(db)
-    asset = await p.connect()
+    async with db() as session:
+        svc = p.service(session)
+        history = ExternalHistory(svc)
+        view = await current(history, asset)
+
+        async def act(body):
+            return await history.act(OWNER, asset["id"], sent["id"], body)
+
+        assert view["can_check"] and view["can_cancel"] != lost_reply
+        if lost_reply:
+            with pytest.raises(CapabilityError):
+                await act(receipt_action(view, "cancel"))
+            view = await act(receipt_action(view))
+            assert view["remote_id"] == "remote-id"
+        read = await act(receipt_action(view))
+        assert read["remote_state"] == "TASK_STATE_WORKING"
+        cancel = receipt_action(read, "cancel")
+        canceled = await act(cancel)
+        assert (
+            canceled["remote_state"] == "TASK_STATE_CANCELED"
+            and not canceled["can_cancel"]
+        )
+        with pytest.raises(CapabilityError):
+            await act(cancel)
+        assert events == [
+            *(["ListTasks"] if lost_reply else []),
+            "GetTask",
+            "CancelTask",
+        ]
+        assert await svc.repo.capability_call(OWNER, sent["id"]) == sent
+
+
+async def test_closed_a2a_rejects_new_and_queued_actions(db, monkeypatch):
     from test_formal_method_admission_db import validation_request
 
     from app.application.workbench.formal_methods import FormalMethods
+    from app.application.workbench.formal_test_runs import FormalExecutions
     from app.domain.workbench.formal_adapter import (
         host_kind,
         live_registration,
         retained_registration,
     )
+    from app.domain.workbench.formal_method_admission_generated import (
+        FormalMethodSource,
+    )
 
+    p = Provider(db, monkeypatch)
+    _, _, sid = await seed(db)
+    asset, sent = await historical(p, sid, remote_id=None, status="awaiting_approval")
     async with db() as session:
         svc = p.service(session)
-        methods = FormalMethods(svc.repo, operations=p.operations)
-        sources = methods._sources(asset, "author", now=p.now)
-        assert {s.entry for s in sources} == set(A2A_TOOLS)
-        for source in sources:
-            assert source.kind == "a2a" and host_kind(source) == "formal_a2a"
-            draft = validation_request(source.model_dump(mode="json")).draft
-            assert live_registration(draft, asset) == retained_registration(
-                draft, A2A_TOOLS[source.entry]
+        oauth = svc.oauth
+        with pytest.raises(CapabilityError, match="External delegation"):
+            await oauth.start(OWNER, OAuthStart(provider_id="a2a", name="Closed"))
+        with pytest.raises(CapabilityError, match="External delegation"):
+            await oauth.finish(OWNER, "a2a", "old", None, "code", False)
+        with pytest.raises(CapabilityError):
+            await oauth.tools(p.providers[0], "unused", ["use"])
+        assert not (await svc.assets(OWNER))[0]["detail"]["tools"]
+        assert not svc.formal_sources._sources(asset, "author", now=p.now)
+        selected = await svc.selection(OWNER, sid)
+        assert not selected["available_tools"]
+        for name, tool in A2A_TOOLS.items():
+            key = tool_key(asset["id"], name)
+            with pytest.raises(CapabilityError):
+                await svc.save_selection(
+                    OWNER,
+                    sid,
+                    SelectionPut(
+                        revision=selected["revision"], tools=[key], purpose="closed"
+                    ),
+                )
+            with pytest.raises(CapabilityError):
+                await oauth.call(
+                    OWNER, asset, {**sent["detail"], "tool": tool}, call=sent
+                )
+            source = FormalMethodSource(
+                asset_id=asset["id"],
+                asset_revision=1,
+                kind="a2a",
+                source=A2A,
+                entry=name,
+                version="1",
+                digest="sha256:" + digest(tool),
+                license_basis="pending",
             )
-    keys = {n: tool_key(asset["id"], n) for n in A2A_TOOLS}
-    async with db() as s:
-        svc = p.service(s)
-        current = await svc.selection(OWNER, sid)
-        await svc.save_selection(
-            OWNER,
-            sid,
-            SelectionPut(
-                revision=current["revision"],
-                tools=list(keys.values()),
-                purpose="External meeting task",
-            ),
-        )
-        runtime = await svc.prepare(OWNER, sid)
-        token = runtime["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
-            "Authorization"
-        ].split()[1]
-
-    async def approve(name, args):
-        async with db() as s:
-            svc = p.service(s)
-            req = await request_call(svc, sid, token, keys[name], args)
-            call = await svc.repo.capability_call(OWNER, req["call_id"])
-            done = await svc.decide(OWNER, call["id"], approval(call))
-            replay = await svc.decide(OWNER, call["id"], approval(call))
-            assert replay["status"] == done["status"]
-            return await svc.repo.capability_call(OWNER, call["id"])
-
-    sent = await approve("a2a_submit_task", {"text": "Summarize the meeting"})
-    assert sent["status"] == ("unknown" if lost_reply else "succeeded"), sent[
-        "detail"
-    ].get("result")
-    if lost_reply:
-        found = await approve("a2a_reconcile_task", {"call_id": sent["id"]})
-        assert found["status"] == "succeeded", found["detail"].get("result")
-        assert (
-            found["detail"]["result"]["structuredContent"]["submission_call_id"]
-            == sent["id"]
-        )
-    read = await approve("a2a_get_task", {"id": "remote-id"})
-    assert read["detail"]["result"]["structuredContent"] == {
-        "id": "remote-id",
-        "state": "TASK_STATE_WORKING",
-    }
-    canceled = await approve("a2a_cancel_task", {"id": "remote-id"})
-    assert (
-        canceled["detail"]["result"]["structuredContent"]["state"]
-        == "TASK_STATE_CANCELED"
-    )
-    assert events == [
-        "SendMessage",
-        *(["ListTasks"] if lost_reply else []),
-        "GetTask",
-        "CancelTask",
-    ]
+            request = validation_request(source.model_dump(mode="json"))
+            with pytest.raises(CapabilityError):
+                host_kind(source)
+            with pytest.raises(CapabilityError):
+                live_registration(request.draft, asset)
+            with pytest.raises(CapabilityError):
+                retained_registration(request.draft, tool)
+            with pytest.raises(CapabilityError):
+                FormalMethods.require_supported_graph(request.draft)
+            with pytest.raises(CapabilityError):
+                await FormalExecutions(svc.repo, svc).accept(request, caller="knowlab")
+        with pytest.raises(CapabilityError):
+            await svc.decide(OWNER, sent["id"], approval(sent))
+        with pytest.raises(CapabilityError):
+            await svc._dispatch_call(OWNER, sent, asset, sent["detail"])
+        assert not p.tasks and not p.remote.calls and not p.grants
 
 
 @pytest.mark.parametrize("stage", ["identity", "tools", "capability_insert"])
@@ -894,3 +1085,163 @@ async def test_first_connection_returns_issued_tokens_after_local_failure(
             await svc.oauth.finish(OWNER, "mcp", state, None, state, False)
         assert not await svc.assets(OWNER)
         assert provider.revoked == ["test-refresh-1", "test-access-1"]
+
+
+async def test_external_history_routes_limit_to_exact_work_account_and_current_rights(
+    db, monkeypatch
+):
+    p = Provider(db, monkeypatch)
+    _, _, sid = await seed(db)
+    first, sent = await historical(p, sid)
+    p.account = "external-two"
+    second, another = await historical(p, sid)
+    app = application(db, p.remote)
+
+    async def svc():
+        async with db() as session:
+            yield p.service(session)
+
+    app.dependency_overrides[capability_routes.service] = svc
+    who = OWNER
+    app.dependency_overrides[get_web_current_user] = lambda: principal(who)
+    path = BASE + "/external-accounts"
+    original = path + "/" + first["id"] + "/submissions"
+    other = path + "/" + second["id"] + "/submissions"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="https://testserver"
+    ) as http:
+        catalog = (await http.get(BASE)).json()
+        assert not any(s.get("protocol") == "a2a" for s in catalog["services"])
+        assert all(not a["detail"]["tools"] for a in catalog["assets"])
+        assert (
+            await http.post(
+                BASE + "/oauth/start", json={"provider_id": "a2a", "name": "x"}
+            )
+        ).status_code == 409
+        response = await http.get(path, params={"status": "active", "limit": 1})
+        assert response.status_code == 200, response.text
+        assert response.headers["cache-control"] == "no-store"
+        newest = response.json()
+        assert newest["accounts"][0]["id"] == second["id"]
+        cursor = newest["next"]
+        page2 = (
+            await http.get(
+                path, params={"at": cursor["at"], "after": cursor["id"], "limit": 1}
+            )
+        ).json()
+        assert page2["accounts"][0]["id"] == first["id"] and not page2["next"]
+        assert (await http.get(path, params={"status": "disabled"})).json()[
+            "accounts"
+        ] == []
+        assert (await http.get(path, params={"after": first["id"]})).status_code == 409
+        details = await http.get(original)
+        assert details.status_code == 200, details.text
+        for word in (
+            "Private content",
+            "opaque-historical",
+            "test-access",
+            "test-refresh",
+            "secret",
+            "authorization_url",
+        ):
+            assert word not in details.text + response.text
+        view = details.json()["submissions"][0]
+        assert view["can_check"] and view["id"] == sent["id"]
+        body = receipt_action(view).model_dump(mode="json")
+        url = original + "/" + sent["id"]
+        assert (
+            await http.post(url, json={**body, "remote_id": "arbitrary"})
+        ).status_code == 422
+        assert (
+            await http.post(url, json={**body, "session_id": str(uuid4())})
+        ).status_code == 403
+        assert (await http.post(other + "/" + sent["id"], json=body)).status_code == 403
+        assert (
+            await http.post(other + "/" + another["id"], json=body)
+        ).status_code == 409
+        who = OTHER
+        assert (await http.get(path)).json()["accounts"] == []
+        assert (await http.get(original)).status_code == 404
+        assert (await http.post(url, json=body)).status_code == 404
+        who = OWNER
+        # Even a still-current token must match the service account again.
+        assert (await http.post(url, json=body)).status_code == 409
+        assert not (await http.get(original)).json()["submissions"][0]["can_cancel"]
+        assert not p.tasks and not p.grants
+        receipt = await http.post(
+            BASE + "/" + second["id"] + "/actions",
+            json={"action": "disconnect", "revision": 1},
+        )
+        assert receipt.status_code == 200, receipt.text
+        old = (await http.get(other)).json()["submissions"][0]
+        assert old["remote_state"] == "TASK_STATE_WORKING" and not old["can_check"]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    ["wrong_context", "wrong_message", "multiple", "unknown_state", "cancel_timeout"],
+)
+async def test_no_acceptance_or_resend_from_uncertain_external_receipt(
+    db, monkeypatch, failure
+):
+    p = Provider(db, monkeypatch)
+    _, _, sid = await seed(db)
+    cancel = failure == "cancel_timeout"
+    asset, sent = await historical(p, sid, remote_id="remote-id" if cancel else None)
+    events = []
+
+    async def respond(req):
+        if req.url.path != "/rpc":
+            return await p.respond(req)
+        message = json.loads(req.content)
+        events.append(message["method"])
+        if cancel:
+            raise httpx.ReadTimeout("Lost after cancellation")
+        task = {
+            "id": "unexpected",
+            "status": {
+                "state": "unverified"
+                if failure == "unknown_state"
+                else "TASK_STATE_COMPLETED"
+            },
+            "contextId": "other" if failure == "wrong_context" else p.context,
+            "history": [
+                {
+                    "role": "ROLE_USER",
+                    "messageId": "other"
+                    if failure == "wrong_message"
+                    else str(
+                        uuid5(NAMESPACE_URL, "knowbench:a2a:message:" + sent["id"])
+                    ),
+                }
+            ],
+        }
+        return httpx.Response(
+            200,
+            json={
+                "jsonrpc": "2.0",
+                "id": message["id"],
+                "result": {"tasks": [task, task] if failure == "multiple" else [task]},
+            },
+        )
+
+    p.transport = adapter.OAuthTransport(transport=httpx.MockTransport(respond))
+    async with db() as s:
+        svc = p.service(s)
+        h = ExternalHistory(svc)
+        body = receipt_action(await current(h, asset), "cancel" if cancel else "check")
+        for _ in range(2):
+            with pytest.raises(CapabilityError):
+                await h.act(OWNER, asset["id"], sent["id"], body)
+        view = await current(h, asset)
+        assert (
+            view["latest_status"] == "unknown"
+            and not view["can_cancel"]
+            and view["can_check"]
+        )
+        assert (
+            view["remote_state"] != "TASK_STATE_COMPLETED"
+            and view["cancel_requested"] == cancel
+        )
+        assert events == ["CancelTask" if cancel else "ListTasks"]
+        assert await svc.repo.capability_call(OWNER, sent["id"]) == sent

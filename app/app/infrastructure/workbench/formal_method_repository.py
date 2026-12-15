@@ -346,6 +346,8 @@ class FormalMethodRepositoryMixin:
                  THEN document#>'{{draft,variant}}' ELSE NULL END AS variant,
             capability_terms
           FROM workbench_formal_methods WHERE caller='knowlab' {pin} {variant_filter} {grant_filter} {installation_filter}
+            AND document#>>'{{draft,source,kind}}' IS DISTINCT FROM 'a2a'
+            AND document#>>'{{draft,definition,procedure,implementation,kind}}' IS DISTINCT FROM 'a2a'
             AND document#>>'{{reference,digest}}' = digest
             AND document#>>'{{reference,method_id}}' = method_id::text
             AND document#>>'{{reference,version}}' = version::text
