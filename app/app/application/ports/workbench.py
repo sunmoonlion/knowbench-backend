@@ -459,6 +459,10 @@ class WorkbenchStore(Protocol):
         attempt_id: str | None = None,
     ) -> dict[str, Any] | None: ...
 
+    async def browser_event_scope(self, session_id: str, *, owner_actor_id: str) -> str:
+        """Opaque invalidation stamp. The caller still has to authorize every read."""
+        ...
+
     async def list_events(
         self,
         *,

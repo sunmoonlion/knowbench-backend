@@ -227,3 +227,69 @@ async def test_mixed_conversation_does_not_disclose_lab_managed_wait(db):
         assert page["interactions"][0]["interaction_id"] == other
         with pytest.raises(NotFound):
             await repo.get_interaction(iid, owner_actor_id=OWNER)
+
+
+async def test_history_and_reconnect_use_the_same_scoped_revision(db):
+    _, _, sid = await seed(db)
+    async with db() as s:
+        repo = WorkbenchRepository(s, browser_view=True)
+        initial = await repo.browser_event_scope(sid, owner_actor_id=OWNER)
+        with pytest.raises(NotFound):
+            await repo.browser_event_scope(sid, owner_actor_id=OTHER)
+        async with repo.transaction():
+            for _ in range(2):
+                iid, token = await add(repo, sid)
+                await repo.append_event(
+                    session_id=sid,
+                    kind="interaction",
+                    event_type="interaction/opened",
+                    payload={"interaction_id": iid, "token": token},
+                )
+        assert initial == await repo.browser_event_scope(sid, owner_actor_id=OWNER)
+        async with db() as other:
+            await other.execute(
+                text(
+                    "update workbench_interactions set audience='service' where id=:id"
+                ),
+                {"id": iid},
+            )
+            await other.commit()
+        changed = await repo.browser_event_scope(sid, owner_actor_id=OWNER)
+        assert initial != changed and len(changed) == 64
+        after = await repo.list_events(session_id=sid)
+        (visible,) = [e for e in after if e["type"] == "interaction/opened"]
+        assert visible["payload"]["interaction_id"] != iid
+        assert token not in str(after)
+
+
+async def test_elapsed_deadline_invalidates_live_view_and_keeps_history_without_token(
+    db,
+):
+    _, _, sid = await seed(db)
+    async with db() as s:
+        repo = WorkbenchRepository(s, browser_view=True)
+        async with repo.transaction():
+            iid, token = await add(
+                repo, sid, expires=datetime.now(UTC) + timedelta(hours=1)
+            )
+            await repo.append_event(
+                session_id=sid,
+                kind="interaction",
+                event_type="interaction/opened",
+                payload={"interaction_id": iid, "token": token},
+            )
+        initial = await repo.browser_event_scope(sid, owner_actor_id=OWNER)
+        assert token in str(await repo.list_events(session_id=sid))
+        async with db() as other:
+            await other.execute(
+                text(
+                    "update workbench_interactions set expires_at=now()-interval '1 second' where id=:i"
+                ),
+                {"i": iid},
+            )
+            await other.commit()
+        assert not await repo.list_interactions(session_id=sid)
+        assert initial != await repo.browser_event_scope(sid, owner_actor_id=OWNER)
+        after = await repo.list_events(session_id=sid)
+        assert iid in str(after)
+        assert token not in str(after)

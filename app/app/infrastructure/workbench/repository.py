@@ -935,6 +935,33 @@ class WorkbenchRepository(
             attempt_id=attempt_id,
         )
 
+    async def browser_event_scope(self, session_id: str, *, owner_actor_id: str) -> str:
+        # Include exclusions, not the event cursor. New messages and normal
+        # approvals should not force a replay. No private identifier leaves here.
+        row = (
+            await self.session.execute(
+                text(f"""select s.id, s.owner_actor_id, s.project_id,
+                   array(select wt.id from workbench_tasks wt
+                         where wt.session_id=s.id and {_test_task("wt")} order by wt.id),
+                   array(select wi.id from workbench_interactions wi
+                         where wi.session_id=s.id and ({_owner_wait("wi", True)}) is not true
+                         order by wi.id),
+                   array(select wi.id from workbench_interactions wi
+                         where wi.session_id=s.id and wi.audience='owner'
+                           and wi.status='pending' and wi.expires_at <= now()
+                         order by wi.id)
+                from workbench_sessions s where s.id=:session and s.owner_actor_id=:owner
+                  and not {_test_session("s")}
+                  and (s.project_id is null or exists (
+                      select 1 from workbench_projects p
+                      where p.id=s.project_id and p.owner_actor_id=s.owner_actor_id))"""),
+                {"owner": owner_actor_id, "session": session_id},
+            )
+        ).first()
+        if row is None:
+            raise NotFound("conversation unavailable")
+        return hashlib.sha256(json.dumps(list(row), default=str).encode()).hexdigest()
+
     async def list_events(
         self,
         *,
@@ -949,8 +976,18 @@ class WorkbenchRepository(
             else ""
         )
         order = "desc" if latest_user_prompt else "asc"
+        # History remains readable after a decision or expiry. A previous
+        # opening must not reissue a reply token, even before expiry is recorded.
+        payload = "e.payload"
+        if self.browser_view:
+            payload = """case when e.event_type='interaction/opened' and not exists (
+                        select 1 from workbench_interactions wi
+                        where wi.session_id=e.session_id and wi.id::text=e.payload->>'interaction_id'
+                          and wi.status='pending' and (wi.expires_at is null or wi.expires_at>now())
+                    ) then e.payload - 'token' else e.payload end"""
         r = await self.session.execute(
-            text(f"""select id, session_id, cursor, kind, event_type as type, payload, task_id, attempt_id, created_at
+            text(f"""select id, session_id, cursor, kind, event_type as type,
+                    {payload} as payload, task_id, attempt_id, created_at
                     from workbench_session_events e where session_id = :s and cursor > :c {prompt_filter}
                     {("and " + _visible_browser_event()) if self.browser_view else ""} order by cursor {order} limit :l"""),
             {

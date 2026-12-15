@@ -789,17 +789,22 @@ async def list_events(
 ):
     repo = workbench_store(session)
     try:
-        await repo.get_session(session_id, owner_actor_id=_actor(principal))
+        owner = _actor(principal)
+        await repo.get_session(session_id, owner_actor_id=owner)
+        stamp = await repo.browser_event_scope(session_id, owner_actor_id=owner)
+        events = await repo.list_events(
+            session_id=session_id,
+            after_cursor=after,
+            limit=limit,
+            latest_user_prompt=latest_user_prompt,
+        )
+        if stamp != await repo.browser_event_scope(session_id, owner_actor_id=owner):
+            raise StaleStateVersion("Conversation access changed")
     except WorkbenchError as exc:
         raise _http(exc) from exc
-    events = await repo.list_events(
-        session_id=session_id,
-        after_cursor=after,
-        limit=limit,
-        latest_user_prompt=latest_user_prompt,
-    )
     return {
         "contract_version": CONTRACT_VERSION,
+        "access_revision": stamp,
         "events": events,
         "next_cursor": events[-1]["cursor"] if events else after,
     }
@@ -817,6 +822,7 @@ async def stream_session_events(
     wait_wakeup: Callable[[float], Awaitable[bool]],
     is_disconnected: Callable[[], Awaitable[bool]],
     session_current: Callable[[], Awaitable[bool]],
+    access_current: Callable[[], Awaitable[bool]],
     after: int = 0,
     poll_seconds: float = 2.0,
     keepalive_seconds: float = 15.0,
@@ -825,11 +831,22 @@ async def stream_session_events(
     就按 cursor 取 last 之后的全部事件依次发出——所以只写库、没发 Redis 的事件（任务状态、任务运行时步骤、用户发言）
     也能实时到，而且不会因为先收到后面的事件而把前面没发布的跳过（KIND 09 实测：委托状态要刷新才出现）。
     空闲 keepalive_seconds 发一行 SSE 注释保活（EventSource 忽略注释）。"""
+
+    async def revoked() -> str | None:
+        if not await session_current():
+            return "event: session-expired\ndata: {}\n\n"
+        try:
+            if not await access_current():
+                return "event: access-changed\ndata: {}\n\n"
+        except WorkbenchError:
+            return "event: conversation-unavailable\ndata: {}\n\n"
+        return None
+
     last = after
     idle = 0.0
     while True:
-        if not await session_current():
-            yield "event: session-expired\ndata: {}\n\n"
+        if ended := await revoked():
+            yield ended
             return
         try:
             events = await fetch_after(last)
@@ -838,8 +855,8 @@ async def stream_session_events(
             return
         for ev in events:
             # A client can stop reading mid-batch and resume after logout.
-            if not await session_current():
-                yield "event: session-expired\ndata: {}\n\n"
+            if ended := await revoked():
+                yield ended
                 return
             last = max(last, int(ev["cursor"]))
             yield sse_frame(ev)
@@ -851,6 +868,9 @@ async def stream_session_events(
         if not woke:
             idle += poll_seconds
             if idle >= keepalive_seconds:
+                if ended := await revoked():
+                    yield ended
+                    return
                 idle = 0.0
                 yield ": keepalive\n\n"
 
@@ -862,13 +882,18 @@ async def stream_events(
     after: int = Query(default=0, ge=0),
     principal: Principal = Depends(get_web_current_user),
     session_current: Callable[[], Awaitable[bool]] = Depends(get_web_session_check),
+    access_revision: str | None = Query(default=None, pattern="^[0-9a-f]{64}$"),
 ):
     """Redis 只唤醒。按原登录和当前会话范围重新核对，断开后由浏览器重新补读。"""
     owner = _actor(principal)
     # Never hold the initial request transaction open for the lifetime of the stream.
     try:
         async with get_postgres().session_factory() as session:
-            await workbench_store(session).get_session(session_id, owner_actor_id=owner)
+            repo = workbench_store(session)
+            await repo.get_session(session_id, owner_actor_id=owner)
+            stamp = access_revision or await repo.browser_event_scope(
+                session_id, owner_actor_id=owner
+            )
     except WorkbenchError as exc:
         raise _http(exc) from exc
     channel = f"{get_settings().workbench_redis_key_prefix}:session:{session_id}:events"
@@ -876,6 +901,13 @@ async def stream_events(
     async def gen():
         pubsub = get_redis().client.pubsub()
         await pubsub.subscribe(channel)
+
+        async def access_current() -> bool:
+            async with get_postgres().session_factory() as db:
+                current = await workbench_store(db).browser_event_scope(
+                    session_id, owner_actor_id=owner
+                )
+                return current == stamp
 
         async def fetch_after(cursor: int) -> list[dict[str, Any]]:
             async with get_postgres().session_factory() as s2:
@@ -897,6 +929,7 @@ async def stream_events(
                 wait_wakeup=wait_wakeup,
                 is_disconnected=request.is_disconnected,
                 session_current=session_current,
+                access_current=access_current,
                 after=after,
             ):
                 yield frame

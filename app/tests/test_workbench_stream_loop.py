@@ -27,6 +27,10 @@ class World:
         self.wakeups: asyncio.Queue[None] = asyncio.Queue()
         self.closed = False
         self.active = True
+        self.access = True
+
+    async def access_current(self) -> bool:
+        return self.access
 
     async def session_current(self) -> bool:
         return self.active
@@ -64,6 +68,7 @@ async def collect(world: World, stop_after: int, **kw) -> list[str]:
         wait_wakeup=world.wait_wakeup,
         is_disconnected=world.is_disconnected,
         session_current=world.session_current,
+        access_current=world.access_current,
         poll_seconds=0.05,
         **kw,
     )
@@ -101,6 +106,7 @@ async def test_resume_after_cursor_and_keepalive_when_idle():
         wait_wakeup=world.wait_wakeup,
         is_disconnected=world.is_disconnected,
         session_current=world.session_current,
+        access_current=world.access_current,
         after=2,
         poll_seconds=0.02,
         keepalive_seconds=0.05,
@@ -138,6 +144,7 @@ async def test_revoked_login_cannot_read_late_frames(when):
         wait_wakeup=wake,
         is_disconnected=world.is_disconnected,
         session_current=world.session_current,
+        access_current=world.access_current,
     ):
         frames.append(frame)
         if when == "batch":
@@ -159,6 +166,38 @@ async def test_lost_conversation_does_not_expose_details_or_expire_login():
             wait_wakeup=world.wait_wakeup,
             is_disconnected=world.is_disconnected,
             session_current=world.session_current,
+            access_current=world.access_current,
         )
     ]
     assert frames == ["event: conversation-unavailable\ndata: {}\n\n"]
+
+
+@pytest.mark.parametrize("when", ["inside_batch", "idle", "wakeup", "before_resume"])
+async def test_changed_access_never_emits_buffered_sensitive_frame_or_keepalive(when):
+    world = World()
+    world.db = [ev(4), ev(7, "interaction/opened")]
+    world.db[-1]["payload"] = {"token": "never-forward"}
+    if when == "before_resume":
+        world.access = False
+
+    async def wait(_delay):
+        world.access = False
+        return when == "wakeup"
+
+    frames = []
+    async for frame in stream_session_events(
+        fetch_after=world.fetch_after,
+        wait_wakeup=wait,
+        is_disconnected=world.is_disconnected,
+        session_current=world.session_current,
+        access_current=world.access_current,
+        after=2 if when in ("inside_batch", "before_resume") else 7,
+        keepalive_seconds=0.1,
+    ):
+        frames.append(frame)
+        if when == "inside_batch":
+            world.access = False
+    assert cursors(frames) == ([4] if when == "inside_batch" else [])
+    assert frames[-1] == "event: access-changed\ndata: {}\n\n"
+    assert "never-forward" not in "".join(frames)
+    assert "keepalive" not in "".join(frames)
