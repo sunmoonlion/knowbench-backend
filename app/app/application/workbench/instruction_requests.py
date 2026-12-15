@@ -20,6 +20,7 @@ from app.domain.workbench.instruction_requests import (
     instruction_job,
     instruction_usage_cost,
     leaf_responses_body,
+    receipt_reused,
     verify_instruction_body,
 )
 from app.domain.workbench.ordinary_expert import ORDINARY_SOURCE
@@ -380,7 +381,8 @@ async def record_instruction_receipt(
             or not claim
             or claim["turn_id"] != turn_id
             or not isinstance(response_id, str)
-            or not 0 < len(response_id) <= 256
+            or not response_id.strip()
+            or len(response_id) > 256
         ):
             raise IdempotencyConflict("Usage does not identify the claimed instruction")
         quote = refs["instruction_quote"]
@@ -398,6 +400,12 @@ async def record_instruction_receipt(
             if previous != bill:
                 raise IdempotencyConflict("Conflicting instruction usage receipt")
             return
+        # The task lock serializes both live and late receipts. Reject a sibling's
+        # response before recording usage or releasing this attempt's reservation.
+        if receipt_reused(await repo.list_attempts(task_id), attempt, response_id):
+            raise IdempotencyConflict(
+                "Instruction response already belongs to another attempt"
+            )
         await repo.update_attempt(attempt_id, refs={**refs, "instruction_usage": bill})
         if attempt["status"] in ATTEMPT_TERMINAL:
             await Ledger(repo).record_late_cost(

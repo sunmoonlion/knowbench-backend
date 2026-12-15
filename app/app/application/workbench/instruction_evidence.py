@@ -36,6 +36,38 @@ def instruction_charge(task, attempt, entries):
     return charge
 
 
+def settled_instruction_model(
+    task: dict, attempt: dict, entries: list[dict]
+) -> str | None:
+    """Use the same turn, provider and settled ledger record for proof and admission."""
+    refs = attempt.get("refs") or {}
+    settled = attempt.get("turn_ids") or []
+    turn = refs.get("runtime_turn_id") or (settled[0] if len(settled) == 1 else None)
+    usage = refs.get("instruction_usage") or {}
+    request = refs.get("instruction_request") or {}
+    quote = refs.get("instruction_quote") or {}
+    try:
+        if (
+            turn
+            and settled == [turn]
+            and isinstance(usage.get("response_id"), str)
+            and 0 < len(usage["response_id"]) <= 256
+            and usage["response_id"].strip()
+            and request.get("digest")
+            and quote.get("currency") == task["budget"]["currency"]
+            and usage.get("turn_id") == request.get("turn_id") == turn
+            and quote.get("model") == attempt["model"]
+            and quote.get("provider") == attempt["model_provider"]
+            and not refs.get("usage_pending")
+            and instruction_charge(task, attempt, entries)
+        ):
+            model = usage.get("model")
+            return model if isinstance(model, str) and model.strip() else None
+    except (ArithmeticError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return None
+
+
 async def instruction_evidence(repo, task, attempt, request, outputs, *, leaf=False):
     refs = attempt["refs"]
     quote = refs.get("instruction_quote") or {}

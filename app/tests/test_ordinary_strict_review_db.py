@@ -14,7 +14,7 @@ from sqlalchemy import text
 from test_capabilities_db import Remote, approval
 from test_formal_execution_db import approve, settle, status
 from test_formal_instruction_trial_db import AuthorTrial
-from test_instruction_requests_db import PRICES, ROUTE
+from test_instruction_requests_db import BILL, PRICES, ROUTE
 from test_instruction_runner_db import drive as drive_trial
 from test_instruction_runner_db import stack
 from test_ordinary_expert_execution_db import selected_match
@@ -24,12 +24,17 @@ from test_workbench_routes import make_client as make_client
 from test_workbench_task_runtime_db import drive
 
 from app.application.workbench.capabilities import Capabilities
+from app.application.workbench.execution_evidence import execution_evidence
 from app.application.workbench.formal_execution import FormalExecution
 from app.application.workbench.formal_test_runs import FormalExecutions
-from app.application.workbench.instruction_requests import InstructionRequests
+from app.application.workbench.instruction_requests import (
+    InstructionRequests,
+    record_instruction_receipt,
+)
 from app.application.workbench.reviewer_choices import ReviewerChoices
 from app.application.workbench.test_runs import KnowbotTestConductor
 from app.bootstrap.workbench import workbench_stores
+from app.domain.workbench.errors import IdempotencyConflict
 from app.domain.workbench.review_routes import ReviewGrant, ReviewRoute
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
@@ -339,6 +344,33 @@ async def test_author_strict_then_ordinary_cross_family(
         )
         assert confirmed.status_code == 200, confirmed.text
         task = confirmed.json()["task_id"]
+
+        async def inspect_attempts():
+            async with db() as session:
+                repo = WorkbenchRepository(session)
+                events = await repo.list_task_events(task, types=("attempt/opened",))
+                rows = []
+                for event in events:
+                    data = await execution_evidence(
+                        repo, str(event["session_id"]), str(event["id"]), OWNER
+                    )
+                    assert data.model_source == "provider"
+                    assert data.operation_status == "succeeded"
+                    assert data.reported_tokens == 2
+                    assert not any(
+                        k in data.model_dump_json()
+                        for k in (
+                            "credential_id",
+                            "response_id",
+                            "review_member",
+                            "instruction_gateway",
+                            "thread_id",
+                            "participant_id",
+                        )
+                    )
+                    rows.append(data)
+                return rows
+
         initial = len(s.provider_requests)
         phases = initial_phases.copy()
         if rework and scenario not in ("budget", "no_route"):
@@ -410,6 +442,38 @@ async def test_author_strict_then_ordinary_cross_family(
                         }
                     )
                 await svc.decide(OWNER, call["id"], body)
+            if scenario == "pass" and phase == "comparison":
+
+                async def reject_reused_receipt():
+                    async with db() as other:
+                        check = WorkbenchRepository(other)
+                        _, blind, current = await check.list_attempts(task)
+                        claim = current["refs"]["instruction_request"]
+                        for bad in (
+                            " ",
+                            blind["refs"]["instruction_usage"]["response_id"],
+                        ):
+                            with pytest.raises(IdempotencyConflict):
+                                await record_instruction_receipt(
+                                    check,
+                                    OWNER,
+                                    task,
+                                    str(current["id"]),
+                                    turn_id=claim["turn_id"],
+                                    response_id=bad,
+                                    usage=BILL,
+                                    reported_model="review-model",
+                                )
+                        untouched = await check.get_attempt(str(current["id"]))
+                        assert "instruction_usage" not in untouched["refs"]
+                        assert not any(
+                            str(row["attempt_id"]) == str(current["id"])
+                            and row["entry"] == "consume"
+                            for row in await check.ledger_list(task)
+                        )
+                        s.units.after_claim = None
+
+                s.units.after_claim = reject_reused_receipt
             await wire(
                 db,
                 s,
@@ -422,6 +486,8 @@ async def test_author_strict_then_ordinary_cross_family(
                 or (scenario == "bad_blind" and phase == "blind"),
                 needs_rework=rework and (scenario != "changed_route" or index == 2),
             )
+            if scenario == "pass" and phase == "comparison":
+                assert s.units.after_claim is None
             if scenario == "changed_route" and index == 2:
                 async with db() as session, session.begin():
                     repo = WorkbenchRepository(session)
@@ -442,6 +508,13 @@ async def test_author_strict_then_ordinary_cross_family(
             if bad_receipt or (scenario == "bad_blind" and phase == "blind"):
                 await drive(runner)
                 async with db() as session:
+                    if bad_receipt:
+                        [changed] = await inspect_attempts()
+                        assert changed.family_check == "model_changed"
+                        assert (
+                            changed.reported_family is None
+                            and changed.reported_model == "unapproved-model"
+                        )
                     saved = await WorkbenchRepository(session).get_task(task)
                     assert (
                         saved["state"] == "FAILED"
@@ -492,6 +565,27 @@ async def test_author_strict_then_ordinary_cross_family(
                     for r in c["rounds"]
                 )
 
+        if scenario in ("pass", "two_sources", "changed_route", "two_reworks"):
+            before = len(s.provider_requests)
+            records = await inspect_attempts()
+            assert len(records) == len(phases)
+            for index, (phase, record) in enumerate(zip(phases, records, strict=True)):
+                reviewer = phase in ("blind", "comparison", "join")
+                separate = reviewer or phase == "independent"
+                assert record.member == ("separate" if separate else "original")
+                assert record.isolation_check == ("verified" if index else None)
+                assert record.reported_family == ("review" if reviewer else "primary")
+                assert record.family_check == ("different" if reviewer else None)
+                if reviewer:
+                    assert record.reported_model == (
+                        "review-replacement"
+                        if scenario == "changed_route" and index > 2
+                        else "review-model"
+                    )
+            if scenario == "pass":
+                await check_unverified(db, task)
+            assert len(s.provider_requests) == before
+
         assert delivery["execution_state"] == "SUCCEEDED" and list(
             delivery["delivery"].values()
         ) == ["ready"]
@@ -502,3 +596,72 @@ async def test_author_strict_then_ordinary_cross_family(
                 db, monkeypatch, client, path, delivery, expert.reference, qualified
             )
         assert len(s.provider_requests) == initial + len(phases)
+
+
+async def check_unverified(db, task):
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        original, blind, comparison = await repo.list_task_events(
+            task, types=("attempt/opened",)
+        )
+        sid = str(original["session_id"])
+        producer = await repo.get_attempt(str(original["attempt_id"]))
+        attempt = await repo.get_attempt(str(blind["attempt_id"]))
+        compared = await repo.get_attempt(str(comparison["attempt_id"]))
+        for field in (
+            "worker",
+            "thread",
+            "gateway",
+            "response",
+            "policy",
+            "member",
+            "bad_id",
+            "producer",
+        ):
+            tx = await session.begin_nested()
+            try:
+                refs = deepcopy(attempt["refs"])
+                if field in ("worker", "thread"):
+                    refs["instruction_thread"][field] = producer["refs"][
+                        "instruction_thread"
+                    ][field]
+                elif field == "gateway":
+                    refs["instruction_gateway"]["uid"] = producer["refs"][
+                        "instruction_gateway"
+                    ]["uid"]
+                elif field == "bad_id":
+                    refs["instruction_usage"]["response_id"] = ["not a receipt"]
+                elif field == "producer":
+                    old = deepcopy(producer["refs"])
+                    old["agent_dispatch"]["participant_id"] = str(uuid4())
+                    await repo.update_attempt(str(producer["id"]), refs=old)
+                elif field == "response":
+                    refs["instruction_usage"]["response_id"] = compared["refs"][
+                        "instruction_usage"
+                    ]["response_id"]
+                elif field == "policy":
+                    refs["instruction_quote"]["family"] = "different"
+                else:
+                    refs["review_member"] = "wrong"
+                await repo.update_attempt(str(attempt["id"]), refs=refs)
+                value = await execution_evidence(repo, sid, str(blind["id"]), OWNER)
+                if field == "member":
+                    assert value.path == "unknown" and value.reported_model is None
+                elif field == "policy":
+                    assert value.reported_family is None and value.family_check is None
+                else:
+                    assert value.family_check == "unverified"
+                    assert value.isolation_check == (
+                        "verified"
+                        if field in ("response", "producer", "bad_id")
+                        else "unverified"
+                    )
+            finally:
+                await tx.rollback()
+        # A fresh read after rollback must recover both checks.
+        assert (
+            await execution_evidence(repo, sid, str(comparison["id"]), OWNER)
+        ).family_check == "different"
+        assert (
+            await execution_evidence(repo, sid, str(blind["id"]), OWNER)
+        ).family_check == "different"

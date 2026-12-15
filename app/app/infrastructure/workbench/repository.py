@@ -1425,6 +1425,19 @@ class WorkbenchRepository(
                     e.payload#>>'{{turn,model}}' AS model, e.payload#>>'{{turn,modelProvider}}' AS provider,
                     e.payload->>'thread_id' AS thread_id, s.agent_target,
                     e.payload->'execution_tools' AS enabled_tools,
+                    CASE WHEN e.event_type='attempt/opened' THEN (
+                       SELECT CASE WHEN prior.event_type<>'agent/paused' THEN prior.payload->'agent_dispatch' END
+                       FROM workbench_session_events prior
+                       WHERE prior.session_id=e.session_id AND prior.task_id=e.task_id AND prior.cursor<e.cursor
+                         AND prior.event_type IN ('task/received','agent/assigned','agent/paused')
+                         AND prior.kind='task'
+                         AND 1 = (SELECT count(*) FROM workbench_session_events start
+                           WHERE start.session_id=e.session_id AND start.task_id=e.task_id
+                             AND start.kind='task' AND start.event_type='task/received'
+                             AND start.cursor<=prior.cursor AND start.payload->>'human_role'='per_step'
+                             AND start.payload->>'ai_role'='per_step')
+                       ORDER BY prior.cursor DESC LIMIT 1
+                    ) END AS task_dispatch,
                     (SELECT original.payload->'agent_dispatch' FROM workbench_turn_requests req
                      JOIN workbench_session_events original ON original.session_id=req.session_id
                          AND original.cursor=req.cursor AND original.event_type='turn/requested'

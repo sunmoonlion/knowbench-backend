@@ -197,9 +197,40 @@ def producer_isolation(attempts, slot):
     refs = producer["refs"]
     thread = refs.get("instruction_thread") or {}
     gateway = (refs.get("instruction_gateway") or {}).get("uid")
-    if not (thread.get("worker") and thread.get("thread") and gateway):
+    if (
+        not isinstance(thread, dict)
+        or set(thread) != {"worker", "thread"}
+        or not all(
+            isinstance(item, str) and item.strip()
+            for item in (*thread.values(), gateway)
+        )
+    ):
         raise CapabilityError("Missing isolated producer identity")
     return {"attempt_id": str(producer["id"]), "gateway": gateway, **thread}
+
+
+def check_isolation(attempts, predecessors, refs):
+    """Check the same sealed predecessor identities at dispatch and later inspection."""
+    priors = [producer_isolation(attempts, name) for name in predecessors]
+    identities = [
+        refs.get("independent_review"),
+        *refs.get("additional_isolation", []),
+    ]
+    worker = refs.get("instruction_thread") or {}
+    if (
+        identities != priors
+        or any(
+            len({prior[key] for prior in priors}) != len(priors)
+            for key in ("gateway", "worker", "thread", "attempt_id")
+        )
+        or any(
+            (refs.get("instruction_gateway") or {}).get("uid") == prior["gateway"]
+            or worker.get("worker") == prior["worker"]
+            or worker.get("thread") == prior["thread"]
+            for prior in priors
+        )
+    ):
+        raise CapabilityError("Review execution no longer matches its isolated handoff")
 
 
 async def step_context(repo, task, attempt):
@@ -244,21 +275,7 @@ async def step_context(repo, task, attempt):
     predecessors = isolation_sources(edge, steps[:index])
     if predecessors:
         attempts = await repo.list_attempts(str(task["id"]))
-        priors = [producer_isolation(attempts, name) for name in predecessors]
-        identities = [
-            refs.get("independent_review"),
-            *refs.get("additional_isolation", []),
-        ]
-        worker = refs.get("instruction_thread") or {}
-        if identities != priors or any(
-            (refs.get("instruction_gateway") or {}).get("uid") == prior["gateway"]
-            or worker.get("worker") == prior["worker"]
-            or worker.get("thread") == prior["thread"]
-            for prior in priors
-        ):
-            raise CapabilityError(
-                "Review execution no longer matches its isolated handoff"
-            )
+        check_isolation(attempts, predecessors, refs)
     if refs.get("input_bindings") != bindings or refs.get("arguments_digest") != digest(
         inputs
     ):

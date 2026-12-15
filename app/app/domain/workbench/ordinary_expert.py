@@ -14,6 +14,7 @@ from app.domain.workbench.formal_method_generated import (
     Digest,
     MethodRef,
     Orchestration,
+    ReviewPhaseStep,
     Strict,
     ToolProcedure,
 )
@@ -145,6 +146,18 @@ class ConsumerPlan(Strict):
     @property
     def definition_digest(self):
         return self.reference.digest
+
+    def matches_route(self, slot: str, step, quote: dict) -> bool:
+        """Both dispatch and later receipt checks use the same approved policy."""
+        expected = self.policies.get(slot)
+        if isinstance(step, ReviewPhaseStep) and step.iteration:
+            expected = self._review_rounds[step.iteration - 1]["policies"].get(
+                step.template
+            )
+        basis = {
+            k: v for k, v in quote.items() if k not in ("snapshot_digest", "caller")
+        }
+        return digest(basis) == expected
 
     def execution_source(self, method, slot: str | None = None):
         if slot and slot in self.slot_sources:

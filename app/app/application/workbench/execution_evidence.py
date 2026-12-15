@@ -8,14 +8,25 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 
 from app.application.ports.workbench import WorkbenchStore
+from app.application.workbench.collaboration_runtime import review_participant
 from app.application.workbench.default_agent import Assignment
-from app.application.workbench.instruction_evidence import instruction_charge
+from app.application.workbench.instruction_evidence import (
+    settled_instruction_model,
+)
+from app.application.workbench.review_route_evidence import isolated, review_route
 from app.application.workbench.script_budget import cost_proof
-from app.domain.workbench.ai_roles import INTERACTOR, NO_AI, RoleUnavailable
+from app.domain.workbench.ai_roles import (
+    INTERACTOR,
+    NO_AI,
+    REVIEWER,
+    RoleUnavailable,
+    instruction_role,
+)
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import NotFound, StaleStateVersion, WorkbenchError
 from app.domain.workbench.formal_adapter import matches_retained_tool
 from app.domain.workbench.formal_host import validate_host_call
+from app.domain.workbench.instruction_requests import receipt_reused
 from app.domain.workbench.review_routes import Identifier, RouteKey
 from app.domain.workbench.source_tasks import PACK_SOURCE, SourceTask
 
@@ -45,6 +56,11 @@ class ExecutionEvidence(BaseModel):
     reported_model: str | None = None
     reported_provider: str | None = None
     reported_family: str | None = None
+    member: Literal["original", "separate"] | None = None
+    isolation_check: Literal["verified", "unverified"] | None = None
+    family_check: Literal["different", "same", "unverified", "model_changed"] | None = (
+        None
+    )
     enabled_tools: list[str] | None = None
     model_source: Literal["executor", "provider", "conflict"] | None = None
     calls: dict[str, int] | None = None
@@ -319,6 +335,153 @@ async def _attempt_debit(
         return None
 
 
+def _member(
+    receipt: dict, assigned: Assignment, attempt: dict
+) -> Literal["original", "separate"] | None:
+    # A continuation can retain an earlier work_id. Compare against the
+    # assignment actually in force at opening, never the current default.
+    try:
+        prior = Assignment.model_validate(receipt.get("task_dispatch"))
+        refs = attempt.get("refs") or {}
+        role = assigned.require_role()
+        if (
+            prior.definition_id != assigned.definition_id
+            or receipt["assignment"] != refs.get("agent_dispatch")
+            or receipt["role"] != attempt["role"]
+            or receipt["step_id"] != attempt["step_id"]
+            or prior.definition_version != assigned.definition_version
+            or prior.work_id != assigned.work_id
+            or prior.collaboration != assigned.collaboration
+            or prior.agent_id is not None
+            or not prior.participant_id
+            or prior.ai_role is not None
+            or prior.role_version is not None
+            or assigned.role_phase != refs.get("review_phase")
+            or attempt["role"] not in ("execute", "judge", "acceptance")
+            or (attempt["role"] in ("judge", "acceptance") and role != REVIEWER)
+            or (
+                "instruction_quote" in refs
+                and role != instruction_role(assigned.role_phase)
+            )
+        ):
+            return None
+        member = refs.get("review_member")
+        if member is None:
+            return (
+                "original" if prior.participant_id == assigned.participant_id else None
+            )
+        if (
+            not isinstance(member, str)
+            or not member
+            or "instruction_quote" not in refs
+            or (prior.collaboration and prior.collaboration.mode == "single")
+            or assigned.participant_id == prior.participant_id
+        ):
+            return None
+        return (
+            "separate"
+            if assigned.participant_id
+            == review_participant(str(attempt["task_id"]), member)
+            else None
+        )
+    except (ValueError, RoleUnavailable):
+        return None
+
+
+async def _review_families(
+    repo: WorkbenchStore,
+    task: dict,
+    attempt: dict,
+    entries: list[dict],
+    result: ExecutionEvidence,
+) -> None:
+    route = review_route(task, attempt)
+    if not route:
+        return
+    attempts = []
+    if route.predecessors:
+        attempts = await repo.list_attempts(str(task["id"]))
+        result.isolation_check = (
+            "verified" if isolated(attempts, attempt, route) else "unverified"
+        )
+    if route.compare:
+        result.family_check = "unverified"
+    if (
+        not result.reported_model
+        or result.operation_status != "succeeded"
+        or not result.planned
+        or result.planned.provider != result.reported_provider
+    ):
+        return
+    if result.reported_model != result.planned.model:
+        result.family_check = "model_changed"
+        return
+    result.reported_family = _label(route.family)
+    if (
+        not route.compare
+        or not result.reported_family
+        or not _label(route.producer_family)
+    ):
+        return
+    # For a comparison, every required output needs a distinct completed
+    # producer and its own matching supplier receipt. Do not use preferences.
+    if result.isolation_check != "verified":
+        return
+    # Only compare against independently identified opening events of this work.
+    events = await repo.list_task_events(str(task["id"]), types=("attempt/opened",))
+    if receipt_reused(
+        attempts, attempt, attempt["refs"]["instruction_usage"]["response_id"]
+    ):
+        return
+    for slot in route.compare:
+        candidates = [
+            a for a in attempts if a["step_id"] == slot and a["status"] == "COMPLETED"
+        ]
+        if len(candidates) != 1:
+            return
+        producer = candidates[0]
+        prior = review_route(task, producer)
+        receipt = _label(settled_instruction_model(task, producer, entries))
+        if (
+            not prior
+            or not receipt
+            or prior.family != route.producer_family
+            or receipt != producer.get("model")
+            or str(producer["session_id"]) != result.session_id
+        ):
+            return
+        openings = [e for e in events if str(e["attempt_id"]) == str(producer["id"])]
+        if len(openings) != 1:
+            return
+        opening = await repo.execution_source(
+            result.session_id, str(openings[0]["id"]), str(task["owner_actor_id"])
+        )
+        if not opening or opening["matches"] != 1:
+            return
+        assigned = _dispatch(opening["assignment"], opening["agent_target"])
+        if (
+            not assigned
+            or assigned.human_role != "not_required"
+            or not _member(opening, assigned, producer)
+            or not assigned.planned_model
+            or assigned.planned_model.model != receipt
+            or assigned.planned_model.provider != producer.get("model_provider")
+        ):
+            return
+        prev = await repo.attempt_operation(
+            str(task["owner_actor_id"]), str(task["id"]), str(producer["id"])
+        )
+        if _operation_status(task, producer, prev) != "succeeded":
+            return
+        if receipt_reused(
+            attempts, producer, producer["refs"]["instruction_usage"]["response_id"]
+        ):
+            return
+    result.family_check = (
+        "different" if result.reported_family != route.producer_family else "same"
+    )
+
+
 async def _attempt(
     repo: WorkbenchStore, owner: str, source: dict, result: ExecutionEvidence
 ):
@@ -347,6 +510,10 @@ async def _attempt(
         assigned = _dispatch(source["assignment"], source["agent_target"])
         if not assigned or assigned.human_role != "not_required":
             return
+        member = _member(source, assigned, attempt)
+        if not member:
+            return
+        result.member = member
         result.path = "agent"
         result.planned = assigned.planned_model
     entries = await repo.ledger_list(task_id)
@@ -368,23 +535,18 @@ async def _attempt(
     if not turn or (settled and settled != [turn]):
         return
     if "instruction_quote" in refs:
-        usage = refs.get("instruction_usage") or {}
-        request = refs.get("instruction_request") or {}
-        quote = refs["instruction_quote"]
-        if (
-            usage.get("response_id")
-            and request.get("digest")
-            and settled == [turn]
-            and usage.get("turn_id") == request.get("turn_id") == turn
-            and quote.get("model") == attempt["model"]
-            and quote.get("provider") == attempt["model_provider"]
-            and _label(usage.get("model")) is not None
-            and not refs.get("usage_pending")
-            and instruction_charge(task, attempt, entries)
-        ):
-            result.reported_model = _label(usage["model"])
+        if model := _label(settled_instruction_model(task, attempt, entries)):
+            result.reported_model = model
             result.reported_provider = _label(attempt["model_provider"])
             result.model_source = "provider"
+            tokens = refs["instruction_usage"]["tokens"]
+            if (
+                isinstance(tokens, dict)
+                and type(tokens.get("total")) is int
+                and tokens["total"] >= 0
+            ):
+                result.reported_tokens = tokens["total"]
+        await _review_families(repo, task, attempt, entries, result)
         return
     observe(
         result,

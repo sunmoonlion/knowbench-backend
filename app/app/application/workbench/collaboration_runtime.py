@@ -35,6 +35,11 @@ from app.domain.workbench.states import TASK_TERMINAL, AttemptRole
 log = logging.getLogger(__name__)
 
 
+def review_participant(task_id: str, member: str) -> str:
+    """Blind and comparison phases refer to the same member of this work."""
+    return str(uuid5(UUID(task_id), "review-member:" + member))
+
+
 def _trace(action: str, assignment: Assignment, task_id: str | None = None) -> None:
     # Correlate API and runner with opaque, server-generated IDs only.
     log.info(
@@ -376,11 +381,7 @@ class CollaborationRuntime:
             # Only the approved graph introduces an independent participant.
             # Blind and comparison rounds keep the same reviewer in this work.
             assignment = assignment.model_copy(
-                update={
-                    "participant_id": str(
-                        uuid5(UUID(task_id), "review-member:" + member)
-                    )
-                }
+                update={"participant_id": review_participant(task_id, member)}
             )
         _trace("assign_attempt", assignment, task_id)
         return {"agent_dispatch": assignment.record()}

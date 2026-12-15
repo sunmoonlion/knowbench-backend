@@ -62,6 +62,23 @@ class InstructionRoute:
         }
 
 
+def receipt_reused(attempts, current, response_id: str) -> bool:
+    """A response belongs to one attempt in this task at its issuing endpoint.
+
+    Unrelated providers may use the same response number.
+    """
+    endpoint = current["refs"]["instruction_quote"]["base_url"]
+    for sibling in attempts:
+        if str(sibling["id"]) == str(current["id"]):
+            continue
+        refs = sibling.get("refs") or {}
+        if (refs.get("instruction_quote") or {}).get("base_url") == endpoint and (
+            refs.get("instruction_usage") or {}
+        ).get("response_id") == response_id:
+            return True
+    return False
+
+
 def instruction_usage_cost(quote, claim, usage: Usage):
     if (
         any(type(n) is not int or n < 0 for n in usage.as_json().values())

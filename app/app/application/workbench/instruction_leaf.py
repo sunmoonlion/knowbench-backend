@@ -9,6 +9,8 @@ from app.application.workbench.formal_orchestration_execution import (
     step_call_key,
     step_context,
 )
+from app.application.workbench.instruction_evidence import settled_instruction_model
+from app.application.workbench.review_route_evidence import review_route
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.formal_execution import (
     dependency_for_step,
@@ -19,7 +21,7 @@ from app.domain.workbench.formal_execution import (
 )
 from app.domain.workbench.formal_host import validate_host_call
 from app.domain.workbench.formal_method_generated import ReviewPhaseStep
-from app.domain.workbench.instruction_requests import instruction_job
+from app.domain.workbench.instruction_requests import instruction_job, receipt_reused
 from app.domain.workbench.method_authorization import (
     MethodAuthorization,
     check_delegation,
@@ -156,6 +158,7 @@ async def leaf_quote(svc, owner, task, snapshot):
                 else edge.different_family_from
             )
             attempts = await svc.repo.list_attempts(str(task["id"]))
+            entries = await svc.repo.ledger_list(str(task["id"]))
             for producer in required:
                 completed = [
                     a
@@ -168,26 +171,21 @@ async def leaf_quote(svc, owner, task, snapshot):
                 prior = refs["instruction_quote"]
                 if (
                     prior.get("family") != route.get("producer_family")
-                    or (refs.get("instruction_usage") or {}).get("model")
+                    or (ordinary and not review_route(task, completed[0]))
+                    or settled_instruction_model(task, completed[0], entries)
                     != prior["model"]
+                    or receipt_reused(
+                        attempts, completed[0], refs["instruction_usage"]["response_id"]
+                    )
                 ):
                     raise CapabilityError(
                         "The producer model family has no matching supplier receipt"
                     )
         quote = {**route, "caller": caller, "snapshot_digest": task["pack_digest"]}
-    if ordinary:
-        basis = {
-            k: v for k, v in quote.items() if k not in ("snapshot_digest", "caller")
-        }
-        expected = snapshot.policies.get(slot)
-        if isinstance(active_step, ReviewPhaseStep) and active_step.iteration:
-            expected = snapshot._review_rounds[active_step.iteration - 1][
-                "policies"
-            ].get(active_step.template)
-        if digest(basis) != expected:
-            raise CapabilityError(
-                "Instruction account, route or price changed since confirmation"
-            )
+    if ordinary and not snapshot.matches_route(slot, active_step, quote):
+        raise CapabilityError(
+            "Instruction account, route or price changed since confirmation"
+        )
     return quote
 
 
