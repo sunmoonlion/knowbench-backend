@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
@@ -37,10 +38,14 @@ class Strict(BaseModel):
 
 
 class CreateProject(Strict):
-    environment_id: str = Field(max_length=64)
+    request_id: UUID
+    title: str = Field(min_length=1, max_length=200, pattern=r"\S")
+
+
+class BindDirectory(Strict):
+    environment_id: UUID
     workspace_root: str = Field(min_length=1, max_length=1024)
     path: str = Field(default="", max_length=1024)
-    title: str | None = Field(default=None, max_length=400)
 
 
 class ChangeProject(Strict):
@@ -93,15 +98,53 @@ async def create_project(
     body: CreateProject,
     principal: Principal = Depends(get_web_current_user),
     session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    """The project selector creates only the owner's project. No file operation."""
+    try:
+        return await ProjectService(workbench_store(session)).create_named(
+            owner_actor_id=_actor(principal),
+            title=body.title,
+            request_id=str(body.request_id),
+        )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.get("/projects/requests/{request_id}")
+async def locate_project_request(
+    request_id: UUID,
+    principal: Principal = Depends(get_web_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    """新建窗口遇到丢回包或重开时，仅查本人的原操作，不另建项目。"""
+    row = await workbench_store(session).project_for_request(
+        owner_actor_id=_actor(principal), request_id=str(request_id)
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="project request unavailable")
+    return {
+        "id": str(row["id"]),
+        "title": row["title"],
+        "archived": row["archived_at"] is not None,
+    }
+
+
+@router.put("/projects/{project_id}/directory")
+async def bind_project_directory(
+    project_id: str,
+    body: BindDirectory,
+    principal: Principal = Depends(get_web_current_user),
+    session: AsyncSession = Depends(get_db_session),
     agent: AgentService | None = Depends(optional_agent_service),
 ) -> dict[str, Any]:
+    """Called by the project page after the owner chooses a prepared directory."""
     try:
-        return await ProjectService(workbench_store(session), agent).create(
+        return await ProjectService(workbench_store(session), agent).bind_directory(
+            project_id,
             owner_actor_id=_actor(principal),
-            environment_id=body.environment_id,
+            environment_id=str(body.environment_id),
             workspace_root=body.workspace_root,
             path=body.path,
-            title=body.title,
         )
     except WorkbenchError as exc:
         raise _http(exc) from exc

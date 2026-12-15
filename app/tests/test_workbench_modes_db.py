@@ -8,6 +8,8 @@ from __future__ import annotations
 import uuid
 from decimal import Decimal
 
+import pytest
+from sqlalchemy import text
 from test_workbench_ledger_db import OWNER
 from test_workbench_ledger_db import db as db
 from test_workbench_runner_db import TOKEN, FakeAppServer, wait_for
@@ -17,6 +19,7 @@ from app.application.workbench.project_service import ProjectService
 from app.application.workbench.session_service import SessionService
 from app.bootstrap.workbench import build_runner
 from app.domain.workbench.capabilities import disabled_mcp_config
+from app.domain.workbench.errors import ProjectDirectoryMissing
 from app.domain.workbench.models import HandoverRequest
 from app.infrastructure.workbench.publisher import RedisPublisher
 from app.infrastructure.workbench.repository import WorkbenchRepository
@@ -199,12 +202,7 @@ async def test_one_thread_goes_from_chat_to_project_to_work(db):
         turns = sent(fake, "turn/start")
         assert [only_settings(t) for t in turns] == [
             {"environments": [], "sandboxPolicy": READ_ONLY, "approvalPolicy": "never"},
-            {
-                "environments": ENVIRONMENT,
-                "cwd": DIRECTORY,
-                "sandboxPolicy": READ_ONLY,
-                "approvalPolicy": "never",
-            },
+            {"environments": [], "sandboxPolicy": READ_ONLY, "approvalPolicy": "never"},
             {
                 "environments": ENVIRONMENT,
                 "cwd": DIRECTORY,
@@ -221,12 +219,19 @@ async def test_one_thread_goes_from_chat_to_project_to_work(db):
             for r in fake.requests
             if r["method"] in ("thread/inject_items", "turn/start")
         ]
-        assert order == ["thread/inject_items", "turn/start"] * 3
+        # Filing the chat is not a permissions change.
+        assert order == [
+            "thread/inject_items",
+            "turn/start",
+            "turn/start",
+            "thread/inject_items",
+            "turn/start",
+        ]
         notes = [note_of(p) for p in sent(fake, "thread/inject_items")]
         assert "no shell" in notes[0]
-        assert DIRECTORY in notes[1] and "read-only" in notes[1]
-        assert DIRECTORY in notes[2] and "WORK mode" in notes[2]
-        assert all("shell tool IS available" in n for n in notes[1:])
+        assert DIRECTORY not in notes[0]
+        assert DIRECTORY in notes[1] and "WORK mode" in notes[1]
+        assert "shell tool IS available" in notes[1]
         async with db() as s:
             events = await WorkbenchRepository(s).list_events(session_id=sid)
         announced = [
@@ -234,7 +239,6 @@ async def test_one_thread_goes_from_chat_to_project_to_work(db):
         ]
         assert [(a["mode"], a["injected"]) for a in announced] == [
             ("chat", True),
-            ("chat_in_project", True),
             ("work", True),
         ]
         assert [a["note"] for a in announced] == [
@@ -278,8 +282,8 @@ async def test_work_starts_writable_with_the_users_approval_policy(db):
         await fake.close()
 
 
-async def test_the_expert_works_writable_on_a_conversation_that_is_a_chat(db):
-    """专家接着用户那条线做：这段对话是聊天，专家的每一轮仍然是可写的。"""
+async def test_old_project_chat_does_not_lend_its_directory_to_an_expert(db):
+    """A historical attachment must not authorize a new session or a handover."""
     fake = FakeAppServer()
     await fake.start()
     try:
@@ -287,9 +291,46 @@ async def test_the_expert_works_writable_on_a_conversation_that_is_a_chat(db):
         runner = build_runner(
             db, publisher=RedisPublisher(None, "t"), runner_id="r1", poll_seconds=0.05
         )
-        sid = await open_conversation(db, sandbox, "chat", project_id)
+        chat = await open_conversation(db, sandbox, "chat", project_id)
+        async with db() as s:
+            await s.execute(
+                text("""update workbench_sessions set environment_id=p.environment_id,
+                project_root=:directory, thread_settings='{"sandbox":"workspace-write"}'::jsonb
+                from workbench_projects p where p.id=project_id and workbench_sessions.id=:sid"""),
+                {"directory": DIRECTORY, "sid": chat},
+            )
+            await s.commit()
         assert await runner.run_once() == 1
-        await say(db, runner, sandbox, sid, "恒瑞医药的毛利率")
+        assert sent(fake, "thread/start")[0]["environments"] == []
+        await say(db, runner, sandbox, chat, "恒瑞医药的毛利率")
+        async with db() as s:
+            repo = WorkbenchRepository(s)
+            with pytest.raises(ProjectDirectoryMissing):
+                await Ledger(repo).handover(
+                    HandoverRequest(
+                        idempotency_key="chat-0001",
+                        session_id=chat,
+                        profile_id="SMOKE",
+                        original_input={"text": "项目里有什么"},
+                        budget_limit=Decimal("2"),
+                    ),
+                    owner_actor_id=OWNER,
+                )
+            assert not await repo.list_tasks(owner_actor_id=OWNER)
+            assert (await repo.get_session(chat))["kind"] == "chat"
+            assert all(
+                c["environment_id"] is None
+                for c in await repo.list_sessions(owner_actor_id=OWNER)
+            )
+            assert (
+                await s.scalar(
+                    text("select project_root from workbench_sessions where id=:id"),
+                    {"id": chat},
+                )
+                == DIRECTORY
+            )
+        sid = await open_conversation(db, sandbox, "expert", project_id)
+        assert await runner.run_once() == 1
         async with db() as s:
             task = await Ledger(WorkbenchRepository(s)).handover(
                 HandoverRequest(
@@ -321,10 +362,11 @@ async def test_the_expert_works_writable_on_a_conversation_that_is_a_chat(db):
                 "sandboxPolicy": WRITE,
                 "approvalPolicy": "on-request",
             }
-        assert len({t["threadId"] for t in turns}) == 1
+        assert len({t["threadId"] for t in turns}) == 2
+        assert turns[0]["threadId"] not in {t["threadId"] for t in turns[1:]}
         async with db() as s:
-            session = await WorkbenchRepository(s).get_session(sid)
-        assert session["kind"] == "expert"  # 交给专家 = 这段对话从此是专家对话（0017）
+            assert (await WorkbenchRepository(s).get_session(sid))["kind"] == "expert"
+            assert (await WorkbenchRepository(s).get_session(chat))["kind"] == "chat"
         await closing(runner)
     finally:
         await fake.close()
@@ -420,9 +462,7 @@ async def test_unavailable_duty_stops_before_the_model_turn(db):
         announced = [
             e["payload"] for e in events if e["type"] == "session/mode_announced"
         ]
-        assert [(a["mode"], a["injected"]) for a in announced] == [
-            ("chat_in_project", False)
-        ]
+        assert [(a["mode"], a["injected"]) for a in announced] == [("chat", False)]
         await closing(runner)
     finally:
         await fake.close()

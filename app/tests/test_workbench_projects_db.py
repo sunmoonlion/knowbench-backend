@@ -373,7 +373,7 @@ async def test_a_chat_is_put_into_a_project_once_and_then_becomes_work(db):
             sid, owner_actor_id=OWNER, project_id=made["id"]
         )
         assert str(attached["project_id"]) == made["id"]
-        assert attached["project_root"] == "/home/u/research/a"
+        assert attached["project_root"] is None and attached["environment_id"] is None
         assert attached["kind"] == "chat"
         again = await service.attach_project(
             sid, owner_actor_id=OWNER, project_id=made["id"]
@@ -385,6 +385,7 @@ async def test_a_chat_is_put_into_a_project_once_and_then_becomes_work(db):
             )
         worked = await service.to_work(sid, owner_actor_id=OWNER)
         assert worked["kind"] == "work"
+        assert worked["project_root"] == "/home/u/research/a"
         assert (await service.to_work(sid, owner_actor_id=OWNER))["kind"] == "work"
         types = [
             e["type"] for e in await WorkbenchRepository(s).list_events(session_id=sid)
@@ -402,7 +403,7 @@ async def test_one_expert_per_project_at_a_time(db):
     env, _ = await machine(db)
     made, other = await project(db, env, "a"), await project(db, env, "b")
     first = await start(db, "work", made["id"])
-    second = await start(db, "chat", made["id"])
+    second = await start(db, "expert", made["id"])
     elsewhere = await start(db, "work", other["id"])
     async with db() as s:
         led = Ledger(WorkbenchRepository(s))
@@ -420,7 +421,7 @@ async def test_one_expert_per_project_at_a_time(db):
             waiting_session["wheel"] == "user"
             and waiting_session["active_task_id"] is None
         )
-        assert waiting_session["kind"] == "expert"  # 交给专家 = 这段对话从此是专家对话
+        assert waiting_session["kind"] == "expert"
         assert (await repo.active_task_of_project(made["id"]))["id"] == __import__(
             "uuid"
         ).UUID(task["task_id"])
@@ -439,7 +440,7 @@ async def test_one_expert_per_project_at_a_time(db):
         started = await repo.get_session(second["session_id"])
         assert started["wheel"] == "runtime"
         assert str(started["active_task_id"]) == queued["task_id"]
-        third = await start(db, "chat", made["id"])
+        third = await start(db, "expert", made["id"])
         again = await led.handover(
             ask(third["session_id"], "k-0000-0004"), owner_actor_id=OWNER
         )
@@ -666,7 +667,7 @@ async def test_the_next_expert_starts_when_the_first_one_ends(db):
     env, _ = await machine(db)
     made = await project(db, env, "q")
     first = await start(db, "work", made["id"])
-    second = await start(db, "chat", made["id"])
+    second = await start(db, "expert", made["id"])
     async with db() as s:
         repo = WorkbenchRepository(s)
         led = Ledger(repo)

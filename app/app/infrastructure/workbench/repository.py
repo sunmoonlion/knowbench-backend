@@ -28,6 +28,7 @@ from app.application.dto.outbox import OutboxEvent
 from app.application.workbench import collaboration_runtime
 from app.domain.workbench.ai_roles import INTERACTOR
 from app.domain.workbench.errors import (
+    IdempotencyConflict,
     KnowbotInvalid,
     KnowbotTestConflict,
     MachineStillConnected,
@@ -91,6 +92,15 @@ INCUBATION_JSON = frozenset({"request", "handback"})
 
 def _j(v: Any) -> str:
     return json.dumps(v, ensure_ascii=False, default=str)
+
+
+def _session_view(row: Any) -> dict[str, Any]:
+    # Pre-0078 chats may still carry the directory copied by project attachment.
+    # Keep the original record for history. Membership grants no file scope.
+    result = dict(row)
+    if result["kind"] == "chat":
+        result.update(environment_id=None, project_root=None, thread_settings={})
+    return result
 
 
 def _event(row: Any) -> dict[str, Any]:
@@ -519,6 +529,77 @@ class WorkbenchRepository(
         return dict(row) if row else None
 
     # ---------- projects ----------
+    async def project_for_request(
+        self, *, owner_actor_id: str, request_id: str
+    ) -> dict[str, Any] | None:
+        result = await self.session.execute(
+            text("""
+            select * from workbench_projects
+            where owner_actor_id=:actor and creation_request_id=:request and purpose='user'
+        """),
+            {"actor": owner_actor_id, "request": request_id},
+        )
+        record = result.mappings().first()
+        return dict(record) if record else None
+
+    async def register_named_project(
+        self, *, owner_actor_id: str, title: str, request_id: str, digest: str
+    ) -> dict[str, Any]:
+        # Concurrent callers wait at the unique key. A replay never renames,
+        # restores or touches the original project's last activity.
+        values = {
+            "actor": owner_actor_id,
+            "request": request_id,
+            "digest": digest,
+            "title": title,
+        }
+        inserted = await self.session.execute(
+            text("""
+            insert into workbench_projects
+              (owner_actor_id,title,creation_request_id,creation_digest,environment_id,workspace_root,path)
+            values (:actor,:title,:request,:digest,null,null,null)
+            on conflict (owner_actor_id,creation_request_id) do nothing returning *
+        """),
+            values,
+        )
+        record = inserted.mappings().first()
+        if record is None:
+            previous = await self.project_for_request(
+                owner_actor_id=owner_actor_id, request_id=request_id
+            )
+            if not previous or previous["creation_digest"] != digest:
+                raise IdempotencyConflict("project request reused with another title")
+            return previous
+        return dict(record)
+
+    async def bind_project_directory(
+        self,
+        project_id: str,
+        *,
+        owner_actor_id: str,
+        environment_id: str,
+        workspace_root: str,
+        path: str,
+    ) -> None:
+        result = await self.session.execute(
+            text("""
+            update workbench_projects set environment_id=:env,workspace_root=:root,path=:path,
+                directory_verified_at=clock_timestamp(), updated_at=now()
+            where id=:id and owner_actor_id=:actor and archived_at is null and purpose='user'
+              and (environment_id is null or
+                   (environment_id=:env and workspace_root=:root and path=:path))
+            returning id"""),
+            {
+                "id": project_id,
+                "actor": owner_actor_id,
+                "env": environment_id,
+                "root": workspace_root,
+                "path": path,
+            },
+        )
+        if result.scalar_one_or_none() is None:
+            raise StaleStateVersion("project directory changed")
+
     async def create_project(
         self,
         *,
@@ -703,20 +784,24 @@ class WorkbenchRepository(
         await self.capability_initialize(owner_actor_id, sid)
         return sid
 
-    async def attach_session_project(
-        self,
-        session_id: str,
-        *,
-        project_id: str,
-        environment_id: str,
-        project_root: str,
-    ) -> None:
+    async def attach_session_project(self, session_id: str, *, project_id: str) -> None:
         await self.session.execute(
             text(
-                """update workbench_sessions set project_id = :p, environment_id = :e, project_root = :r,
+                """update workbench_sessions set project_id = :p, environment_id=null,project_root=null,
                    last_active_at = now() where id = :id and project_id is null"""
             ),
-            {"p": project_id, "e": environment_id, "r": project_root, "id": session_id},
+            {"p": project_id, "id": session_id},
+        )
+
+    async def start_session_work(
+        self, session_id: str, *, environment_id: str, project_root: str
+    ) -> None:
+        await self.session.execute(
+            text("""
+            update workbench_sessions set kind='work',environment_id=:env,project_root=:root,
+                last_active_at=now() where id=:sid and kind='chat'
+        """),
+            {"sid": session_id, "env": environment_id, "root": project_root},
         )
 
     async def set_session_kind(self, session_id: str, kind: str) -> None:
@@ -771,7 +856,7 @@ class WorkbenchRepository(
                 raise NotFound("session not found", session_id=session_id)
             if self.browser_view and row["origin"] == "knowlab-test":
                 raise TestManagedInKnowlab("Manage this test in knowlab")
-        return dict(row)
+        return _session_view(row)
 
     async def list_sessions(
         self,
@@ -794,7 +879,7 @@ class WorkbenchRepository(
             text(sql + " order by last_active_at desc"),
             {"o": owner_actor_id, "p": project_id},
         )
-        return [dict(m) for m in r.mappings().all()]
+        return [_session_view(m) for m in r.mappings().all()]
 
     async def archive_session(self, session_id: str, *, archived: bool) -> None:
         """从工作台移除（或找回）一段对话：只改标记，历史与审批日志都留着。"""
@@ -3884,7 +3969,7 @@ class WorkbenchRepository(
             {"t": thread_id},
         )
         row = r.mappings().first()
-        return dict(row) if row else None
+        return _session_view(row) if row else None
 
     async def attempt_for_runtime_turn(
         self, *, session_id: str, turn_id: str

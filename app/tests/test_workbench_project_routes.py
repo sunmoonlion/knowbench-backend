@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 
 import pytest
@@ -22,14 +23,23 @@ async def machine(http, *, sandbox=True):
             json={"name": "pc", "roots": [ROOT, "/home/u/notes"]},
         )
     ).json()["environment_id"]
+    await http.seed_directory_reader()
     if sandbox:
         await http.seed_sandbox()
     return env
 
 
 async def project(http, env, path="hengrui", **more):
-    return await http.post(
+    made = await http.post(
         "/api/workbench/projects",
+        json={
+            "request_id": str(uuid.uuid4()),
+            "title": more.pop("title", path.split("/")[-1]),
+        },
+    )
+    assert made.status_code == 201
+    return await http.put(
+        "/api/workbench/projects/" + made.json()["id"] + "/directory",
         json={"environment_id": env, "workspace_root": ROOT, "path": path, **more},
     )
 
@@ -43,7 +53,8 @@ async def test_workspace_then_project_then_conversations(make_client, db):  # no
         assert spaces["workspaces"][0]["environment_id"] == env
 
         created = await project(http, env, "2025/恒瑞医药")
-        assert created.status_code == 201
+        assert created.status_code == 200
+        assert created.json()["directory_status"] == "verified"
         made = created.json()
         assert made["directory"] == "/home/u/research/2025/恒瑞医药"
         assert made["title"] == "恒瑞医药"
@@ -123,23 +134,44 @@ async def test_a_project_cannot_leave_its_workspace(make_client, db, path):  # n
         refused = await project(http, env, path)
         assert refused.status_code == 400
         assert refused.json()["code"] == "project_path_invalid"
-        assert (await http.get("/api/workbench/projects")).json()["projects"] == []
+        (unbound,) = (await http.get("/api/workbench/projects")).json()["projects"]
+        assert unbound["directory"] is None and unbound["environment_id"] is None
 
 
 async def test_project_rules_over_http(make_client, db):  # noqa: F811
     async with make_client(A) as http:
         env = await machine(http)
         first = (await project(http, env)).json()
-        again = await project(http, env)
-        assert again.status_code == 409 and again.json()["code"] == "project_exists"
-        outside = await http.post(
+        second = await http.post(
             "/api/workbench/projects",
+            json={"title": "同一目录", "request_id": str(uuid.uuid4())},
+        )
+        second_path = "/api/workbench/projects/" + second.json()["id"]
+        again = await http.put(
+            second_path + "/directory",
+            json={"environment_id": env, "workspace_root": ROOT, "path": "hengrui"},
+        )
+        assert again.status_code == 409 and again.json()["code"] == "project_exists"
+        outside = await http.put(
+            second_path + "/directory",
             json={"environment_id": env, "workspace_root": "/home/u", "path": "x"},
         )
         assert outside.status_code == 400
         assert outside.json()["code"] == "root_outside_whitelist"
-        extra = await project(http, env, "y", owner_actor_id=B)
+        extra = await http.put(
+            second_path + "/directory",
+            json={
+                "environment_id": env,
+                "workspace_root": ROOT,
+                "path": "y",
+                "owner_actor_id": B,
+            },
+        )
         assert extra.status_code == 422
+        assert (await http.get(second_path)).json()["project"][
+            "directory_status"
+        ] == "unbound"
+        assert (await http.delete(second_path)).status_code == 204
 
         path = f"/api/workbench/projects/{first['id']}"
         renamed = await http.patch(path, json={"title": " 恒瑞  研究 "})
@@ -156,7 +188,7 @@ async def test_project_rules_over_http(make_client, db):  # noqa: F811
         kept = await http.get(
             "/api/workbench/projects", params={"include_archived": "true"}
         )
-        assert len(kept.json()["projects"]) == 1
+        assert len(kept.json()["projects"]) == 2
         restored = await http.patch(path, json={"archived": False})
         assert restored.json()["archived"] is False
 
@@ -195,7 +227,8 @@ async def test_a_chat_is_put_into_a_project_becomes_work_and_is_renamed(
         )
         assert attached.status_code == 200
         assert attached.json()["project_id"] == one["id"]
-        assert attached.json()["project_root"] == "/home/u/research/a"
+        assert attached.json()["project_root"] is None
+        assert attached.json()["environment_id"] is None
         moved = await http.post(
             f"/api/workbench/sessions/{sid}/project", json={"project_id": two["id"]}
         )
@@ -210,6 +243,7 @@ async def test_a_chat_is_put_into_a_project_becomes_work_and_is_renamed(
             f"/api/workbench/sessions/{sid}/kind", json={"kind": "work"}
         )
         assert worked.status_code == 200 and worked.json()["kind"] == "work"
+        assert worked.json()["project_root"] == "/home/u/research/a"
 
         named = await http.patch(
             f"/api/workbench/sessions/{sid}", json={"title": "恒瑞的盈利"}
@@ -333,8 +367,12 @@ async def test_nobody_reaches_somebody_elses_projects_or_conversations(
             response = await http.request(method, path, json=body)
             assert response.status_code == 404, (method, path, response.text)
         # 在别人的机器上建项目也不行
-        stolen = await http.post(
+        empty = await http.post(
             "/api/workbench/projects",
+            json={"title": "我的项目", "request_id": str(uuid.uuid4())},
+        )
+        stolen = await http.put(
+            "/api/workbench/projects/" + empty.json()["id"] + "/directory",
             json={"environment_id": env, "workspace_root": ROOT, "path": "x"},
         )
         assert stolen.status_code == 404
@@ -455,3 +493,149 @@ async def test_refused_archive_keeps_original_title(make_client, db):
         state = (await http.get(path)).json()["project"]
         assert state["title"] == made["title"]
         assert state["archived"] is False
+
+
+async def test_new_project_only_needs_a_name_and_recognizes_the_original_request(
+    make_client, db
+):  # noqa: F811
+    url = "/api/workbench/projects"
+    body = {"request_id": str(uuid.uuid4()), "title": "  同名  项目  "}
+    async with make_client(A) as http:
+        for bad in (
+            {"title": "only"},
+            {**body, "title": "   "},
+            {**body, "title": "x" * 201},
+            {**body, "owner_actor_id": B},
+            {**body, "request_id": "bad"},
+            {**body, "environment_id": str(uuid.uuid4())},
+        ):
+            assert (await http.post(url, json=bad)).status_code == 422
+        assert (await http.get(url)).json()["projects"] == []
+        first, retry = await asyncio.gather(
+            http.post(url, json=body), http.post(url, json=body)
+        )
+        assert first.status_code == retry.status_code == 201
+        project = first.json()
+        assert retry.json()["id"] == project["id"]
+        assert project["title"] == "同名 项目"
+        assert project["directory_status"] == "unbound"
+        assert all(
+            project[k] is None
+            for k in [
+                "environment_id",
+                "environment_name",
+                "workspace_root",
+                "path",
+                "directory",
+            ]
+        )
+        assert all("digest" not in k and "request_id" not in k for k in project)
+        p = url + "/" + project["id"]
+        lookup = url + "/requests/" + body["request_id"]
+        assert (await http.get(lookup)).json() == {
+            "id": project["id"],
+            "title": project["title"],
+            "archived": False,
+        }
+        assert (await http.post(url, json={**body, "title": "异文"})).status_code == 409
+        other = (
+            await http.post(url, json={**body, "request_id": str(uuid.uuid4())})
+        ).json()
+        assert other["id"] != project["id"]
+        assert len((await http.get(url)).json()["projects"]) == 2
+        opened = (await http.get(p)).json()
+        assert opened["conversations"] == opened["tasks"] == []
+        assert opened["project"]["directory_status"] == "unbound"
+        assert (
+            await http.patch(p, json={"title": "改名", "archived": True})
+        ).status_code == 200
+        replay = (await http.post(url, json=body)).json()
+        assert (replay["id"], replay["title"], replay["archived"]) == (
+            project["id"],
+            "改名",
+            True,
+        )
+        assert len((await http.get(url)).json()["projects"]) == 1
+        assert (await http.patch(p, json={"archived": False})).status_code == 200
+    async with make_client(B) as http:
+        assert (await http.get(p)).status_code == 404
+        assert (await http.get(lookup)).status_code == 404
+        assert (await http.get(url)).json()["projects"] == []
+        assert (await http.post(url, json=body)).json()["id"] != project["id"]
+    async with db() as session:
+        for table in (
+            "environments",
+            "sandboxes",
+            "sessions",
+            "tasks",
+            "commands",
+            "budget_ledger",
+        ):
+            assert not await session.scalar(
+                text("select count(*) from workbench_" + table)
+            )
+
+
+async def test_chat_within_project_has_no_file_scope_and_binding_requires_a_verified_directory(
+    make_client, db
+):  # noqa: F811
+    from app.interfaces.endpoints.workbench_routes import optional_agent_service
+
+    url = "/api/workbench/projects"
+    async with make_client(A) as http:
+        old = {"workspace_root": ROOT, "environment_id": str(uuid.uuid4()), "path": "d"}
+        assert (await http.post(url, json=old)).status_code == 422
+        assert (await http.get(url)).json()["projects"] == []
+        item = (
+            await http.post(
+                url, json={"request_id": str(uuid.uuid4()), "title": "只有名字"}
+            )
+        ).json()
+        pid = item["id"]
+        bind = url + "/" + pid + "/directory"
+        await http.seed_sandbox()
+        answer = await http.post(
+            "/api/workbench/sessions", json={"kind": "chat", "project_id": pid}
+        )
+        assert answer.status_code == 201
+        session = "/api/workbench/sessions/" + answer.json()["session_id"]
+        assert (
+            await http.post(session + "/kind", json={"kind": "work"})
+        ).status_code == 409
+        assert (
+            await http.post(
+                session + "/handover",
+                json={
+                    "idempotency_key": "not-authorized",
+                    "profile_id": "DATA_QUERY",
+                    "original_input": {"text": "x"},
+                },
+            )
+        ).status_code == 409
+        env = await machine(http, sandbox=False)
+        body = {**old, "environment_id": env}
+        reader = make_client.app.dependency_overrides.pop(optional_agent_service)
+        assert (await http.put(bind, json=body)).status_code == 409
+        make_client.app.dependency_overrides[optional_agent_service] = reader
+        assert (await http.put(bind, json=body)).status_code == 200
+        first = (await http.get(url + "/" + pid)).json()["project"]
+        assert first["directory"] == ROOT + "/d"
+        assert first["directory_status"] == "verified"
+        again = (await http.put(bind, json=body)).json()
+        assert again["directory_verified_at"] == first["directory_verified_at"]
+        assert (
+            await http.put(bind, json={**body, "path": "another"})
+        ).status_code == 409
+        saved = (await http.get(session)).json()["session"]
+        assert saved["kind"] == "chat" and saved["project_id"] == pid
+        assert saved["environment_id"] is None and saved["project_root"] is None
+        async with db() as s:
+            assert not await s.scalar(text("select count(*) from workbench_tasks"))
+            assert not await s.scalar(
+                text("select count(*) from workbench_budget_ledger")
+            )
+            assert (
+                await s.execute(text("select kind from workbench_commands"))
+            ).scalars().all() == ["session.start_thread"]
+    async with make_client(B) as http:
+        assert (await http.put(bind, json=body)).status_code == 404

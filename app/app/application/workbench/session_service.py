@@ -13,6 +13,7 @@ from app.domain.workbench.errors import (
     IdempotencyConflict,
     NoSandbox,
     ProjectBusy,
+    ProjectDirectoryMissing,
     ProjectHeldByExpert,
     ProjectRequired,
     WheelHeldByOther,
@@ -98,13 +99,22 @@ class SessionService:
                 )
             elif chosen in HANDS_ON:
                 raise ProjectRequired("work and expert need a project")
+            bound = (
+                project
+                if chosen in HANDS_ON
+                and project
+                and project["environment_id"] is not None
+                else None
+            )
+            if not bound and chosen in HANDS_ON:
+                raise ProjectDirectoryMissing("choose a working directory first")
             sid = await self.repo.create_session(
                 owner_actor_id=owner_actor_id,
-                environment_id=str(project["environment_id"]) if project else None,
+                environment_id=str(bound["environment_id"]) if bound else None,
                 sandbox_id=str(sandbox["id"]),
                 project_root=(
-                    project_dir(project["workspace_root"], project["path"])
-                    if project
+                    project_dir(bound["workspace_root"], bound["path"])
+                    if bound
                     else None
                 ),
                 agent_target=collaboration_runtime.runtime.select(
@@ -149,18 +159,14 @@ class SessionService:
             project = await ProjectService(self.repo).usable(
                 project_id, owner_actor_id=owner_actor_id
             )
-            directory = project_dir(project["workspace_root"], project["path"])
             await self.repo.attach_session_project(
-                session_id,
-                project_id=str(project["id"]),
-                environment_id=str(project["environment_id"]),
-                project_root=directory,
+                session_id, project_id=str(project["id"])
             )
             await self.repo.append_event(
                 session_id=session_id,
                 kind="session",
                 event_type="session/project_attached",
-                payload={"project_id": str(project["id"]), "project_root": directory},
+                payload={"project_id": str(project["id"])},
             )
             return await self.repo.get_session(session_id)
 
@@ -180,7 +186,16 @@ class SessionService:
                     session_id=session_id,
                 )
             await self._refuse_while_expert_works(session, becoming_work=True)
-            await self.repo.set_session_kind(session_id, ConversationKind.WORK.value)
+            project = await ProjectService(self.repo).usable(
+                str(session["project_id"]), owner_actor_id=owner_actor_id
+            )
+            if project["environment_id"] is None:
+                raise ProjectDirectoryMissing("choose a working directory first")
+            await self.repo.start_session_work(
+                session_id,
+                environment_id=str(project["environment_id"]),
+                project_root=project_dir(project["workspace_root"], project["path"]),
+            )
             await self.repo.append_event(
                 session_id=session_id,
                 kind="session",

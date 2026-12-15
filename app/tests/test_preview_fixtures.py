@@ -20,7 +20,6 @@ from unittest.mock import patch
 
 import httpx
 import pytest
-from cryptography.fernet import Fernet
 from preview_agent_download import preview_download
 from preview_recorder import Recorder
 from preview_replay import HANG, Plan, ReplayAppServer
@@ -285,10 +284,19 @@ class World:
             "/api/workbench/projects",
             expect=201,
             json_body={
+                "title": title or name.split("/")[-1],
+                "request_id": str(uuid.uuid4()),
+            },
+        )
+        await self.http.seed_directory_reader()
+        await self.rec.call(
+            self.http,
+            "PUT",
+            "/api/workbench/projects/" + made["id"] + "/directory",
+            json_body={
                 "environment_id": self.environment,
                 "workspace_root": WORKSPACE,
                 "path": name,
-                **({"title": title} if title else {}),
             },
         )
         self.projects[name] = made["id"]
@@ -449,12 +457,12 @@ async def sandbox_status(rec: Recorder, http) -> None:
     """设置页要看「我的沙箱」的状态。云端拉起沙箱那一套在测试里用替身：
     样例里的人没有在云端拉起过沙箱，所以答的是「还没有」。"""
     app = http._transport.app
-    app.dependency_overrides[credential_cipher] = lambda: Fernet(Fernet.generate_key())
+    app.dependency_overrides[credential_cipher] = lambda: http.directory_cipher
     app.dependency_overrides[provisioning_backends] = lambda: (
         HttpProvisioner(
             ProvisionerConfig(
                 url="http://prov",
-                token="preview",
+                token="prov-secret",
                 model_provider="kimi",
                 model="kimi-k3",
                 provider_base_url="https://api.moonshot.cn/v1",

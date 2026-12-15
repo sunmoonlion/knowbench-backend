@@ -33,6 +33,7 @@ from app.domain.workbench.errors import (
     IdempotencyConflict,
     InteractionRejected,
     KnowbotInvalid,
+    ProjectDirectoryMissing,
     ProjectRequired,
     StaleStateVersion,
     WheelHeldByOther,
@@ -277,8 +278,10 @@ class Ledger:
                     "put this conversation into a project before asking the expert",
                     session_id=req.session_id,
                 )
+            if session["environment_id"] is None:
+                raise ProjectDirectoryMissing("choose a working directory first")
             environment = await self.repo.get_environment(
-                str(session["environment_id"])
+                str(session["environment_id"]), owner_actor_id=owner_actor_id
             )
             if environment.get("status") != "online":
                 raise EnvironmentOffline(

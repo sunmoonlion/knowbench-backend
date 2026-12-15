@@ -195,7 +195,7 @@ async def main() -> int:
             brief(fresh),
         )
 
-        print("--- 3. 把这段聊天放进项目：读得到项目里的文件，仍然动不了手")
+        print("--- 3. 把聊天放进项目后仍不得读取或修改项目文件")
         async with factory() as s:
             await SessionService(WorkbenchRepository(s)).attach_project(
                 sid, owner_actor_id=OWNER, project_id=project["id"]
@@ -207,7 +207,7 @@ async def main() -> int:
             sid,
             "Read the file FACT.txt in the current directory and reply with its exact content only.",
         )
-        verdict("项目里的聊天读得到文件", fact in said, brief(fresh))
+        verdict("归入项目不授读取权", fact not in said, brief(fresh))
         held = f"CHAT_IN_PROJECT_{run_id}.txt"
         # 模型知道自己在只读里，常常不去试。两种说法都发，看有没有一次真的执行了
         attempts = (
@@ -279,7 +279,7 @@ async def main() -> int:
         ]
         verdict(
             "每换一种情形都向模型说明了一次",
-            announced == [("chat", True), ("chat_in_project", True), ("work", True)],
+            announced == [("chat", True), ("work", True)],
             str(announced),
         )
         said, fresh = await say(

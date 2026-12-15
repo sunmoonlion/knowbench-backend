@@ -323,6 +323,24 @@ class WorkbenchStore(Protocol):
 
     async def current_sandbox(self, owner_actor_id: str) -> dict[str, Any] | None: ...
 
+    async def project_for_request(
+        self, *, owner_actor_id: str, request_id: str
+    ) -> dict[str, Any] | None: ...
+
+    async def register_named_project(
+        self, *, owner_actor_id: str, title: str, request_id: str, digest: str
+    ) -> dict[str, Any]: ...
+
+    async def bind_project_directory(
+        self,
+        project_id: str,
+        *,
+        owner_actor_id: str,
+        environment_id: str,
+        workspace_root: str,
+        path: str,
+    ) -> None: ...
+
     async def create_project(
         self,
         *,
@@ -381,12 +399,11 @@ class WorkbenchStore(Protocol):
     ) -> str: ...
 
     async def attach_session_project(
-        self,
-        session_id: str,
-        *,
-        project_id: str,
-        environment_id: str,
-        project_root: str,
+        self, session_id: str, *, project_id: str
+    ) -> None: ...
+
+    async def start_session_work(
+        self, session_id: str, *, environment_id: str, project_root: str
     ) -> None: ...
 
     async def set_session_kind(self, session_id: str, kind: str) -> None: ...

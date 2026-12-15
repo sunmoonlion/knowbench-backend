@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from typing import Any
 
 from app.application.ports.workbench import WorkbenchStore
-from app.application.workbench.agent_service import AgentRefused, AgentService
+from app.application.workbench.agent_service import (
+    AgentRefused,
+    AgentService,
+    validate_path,
+)
 from app.application.workbench.catalog import expert_name
 from app.domain.workbench.errors import (
+    MachineNotConnected,
     NotFound,
     ProjectArchived,
     ProjectBusy,
@@ -47,12 +53,15 @@ class ProjectService:
         self.repo = repo
         self.agent = agent
 
-    async def directory_state(self, owner_actor_id: str, directory: str) -> str | None:
+    async def directory_state(
+        self, owner_actor_id: str, directory: str, *, relay_user: str | None = None
+    ) -> str | None:
         """经会合点服务流问代理这个目录：dir / file / other / missing；问不到（没配通道、没配对、代理离线或旧版）给 None。"""
         if self.agent is None:
             return None
-        identity = await self.repo.get_relay_identity(owner_actor_id)
-        relay_user = identity.get("relay_user") if identity else None
+        if relay_user is None:
+            identity = await self.repo.get_relay_identity(owner_actor_id)
+            relay_user = identity.get("relay_user") if identity else None
         if not relay_user:
             return None
         try:
@@ -84,12 +93,129 @@ class ProjectService:
         self, project: dict[str, Any], env: dict[str, Any] | None
     ) -> dict[str, Any]:
         row = plain(project)
-        row["directory"] = project_dir(project["workspace_root"], project["path"])
+        row.pop("creation_digest", None)
+        row.pop("creation_request_id", None)
         row["archived"] = project.get("archived_at") is not None
+        if project["environment_id"] is None:
+            row.update(
+                directory=None,
+                directory_status="unbound",
+                environment_name=None,
+                online=False,
+            )
+            return row
+        row["directory"] = project_dir(project["workspace_root"], project["path"])
+        row["directory_status"] = (
+            "verified" if project.get("directory_verified_at") else "unverified"
+        )
         # 机器被移除（账 179）后项目还挂着它：字段不能缺，缺了前端整份清单校验不过
         row["environment_name"] = env["name"] if env is not None else "已移除的机器"
         row["online"] = env is not None and env.get("status") == ONLINE
         return row
+
+    async def create_named(
+        self, *, owner_actor_id: str, title: str, request_id: str
+    ) -> dict[str, Any]:
+        name = clean_title(title)
+        if not name:
+            raise ValueError("project title is required")
+        digest = hashlib.sha256(name.encode()).hexdigest()
+        async with self.repo.transaction():
+            project = await self.repo.register_named_project(
+                owner_actor_id=owner_actor_id,
+                title=name,
+                request_id=request_id,
+                digest=digest,
+            )
+            return self._describe(project, await self._environment(project))
+
+    async def _environment(self, project: dict[str, Any]) -> dict[str, Any] | None:
+        if project["environment_id"] is None:
+            return None
+        return await self.repo.get_environment(
+            str(project["environment_id"]),
+            owner_actor_id=str(project["owner_actor_id"]),
+        )
+
+    async def bind_directory(
+        self,
+        project_id: str,
+        *,
+        owner_actor_id: str,
+        environment_id: str,
+        workspace_root: str,
+        path: str,
+    ) -> dict[str, Any]:
+        relative = clean_relative_path(path)
+
+        async def check(*, lock: bool) -> tuple[dict[str, Any], dict[str, Any], str]:
+            project = await self.repo.get_project(
+                project_id, owner_actor_id=owner_actor_id, for_update=lock
+            )
+            if project.get("archived_at") is not None:
+                raise ProjectArchived("restore the project before choosing a directory")
+            if project["environment_id"] is not None and (
+                str(project["environment_id"]),
+                project["workspace_root"],
+                project["path"],
+            ) != (environment_id, workspace_root, relative):
+                raise ProjectExists("this project already has another directory")
+            env = await self.repo.get_environment(
+                environment_id, owner_actor_id=owner_actor_id, for_update=lock
+            )
+            if env["status"] == "removed":
+                raise NotFound("environment unavailable")
+            if workspace_root not in (env.get("roots") or []):
+                raise RootOutsideWhitelist(
+                    "choose a directory under an authorized root"
+                )
+            assigned = await self.repo.assigned_environment(owner_actor_id)
+            identity = await self.repo.get_relay_identity(owner_actor_id)
+            if (
+                env["status"] != ONLINE
+                or not assigned
+                or str(assigned["id"]) != environment_id
+                or not identity
+                or not identity.get("relay_user")
+                or self.agent is None
+            ):
+                raise MachineNotConnected("reconnect the selected computer")
+            existing = await self.repo.find_project(
+                owner_actor_id=owner_actor_id,
+                environment_id=environment_id,
+                workspace_root=workspace_root,
+                path=relative,
+            )
+            if existing and existing["id"] != project["id"]:
+                raise ProjectExists("another project uses this directory")
+            return project, env, str(identity["relay_user"])
+
+        # Only read metadata. The directory may have been prepared on a previous visit.
+        _, before, relay = await check(lock=False)
+        directory = validate_path(project_dir(workspace_root, relative))
+        if (
+            await self.directory_state(owner_actor_id, directory, relay_user=relay)
+            != "dir"
+        ):
+            raise ProjectDirectoryMissing(
+                "could not confirm this directory on the selected computer"
+            )
+        async with self.repo.transaction():
+            current, env, confirmed = await check(lock=True)
+            if (confirmed, env.get("device_id")) != (relay, before.get("device_id")):
+                raise MachineNotConnected("the connected computer changed")
+            if current.get("directory_verified_at") is None:
+                await self.repo.bind_project_directory(
+                    project_id,
+                    owner_actor_id=owner_actor_id,
+                    environment_id=environment_id,
+                    workspace_root=workspace_root,
+                    path=relative,
+                )
+                current = await self.repo.get_project(
+                    project_id, owner_actor_id=owner_actor_id
+                )
+            return self._describe(current, env)
 
     async def create(
         self,
@@ -197,9 +323,15 @@ class ProjectService:
             for env in await self.repo.list_environments(owner_actor_id=owner_actor_id)
         }
         # 清单不含已移除的机器（账 179）：项目还引用它，补查回来，名字照显示、状态算离线
-        for env_id in {str(p["environment_id"]) for p in projects} - set(envs):
+        for env_id in {
+            str(p["environment_id"])
+            for p in projects
+            if p["environment_id"] is not None
+        } - set(envs):
             try:
-                envs[env_id] = await self.repo.get_environment(env_id)
+                envs[env_id] = await self.repo.get_environment(
+                    env_id, owner_actor_id=owner_actor_id
+                )
             except WorkbenchError:
                 pass
         return [
@@ -210,7 +342,7 @@ class ProjectService:
     async def view(self, project_id: str, *, owner_actor_id: str) -> dict[str, Any]:
         """一个项目，连同它的对话与委托的摘要。"""
         project = await self.repo.get_project(project_id, owner_actor_id=owner_actor_id)
-        env = await self.repo.get_environment(str(project["environment_id"]))
+        env = await self._environment(project)
         active = await self.repo.active_task_of_project(
             str(project["id"]), lane="execution"
         )
@@ -285,7 +417,11 @@ class ProjectService:
             project = await self.repo.get_project(
                 project_id, owner_actor_id=owner_actor_id, for_update=True
             )
-            if archived is False and project["archived_at"] is not None:
+            if (
+                archived is False
+                and project["archived_at"] is not None
+                and project["environment_id"] is not None
+            ):
                 env_id = str(project["environment_id"])
                 await self.repo.get_environment(
                     env_id, owner_actor_id=owner_actor_id, for_update=True

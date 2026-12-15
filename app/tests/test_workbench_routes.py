@@ -82,6 +82,34 @@ def make_client(db, monkeypatch):  # noqa: F811
                         codex_version=codex_version,
                     )
 
+        from cryptography.fernet import Fernet
+
+        client.directory_cipher = Fernet(Fernet.generate_key())
+
+        async def seed_directory_reader():
+            from app.interfaces.endpoints.workbench_routes import optional_agent_service
+
+            class Reader:
+                async def call(self, relay_user, method, params):
+                    assert method == "fs/getMetadata"
+                    return {"type": "dir"}
+
+            async with db() as session:
+                repo = WorkbenchRepository(session)
+                async with repo.transaction():
+                    await repo.put_relay_identity(
+                        actor_id,
+                        relay_user="fixture-" + actor_id,
+                        agent_token_ciphertext=client.directory_cipher.encrypt(
+                            b"test"
+                        ).decode(),
+                        sandbox_token_ciphertext=client.directory_cipher.encrypt(
+                            b"test"
+                        ).decode(),
+                    )
+            app.dependency_overrides[optional_agent_service] = Reader
+
+        client.seed_directory_reader = seed_directory_reader
         client.seed_sandbox = seed_sandbox
         return client
 
@@ -105,13 +133,24 @@ async def bootstrap(http):
         )
     ).json()["environment_id"]
     sb = await http.seed_sandbox()
-    r = await http.post(
-        "/api/workbench/sessions",
+    await http.seed_directory_reader()
+    made = await http.post(
+        "/api/workbench/projects",
+        json={"title": "proj", "request_id": str(uuid.uuid4())},
+    )
+    project = made.json()["id"]
+    linked = await http.put(
+        f"/api/workbench/projects/{project}/directory",
         json={
             "environment_id": env,
-            "sandbox_id": sb,
-            "project_root": "/home/u/research/proj",
+            "workspace_root": "/home/u/research",
+            "path": "proj",
         },
+    )
+    assert linked.status_code == 200
+    r = await http.post(
+        "/api/workbench/sessions",
+        json={"kind": "work", "project_id": project},
     )
     assert r.status_code == 201, r.text
     return env, sb, r.json()["session_id"]
@@ -247,9 +286,25 @@ async def test_validation_and_root_whitelist(make_client):
             )
         ).json()["environment_id"]
         sb = await http.seed_sandbox()
-        r = await http.post(
-            "/api/workbench/sessions",
-            json={"environment_id": env, "sandbox_id": sb, "project_root": "/etc"},
+        for directory in ("/etc", "/home/u/research/allowed"):
+            old = {"environment_id": env, "sandbox_id": sb, "project_root": directory}
+            for body in (
+                old,
+                {**old, "thread_settings": {"sandbox": "workspace-write"}},
+            ):
+                response = await http.post("/api/workbench/sessions", json=body)
+                assert response.status_code == 422
+        assert (await http.get("/api/workbench/projects")).json()["projects"] == []
+        assert (await http.get("/api/workbench/sessions")).json()["sessions"] == []
+        made = (
+            await http.post(
+                "/api/workbench/projects",
+                json={"title": "proj", "request_id": str(uuid.uuid4())},
+            )
+        ).json()
+        r = await http.put(
+            "/api/workbench/projects/" + made["id"] + "/directory",
+            json={"environment_id": env, "workspace_root": "/etc", "path": ""},
         )
         assert r.status_code == 400 and r.json()["code"] == "root_outside_whitelist"
 
@@ -283,23 +338,26 @@ async def test_prefs_flow_into_new_sessions(make_client):
     for policy in ("on-failure", "yolo"):
         r = await http.put("/api/workbench/prefs", json={"approval_policy": policy})
         assert r.status_code == 422
-    env, sb, _first = await bootstrap(http)
-    sid = (
-        await http.post(
-            "/api/workbench/sessions",
-            json={
-                "environment_id": env,
-                "sandbox_id": sb,
-                "project_root": "/home/u/research/p",
-            },
-        )
-    ).json()["session_id"]
+    _env, _sb, sid = await bootstrap(http)
     view = (await http.get(f"/api/workbench/sessions/{sid}")).json()
-    assert view["session"]["thread_settings"] == {
-        "approvalPolicy": "never",
-        "sandbox": "workspace-write",
-        "model": "kimi-k3",
-    }
+    # New sessions use the runner's live preference lookup. They must not
+    # inherit a legacy set of settings supplied by the browser.
+    assert view["session"]["thread_settings"] == {}
+    prefs = (await http.get("/api/workbench/prefs")).json()
+    assert (prefs["approval_policy"], prefs["model"]) == ("never", "kimi-k3")
+    forged = await http.post(
+        "/api/workbench/sessions",
+        json={
+            "kind": "work",
+            "project_id": view["session"]["project_id"],
+            "thread_settings": {
+                "approvalPolicy": "never",
+                "sandbox": "workspace-write",
+                "model": "kimi-k3",
+            },
+        },
+    )
+    assert forged.status_code == 422
 
 
 async def test_credentials_never_echo_the_key(make_client, db):  # noqa: F811

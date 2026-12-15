@@ -118,15 +118,11 @@ class RegisterEnvironment(Strict):
 
 
 class CreateSession(Strict):
-    """两种写法。新的：`kind`（聊天可不给 `project_id`）。旧的：机器、沙箱、完整目录。"""
+    """浏览器按已核项目开会话。运行位置、沙箱和权限不由旧地址指定。"""
 
-    kind: str | None = Field(default=None, pattern=r"^(chat|work|expert)$")
+    kind: str = Field(pattern=r"^(chat|work|expert)$")
     project_id: str | None = Field(default=None, max_length=64)
     title: str | None = Field(default=None, max_length=400)
-    environment_id: str | None = None
-    sandbox_id: str | None = None
-    project_root: str | None = Field(default=None, min_length=1)
-    thread_settings: dict[str, Any] | None = None
 
 
 class StartTurn(Strict):
@@ -615,62 +611,18 @@ async def create_session(
     session: AsyncSession = Depends(get_db_session),
 ):
     repo = workbench_store(session)
-    if body.kind is not None:
-        if (
-            body.environment_id
-            or body.sandbox_id
-            or body.project_root
-            or body.thread_settings is not None
-        ):
-            # 沙箱由后端取；权限由后端按种类定，页面不能传（F-PROJ-03）
-            raise HTTPException(
-                status_code=422,
-                detail="with kind, only project_id and title may be given",
-            )
-        try:
-            result = await SessionService(repo).start(
-                owner_actor_id=_actor(principal),
-                kind=body.kind,
-                project_id=body.project_id,
-                title=body.title,
-            )
-            created = await repo.get_session(result["session_id"])
-            async with repo.transaction():
-                await repo.enqueue_command(
-                    session_id=result["session_id"],
-                    sandbox_id=str(created["sandbox_id"]),
-                    kind="session.start_thread",
-                    payload={},
-                )
-        except WorkbenchError as exc:
-            raise _http(exc) from exc
-        await publish_commands_wakeup()
-        return result
-    if not (body.environment_id and body.sandbox_id and body.project_root):
-        raise HTTPException(
-            status_code=422,
-            detail="environment_id, sandbox_id and project_root are required",
-        )
     try:
-        thread_settings = body.thread_settings
-        if thread_settings is None:  # 用户设置面的偏好进 thread 设置（0002「设置」）
-            prefs = await repo.get_prefs(_actor(principal))
-            thread_settings = {
-                "approvalPolicy": prefs["approval_policy"],
-                "sandbox": "workspace-write",
-            }
-            thread_settings["model"] = DEFAULT_MODEL.model
-        result = await SessionService(repo).create(
+        result = await SessionService(repo).start(
             owner_actor_id=_actor(principal),
-            environment_id=body.environment_id,
-            sandbox_id=body.sandbox_id,
-            project_root=body.project_root,
-            thread_settings=thread_settings,
+            kind=body.kind,
+            project_id=body.project_id,
+            title=body.title,
         )
+        created = await repo.get_session(result["session_id"])
         async with repo.transaction():
             await repo.enqueue_command(
                 session_id=result["session_id"],
-                sandbox_id=body.sandbox_id,
+                sandbox_id=str(created["sandbox_id"]),
                 kind="session.start_thread",
                 payload={},
             )
