@@ -83,6 +83,7 @@ from app.interfaces.http.middleware.auth import (
     get_web_knowbase_token_provider,
     get_web_session_check,
 )
+from app.interfaces.http.web.activity_pages import ActivityPages
 from core.config import get_settings
 
 # 2：项目、对话的种类（PRD/apps/investment.md）。旧的建会话入参仍然接受。
@@ -728,6 +729,8 @@ async def create_session(
 async def list_sessions(
     project_id: str | None = Query(default=None, max_length=64),
     without_project: bool = Query(default=False),
+    limit: int | None = Query(default=None, ge=1, le=100),
+    cursor: str | None = Query(default=None, max_length=160),
     principal: Principal = Depends(get_web_current_user),
     session: AsyncSession = Depends(get_db_session),
 ):
@@ -738,16 +741,23 @@ async def list_sessions(
             await repo.get_project(project_id, owner_actor_id=_actor(principal))
         except WorkbenchError as exc:
             raise _http(exc) from exc
+    pages = ActivityPages(
+        _actor(principal),
+        "sessions",
+        limit,
+        cursor,
+        project_id=project_id,
+        without_project=without_project,
+    )
+    rows = await repo.list_sessions(
+        owner_actor_id=pages.actor,
+        project_id=project_id,
+        without_project=without_project,
+        page=pages.page,
+    )
     return {
         "contract_version": CONTRACT_VERSION,
-        "sessions": [
-            _plain(x)
-            for x in await repo.list_sessions(
-                owner_actor_id=_actor(principal),
-                project_id=project_id,
-                without_project=without_project,
-            )
-        ],
+        **pages.result("sessions", [_plain(x) for x in rows]),
     }
 
 

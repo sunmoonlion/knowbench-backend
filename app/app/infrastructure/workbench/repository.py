@@ -25,6 +25,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from app.application.dto.outbox import OutboxEvent
+from app.application.ports.workbench import ActivityPage
 from app.application.workbench import collaboration_runtime
 from app.domain.workbench.ai_roles import INTERACTOR
 from app.domain.workbench.errors import (
@@ -239,6 +240,40 @@ def _visible_browser_event() -> str:
             where wi.session_id=e.session_id and wi.id::text=e.payload->>'interaction_id'
               and {_owner_wait("wi", True)}
         ))"""
+
+
+def _business_activity(browser_view: bool) -> str:
+    # Evaluate historical and new events under today's visibility. A read,
+    # thread setup, token report or retry heartbeat must never advance a row.
+    visibility = "and " + _visible_browser_event() if browser_view else ""
+    return f"""greatest(s.created_at, (select e.created_at
+        from workbench_session_events e where e.session_id=s.id
+        and e.event_type in (
+            'session/created', 'session/project_attached', 'session/kind_changed',
+            'turn/requested', 'turn/stop_requested', 'turn/completed',
+            'task/received', 'task/state', 'task/cancel_requested',
+            'step/deliverable', 'step/accepted', 'step/rejected', 'step/went_back',
+            'expert/delegation', 'interaction/opened', 'interaction/consumed',
+            'interaction/expired', 'method/permissionsConfirmed', 'method/permissionsRevoked'
+        ) {visibility} order by e.created_at desc limit 1))"""
+
+
+def _activity_query(sql: str, params: dict[str, Any], page: ActivityPage | None):
+    sql = f"select * from ({sql}) listing"
+    if page and page.before:
+        sql += " where (activity_at, id) < (:at, :before_id)"
+        params["at"], params["before_id"] = page.before
+    sql += " order by activity_at desc, id desc"
+    if page:
+        sql += " limit :take"
+        params["take"] = page.limit + 1
+    return text(sql), params
+
+
+def _activity_row(row: Any) -> dict[str, Any]:
+    result = dict(row)
+    result["last_active_at"] = result.pop("activity_at")
+    return result
 
 
 class WorkbenchRepository(
@@ -717,21 +752,28 @@ class WorkbenchRepository(
         return dict(row) if row else None
 
     async def list_projects(
-        self, *, owner_actor_id: str, include_archived: bool = False
+        self,
+        *,
+        owner_actor_id: str,
+        include_archived: bool = False,
+        page: ActivityPage | None = None,
     ) -> list[dict[str, Any]]:
-        r = await self.session.execute(
-            text(
-                f"""select p.*,
-                          (select count(*) from workbench_sessions s where s.project_id = p.id and s.archived_at is null {"and not " + _test_session("s") if self.browser_view else ""}) as conversations,
-                          (select max(s.last_active_at) from workbench_sessions s where s.project_id = p.id and s.archived_at is null {"and not " + _test_session("s") if self.browser_view else ""}) as last_active_at
-                   from workbench_projects p where p.owner_actor_id = :o"""
-                + (" and p.purpose <> 'knowlab-test'" if self.browser_view else "")
-                + ("" if include_archived else " and p.archived_at is null")
-                + " order by p.workspace_root, p.path"
-            ),
-            {"o": owner_actor_id},
-        )
-        return [dict(m) for m in r.mappings().all()]
+        sql = f"""select p.*, stats.conversations,
+                  coalesce(stats.latest, p.created_at) as activity_at
+            from workbench_projects p
+            cross join lateral (
+                select count(*) as conversations, max({_business_activity(self.browser_view)}) as latest
+                from workbench_sessions s where s.project_id=p.id
+                and s.owner_actor_id=p.owner_actor_id and s.archived_at is null
+                {"and not " + _test_session("s") if self.browser_view else ""}
+            ) stats where p.owner_actor_id=:o"""
+        if self.browser_view:
+            sql += " and p.purpose <> 'knowlab-test'"
+        if not include_archived:
+            sql += " and p.archived_at is null"
+        stmt, params = _activity_query(sql, {"o": owner_actor_id}, page)
+        rows = await self.session.execute(stmt, params)
+        return [_activity_row(row) for row in rows.mappings()]
 
     async def update_project(
         self,
@@ -922,21 +964,26 @@ class WorkbenchRepository(
         project_id: str | None = None,
         without_project: bool = False,
         include_archived: bool = False,
+        page: ActivityPage | None = None,
     ) -> list[dict[str, Any]]:
-        sql = "select s.* from workbench_sessions s where owner_actor_id = :o"
+        sql = f"""select s.*, {_business_activity(self.browser_view)} as activity_at
+               from workbench_sessions s
+               left join workbench_projects p on p.id=s.project_id
+               where s.owner_actor_id=:o and (s.project_id is null or p.owner_actor_id=:o)"""
         if self.browser_view:
             sql += " and not " + _test_session("s")
+            sql += " and (s.project_id is null or p.purpose <> 'knowlab-test')"
         if project_id is not None:
-            sql += " and project_id = :p"
+            sql += " and s.project_id=:p"
         if without_project:
-            sql += " and project_id is null"
+            sql += " and s.project_id is null and s.kind='chat'"
         if not include_archived:
-            sql += " and archived_at is null"
-        r = await self.session.execute(
-            text(sql + " order by last_active_at desc"),
-            {"o": owner_actor_id, "p": project_id},
+            sql += " and s.archived_at is null and p.archived_at is null"
+        stmt, params = _activity_query(
+            sql, {"o": owner_actor_id, "p": project_id}, page
         )
-        return [_session_view(m) for m in r.mappings().all()]
+        rows = await self.session.execute(stmt, params)
+        return [_session_view(_activity_row(row)) for row in rows.mappings()]
 
     async def archive_session(self, session_id: str, *, archived: bool) -> None:
         """从工作台移除（或找回）一段对话：只改标记，历史与审批日志都留着。"""
@@ -951,9 +998,7 @@ class WorkbenchRepository(
 
     async def set_session_thread(self, session_id: str, thread_id: str) -> None:
         await self.session.execute(
-            text(
-                "update workbench_sessions set thread_id = :t, last_active_at = now() where id = :id"
-            ),
+            text("update workbench_sessions set thread_id = :t where id = :id"),
             {"t": thread_id, "id": session_id},
         )
 

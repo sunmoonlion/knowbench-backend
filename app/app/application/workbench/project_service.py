@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
-from app.application.ports.workbench import WorkbenchStore
+from app.application.ports.workbench import ActivityPage, WorkbenchStore
 from app.application.workbench.agent_service import (
     AgentRefused,
     AgentService,
@@ -264,10 +264,14 @@ class ProjectService:
             return self._describe(current, env)
 
     async def listing(
-        self, *, owner_actor_id: str, include_archived: bool = False
+        self,
+        *,
+        owner_actor_id: str,
+        include_archived: bool = False,
+        page: ActivityPage | None = None,
     ) -> list[dict[str, Any]]:
         projects = await self.repo.list_projects(
-            owner_actor_id=owner_actor_id, include_archived=include_archived
+            owner_actor_id=owner_actor_id, include_archived=include_archived, page=page
         )
         envs = {
             str(env["id"]): env

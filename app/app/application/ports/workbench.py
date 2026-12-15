@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 from typing import Any, Protocol
@@ -16,6 +17,12 @@ from app.domain.workbench.scheduling import ProjectLane
 
 NotificationHandler = Callable[[str, dict[str, Any]], Awaitable[None]]
 ServerRequestHandler = Callable[[Any, str, dict[str, Any]], Awaitable[None]]
+
+
+@dataclass(frozen=True)
+class ActivityPage:
+    limit: int
+    before: tuple[datetime, str] | None
 
 
 class AppServerError(RuntimeError):
@@ -374,7 +381,11 @@ class WorkbenchStore(Protocol):
     ) -> dict[str, Any] | None: ...
 
     async def list_projects(
-        self, *, owner_actor_id: str, include_archived: bool = False
+        self,
+        *,
+        owner_actor_id: str,
+        include_archived: bool = False,
+        page: ActivityPage | None = None,
     ) -> list[dict[str, Any]]: ...
 
     async def update_project(
@@ -446,6 +457,7 @@ class WorkbenchStore(Protocol):
         project_id: str | None = None,
         without_project: bool = False,
         include_archived: bool = False,
+        page: ActivityPage | None = None,
     ) -> list[dict[str, Any]]: ...
     async def archive_session(self, session_id: str, *, archived: bool) -> None: ...
 

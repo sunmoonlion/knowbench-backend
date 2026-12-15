@@ -31,6 +31,7 @@ from app.interfaces.endpoints.workbench_routes import (
     require_workbench_enabled,
 )
 from app.interfaces.http.middleware.auth import get_web_current_user
+from app.interfaces.http.web.activity_pages import ActivityPages
 
 router = APIRouter(
     prefix="/workbench",
@@ -83,16 +84,19 @@ async def workspaces(
 @router.get("/projects")
 async def list_projects(
     include_archived: bool = Query(default=False),
+    limit: int | None = Query(default=None, ge=1, le=100),
+    cursor: str | None = Query(default=None, max_length=160),
     principal: Principal = Depends(get_web_current_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
     service = ProjectService(workbench_store(session))
-    return {
-        "contract_version": CONTRACT_VERSION,
-        "projects": await service.listing(
-            owner_actor_id=_actor(principal), include_archived=include_archived
-        ),
-    }
+    pages = ActivityPages(
+        _actor(principal), "projects", limit, cursor, include_archived=include_archived
+    )
+    projects = await service.listing(
+        owner_actor_id=pages.actor, include_archived=include_archived, page=pages.page
+    )
+    return {"contract_version": CONTRACT_VERSION, **pages.result("projects", projects)}
 
 
 @router.post("/projects", status_code=201)
