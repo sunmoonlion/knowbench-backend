@@ -552,17 +552,12 @@ class SandboxLink:
         if not scope or not turn_id:
             return
         async with self.runner.stores() as repo, repo.transaction():
-            session = await repo.get_session_by_thread(thread_id)
-            if session:
-                session = await repo.get_session(str(session["id"]), for_update=True)
-                if session.get("thread_id") != thread_id:
-                    return
-                await repo.capability_runtime_event(
-                    str(session["id"]), scope, turn_id, started=True
-                )
+            sid = await self.session_for_thread(thread_id, repo, for_update=True)
+            if sid:
+                await repo.capability_runtime_event(sid, scope, turn_id, started=True)
                 if (thread_id, turn_id) in self.capability_finished:
                     await repo.capability_runtime_event(
-                        str(session["id"]),
+                        sid,
                         scope,
                         turn_id,
                         started=False,
@@ -617,12 +612,17 @@ class SandboxLink:
             self.search_scopes.pop(thread_id, None)
         return prepared["inputs"]
 
+    @staticmethod
+    def reported_model(answer: Any) -> str | None:
+        if not isinstance(answer, dict):
+            return None
+        model = answer.get("model") or (answer.get("thread") or {}).get("model")
+        return model if isinstance(model, str) and model else None
+
     def remember_model(self, thread_id: str, answer: Any) -> str | None:
         """起线、重新装载线的答复里有这条线用的模型。"""
-        if isinstance(answer, dict):
-            model = answer.get("model") or (answer.get("thread") or {}).get("model")
-            if isinstance(model, str) and model:
-                self.models[thread_id] = model
+        if model := self.reported_model(answer):
+            self.models[thread_id] = model
         return self.models.get(thread_id)
 
     async def recall_model(
@@ -787,17 +787,17 @@ class SandboxLink:
         return sid
 
     async def session_for_thread(
-        self, thread_id: str | None, repo: WorkbenchStore
+        self, thread_id: str | None, repo: WorkbenchStore, *, for_update: bool = False
     ) -> str | None:
-        if thread_id is None:
+        if not thread_id:
             return None
-        sid = self.threads.get(thread_id)
-        if sid is None:
-            row = await repo.get_session_by_thread(thread_id)
-            if row is not None:
-                sid = self.bind_session(row)
-                self.threads[thread_id] = sid
-        return sid
+        # The socket can outlive the binding. Its cache can veto a different
+        # recipient, never authorize a late notification or a native request.
+        row = await repo.get_session_by_thread(thread_id, for_update=for_update)
+        if row is None or row.get("thread_id") != thread_id:
+            return None
+        sid = self.bind_session(row)
+        return sid if self.threads.setdefault(thread_id, sid) == sid else None
 
     # ---- 通知 → Session 事件 ----
     async def on_notification(self, method: str, params: dict[str, Any]) -> None:
@@ -825,15 +825,14 @@ class SandboxLink:
         if not thread_id:
             return
         async with self.runner.stores() as repo:
-            session_id = await self.session_for_thread(thread_id, repo)
-            if session_id is None:
-                log.debug("notification without session method=%s", method)
-                return
             async with repo.transaction():
-                # Events take a Session FK lock as well as the cursor advisory
-                # lock. Acquire Session first even for ordinary item/usage
-                # events so concurrent approvals cannot invert those locks.
-                await repo.get_session(session_id, for_update=True)
+                # Lock the exact current session before the cursor advisory lock.
+                session_id = await self.session_for_thread(
+                    thread_id, repo, for_update=True
+                )
+                if session_id is None:
+                    log.debug("notification without session method=%s", method)
+                    return
                 if method.startswith("thread/tokenUsage"):
                     turn_id = params.get("turnId")
                     if (
@@ -3708,32 +3707,41 @@ class Runner:
         except AppServerError as exc:
             raise RuntimeError(f"thread/start rejected: {exc}") from exc
         thread_id = ((result or {}).get("thread") or {}).get("id")
-        if not thread_id:
-            raise RuntimeError(f"thread/start returned no thread id: {result}")
+        if not isinstance(thread_id, str) or not thread_id.strip():
+            raise RuntimeError("thread/start returned no thread id")
         sid = link.bind_session(session)
-        if link.threads.setdefault(thread_id, sid) != sid:
+        if link.threads.get(thread_id, sid) != sid:
             raise RuntimeError("Thread belongs to another session")
-        link.live_threads.add(thread_id)
-        link.search_scopes[thread_id] = (False, False)
-        link.capability_config[thread_id] = disabled_mcp_config()
         payload: dict[str, Any] = {
             "thread_id": thread_id,
             "environment": env_key
             if session.get("project_root") and not lookup
             else None,
-            "model": link.remember_model(thread_id, result),
+            "model": link.reported_model(result),
         }
         if replaced:
             payload["replaced_thread_id"] = replaced
         async with self.stores() as repo:
             async with repo.transaction():
-                await repo.set_session_thread(str(session["id"]), thread_id)
+                current = await repo.get_session(sid, for_update=True)
+                if (
+                    current["thread_id"] != session["thread_id"]
+                    or current["state_version"] != session["state_version"]
+                    or link.bind_session(current) != sid
+                ):
+                    raise StaleStateVersion("Session changed while starting its thread")
+                await repo.set_session_thread(sid, thread_id)
                 ev = await repo.append_event(
                     session_id=str(session["id"]),
                     kind="thread",
                     event_type="session/thread_started",
                     payload=payload,
                 )
+            link.threads[thread_id] = sid
+            link.live_threads.add(thread_id)
+            link.search_scopes[thread_id] = (False, False)
+            link.capability_config[thread_id] = disabled_mcp_config()
+            link.remember_model(thread_id, result)
             await self.publisher.publish(
                 self.publisher.session_channel(str(session["id"])), ev
             )

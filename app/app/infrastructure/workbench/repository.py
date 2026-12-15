@@ -98,11 +98,37 @@ def atomic(method):
 INCUBATION_JSON = frozenset({"request", "handback"})
 
 
+# For historical collisions keep every row, but never infer a recipient
+# from result order. Membership in a project gives a chat no device scope.
+_SESSION_ROUTE = """
+    s.owner_actor_id=(SELECT host.owner_actor_id FROM workbench_sandboxes host
+                      WHERE host.id=s.sandbox_id)
+    AND (
+        (s.kind='chat' AND (s.project_id IS NULL OR EXISTS (
+            SELECT 1 FROM workbench_projects p
+            WHERE p.id=s.project_id AND p.owner_actor_id=s.owner_actor_id
+        ))) OR (s.kind IN ('work','expert') AND EXISTS (
+            SELECT 1 FROM workbench_projects p
+            JOIN workbench_environments device ON device.id=p.environment_id
+            WHERE p.id=s.project_id AND p.owner_actor_id=s.owner_actor_id
+              AND device.id=s.environment_id AND device.owner_actor_id=s.owner_actor_id
+        ))
+    )
+    AND (s.thread_id IS NULL OR (
+        length(btrim(s.thread_id))>0 AND NOT EXISTS (
+            SELECT 1 FROM workbench_sessions other
+            WHERE other.thread_id=s.thread_id AND other.id<>s.id
+        )
+    ))
+"""
+
 # c is a command, s its owning session. A reserved identity cannot borrow a
 # default route, even from old payloads inserted before API validation. For
 # mapped requests the original assignment must still equal the queued one.
-_COMMAND_ROUTE = """
-    NOT (c.payload ?| cast(:target_fields as text[]))
+_COMMAND_ROUTE = (
+    _SESSION_ROUTE
+    + """
+    AND NOT (c.payload ?| cast(:target_fields as text[]))
     AND NOT (coalesce(c.payload->'agent_dispatch','{}'::jsonb) ?| cast(:target_fields as text[]))
     AND (c.kind <> 'turn.start' OR (
         c.payload->'agent_dispatch'->>'definition_id'=c.agent_target
@@ -129,6 +155,7 @@ _COMMAND_ROUTE = """
         )
     ))
 """
+)
 
 
 # A worker without the accepted definition or role must not acquire the
@@ -1143,10 +1170,37 @@ class WorkbenchRepository(
         )
 
     async def set_session_thread(self, session_id: str, thread_id: str) -> None:
+        if (
+            not isinstance(thread_id, str)
+            or not thread_id.strip()
+            or len(thread_id) > 128
+        ):
+            raise StaleStateVersion("Invalid native thread")
+        # Serialize the check across runners. A new statement after the lock
+        # sees a concurrent winner, without deleting ambiguous legacy bindings.
         await self.session.execute(
-            text("update workbench_sessions set thread_id = :t where id = :id"),
-            {"t": thread_id, "id": session_id},
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"),
+            {"key": f"workbench.thread:{thread_id}"},
         )
+        bound = await self.session.scalar(
+            text(f"""
+                UPDATE workbench_sessions s SET thread_id=:t
+                WHERE s.id=:id AND s.agent_target=ANY(:targets)
+                  AND {_SESSION_ROUTE}
+                  AND NOT EXISTS (
+                      SELECT 1 FROM workbench_sessions other
+                      WHERE other.thread_id=:t AND other.id<>s.id
+                  )
+                RETURNING s.id
+            """),
+            {
+                "t": thread_id,
+                "id": session_id,
+                "targets": list(collaboration_runtime.runtime.targets),
+            },
+        )
+        if bound is None:
+            raise StaleStateVersion("Native thread recipient changed or ambiguous")
 
     async def touch_session(self, session_id: str) -> None:
         await self.session.execute(
@@ -4467,7 +4521,8 @@ class WorkbenchRepository(
                      union
                      -- 有委托要人推的沙箱：上一任 runner 死了或同名重启了，没有待办命令也要拿下来对账（0034）
                      select s.sandbox_id from workbench_tasks t join workbench_sessions s on s.id = t.session_id
-                     where s.agent_target=any(:targets) and t.state in ('RECEIVED', 'VALIDATING', 'QUEUED', 'RUNNING', 'WAITING')
+                     where s.agent_target=any(:targets) and t.owner_actor_id=s.owner_actor_id
+                       and {_SESSION_ROUTE} and t.state in ('RECEIVED', 'VALIDATING', 'QUEUED', 'RUNNING', 'WAITING')
                      union
                      select s.sandbox_id from workbench_attempts a
                      join workbench_tasks t on t.id=a.task_id
@@ -4600,7 +4655,8 @@ class WorkbenchRepository(
                    left join workbench_interactions i on i.id = t.active_interaction_id
                    left join workbench_attempts a on a.id = t.active_attempt_id
                    where s.sandbox_id::text = any(:sbs)
-                     and s.agent_target=any(:targets)
+                     and s.agent_target=any(:targets) and t.owner_actor_id=s.owner_actor_id
+                     and {_SESSION_ROUTE}
                      and (t.state in ('VALIDATING', 'QUEUED', 'RUNNING')
                           or (t.state = 'RECEIVED'
                               and coalesce(t.original_input->'client_context'->>'queued_behind', '') = '')
@@ -4926,12 +4982,21 @@ class WorkbenchRepository(
                 )
         return count
 
-    async def get_session_by_thread(self, thread_id: str) -> dict[str, Any] | None:
+    async def get_session_by_thread(
+        self, thread_id: str, *, for_update: bool = False
+    ) -> dict[str, Any] | None:
         r = await self.session.execute(
-            text("select * from workbench_sessions where thread_id = :t"),
-            {"t": thread_id},
+            text(
+                f"""SELECT s.* FROM workbench_sessions s
+                     WHERE s.thread_id=:t AND s.agent_target=ANY(:targets)
+                       AND {_SESSION_ROUTE}"""
+                # Match get_session: do not block a concurrent event's FK check
+                # while waiting for its cursor advisory lock.
+                + (" FOR NO KEY UPDATE OF s" if for_update else "")
+            ),
+            {"t": thread_id, "targets": list(collaboration_runtime.runtime.targets)},
         )
-        row = r.mappings().first()
+        row = r.mappings().one_or_none()
         return _session_view(row) if row else None
 
     async def attempt_for_runtime_turn(

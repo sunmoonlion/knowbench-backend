@@ -38,12 +38,9 @@ class AuditStore(Store):
         }
         self.events = []
 
-    async def get_session_by_thread(self, thread_id):
+    async def get_session_by_thread(self, thread_id, *, for_update):
+        assert for_update
         return self.row if self.row and self.row["thread_id"] == thread_id else None
-
-    async def get_session(self, session_id, *, owner_actor_id, for_update):
-        assert owner_actor_id == self.row["owner_actor_id"] and for_update
-        return self.row
 
     async def permission_report_payloads(self, *, session_id, report_id):
         return [e["payload"] for e in self.events if e["payload"]["id"] == report_id]

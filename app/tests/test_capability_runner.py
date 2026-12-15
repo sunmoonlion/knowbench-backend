@@ -281,8 +281,13 @@ async def test_early_completion_only_closes_the_original_capability_scope():
         yield repo
 
     repo.transaction = stores
-    repo.get_session_by_thread.side_effect = lambda t: {"id": t}
-    repo.get_session.side_effect = lambda sid, **kw: {"id": sid, "thread_id": sid}
+    repo.get_session_by_thread.side_effect = lambda t, **kw: {
+        "id": t,
+        "thread_id": t,
+        "owner_actor_id": "owner",
+        "sandbox_id": "sandbox",
+        "agent_target": "knowbench.default",
+    }
     link = SandboxLink(
         SimpleNamespace(
             stores=stores,
@@ -290,7 +295,7 @@ async def test_early_completion_only_closes_the_original_capability_scope():
             capabilities=Mock(),
             publisher=SimpleNamespace(session_channel=Mock(), publish=AsyncMock()),
         ),
-        {"id": "sandbox"},
+        {"id": "sandbox", "owner_actor_id": "owner"},
     )
     link.threads.update({"a": "a", "b": "b"})
     await link.on_notification(

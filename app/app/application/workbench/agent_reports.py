@@ -66,12 +66,8 @@ async def record_agent_reports(
         status = "rejected"
         now = time.time()
         if now < report.expiresAt <= now + 7200:
-            session = await repo.get_session_by_thread(report.threadId)
-            if session is not None and str(session["owner_actor_id"]) == owner:
-                # Serialise same-ID replay checks with concurrent sync workers.
-                session = await repo.get_session(
-                    str(session["id"]), owner_actor_id=owner, for_update=True
-                )
+            # Resolve and lock a single supported route before checking replays.
+            session = await repo.get_session_by_thread(report.threadId, for_update=True)
             if (
                 session is not None
                 and str(session["owner_actor_id"]) == owner

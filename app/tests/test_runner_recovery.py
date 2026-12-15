@@ -76,8 +76,15 @@ async def test_usage_retry_after_failed_append():
             publisher=create_autospec(EventPublisher, instance=True),
             runner_id="local",
         ),
-        {"id": "sandbox"},
+        {"id": "sandbox", "owner_actor_id": "owner"},
     )
+    repo.get_session_by_thread.return_value = {
+        "id": "session",
+        "thread_id": "thread",
+        "sandbox_id": "sandbox",
+        "agent_target": "knowbench.default",
+        "owner_actor_id": "owner",
+    }
     link.threads["thread"] = "session"
     link.models["thread"] = "kimi-k3"
     repo.usage_history.return_value = []

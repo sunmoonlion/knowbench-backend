@@ -1065,7 +1065,9 @@ class WorkbenchStore(Protocol):
 
     async def requeue_stale_commands(self) -> int: ...
 
-    async def get_session_by_thread(self, thread_id: str) -> dict[str, Any] | None: ...
+    async def get_session_by_thread(
+        self, thread_id: str, *, for_update: bool = False
+    ) -> dict[str, Any] | None: ...
 
     async def attempt_for_runtime_turn(
         self, *, session_id: str, turn_id: str
