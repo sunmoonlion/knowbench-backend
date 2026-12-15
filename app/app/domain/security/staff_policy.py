@@ -39,6 +39,9 @@ ACTIONS = {
     "runtime_peers": [
         "knowbench.runtime"
     ],
+    "runtime_disposition": [
+        "knowbench.runtime"
+    ],
     "functions": [
         "knowbench.integration"
     ],
@@ -102,4 +105,4 @@ PAGES = {
         "knowbench.integration"
     ]
 }
-VERSION = "e6571c56c65bb810c1b56cd11c8c3106d13b42231d1b6248c0908766f78f2275"
+VERSION = "dadc330ab1b77e270e6eecae35ad5bb844579241e4c26430e92f5b950b45a204"

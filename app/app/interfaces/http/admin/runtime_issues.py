@@ -1,6 +1,7 @@
 """Work queue for runtime incidents. A session and assignment never travel in a link."""
 
 import asyncio
+import json
 from typing import Annotated
 from uuid import UUID
 
@@ -14,6 +15,7 @@ from app.application.dto.runtime_issue import (
     Change,
     Claim,
     Cursor,
+    Disposition,
     Handover,
     Inspection,
     Page,
@@ -25,6 +27,7 @@ from app.domain.security import BrowserSession, Principal
 from app.infrastructure.security.staff import selected_staff
 from app.infrastructure.storage.postgres import get_db_session, get_postgres
 from app.infrastructure.storage.redis import get_redis
+from app.infrastructure.workbench import issue_evidence
 from app.infrastructure.workbench import runtime_issues as service
 from app.interfaces.http.middleware.auth import (
     admin_auth_service,
@@ -155,6 +158,18 @@ async def runtime_handover(
     )
 
 
+@router.post("/{issue_id}/dispositions")
+async def runtime_disposition(
+    issue_id: UUID, staff: Staff, db: DB, body: Disposition, sid: SID, login: Login
+) -> Change:
+    """Runtime queue. Record an outcome or request evidence for the current assignment."""
+
+    async def recheck():
+        await _current(sid, staff.actor_id, login)
+
+    return await issue_evidence.disposition(db, staff, issue_id, body, recheck=recheck)
+
+
 @router.get("/{issue_id}/receipt")
 async def runtime_receipt(
     issue_id: UUID, assignment: UUID, staff: Staff, db: DB
@@ -169,6 +184,8 @@ async def runtime_receipt(
             "observed_state",
             "observed_at",
             "task_revision",
+            "turn_request_id",
+            "facts",
         }
     )
     return Response(
@@ -199,13 +216,14 @@ async def runtime_stream(
             try:
                 actor = await _current(sid, staff.actor_id, login)
                 async with get_postgres().session_factory() as db:
-                    await service.inspect_issue(
+                    observed = await service.inspect_issue(
                         db, actor, issue_id, assignment, "watch"
                     )
             except AppException:
                 yield "event: unavailable\ndata: {}\n\n"
                 return
-            yield "event: current\ndata: {}\n\n"
+            control = json.dumps({"revision": observed.summary.revision})
+            yield f"event: current\ndata: {control}\n\n"
             await asyncio.sleep(5)
 
     return StreamingResponse(

@@ -1,10 +1,11 @@
 """Public issue responses contain no original prompt, attachment or account data."""
 
+import re
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 
 class Strict(BaseModel):
@@ -75,18 +76,139 @@ class Peer(Strict):
 
 
 class History(Strict):
-    action: Literal["report", "claim", "handover", "revoked", "expired", "conflict"]
+    action: Literal[
+        "report",
+        "claim",
+        "handover",
+        "revoked",
+        "expired",
+        "conflict",
+        "ask",
+        "withdraw",
+        "answer",
+        "finding",
+        "close",
+    ]
+    revision: int
     at: datetime
+
+
+Piece = Literal["status", "receipt"]
+Decision = Literal["ask", "withdraw", "finding", "close"]
+
+
+def _plain_note(value: str) -> str:
+    # User-written explanations only. Never accept pasted paths, credentials,
+    # opaque IDs, addresses, URLs or structured payloads as status fragments.
+    value = value.strip()
+    if not value or re.search(
+        r"(?i)://|[/\\@=]|\b(?:bearer|password|token|cookie|secret|api[ _-]?key)\b|凭据|密码|密钥|口令|[0-9]{7,}|[a-zA-Z0-9_-]{28,}|[\x00-\x1f<>]",
+        value,
+    ):
+        raise ValueError("Provide a short explanation without private data")
+    return value
+
+
+Note = Annotated[str, Field(min_length=1, max_length=360), AfterValidator(_plain_note)]
+
+
+class OriginalReport(Strict):
+    operation_id: UUID
+    category: Category
+    explanation: Note | None = None
+    snapshot: str = Field(pattern="^[a-f0-9]{64}$")
+
+
+class Snapshot(Strict):
+    status: str
+    observed_at: datetime | None
+    snapshot: str
+    items: list[Acknowledgement]
+
+
+class Disposition(Claim):
+    assignment_id: UUID
+    action: Decision
+    message: Note
+    next_step: Note
+    basis_revision: int = Field(ge=1, strict=True)
+    evidence_id: UUID | None = None
+    piece: Piece | None = None
+
+    @model_validator(mode="after")
+    def validate_target(self):
+        if (self.action == "withdraw") != (self.evidence_id is not None) or (
+            self.action != "ask" and self.piece
+        ):
+            raise ValueError("Specify only the requested evidence")
+        return self
+
+
+class Reply(Claim):
+    evidence_id: UUID
+    message: Note
+    piece: Piece | None = None
+    unavailable: bool = False
+
+    @model_validator(mode="after")
+    def validate_piece(self):
+        if self.piece and self.unavailable:
+            raise ValueError("Unavailable replies cannot include evidence")
+        return self
+
+
+class Feedback(Strict):
+    revision: int
+    action: Literal["ask", "answer", "withdraw", "finding", "close"]
+    at: datetime
+    evidence_id: UUID | None
+    message: str | None
+    next_step: str | None
+    piece: Piece | None
+    fragment: dict[str, str] | None
+    unavailable: bool
+    restricted: bool
+
+
+class ReportList(Strict):
+    items: list[Acknowledgement]
+    after: UUID | None
+
+
+class ReturnToWork(Strict):
+    session_id: UUID
+    project_id: UUID | None
+    kind: Literal["chat", "work", "expert"]
+    task_id: UUID | None
+    request_id: UUID | None
+
+
+class Progress(Strict):
+    origin: ReturnToWork | None
+    issue_id: UUID
+    revision: int
+    closed: bool
+    available: bool
+    pending: UUID | None
+    preview: dict[str, str] | None
+    feedback: list[Feedback]
 
 
 class Inspection(Strict):
     summary: Overview
     assignment_id: UUID
     valid_until: datetime
-    task_id: UUID
-    step_index: int
+    task_id: UUID | None
+    step_index: int | None
+    turn_request_id: UUID | None
+    source_session: UUID | None
+    facts: dict[str, str]
+    explanations: list[str]
+    feedback: list[Feedback]
+    pending: UUID | None
+    closed: bool
     attempt_id: UUID | None
     observed_state: str
-    task_revision: int
+    task_revision: int | None
     observed_at: datetime
     history: list[History]

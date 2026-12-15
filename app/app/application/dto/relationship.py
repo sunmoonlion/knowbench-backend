@@ -18,7 +18,7 @@ class ConflictCheck(BaseModel):
     source: Literal["knowbench"]
     issue: UUID
     revision: int = Field(strict=True, ge=1)
-    action: Literal["claim", "inspect", "handover", "receive", "receipt", "watch"]
+    action: Literal["claim", "inspect", "handover", "receive", "receipt", "watch", "disposition"]
     candidate: AccountRef
     reporter: AccountRef
 

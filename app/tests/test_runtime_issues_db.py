@@ -10,9 +10,10 @@ from test_workbench_ledger_db import OWNER, Ledger, WorkbenchRepository, handove
 from test_workbench_ledger_db import db as db
 
 from app.application.dto.relationship import ConflictReceipt
-from app.application.dto.runtime_issue import Claim, Handover, Report
+from app.application.dto.runtime_issue import Claim, Handover, OriginalReport, Report
 from app.application.errors.exceptions import AppException
 from app.domain.security import Principal
+from app.infrastructure.workbench import issue_evidence as evidence
 from app.infrastructure.workbench import runtime_issues as issues
 
 
@@ -77,10 +78,13 @@ async def call(factory, method, *args, **kw):
 
 async def test_runtime_assignment_race_and_replay(db, monkeypatch):
     a, b, task, verdicts = await setup(db, monkeypatch)
-    report = Report(operation_id=uuid4(), task_revision=0, category="progress")
+    source = await call(db, evidence.preview, UUID(OWNER), task, None)
+    report = OriginalReport(
+        operation_id=uuid4(), snapshot=source.snapshot, category="progress"
+    )
 
     async def submit(r):
-        return await call(db, issues.report, UUID(OWNER), task, r)
+        return await call(db, evidence.original_report, UUID(OWNER), task, None, r)
 
     left, right, third = await asyncio.gather(
         submit(report),
@@ -91,7 +95,7 @@ async def test_runtime_assignment_race_and_replay(db, monkeypatch):
     with pytest.raises(AppException, match="cursor"):
         await submit(report.model_copy(update={"category": "decision"}))
     with pytest.raises(AppException):
-        await call(db, issues.report, uuid4(), task, report)
+        await call(db, evidence.original_report, uuid4(), task, None, report)
     issue = left.issue_id
 
     async def inspect(who):
@@ -149,13 +153,17 @@ async def test_runtime_assignment_race_and_replay(db, monkeypatch):
 
 async def test_queue_filters_before_paging_expiry_and_changed_identity(db, monkeypatch):
     a, b, task, verdicts = await setup(db, monkeypatch)
+    source = await call(db, evidence.preview, UUID(OWNER), task, None)
     for category in ("progress", "decision", "receipt"):
         await call(
             db,
-            issues.report,
+            evidence.original_report,
             UUID(OWNER),
             task,
-            Report(operation_id=uuid4(), task_revision=0, category=category),
+            None,
+            OriginalReport(
+                operation_id=uuid4(), snapshot=source.snapshot, category=category
+            ),
         )
 
     async def page(cursor=None, queue="available", who=a):
@@ -197,3 +205,44 @@ async def test_queue_filters_before_paging_expiry_and_changed_identity(db, monke
     with pytest.raises(AppException):
         await call(db, issues.inspect_issue, b, issue)
     assert (await page()).items[0].revision == 5
+
+
+async def test_retired_expert_report_is_receipt_only(db, monkeypatch):
+    _, _, task, _ = await setup(db, monkeypatch)
+    owner = UUID(OWNER)
+    original = Report(operation_id=uuid4(), task_revision=0, category="progress")
+    key = uuid4()
+    async with db.begin() as s:
+        await s.execute(
+            text("""
+            INSERT INTO runtime_issue(id,owner_id,task_id,task_revision,category,attempt_id,step_index,observed_state,observed_at)
+            SELECT :id,:owner,id,state_version,'progress',active_attempt_id,current_step,state,updated_at
+            FROM workbench_tasks WHERE id=:task AND owner_actor_id=:owner
+        """),
+            dict(id=key, owner=owner, task=task),
+        )
+        await s.execute(
+            text("""
+            INSERT INTO runtime_issue_source(source,actor_id,operation_id,issue_id)
+            VALUES('workbench',:owner,:op,:issue)
+        """),
+            dict(owner=owner, op=original.operation_id, issue=key),
+        )
+
+    async def replay(body):
+        return await call(db, issues.legacy_receipt, owner, task, body)
+
+    assert (await replay(original)).issue_id == key
+    assert (await call(db, issues.reports, owner, task)).items == [
+        await replay(original)
+    ]
+    for change in (
+        dict(category="receipt"),
+        dict(operation_id=uuid4()),
+        dict(task_revision=1),
+    ):
+        with pytest.raises(AppException):
+            await replay(original.model_copy(update=change))
+    async with db() as s:
+        assert await s.scalar(text("SELECT count(*) FROM runtime_issue_source")) == 1
+        assert await s.scalar(text("SELECT count(*) FROM runtime_issue_event")) == 0

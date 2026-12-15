@@ -15,6 +15,7 @@ from app.application.dto.runtime_issue import (
     Change,
     Claim,
     Cursor,
+    Feedback,
     Handover,
     History,
     Inspection,
@@ -32,17 +33,27 @@ from app.application.errors.exceptions import (
 from app.domain.security import Principal
 from app.domain.security.staff_policy import VERSION
 from app.infrastructure.external.relationship import verify_relationship
-from app.infrastructure.workbench.repository import _test_task
+from app.infrastructure.workbench.repository import _test_session, _test_task
 
 ROLE = "knowbench.runtime"
 # Link by original owner AND task. A subsequent reassignment of the underlying
 # work must never silently transfer an issue or disclose a different user's data.
 BINDING = f"""
-    JOIN workbench_tasks t ON t.id=i.task_id AND t.owner_actor_id=i.owner_id
-    JOIN workbench_sessions s ON s.id=t.session_id AND s.owner_actor_id=i.owner_id
-        AND s.origin IS DISTINCT FROM 'knowlab-test'
-    JOIN auth_user u ON u.id=i.owner_id AND u.active AND u.surface='web'
-        AND NOT {_test_task("t")}
+    JOIN auth_user u ON u.id=i.owner_id AND u.active AND u.surface='web' AND (
+        EXISTS (SELECT 1 FROM workbench_tasks t JOIN workbench_sessions s
+                ON s.id=t.session_id AND s.owner_actor_id=i.owner_id
+                WHERE t.id=i.task_id AND t.owner_actor_id=i.owner_id
+                AND NOT {_test_session("s")} AND NOT {_test_task("t")} AND s.archived_at IS NULL
+                AND (s.project_id IS NULL OR EXISTS (SELECT FROM workbench_projects p
+                    WHERE p.id=s.project_id AND p.owner_actor_id=i.owner_id)))
+        OR (i.turn_request_id IS NOT NULL AND (i.source_session IS NULL OR EXISTS (
+                SELECT 1 FROM workbench_turn_requests r JOIN workbench_sessions s ON s.id=r.session_id
+                WHERE r.owner_actor_id=i.owner_id AND r.request_id=i.turn_request_id::text
+                AND s.owner_actor_id=i.owner_id AND s.id=i.source_session AND NOT {_test_session("s")}
+                AND s.archived_at IS NULL AND (s.project_id IS NULL OR EXISTS (
+                    SELECT 1 FROM workbench_projects p WHERE p.id=s.project_id AND p.owner_actor_id=i.owner_id))
+        )))
+    )
 """
 
 
@@ -57,7 +68,8 @@ def _ack(row) -> Acknowledgement:
     return Acknowledgement(
         issue_id=row["id"],
         category=row["category"],
-        claimed=row["assigned_until"] is not None
+        claimed=row["closed_at"] is None
+        and row["assigned_until"] is not None
         and row["assigned_until"] > datetime.now(UTC),
         received_at=row["received_at"],
     )
@@ -70,7 +82,9 @@ async def _task(db, owner, task):
         SELECT t.state,t.state_version,t.active_attempt_id,t.current_step,t.updated_at
         FROM workbench_tasks t JOIN workbench_sessions s ON s.id=t.session_id
         WHERE t.owner_actor_id=:owner AND s.owner_actor_id=:owner AND t.id=:task
-          AND s.origin IS DISTINCT FROM 'knowlab-test' AND NOT {_test_task("t")}
+          AND NOT {_test_session("s")} AND NOT {_test_task("t")} AND s.archived_at IS NULL
+          AND (s.project_id IS NULL OR EXISTS(SELECT FROM workbench_projects p
+              WHERE p.id=s.project_id AND p.owner_actor_id=:owner))
     """,
         owner=owner,
         task=task,
@@ -122,8 +136,8 @@ async def _event(
             revision=issue.revision,
             action=action,
             actor=actor,
-            role=ROLE if operation else None,
-            policy=VERSION if operation else None,
+            role=ROLE if operation and action != "answer" else None,
+            policy=VERSION if operation and action != "answer" else None,
             op=operation,
             digest=digest,
             prior=prior,
@@ -143,17 +157,17 @@ async def _serialize(db, actor, op):
     )
 
 
-async def report(
+async def legacy_receipt(
     db: AsyncSession, owner: UUID, task: UUID, request: Report
 ) -> Acknowledgement:
     async with db.begin():
-        await _serialize(db, owner, request.operation_id)
-        current = await _task(db, owner, task)
+        # Retired expert clients may only recover an existing D02 receipt.
+        await _task(db, owner, task)
         replay = (
             (
                 await db.execute(
                     text("""
-            SELECT i.* FROM runtime_issue_source e JOIN runtime_issue i ON e.issue_id=i.id
+            SELECT i.*,e.request_digest FROM runtime_issue_source e JOIN runtime_issue i ON e.issue_id=i.id
             WHERE e.source='workbench' AND e.actor_id=:owner AND e.operation_id=:op
         """),
                     dict(owner=owner, op=request.operation_id),
@@ -163,55 +177,18 @@ async def report(
             .first()
         )
         if replay:
-            if (replay.task_id, replay.task_revision, replay.category) != (
+            if replay.request_digest or (
+                replay.task_id,
+                replay.task_revision,
+                replay.category,
+            ) != (
                 task,
                 request.task_revision,
                 request.category,
             ):
                 raise ConcurrencyConflictError(code="report_conflict")
             return _ack(replay)
-        if current.state_version != request.task_revision:
-            raise ConcurrencyConflictError(code="task_changed")
-        key = uuid4()
-        await db.execute(
-            text("""
-            INSERT INTO runtime_issue
-            (id,owner_id,task_id,task_revision,category,attempt_id,step_index,
-             observed_state,observed_at)
-            SELECT :id,:owner,id,state_version,:category,active_attempt_id,current_step,
-                state,updated_at FROM workbench_tasks
-            WHERE id=:task AND owner_actor_id=:owner AND state_version=:version
-            ON CONFLICT (task_id,task_revision,category) DO NOTHING
-        """),
-            dict(
-                id=key,
-                owner=owner,
-                task=task,
-                version=request.task_revision,
-                category=request.category,
-            ),
-        )
-        issue = await _one(
-            db,
-            """
-            SELECT * FROM runtime_issue WHERE task_id=:task AND owner_id=:owner
-              AND task_revision=:revision AND category=:category
-        """,
-            owner=owner,
-            task=task,
-            revision=request.task_revision,
-            category=request.category,
-        )
-        await db.execute(
-            text("""
-            INSERT INTO runtime_issue_source(source,actor_id,operation_id,issue_id)
-            VALUES ('workbench',:owner,:op,:issue)
-        """),
-            dict(owner=owner, op=request.operation_id, issue=issue.id),
-        )
-        if issue.id == key:
-            await _event(db, issue, "report", actor=owner)
-        return _ack(issue)
+        raise ConcurrencyConflictError(code="report_preview_required")
 
 
 def _summary(row) -> Overview:
@@ -249,7 +226,7 @@ async def release(
         rows = await db.execute(
             text(f"""
             WITH old AS (
-              SELECT id,assignment_id FROM runtime_issue WHERE {where}
+              SELECT id,assignment_id FROM runtime_issue WHERE closed_at IS NULL AND {where}
               ORDER BY id FOR UPDATE
             )
             UPDATE runtime_issue i SET assignee=NULL,assignment_id=NULL,
@@ -276,9 +253,10 @@ async def queue_page(
     actor = _runtime(staff)
     await release(db)
     clauses = [
+        "i.closed_at IS NULL",
         "i.assignee=:actor AND i.assigned_until>clock_timestamp()"
         if queue == "mine"
-        else "i.assignee IS NULL"
+        else "i.assignee IS NULL",
     ]
     params: dict[str, object] = dict(actor=actor, cap=limit + 1)
     for key, value, cond in [
@@ -359,6 +337,54 @@ def _unchanged(old, new):
         raise ConcurrencyConflictError(code="assignment_changed")
 
 
+async def feedback(db, row, *, staff: bool = False, available: bool = True):
+    entries = (
+        await db.execute(
+            text("""
+        SELECT f.*,e.action,e.created_at,e.assignment_id FROM runtime_issue_feedback f
+        JOIN runtime_issue_event e USING(issue_id,revision) WHERE f.issue_id=:id ORDER BY revision
+    """),
+            dict(id=row.id),
+        )
+    ).mappings()
+    result = []
+    pending = None
+    for item in entries:
+        current = bool(row.assignment_id and item.assignment_id == row.assignment_id)
+        # Consent covers the receiving assignment, never its successor.
+        restricted = (staff and not current and item.action == "answer") or (
+            not available and item.action in ("ask", "answer", "withdraw")
+        )
+        if item.action == "ask" and current:
+            pending = item.evidence_id
+        if item.action in ("withdraw", "answer", "close"):
+            pending = None
+        if not available and restricted:
+            continue
+        result.append(
+            Feedback(
+                revision=item.revision,
+                action=item.action,
+                at=item.created_at,
+                restricted=restricted,
+                evidence_id=None if restricted else item.evidence_id,
+                message=None if restricted else item.message,
+                next_step=None if restricted else item.next_step,
+                piece=None if restricted else item.piece,
+                fragment=None if restricted else item.fragment,
+                unavailable=not restricted and item.unavailable,
+            )
+        )
+    if (
+        not available
+        or row.closed_at
+        or not row.assigned_until
+        or row.assigned_until <= datetime.now(UTC)
+    ):
+        pending = None
+    return result, pending
+
+
 async def inspect_issue(
     db: AsyncSession,
     staff: Principal,
@@ -380,12 +406,33 @@ async def inspect_issue(
         _unchanged(first, row)
         history = await db.execute(
             text("""
-            SELECT action, created_at FROM runtime_issue_event WHERE issue_id=:id
+            SELECT action, revision,created_at FROM runtime_issue_event WHERE issue_id=:id
             ORDER BY revision
         """),
             dict(id=issue_id),
         )
+        entries, pending = await feedback(db, row, staff=True)
+        explanations = (
+            (
+                await db.execute(
+                    text("""
+            SELECT explanation FROM runtime_issue_source WHERE issue_id=:id AND actor_id=:owner
+              AND explanation IS NOT NULL ORDER BY recorded_at,operation_id
+        """),
+                    dict(id=issue_id, owner=row.owner_id),
+                )
+            )
+            .scalars()
+            .all()
+        )
         return Inspection(
+            source_session=row.source_session,
+            turn_request_id=row.turn_request_id,
+            facts=row.facts,
+            explanations=list(explanations),
+            feedback=entries,
+            pending=pending,
+            closed=row.closed_at is not None,
             summary=_summary(row),
             assignment_id=row.assignment_id,
             valid_until=row.assigned_until,
@@ -395,7 +442,10 @@ async def inspect_issue(
             task_revision=row.task_revision,
             observed_state=row.observed_state,
             observed_at=row.observed_at,
-            history=[History(action=h.action, at=h.created_at) for h in history],
+            history=[
+                History(action=h.action, revision=h.revision, at=h.created_at)
+                for h in history
+            ],
         )
 
 
@@ -421,6 +471,8 @@ async def assign(
     ).hexdigest()
     async with db.begin():
         first = await _lookup(db, issue_id, actor)
+        if first.closed_at:
+            raise ConcurrencyConflictError(code="issue_closed")
         if isinstance(change, Handover):
             if first.assignee != actor or first.assignment_id != change.assignment_id:
                 raise ForbiddenError(code="assignment_changed")

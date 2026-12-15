@@ -1,0 +1,486 @@
+"""Issue feedback never acquires a workbench wheel or enqueues a task."""
+
+import json
+from datetime import UTC, datetime
+from hashlib import sha256
+from uuid import UUID, uuid4
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.application.dto.runtime_issue import (
+    Acknowledgement,
+    Change,
+    Disposition,
+    OriginalReport,
+    Progress,
+    Reply,
+    ReportList,
+    ReturnToWork,
+    Snapshot,
+)
+from app.application.errors.exceptions import (
+    ConcurrencyConflictError,
+    ForbiddenError,
+    ValidationError,
+)
+from app.application.workbench.session_service import SessionService
+from app.domain.security import Principal
+from app.infrastructure.workbench import runtime_issues as issues
+from app.infrastructure.workbench.repository import WorkbenchRepository, _test_session
+
+
+def fingerprint(*args) -> str:
+    return sha256(json.dumps(args, sort_keys=True, default=str).encode()).hexdigest()
+
+
+async def _snapshot(db, owner, task, request, *, lock=False):
+    if (task is None) == (request is None):
+        raise ValidationError()
+    facts = {}
+    session = None
+    if task:
+        if lock:
+            await issues._one(
+                db,
+                "SELECT id FROM workbench_tasks WHERE owner_actor_id=:owner AND id=:task FOR SHARE",
+                owner=owner,
+                task=task,
+            )
+        t = await issues._task(db, owner, task)
+        status, observed = t.state, t.updated_at
+        facts = {"revision": str(t.state_version), "step": str(t.current_step)}
+        if t.active_attempt_id:
+            facts["attempt_id"] = str(t.active_attempt_id)
+    else:
+        repo = WorkbenchRepository(db, browser_view=True)
+        if lock:
+            await repo.lock_turn_request(str(owner), str(request))
+        row = await repo.accepted_request(str(owner), str(request))
+        status, observed = "unconfirmed", None
+        if row:
+            session = row["session_id"]
+            await issues._one(
+                db,
+                f"""
+                SELECT id FROM workbench_sessions s WHERE s.id=:sid AND s.owner_actor_id=:owner
+                  AND s.archived_at IS NULL AND NOT {_test_session("s")}
+                  AND (s.project_id IS NULL OR EXISTS (SELECT FROM workbench_projects p
+                      WHERE p.id=s.project_id AND p.owner_actor_id=:owner))
+                  {"FOR SHARE" if lock else ""}
+            """,
+                sid=session,
+                owner=owner,
+            )
+            status = SessionService._turn_receipt(row, progress=True)["status"]
+            observed = row["created_at"]
+            facts = {
+                "command_id": str(row["command_id"]),
+                "cursor": str(row["cursor"]),
+                "dispatch": row["dispatch_state"] or "unknown",
+                "acknowledged": "yes"
+                if row["ack_count"] == 1 and row["turn_id"]
+                else "unknown",
+            }
+            proof = await issues._one(
+                db,
+                """
+                SELECT EXISTS (SELECT FROM workbench_session_events e WHERE e.session_id=:sid
+                    AND e.cursor=:cursor AND e.event_type='turn/requested'
+                    AND e.payload->>'request_id'=:request) AS message,
+                    EXISTS (SELECT FROM workbench_session_events e WHERE e.session_id=:sid
+                    AND e.event_type='thread/tokenUsage/updated'
+                    AND e.payload->>'turnId'=:turn) AS usage
+            """,
+                sid=session,
+                cursor=row["cursor"],
+                request=str(request),
+                turn=row["turn_id"] if row["ack_count"] == 1 else None,
+            )
+            facts.update(
+                message="yes" if proof.message else "unknown",
+                usage="reported" if proof.usage else "unknown",
+            )
+    rows = await db.execute(
+        text("""
+        SELECT * FROM runtime_issue WHERE owner_id=:owner AND (task_id=:task OR turn_request_id=:turn)
+        ORDER BY received_at DESC,id
+    """),
+        dict(owner=owner, task=task, turn=request),
+    )
+    preview = Snapshot(
+        status=status,
+        observed_at=observed,
+        snapshot=fingerprint(owner, task, request, session, status, observed, facts),
+        items=[issues._ack(r) for r in rows.mappings()],
+    )
+    return preview, facts, session
+
+
+async def preview(
+    db: AsyncSession, owner: UUID, task: UUID | None, request: UUID | None
+) -> Snapshot:
+    return (await _snapshot(db, owner, task, request))[0]
+
+
+async def original_report(
+    db: AsyncSession,
+    owner: UUID,
+    task: UUID | None,
+    request: UUID | None,
+    body: OriginalReport,
+) -> Acknowledgement:
+    digest = fingerprint(task, request, body.model_dump())
+    async with db.begin():
+        await issues._serialize(db, owner, body.operation_id)
+        replay = (
+            (
+                await db.execute(
+                    text("""
+            SELECT i.*,e.request_digest FROM runtime_issue_source e JOIN runtime_issue i ON i.id=e.issue_id
+            WHERE e.actor_id=:owner AND e.operation_id=:op AND e.source='workbench' AND i.owner_id=:owner
+        """),
+                    dict(owner=owner, op=body.operation_id),
+                )
+            )
+            .mappings()
+            .first()
+        )
+        if replay:
+            if replay.request_digest != digest:
+                raise ConcurrencyConflictError(code="report_conflict")
+            return issues._ack(replay)
+        snap, facts, session = await _snapshot(db, owner, task, request, lock=True)
+        if body.snapshot != snap.snapshot:
+            raise ConcurrencyConflictError(code="source_changed")
+        new = uuid4()
+        args = dict(
+            id=new,
+            owner=owner,
+            task=task,
+            request=request,
+            sid=session,
+            category=body.category,
+            rev=int(facts["revision"]) if task else None,
+            step=int(facts["step"]) if task else None,
+            attempt=facts.get("attempt_id"),
+            state=snap.status,
+            observed=snap.observed_at or datetime.now(UTC),
+            facts=json.dumps(facts),
+        )
+        await db.execute(
+            text("""
+            INSERT INTO runtime_issue(id,owner_id,task_id,task_revision,attempt_id,step_index,category,
+                observed_state,observed_at,turn_request_id,source_session,facts)
+            VALUES(:id,:owner,:task,:rev,:attempt,:step,:category,:state,:observed,:request,:sid,CAST(:facts AS jsonb))
+            ON CONFLICT DO NOTHING
+        """),
+            args,
+        )
+        row = await issues._one(
+            db,
+            """
+            SELECT * FROM runtime_issue WHERE owner_id=:owner AND category=:category
+            AND ((task_id=:task AND task_revision=:rev) OR turn_request_id=:request) FOR UPDATE
+        """,
+            **args,
+        )
+        if row.closed_at:
+            raise ConcurrencyConflictError(code="issue_closed")
+        await db.execute(
+            text("""
+            INSERT INTO runtime_issue_source(source,actor_id,operation_id,issue_id,explanation,request_digest)
+            VALUES ('workbench',:owner,:op,:issue,:explanation,:digest)
+        """),
+            dict(
+                owner=owner,
+                op=body.operation_id,
+                issue=row.id,
+                explanation=body.explanation,
+                digest=digest,
+            ),
+        )
+        if row.id != new and body.explanation:
+            row = await issues._one(
+                db,
+                """
+                UPDATE runtime_issue SET revision=revision+1 WHERE id=:issue RETURNING *
+            """,
+                issue=row.id,
+            )
+        if row.id == new or body.explanation:
+            await issues._event(db, row, "report", actor=owner)
+        return issues._ack(row)
+
+
+async def _owner_issue(db, owner, key, *, lock=False):
+    row = await issues._one(
+        db,
+        f"""
+        SELECT * FROM runtime_issue WHERE id=:key AND owner_id=:owner {"FOR UPDATE" if lock else ""}
+    """,
+        key=key,
+        owner=owner,
+    )
+    available = await db.scalar(
+        text(f"""
+        SELECT EXISTS(SELECT FROM runtime_issue i {issues.BINDING} WHERE i.id=:key AND i.owner_id=:owner)
+    """),
+        dict(key=key, owner=owner),
+    )
+    return row, bool(available)
+
+
+def _piece(row, kind):
+    if kind == "status":
+        return {
+            "status": row.observed_state,
+            "observed_at": row.observed_at.isoformat(),
+        }
+    if kind == "receipt":
+        if row.task_id:
+            return {
+                "task_revision": str(row.task_revision),
+                "step": str(row.step_index),
+            }
+        return {
+            k: v
+            for k, v in row.facts.items()
+            if k in {"message", "dispatch", "usage", "acknowledged"}
+        } or None
+    return None
+
+
+async def my_reports(db: AsyncSession, owner: UUID, after: UUID | None) -> ReportList:
+    clause = ""
+    if after is not None:
+        clause = " AND (received_at,id)<(SELECT received_at,id FROM runtime_issue WHERE id=:after AND owner_id=:owner)"
+    rows = (
+        (
+            await db.execute(
+                text(f"""
+        SELECT * FROM runtime_issue WHERE owner_id=:owner {clause}
+        ORDER BY received_at DESC,id DESC LIMIT 21
+    """),
+                dict(owner=owner, after=after),
+            )
+        )
+        .mappings()
+        .all()
+    )
+    return ReportList(
+        items=[issues._ack(r) for r in rows[:20]],
+        after=rows[19].id if len(rows) > 20 else None,
+    )
+
+
+async def progress(db: AsyncSession, owner: UUID, key: UUID) -> Progress:
+    async with db.begin():
+        row, available = await _owner_issue(db, owner, key, lock=True)
+        notes, pending = await issues.feedback(db, row, available=available)
+        piece = (
+            next(
+                (
+                    e.piece
+                    for e in notes
+                    if e.evidence_id == pending and e.action == "ask"
+                ),
+                None,
+            )
+            if pending
+            else None
+        )
+        origin = None
+        if available:
+            source = (
+                (
+                    await db.execute(
+                        text(f"""
+                SELECT s.id,s.kind,s.project_id FROM workbench_sessions s
+                WHERE s.owner_actor_id=:owner AND s.archived_at IS NULL AND NOT {_test_session("s")}
+                AND (s.project_id IS NULL OR EXISTS(SELECT FROM workbench_projects p WHERE p.id=s.project_id AND p.owner_actor_id=:owner))
+                AND (EXISTS (SELECT FROM workbench_tasks t WHERE t.id=:task AND t.owner_actor_id=:owner AND t.session_id=s.id)
+                     OR EXISTS (SELECT FROM workbench_turn_requests r WHERE r.owner_actor_id=:owner
+                                AND r.request_id=:request AND r.session_id=s.id))
+            """),
+                        dict(
+                            owner=owner,
+                            task=row.task_id,
+                            request=str(row.turn_request_id)
+                            if row.turn_request_id
+                            else None,
+                        ),
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            if source:
+                origin = ReturnToWork(
+                    session_id=source.id,
+                    project_id=source.project_id,
+                    kind=source.kind,
+                    task_id=row.task_id,
+                    request_id=row.turn_request_id,
+                )
+        return Progress(
+            origin=origin,
+            issue_id=key,
+            revision=row.revision,
+            closed=row.closed_at is not None,
+            available=available,
+            pending=pending,
+            preview=_piece(row, piece),
+            feedback=notes,
+        )
+
+
+async def find_report(
+    db: AsyncSession, owner: UUID, operation: UUID
+) -> Acknowledgement:
+    return issues._ack(
+        await issues._one(
+            db,
+            """
+        SELECT i.* FROM runtime_issue_source s JOIN runtime_issue i ON i.id=s.issue_id
+        WHERE s.source='workbench' AND s.actor_id=:owner AND i.owner_id=:owner AND s.operation_id=:op
+    """,
+            owner=owner,
+            op=operation,
+        )
+    )
+
+
+async def _prior(db, actor, op, key, digest):
+    entry = (
+        (
+            await db.execute(
+                text("""
+        SELECT issue_id,revision,request_digest FROM runtime_issue_event WHERE actor_id=:actor AND operation_id=:op
+    """),
+                dict(actor=actor, op=op),
+            )
+        )
+        .mappings()
+        .first()
+    )
+    if entry and (entry.issue_id != key or entry.request_digest != digest):
+        raise ConcurrencyConflictError(code="operation_conflict")
+    return Change(operation_id=op, revision=entry.revision) if entry else None
+
+
+async def _write(db, row, actor, body, digest, *, check=None):
+    action = "answer" if isinstance(body, Reply) else body.action
+    if row.closed_at or row.revision != body.revision or not row.assignment_id:
+        raise ConcurrencyConflictError(code="issue_changed")
+    notes, pending = await issues.feedback(db, row)
+    if action in ("answer", "withdraw"):
+        if not pending or pending != body.evidence_id:
+            raise ConcurrencyConflictError(code="evidence_changed")
+    elif pending and action in ("ask", "close"):
+        raise ConcurrencyConflictError(code="evidence_pending")
+    fragment = None
+    if isinstance(body, Reply):
+        ask = next(e for e in notes if e.action == "ask" and e.evidence_id == pending)
+        if body.piece:
+            if body.piece != ask.piece or not (fragment := _piece(row, body.piece)):
+                raise ForbiddenError(code="piece_not_requested")
+    else:
+        if not await db.scalar(
+            text("""
+            SELECT EXISTS(SELECT FROM runtime_issue_event WHERE issue_id=:id AND revision=:rev
+               AND (action='report' OR assignment_id=:assignment))
+        """),
+            dict(id=row.id, rev=body.basis_revision, assignment=row.assignment_id),
+        ):
+            raise ForbiddenError(code="invalid_basis")
+        if body.piece and not _piece(row, body.piece):
+            raise ValidationError(code="piece_unavailable")
+    updated = await issues._one(
+        db,
+        """
+        UPDATE runtime_issue SET revision=revision+1,closed_at=CASE WHEN :closing THEN clock_timestamp() END
+        WHERE id=:key AND revision=:rev AND assignment_id=:assignment AND assigned_until>clock_timestamp()
+            AND closed_at IS NULL RETURNING *
+    """,
+        closing=action == "close",
+        key=row.id,
+        rev=body.revision,
+        assignment=row.assignment_id,
+    )
+    await issues._event(
+        db,
+        updated,
+        action,
+        actor=actor,
+        operation=body.operation_id,
+        digest=digest,
+        reason=str(body.basis_revision) if isinstance(body, Disposition) else None,
+        check=check,
+    )
+    await db.execute(
+        text("""
+        INSERT INTO runtime_issue_feedback(issue_id,revision,evidence_id,message,next_step,piece,fragment,unavailable)
+        VALUES(:id,:rev,:evidence,:message,:next,:piece,CAST(:fragment AS jsonb),:unavailable)
+    """),
+        dict(
+            id=row.id,
+            rev=updated.revision,
+            evidence=uuid4() if action == "ask" else body.evidence_id,
+            message=body.message,
+            next=body.next_step if isinstance(body, Disposition) else None,
+            piece=body.piece,
+            fragment=json.dumps(fragment) if fragment else None,
+            unavailable=body.unavailable if isinstance(body, Reply) else False,
+        ),
+    )
+    return Change(operation_id=body.operation_id, revision=updated.revision)
+
+
+async def reply(db: AsyncSession, owner: UUID, key: UUID, body: Reply) -> Change:
+    digest = fingerprint("reply", key, body.model_dump())
+    async with db.begin():
+        await issues._serialize(db, owner, body.operation_id)
+        row, available = await _owner_issue(db, owner, key, lock=True)
+        prior = await _prior(db, owner, body.operation_id, key, digest)
+        if prior:
+            return prior
+        if not available:
+            raise ForbiddenError()
+        return await _write(db, row, owner, body, digest)
+
+
+async def disposition(
+    db: AsyncSession, staff: Principal, key: UUID, body: Disposition, *, recheck=None
+) -> Change:
+    actor = issues._runtime(staff)
+    digest = fingerprint("disposition", key, body.model_dump())
+    async with db.begin():
+        first = await issues._lookup(db, key, actor)
+        if first.assignee != actor or first.assignment_id != body.assignment_id:
+            raise ForbiddenError(code="assignment_changed")
+    proof = await issues._verify(db, first, staff, "disposition")
+    if recheck is not None:
+        await recheck()
+    async with db.begin():
+        await issues._serialize(db, actor, body.operation_id)
+        issues._runtime(staff)
+        row = await issues._lookup(db, key, actor, lock=True)
+        if row.assignee != actor or row.assignment_id != body.assignment_id:
+            raise ForbiddenError(code="assignment_changed")
+        await issues._one(
+            db,
+            """
+             SELECT id FROM auth_user WHERE id=:actor AND session_epoch=:epoch AND active
+             AND surface='admin' AND organization='sunmoon-staff' AND issuer=:issuer AND subject=:subject FOR SHARE
+        """,
+            actor=actor,
+            epoch=staff.session_epoch,
+            issuer=staff.issuer,
+            subject=staff.subject,
+        )
+        prior = await _prior(db, actor, body.operation_id, key, digest)
+        if prior:
+            return prior
+        issues._unchanged(first, row)
+        return await _write(db, row, actor, body, digest, check=proof)
