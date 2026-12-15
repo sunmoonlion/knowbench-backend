@@ -8,7 +8,8 @@ ROLES = {
     "knowbench.support": "客服人员",
     "knowbench.manager": "业务管理员",
     "knowbench.runtime": "运行管理",
-    "knowbench.integration": "服务接入审核"
+    "knowbench.integration": "服务接入审核",
+    "knowbench.environment": "程序环境经办"
 }
 ACTIONS = {
     "enqueue_ping": [
@@ -104,4 +105,4 @@ PAGES = {
         "knowbench.integration"
     ]
 }
-VERSION = "0f9acbfa371650dcbd742cf95d7ecc433f98a36374ce687763ea0176fe060d49"
+VERSION = "af9a1109620adbd863f85081cab534b7a03b5cbbf8ec59b2c234c1dfe53ea969"

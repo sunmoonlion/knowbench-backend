@@ -125,8 +125,6 @@ def selected_staff(session, roles):
 # No browser-provided identity, role, clearance or object name is accepted.
 INDEPENDENT = {
     "knowmart": {
-        "decide_publisher",
-        "decide_license",
         "decide_listing",
         "decide_expert",
         "review_formal",

@@ -23,6 +23,25 @@ class ConflictCheck(BaseModel):
     reporter: AccountRef
 
 
+class MarketCheck(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source: Literal["knowmart"]
+    issue: UUID
+    revision: int = Field(strict=True, ge=1)
+    action: Literal[
+        "queue",
+        "claim",
+        "inspect",
+        "document",
+        "handover",
+        "receive",
+        "decision",
+        "receipt",
+    ]
+    candidate: AccountRef
+    reporter: AccountRef
+
+
 class ConflictReceipt(BaseModel):
     model_config = ConfigDict(extra="forbid")
     check_id: UUID
