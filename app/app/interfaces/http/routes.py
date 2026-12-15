@@ -19,6 +19,7 @@ from app.interfaces.http.admin.diagnostics import router as admin_diagnostics_ro
 from app.interfaces.http.admin.runtime_issues import router as issues_router
 from app.interfaces.http.admin.selection import router as staff_router
 from app.interfaces.http.admin.service_functions import router as admin_functions_router
+from app.interfaces.http.admin.special_agents import router as special_router
 from app.interfaces.http.internal.delivery_metrics import (
     router as delivery_metrics_router,
 )
@@ -69,6 +70,7 @@ router.include_router(capability_router)
 router.include_router(preferences_router)
 router.include_router(visits_router)
 router.include_router(issues_router)
+router.include_router(special_router)
 router.include_router(reports_router)
 router.include_router(personal_agents_router)
 router.include_router(collaboration_router)

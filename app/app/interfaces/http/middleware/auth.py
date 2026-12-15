@@ -26,6 +26,7 @@ from app.infrastructure.security.staff import (
 from app.infrastructure.storage.postgres import get_postgres
 from app.infrastructure.storage.staff_session import store_selection
 from app.infrastructure.workbench.runtime_issues import ROLE, release
+from app.infrastructure.workbench.special_agents import withdraw
 from core.config import get_settings
 
 _settings = get_settings()
@@ -65,6 +66,7 @@ async def live_staff(session: BrowserSession, settings, *, authority, session_id
     # reaches here and is not evidence that an assignment was withdrawn.
     if session.principal.actor_id and ROLE not in roles:
         async with get_postgres().session_factory() as db:
+            await withdraw(db, session.principal.actor_id)
             await release(db, session.principal.actor_id)
     return roles
 

@@ -496,3 +496,33 @@ async def test_registered_personal_identity_never_becomes_the_default(db):
                 "workbench_budget_ledger",
             ):
                 assert not await session.scalar(text(f"SELECT count(*) FROM {table}"))
+
+
+async def test_platform_registration_cannot_replace_default_or_reserve(db):
+    from test_special_agents_db import agents, appoint, call, draft, employee
+
+    staff = await employee(db)
+    scope = await appoint(db, staff)
+    row = (await call(db, agents.save, staff, draft(scope, DEFAULT))).current
+    _, _, sid = await seed(db, kind="expert")
+    assert upper.runtime.select().definition_id == DEFAULT
+    with pytest.raises(upper.AgentUnavailable):
+        upper.runtime.select(target=str(row.agent_id))
+    async with db() as session:
+        request = handover(sid)
+        request.client_context.update(
+            agent_target=DEFAULT,
+            agent_id=str(row.agent_id),
+            agent_revision=row.revision,
+        )
+        with pytest.raises(upper.AgentUnavailable):
+            await Ledger(WorkbenchRepository(session)).handover(
+                request, owner_actor_id=OWNER
+            )
+        for table in (
+            "workbench_tasks",
+            "workbench_commands",
+            "workbench_calls",
+            "workbench_budget_ledger",
+        ):
+            assert not await session.scalar(text(f"SELECT count(*) FROM {table}"))
