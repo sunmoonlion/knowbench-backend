@@ -247,6 +247,7 @@ def test_small_usage_rounds_once_per_turn_and_session():
     )
     link.models["thread"] = "example"
     events = []
+    history = []
     for count in range(1, 11):
         event = link.priced(
             "thread/tokenUsage/updated",
@@ -258,13 +259,47 @@ def test_small_usage_rounds_once_per_turn_and_session():
                     "last": {"inputTokens": 1},
                 },
             },
+            history=history,
         )
         events.append({"payload": event})
-        link.turn_usage["round"] = Usage(input=count)
-        link.totals["thread"] = Usage(input=count)
+        history.insert(
+            0,
+            {
+                "turn_id": "round",
+                "report": event["tokenUsage"],
+                "call_tokens": event["cost"]["call_tokens"],
+            },
+        )
     expected = Decimal("0.000001")
     assert sum(Decimal(e["payload"]["cost"]["call"]) for e in events) == expected
     assert Decimal(conversation_usage(events, prices)["cost"]) == expected
     for e in events:
         e["payload"]["cost"]["call"] = "0.000000"
     assert Decimal(conversation_usage(events, prices)["cost"]) == expected
+
+
+def test_replay_needs_matching_thread_history_turn_and_each_token_bucket():
+    from app.domain.workbench.pricing import usage_since_receipts
+
+    history = [
+        {
+            "turn_id": "original",
+            "report": {"total": {"inputTokens": 120, "outputTokens": 10}},
+            "call_tokens": Usage(input=40, output=3).as_json(),
+        }
+    ]
+    report = {
+        "total": {"inputTokens": 110, "outputTokens": 9},
+        "last": {"inputTokens": 10, "outputTokens": 2},
+    }
+    assert usage_since_receipts(report, "original", history) is None
+    # Never take an earlier turn's interval to cancel an independent call.
+    assert usage_since_receipts(report, "other", history) == (
+        Usage(),
+        Usage(input=10, output=2),
+    )
+    partial = {**report, "last": {"inputTokens": 9, "outputTokens": 3}}
+    assert usage_since_receipts(partial, "original", history) == (
+        Usage(input=40, output=3),
+        Usage(input=9, output=3),
+    )

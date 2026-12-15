@@ -1392,6 +1392,31 @@ class WorkbenchRepository(
         row = result.mappings().first()
         return dict(row) if row else None
 
+    async def usage_history(
+        self, session_id: str, thread_id: str, turn_id: str | None
+    ) -> list[dict[str, Any]]:
+        """Locked by the writer. Return the last thread total and this turn's receipts."""
+        rows = await self.session.execute(
+            text("""
+                WITH reports AS NOT MATERIALIZED (
+                    SELECT cursor, payload->>'turnId' AS turn_id,
+                           coalesce(payload->'tokenUsage',payload->'usage') AS report,
+                           payload#>'{cost,call_tokens}' AS call_tokens
+                    FROM workbench_session_events
+                    WHERE session_id=:session AND event_type='thread/tokenUsage/updated'
+                      AND coalesce(payload->>'threadId',payload#>>'{thread,id}',
+                                   payload#>>'{turn,threadId}',payload#>>'{item,threadId}')=:thread
+                )
+                SELECT turn_id,report,call_tokens FROM reports
+                WHERE turn_id IS NOT DISTINCT FROM CAST(:turn AS text)
+                   OR cursor=(SELECT max(cursor) FROM reports
+                              WHERE jsonb_typeof(report->'total')='object')
+                ORDER BY cursor DESC
+            """),
+            {"session": session_id, "thread": thread_id, "turn": turn_id},
+        )
+        return [dict(row) for row in rows.mappings()]
+
     async def execution_observations(self, session_id: str, turn_id: str) -> list[dict]:
         # One unambiguous work item must own the turn. An old attempt can
         # carry the settled id even when no separate runtime binding exists.

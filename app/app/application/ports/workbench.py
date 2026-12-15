@@ -552,6 +552,10 @@ class WorkbenchStore(Protocol):
         self, session_id: str, event_id: str, owner: str
     ) -> dict | None: ...
 
+    async def usage_history(
+        self, session_id: str, thread_id: str, turn_id: str | None
+    ) -> list[dict[str, Any]]: ...
+
     async def execution_observations(
         self, session_id: str, turn_id: str
     ) -> list[dict]: ...

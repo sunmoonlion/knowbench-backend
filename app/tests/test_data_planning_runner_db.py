@@ -110,7 +110,7 @@ async def test_guard_only_limits_data_planning_and_confirms_stop(
     await fake.start()
     runner = None
     try:
-        runner, sb, sid, thread = await _started(db, fake)
+        runner, sb, sid, thread = await _started(db, fake, kind="expert")
         _, attempt = await _task(
             db,
             sid,
@@ -163,7 +163,7 @@ async def test_native_search_restores_for_analysis_and_does_not_change_other_thr
     await fake.start()
     runner = None
     try:
-        runner, sb, sid, thread = await _started(db, fake)
+        runner, sb, sid, thread = await _started(db, fake, kind="expert")
         _, attempt = await _task(db, sid, "scope-tools", attempt=True, ai_role=PLANNER)
         async with db() as session:
             await session.execute(
@@ -220,7 +220,7 @@ async def test_stage_configuration_failure_never_spends_a_model_turn(db, blocker
     await fake.start()
     runner = None
     try:
-        runner, sb, sid, thread = await _started(db, fake)
+        runner, sb, sid, thread = await _started(db, fake, kind="expert")
         _, attempt = await _task(
             db, sid, "blocked-tools", attempt=True, ai_role=PLANNER
         )
@@ -261,7 +261,7 @@ async def test_supplied_directory_hides_lookup_and_restores_it_for_ordinary_stag
     await fake.start()
     runner = None
     try:
-        runner, sb, sid, thread = await _started(db, fake)
+        runner, sb, sid, thread = await _started(db, fake, kind="expert")
         tid, _ = await _task(
             db, sid, "directory-snapshot", attempt=True, ai_role=PLANNER
         )

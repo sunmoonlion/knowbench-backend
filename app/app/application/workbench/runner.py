@@ -81,8 +81,7 @@ from app.domain.workbench.pricing import (
     PriceList,
     Usage,
     cost_of,
-    cumulative_of,
-    fresh_usage,
+    usage_since_receipts,
 )
 from app.domain.workbench.projects import (
     CODEX_VERSION,
@@ -255,8 +254,6 @@ class SandboxLink:
         self.active_turns: dict[str, str] = {}
         # 正在跑的各轮到现在的用量：每调用一次模型加一次
         self.turn_usage: dict[str, Usage] = {}
-        # 每条线上一次报的累计。None：这条线还没报过
-        self.totals: dict[str, Usage | None] = {}
         self.pending_approvals: dict[
             str, asyncio.Future
         ] = {}  # request_id -> future(response dict: decision / answer / answers)
@@ -625,34 +622,18 @@ class SandboxLink:
                 return
         self.models[thread_id] = ""
 
-    async def recall_total(
-        self, thread_id: str | None, session_id: str, repo: WorkbenchStore
-    ) -> None:
-        """进程重启过的时候：从账里找这条线上一次报的累计。"""
-        if not thread_id or thread_id in self.totals:
-            return
-        reported = await repo.list_record_events(
-            session_id=session_id, types=("thread/tokenUsage/updated",)
-        )
-        for event in reversed(reported):
-            if thread_id_of(event["payload"]) == thread_id:
-                self.totals[thread_id] = cumulative_of(
-                    event["payload"].get("tokenUsage") or event["payload"].get("usage")
-                )
-                return
-        self.totals[thread_id] = None
-
-    def priced(self, method: str, params: dict[str, Any]) -> dict[str, Any] | None:
-        """用量通知进账之前，带上按价目表算好的金额。页面照着显示，不自己算价。
-
-        `call` 是这一条通知带来的新花费，`turn` 是这一轮到现在花的。不认识这个模型的
-        单价时金额是空的，只有用量。返回 None：这一条是重复报的，没有新用量，不进账。
-        """
+    def priced(
+        self, method: str, params: dict[str, Any], *, history: list[dict[str, Any]]
+    ) -> dict[str, Any] | None:
+        """Price only a new notification, using committed receipts under the session lock."""
         if not method.startswith("thread/tokenUsage"):
             return params
         reported = params.get("tokenUsage") or params.get("usage")
         thread_id = thread_id_of(params)
-        usage = fresh_usage(reported, self.totals.get(thread_id or ""))
+        measured = usage_since_receipts(reported, params.get("turnId"), history)
+        if measured is None:
+            return None
+        previous, usage = measured
         if usage.total == 0:
             # A well-formed, explicitly zero last call is evidence, unlike an
             # absent report or a duplicate nonzero cumulative notification.
@@ -667,8 +648,6 @@ class SandboxLink:
             ):
                 waiter["reported"] = True
             return None
-        turn_id = params.get("turnId") or self.active_turns.get(thread_id or "")
-        previous = self.turn_usage.get(turn_id, Usage()) if turn_id else Usage()
         so_far = previous + usage
         prices = self.runner.prices
         model = self.models.get(thread_id or "") or None
@@ -823,19 +802,29 @@ class SandboxLink:
             if session_id is None:
                 log.debug("notification without session method=%s", method)
                 return
-            if method.startswith("thread/tokenUsage"):
-                await self.recall_model(thread_id_of(params), session_id, repo)
-                await self.recall_total(thread_id_of(params), session_id, repo)
-                priced = self.priced(method, params)
-                if priced is None:
-                    log.debug("usage reported again, not counted method=%s", method)
-                    return
-                params = priced
             async with repo.transaction():
                 # Events take a Session FK lock as well as the cursor advisory
                 # lock. Acquire Session first even for ordinary item/usage
                 # events so concurrent approvals cannot invert those locks.
                 await repo.get_session(session_id, for_update=True)
+                if method.startswith("thread/tokenUsage"):
+                    thread_id = thread_id_of(params)
+                    turn_id = params.get("turnId")
+                    if (
+                        method != "thread/tokenUsage/updated"
+                        or not thread_id
+                        or (
+                            turn_id is not None
+                            and (not isinstance(turn_id, str) or not turn_id)
+                        )
+                    ):
+                        return
+                    await self.recall_model(thread_id, session_id, repo)
+                    history = await repo.usage_history(session_id, thread_id, turn_id)
+                    priced = self.priced(method, params, history=history)
+                    if priced is None:
+                        return
+                    params = priced
                 if self.runner.capabilities is not None and method == "turn/completed":
                     # Scope revocation updates the selection; append_event below
                     # also writes the session cursor. Match approvals/selection
@@ -858,12 +847,9 @@ class SandboxLink:
                     event_type=method,
                     payload=native_event_payload(method, params),
                 )
-            if method.startswith("thread/tokenUsage"):
-                thread_id = thread_id_of(params)
-                turn_id = params.get("turnId") or self.active_turns.get(thread_id or "")
-                total = cumulative_of(params.get("tokenUsage") or params.get("usage"))
-                if thread_id and total is not None:
-                    self.totals[thread_id] = total
+            if method == "thread/tokenUsage/updated":
+                # A missing id cannot be assigned to whichever turn runs now.
+                turn_id = params.get("turnId")
                 if turn_id:
                     so_far = Usage.from_json(params["cost"]["turn_tokens"])
                     assert so_far is not None

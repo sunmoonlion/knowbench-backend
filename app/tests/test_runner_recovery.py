@@ -62,7 +62,7 @@ async def test_lost_link_records_disconnect():
 
 async def test_usage_retry_after_failed_append():
     repo = AsyncMock()
-    repo.append_event.side_effect = [RuntimeError("write failed"), {}]
+    repo.append_event.side_effect = [RuntimeError("write failed"), {}, {}]
 
     @asynccontextmanager
     async def stores():
@@ -80,7 +80,7 @@ async def test_usage_retry_after_failed_append():
     )
     link.threads["thread"] = "session"
     link.models["thread"] = "kimi-k3"
-    link.totals["thread"] = None
+    repo.usage_history.return_value = []
     report = {
         "threadId": "thread",
         "turnId": "turn",
@@ -92,9 +92,35 @@ async def test_usage_retry_after_failed_append():
         assert str(exc) == "write failed"
     await link.on_notification("thread/tokenUsage/updated", report)
     assert repo.append_event.await_count == 2
+    repo.usage_history.return_value = [
+        {
+            "turn_id": "turn",
+            "report": report["tokenUsage"],
+            "call_tokens": repo.append_event.await_args.kwargs["payload"]["cost"][
+                "call_tokens"
+            ],
+        }
+    ]
     await link.on_notification("thread/tokenUsage/updated", report)
     assert repo.append_event.await_count == 2
     assert link.turn_usage["turn"].input == 41
+
+    # An unbound usage notice is not evidence for the active successor.
+    link.active_turns["thread"] = "successor"
+    await link.on_notification(
+        "thread/tokenUsage/updated",
+        {
+            "threadId": "thread",
+            "tokenUsage": {"last": {"inputTokens": 3}, "total": {"inputTokens": 44}},
+        },
+    )
+    assert repo.append_event.await_count == 3
+    assert repo.append_event.await_args.kwargs["payload"].get("turnId") is None
+    assert "successor" not in link.turn_usage
+    assert (
+        repo.append_event.await_args.kwargs["payload"]["cost"]["call_tokens"]["input"]
+        == 3
+    )
 
 
 async def test_transient_mode_note_error_allows_retry():

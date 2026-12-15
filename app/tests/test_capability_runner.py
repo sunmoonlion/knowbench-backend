@@ -170,6 +170,7 @@ def test_only_explicit_exact_turn_zero_usage_is_known(last, turn_id, thread_id, 
             "turnId": turn_id,
             "tokenUsage": {"last": last},
         },
+        history=[],
     )
     assert waiter["reported"] is known
 

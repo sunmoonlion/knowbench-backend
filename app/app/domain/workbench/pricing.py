@@ -211,6 +211,45 @@ def fresh_usage(token_usage: Any, previous: Usage | None) -> Usage:
     return call_of(token_usage)
 
 
+def usage_since_receipts(
+    reported: Any, turn_id: str | None, history: list[dict[str, Any]]
+) -> tuple[Usage, Usage] | None:
+    """Previous turn usage and new increment, or None for a covered receipt.
+
+    History is newest first, restricted to this thread. Only the thread
+    baseline crosses turns. A previous increment can include a whole
+    delayed call when intermediate notifications were missed.
+    """
+    total = cumulative_of(reported)
+    last = call_of(reported)
+    baseline = None
+    previous = Usage()
+    for receipt in history:
+        prior = cumulative_of(receipt["report"])
+        if baseline is None:
+            baseline = prior
+        if receipt["turn_id"] != turn_id:
+            continue
+        recorded = Usage.from_json(receipt["call_tokens"])
+        if total is not None and total.total > 0 and prior is not None:
+            if prior == total:
+                return None
+            # Check containment in all four token buckets. A matching
+            # last-call size alone never proves that a receipt was seen.
+            gap = prior.since(total)
+            if (
+                turn_id
+                and recorded
+                and gap is not None
+                and last.total > 0
+                and recorded.since(gap + last) is not None
+            ):
+                return None
+        if turn_id:
+            previous += recorded or call_of(receipt["report"])
+    return previous, fresh_usage(reported, baseline)
+
+
 def cost_of(usage: Usage, price: Price | None) -> Decimal | None:
     """不认识的模型返回 None：不知道单价，就不给金额。"""
     if price is None:

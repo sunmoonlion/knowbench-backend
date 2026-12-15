@@ -490,7 +490,7 @@ async def test_usage_reported_again_after_a_reconnect_is_not_counted_twice(
         # 连接断过、进程重启过：内存里什么都不记得了，要从账里找回来
         for link in d.runner.links.values():
             link.live_threads.clear()
-            link.totals.clear()
+            link.turn_usage.clear()
             link.models.clear()
         await d.http.post(
             f"/api/workbench/sessions/{session}/turns",
@@ -567,5 +567,71 @@ async def test_first_question_recovery_does_not_repeat_host_or_usage(make_client
         assert ack["payload"]["agent_dispatch"]["definition_id"] == "knowbench.default"
         usage = (await d.http.get(f"/api/workbench/sessions/{sid}/usage")).json()
         assert len(usage["turns"]) == 1 and usage["calls"] == 4
+        execution = f"/api/workbench/sessions/{sid}/events/{ack['id']}/execution"
+        evidence = (await d.http.get(execution)).json()
+        assert evidence["reported_tokens"] == usage["tokens"]["total"]
+
+        # A restart can replay more than the last notification, in any order.
+        [link] = d.runner.links.values()
+        reports = [
+            {k: v for k, v in e["payload"].items() if k != "cost"}
+            for e in events
+            if e["type"] == "thread/tokenUsage/updated"
+        ]
+        link.turn_usage.clear()
+        for index in [1, 0, 3, 2]:
+            await link.on_notification("thread/tokenUsage/updated", reports[index])
+        assert len(await d.events(sid)) == len(events)
+        assert (
+            await d.http.get(f"/api/workbench/sessions/{sid}/usage")
+        ).json() == usage
+        assert (await d.http.get(execution)).json() == evidence
+
+        # A late receipt can reach two connections after a takeover. Each
+        # increase represents a new call even with the same last-call sizes.
+        from app.application.workbench.runner import SandboxLink
+
+        peer = SandboxLink(d.runner, link.sandbox)
+        last = reports[-1]["tokenUsage"]["total"]
+        # A jump from 2 to 4 already includes 3. Its late original message
+        # must not be counted again or lower the baseline for 5.
+        for sequence, count, expected, delta in [
+            (1, 1, 1, 37),
+            (2, 2, 2, 37),
+            (4, 3, 4, 74),
+            (3, 3, 4, 74),
+            (5, 4, 5, 37),
+        ]:
+            increment = 37 * sequence
+            total = dict(last)
+            for field in ("inputTokens", "totalTokens"):
+                total[field] += increment
+            message = {
+                **reports[-1],
+                "tokenUsage": {
+                    "total": total,
+                    "last": {"inputTokens": 37, "totalTokens": 37},
+                },
+            }
+            await asyncio.gather(
+                *(
+                    side.on_notification("thread/tokenUsage/updated", message)
+                    for side in (link, peer)
+                )
+            )
+            updated = await d.events(sid)
+            assert len(updated) == len(events) + count
+            cost = updated[-1]["payload"]["cost"]
+            assert cost["call_tokens"]["total"] == delta
+            assert (
+                cost["turn_tokens"]["total"] == usage["tokens"]["total"] + 37 * expected
+            )
+            measured = (await d.http.get(f"/api/workbench/sessions/{sid}/usage")).json()
+            assert len(measured["turns"]) == 1 and measured["calls"] == 4 + count
+            assert measured["tokens"]["total"] == cost["turn_tokens"]["total"]
+            assert (await d.http.get(execution)).json()["reported_tokens"] == measured[
+                "tokens"
+            ]["total"]
+        assert (await d.http.get(path + "/" + request["request_id"])).json() == current
     finally:
         await close(d)
