@@ -321,8 +321,14 @@ class ExpertDesk:
 
     async def steps(self, task_id: str, *, owner_actor_id: str) -> dict[str, Any]:
         task, pack, attempts = await self._load(task_id, owner_actor_id)
-        if pack is None:  # 受理时就打回了：没有步骤可言
+        origins = (
+            (await self.repo.task_file_origins(task_id, owner_actor_id=owner_actor_id))
+            if attempts
+            else []
+        )
+        if pack is None:  # 无步骤的委托仍可能有执行记录
             return {
+                "file_origins": origins,
                 "task": await self._sheet(task, None, []),
                 "now": None,
                 "position": None,
@@ -331,6 +337,7 @@ class ExpertDesk:
         steps = await self._steps(task, pack, attempts, only=None)
         preparing = await self._preparing_data(task, attempts)
         return {
+            "file_origins": origins,
             "task": await self._sheet(task, pack, steps),
             "now": await self._now(task, steps, preparing=preparing),
             "position": None

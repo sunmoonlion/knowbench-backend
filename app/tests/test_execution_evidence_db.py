@@ -224,3 +224,108 @@ def test_execution_configuration_is_a_narrow_snapshot():
     assert "reported_family" not in with_family(
         params, {("other", "reported"): "wrong"}
     )
+
+
+async def test_file_origins_need_exact_turn_thread_and_opening(db, make_client):
+    _, _, sid = await seed(db, kind="expert")
+    thread = "file-thread"
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        async with repo.transaction():
+            await repo.set_session_thread(sid, thread)
+        ledger = Ledger(repo)
+        task = (await ledger.handover(handover(sid), owner_actor_id=OWNER))["task_id"]
+        await ledger.transition(task, TaskState.VALIDATING)
+        await ledger.transition(task, TaskState.QUEUED)
+
+        async def fresh():
+            row = await ledger.open_attempt(
+                task,
+                step_id="draft",
+                step_version="1",
+                human_role="not_required",
+                ai_role=PLANNER,
+            )
+            await ledger.attempt_transition(row["attempt_id"], AttemptState.RUNNING)
+            return row["attempt_id"]
+
+        async def changed(turn, source=thread, status="completed", **extra):
+            async with repo.transaction():
+                return await repo.append_event(
+                    session_id=sid,
+                    kind="item",
+                    event_type="item/completed",
+                    payload={
+                        "threadId": source,
+                        "turnId": turn,
+                        "item": {
+                            "id": "same-item",
+                            "type": "fileChange",
+                            "status": status,
+                            "changes": [
+                                {
+                                    "path": "/private/never-reveal",
+                                    "diff": "sensitive text",
+                                }
+                            ],
+                        },
+                    },
+                    **extra,
+                )
+
+        async def origins():
+            return await repo.task_file_origins(task, owner_actor_id=OWNER)
+
+        first = await fresh()
+        early = await changed("original")
+        assert not await origins()
+        await ledger.attempt_transition(
+            first, AttemptState.COMPLETED, turn_id="original"
+        )
+        second = await fresh()
+        async with repo.transaction():
+            refs = (await repo.get_attempt(second))["refs"]
+            await repo.update_attempt(
+                second, refs={**refs, "runtime_turn_id": "another"}
+            )
+        late = await changed("another")
+        await changed("another", "other-thread")
+        await changed("no-owner")
+        await changed("original", "unknown")
+        assert not await repo.task_file_origins(task, owner_actor_id=OTHER)
+        a, b = await repo.list_task_events(task, types=("attempt/opened",))
+        expected = [
+            dict(change_id=early["id"], opening_id=a["id"], attempt_id=first),
+            dict(change_id=late["id"], opening_id=b["id"], attempt_id=second),
+        ]
+        assert await origins() == expected
+        async with make_client(OWNER) as client:
+            response = await client.get(f"/api/workbench/tasks/{task}/steps")
+            assert response.status_code == 200
+            assert response.json()["file_origins"] == expected
+            assert (
+                "never-reveal" not in response.text
+                and "sensitive text" not in response.text
+            )
+        async with make_client(OTHER) as client:
+            assert (
+                await client.get(f"/api/workbench/tasks/{task}/steps")
+            ).status_code == 404
+        async with repo.transaction():
+            await repo.update_attempt(
+                second, refs={**refs, "runtime_turn_id": "original"}
+            )
+        assert not await origins()
+        async with repo.transaction():
+            await repo.update_attempt(
+                second, refs={**refs, "runtime_turn_id": "another"}
+            )
+            await repo.append_event(
+                session_id=sid,
+                kind="turn",
+                event_type="turn/accepted",
+                payload={"turn": {"id": "original"}, "by": "user"},
+            )
+        assert await origins() == expected[1:]
+        await changed("another", status="failed")
+        assert not await origins()

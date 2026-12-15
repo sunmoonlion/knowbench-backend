@@ -1487,6 +1487,69 @@ class WorkbenchRepository(
         )
         return [dict(row) for row in rows.mappings()]
 
+    async def task_file_origins(
+        self, task_id: str, *, owner_actor_id: str
+    ) -> list[dict[str, str]]:
+        # The native host sends item notifications before or after bind_turn.
+        # Resolve from durable records on read, never from the current wheel.
+        # A reported file change does not prove a write on the paired device.
+        rows = await self.session.execute(
+            text(f"""
+                WITH target AS (
+                    SELECT t.id, t.session_id FROM workbench_tasks t
+                    JOIN workbench_sessions s ON s.id=t.session_id
+                    WHERE t.id=:task AND t.owner_actor_id=:owner AND s.owner_actor_id=:owner
+                      AND NOT {_test_task("t")} AND NOT {_test_session("s")}
+                      AND s.archived_at IS NULL
+                      AND (s.project_id IS NULL OR EXISTS (
+                          SELECT FROM workbench_projects p WHERE p.id=s.project_id
+                            AND p.owner_actor_id=:owner))
+                ), changes AS (
+                    SELECT e.id, e.session_id, e.cursor, e.task_id, e.attempt_id,
+                        e.payload->>'threadId' AS thread, e.payload->>'turnId' AS turn,
+                        e.payload#>>'{{item,status}}' AS status,
+                        count(*) OVER (PARTITION BY e.session_id,e.payload->>'threadId',
+                            e.payload->>'turnId',e.payload#>>'{{item,id}}') AS copies
+                    FROM workbench_session_events e JOIN target t ON t.session_id=e.session_id
+                    WHERE e.event_type='item/completed' AND e.kind='item'
+                      AND e.payload#>>'{{item,type}}'='fileChange'
+                      AND jsonb_typeof(e.payload#>'{{item,id}}')='string'
+                      AND e.payload#>>'{{item,id}}'<>''
+                      AND jsonb_typeof(e.payload->'turnId')='string'
+                      AND jsonb_typeof(e.payload->'threadId')='string'
+                      AND {_visible_browser_event()}
+                )
+                SELECT c.id AS change_id, opened.id AS opening_id, a.id AS attempt_id
+                FROM target t JOIN changes c ON c.session_id=t.session_id
+                JOIN workbench_attempts a ON a.task_id=t.id AND a.session_id=t.session_id
+                  AND a.thread_id=c.thread AND a.thread_id<>''
+                  AND (a.refs->>'runtime_turn_id'=c.turn OR a.turn_ids ? c.turn)
+                JOIN workbench_session_events opened ON opened.session_id=t.session_id
+                  AND opened.task_id=t.id AND opened.attempt_id=a.id
+                  AND opened.kind='task' AND opened.event_type='attempt/opened'
+                  AND opened.payload->>'attempt_id'=a.id::text
+                  AND opened.payload->'agent_dispatch'=a.refs->'agent_dispatch'
+                  AND opened.cursor<c.cursor
+                WHERE c.turn<>'' AND c.copies=1 AND c.status='completed'
+                  AND (c.task_id IS NULL OR c.task_id=t.id)
+                  AND (c.attempt_id IS NULL OR c.attempt_id=a.id)
+                  AND jsonb_typeof(a.refs->'agent_dispatch')='object'
+                  AND NOT (a.refs ? 'instruction_quote')
+                  AND (a.refs->>'runtime_turn_id' IS NULL OR a.refs->>'runtime_turn_id'=c.turn)
+                  AND (a.turn_ids='[]'::jsonb OR a.turn_ids=jsonb_build_array(c.turn))
+                  AND NOT EXISTS (SELECT FROM workbench_session_events x
+                    WHERE x.session_id=t.session_id AND (
+                       (x.event_type='attempt/opened' AND x.attempt_id=a.id AND x.id<>opened.id)
+                       OR (x.event_type='turn/accepted' AND x.payload#>>'{{turn,id}}'=c.turn)))
+                  AND NOT EXISTS (SELECT FROM workbench_attempts b
+                    WHERE b.session_id=t.session_id AND b.id<>a.id
+                      AND (b.refs->>'runtime_turn_id'=c.turn OR b.turn_ids ? c.turn))
+                ORDER BY c.cursor
+            """),
+            {"task": task_id, "owner": owner_actor_id},
+        )
+        return [{k: str(v) for k, v in row.items()} for row in rows.mappings()]
+
     async def execution_observations(self, session_id: str, turn_id: str) -> list[dict]:
         # One unambiguous work item must own the turn. An old attempt can
         # carry the settled id even when no separate runtime binding exists.

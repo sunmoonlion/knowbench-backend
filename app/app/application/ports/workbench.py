@@ -652,6 +652,10 @@ class WorkbenchStore(Protocol):
 
     async def update_attempt(self, attempt_id: str, **fields: Any) -> None: ...
 
+    async def task_file_origins(
+        self, task_id: str, *, owner_actor_id: str
+    ) -> list[dict[str, str]]: ...
+
     async def list_attempts(self, task_id: str) -> list[dict[str, Any]]: ...
 
     async def insert_interaction(
