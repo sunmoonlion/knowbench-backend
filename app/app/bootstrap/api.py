@@ -106,7 +106,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 )
             status_code = response.status_code
         finally:
-            active_context = get_context() or context
+            # BaseHTTPMiddleware runs handlers in a child task. ContextVar changes
+            # there do not propagate back to the access logger.
+            active_context = request.state.audit_context or get_context() or context
             if request.method not in _SAFE_METHODS and request.url.path.startswith(
                 "/api/"
             ):

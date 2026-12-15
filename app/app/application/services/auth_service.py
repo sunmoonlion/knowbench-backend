@@ -367,13 +367,24 @@ class AuthService:
             await self._sessions.delete(key)
             await self._sessions.delete(key + ACCESS_TOKEN_SUFFIX)
 
+    async def staff_token(self, session_id: str | None) -> str:
+        """Used only after validating the admin session, for Casdoor self lookup."""
+        if self.surface != "admin" or not session_id:
+            raise UnauthorizedError()
+        token = await self._sessions.read(
+            f"{self._profile.session_key_prefix}{session_id}{ACCESS_TOKEN_SUFFIX}"
+        )
+        if not token:
+            raise UnauthorizedError("Sign in again to continue", code="reauth_required")
+        return token
+
     async def user_token(self, session_id: str | None, *, audience: str) -> str:
         """A token for `audience` on behalf of this session's user (SDD 0042).
 
         Sessions created before the access token was kept, or whose token the provider
         no longer accepts, get `reauth_required`: the user signs in again.
         """
-        if await self.get_browser_session(session_id) is None:
+        if self.surface != "web" or await self.get_browser_session(session_id) is None:
             raise UnauthorizedError()
         if not isinstance(self._oidc, TokenExchange):
             raise ServiceUnavailableError(

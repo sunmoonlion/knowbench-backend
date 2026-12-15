@@ -67,6 +67,8 @@ class BrowserSession(BaseModel):
     principal: Principal
     staff_org: str | None = None
     staff_name: str | None = None
+    selected_job: str | None = None
+    staff_version: str | None = None
     csrf_token: str = Field(min_length=32, max_length=256)
 
     @model_validator(mode="after")

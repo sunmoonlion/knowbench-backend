@@ -1,11 +1,11 @@
-"""Casdoor staff authority. The bearer is a dedicated read-only directory credential."""
+"""Recheck this operator against their own current Casdoor account."""
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import os
+import ssl
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -18,7 +18,7 @@ from app.domain.security.staff_policy import ACTIONS, APP, PAGES, ROLES, VERSION
 log = logging.getLogger(__name__)
 
 
-def active_roles(user, rows, *, organization, subject, name):
+def active_roles(user, *, organization, subject, name):
     """Only direct, enabled assignments from the verified organization."""
     if (
         not isinstance(user, dict)
@@ -30,25 +30,28 @@ def active_roles(user, rows, *, organization, subject, name):
         or user.get("isForbidden") is not False
         or user.get("isDeleted", False) is not False
         or user.get("isAdmin") is not False
-        or not isinstance(rows, list)
+        or not isinstance(user.get("roles"), list)
     ):
         raise ForbiddenError("Staff identity unavailable")
-    member = f"{organization}/{name}"
+    # Casdoor 4.12 resolves memberships at get-user time, masks users and
+    # includes parent roles. Only a leaf without group bindings can prove
+    # direct membership. Missing association fields are not evidence.
     active = {
         row["name"]
-        for row in rows
+        for row in user["roles"]
         if isinstance(row, dict)
         and row.get("owner") == organization
         and row.get("isEnabled") is True
         and isinstance(row.get("name"), str)
         and row["name"] in ROLES
-        and isinstance(row.get("users"), list)
-        and member in row["users"]
+        and row.get("roles") == []
+        and row.get("groups") == []
+        and not row.get("sourceGroups")
     }
     return tuple(sorted(active))
 
 
-async def live_staff(session, settings, *, transport=None):
+async def live_staff(session, settings, *, authority, session_id, transport=None):
     principal = session.principal
     org = settings.casdoor_organization
     if (
@@ -61,7 +64,11 @@ async def live_staff(session, settings, *, transport=None):
         or "/" in session.staff_name
     ):
         raise ForbiddenError("Wrong staff organization or application")
-    base = settings.casdoor_endpoint.rstrip("/")
+    base = settings.casdoor_endpoint
+    if not settings.is_production:
+        # Isolated tests can terminate TLS in front of the local directory.
+        base = os.getenv("CASDOOR_STAFF_DIRECTORY_URL", base)
+    base = base.rstrip("/")
     url = urlsplit(base)
     if (
         url.scheme != "https"
@@ -71,39 +78,37 @@ async def live_staff(session, settings, *, transport=None):
         or url.fragment
     ):
         raise ServiceUnavailableError("Staff directory requires HTTPS")
+    token = await authority.staff_token(session_id)
     try:
-        token = (
-            await asyncio.to_thread(
-                Path(os.environ["CASDOOR_STAFF_TOKEN_FILE"]).read_text
-            )
-        ).strip()
-        if not token:
-            raise ValueError("Missing directory credential")
         async with httpx.AsyncClient(
             headers={"Authorization": "Bearer " + token},
+            verify=ssl.create_default_context(),
             timeout=5,
             follow_redirects=False,
             trust_env=False,
             transport=transport,
         ) as client:
-
-            async def query(resource, **params):
-                response = await client.get(f"{base}/api/{resource}", params=params)
-                response.raise_for_status()
-                body = response.json()
-                if isinstance(body, dict) and "status" in body:
-                    if body["status"] != "ok":
-                        raise ValueError("Directory rejected lookup")
-                    return body["data"]
-                return body
-
-            user = await query("get-user", id=f"{org}/{session.staff_name}")
-            rows = await query("get-roles", owner=org)
+            response = await client.get(
+                f"{base}/api/get-user", params={"id": f"{org}/{session.staff_name}"}
+            )
+            response.raise_for_status()
+            body = response.json()
+            if not isinstance(body, dict) or body.get("status") != "ok":
+                raise ValueError("Directory rejected lookup")
+            user = body["data"]
     except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError):
         raise ServiceUnavailableError("Unable to verify current staff access") from None
     roles = active_roles(
-        user, rows, organization=org, subject=principal.subject, name=session.staff_name
+        user, organization=org, subject=principal.subject, name=session.staff_name
     )
+    return roles
+
+
+def selected_staff(session, roles):
+    """Only the current login's explicit selection can authorize business work."""
+    principal = session.principal
+    chosen = session.selected_job
+    roles = (chosen,) if chosen in roles and session.staff_version == VERSION else ()
     scopes = frozenset(
         f"{APP}:{op}"
         for op, allowed in ACTIONS.items()
@@ -176,8 +181,13 @@ def authorize_action(request, principal):
     allowed = ACTIONS.get(op, ())
     if op == "board_column":
         allowed = PAGES.get(request.path_params.get("column"), ())
-    matched = sorted(set(principal.roles).intersection(allowed))
-    if principal.surface != "admin" or principal.app != APP or not matched:
+    matched = [role for role in principal.roles if role in allowed]
+    if (
+        principal.surface != "admin"
+        or principal.app != APP
+        or len(principal.roles) != 1
+        or not matched
+    ):
         raise ForbiddenError("This assignment cannot perform the requested operation")
     check_case(principal, op, request.path_params)
     request.state.human_role = matched[0]

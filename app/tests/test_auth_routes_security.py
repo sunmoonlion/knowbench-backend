@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import dataclasses
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -11,7 +10,11 @@ import app.interfaces.http.admin.auth as admin_auth
 import app.interfaces.http.middleware.auth as auth_middleware
 import app.interfaces.http.web.auth as web_auth
 from app.domain.security import BrowserSession, Principal
+from app.domain.security.staff_policy import APP, VERSION
 from app.main import app, settings
+
+OPS = f"{APP}.operations"
+OTHER = f"{APP}.audit"
 
 
 class FakeAuthService:
@@ -101,7 +104,15 @@ async def test_admin_and_web_me_use_distinct_cookies_and_minimal_claims(
     ) as client:
         assert (await client.get("/api/auth/admin/me")).status_code == 401
         client.cookies.set("sunmoonai_knowbench_admin_sid", "admin-session")
+        assert (await client.get("/api/auth/admin/me")).status_code == 403
+
+        async def no_jobs(browser, settings, **kwargs):
+            return ()
+
+        monkeypatch.setattr(auth_middleware, "live_staff", no_jobs)
         admin_response = await client.get("/api/auth/admin/me")
+        assert admin_response.json()["user"]["roles"] == []
+        assert admin_response.json()["user"]["scopes"] == []
         assert admin_response.status_code == 200
         assert admin_response.json()["user"]["surface"] == "admin"
 
@@ -120,82 +131,67 @@ async def test_admin_and_web_me_use_distinct_cookies_and_minimal_claims(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("roles", "scopes", "allowlist", "allowed"),
+    ("legacy", "choice", "current", "version", "expected"),
     [
-        (("admin",), (), {"admin", "operator"}, True),
-        (("operator",), (), {"admin", "operator"}, True),
-        (("editor",), (), {"admin", "operator"}, False),
-        ((), ("knowbench:admin",), {"admin", "operator"}, True),
-        (("admin",), (), set(), False),
+        ("admin", None, (), VERSION, 403),
+        ("operator", None, (), VERSION, 403),
+        ("editor", None, (), VERSION, 403),
+        (None, None, (), VERSION, 403),
+        (OPS, None, (OPS,), VERSION, 403),
+        ("admin", OPS, (OPS,), "expired", 403),
+        ("admin", OPS, (), VERSION, 403),
+        ("admin", OTHER, (OPS, OTHER), VERSION, 403),
+        (None, OPS, (OPS, OTHER), VERSION, 503),
     ],
 )
-async def test_admin_business_routes_accept_the_admin_roles(
-    monkeypatch: pytest.MonkeyPatch,
-    roles: tuple[str, ...],
-    scopes: tuple[str, ...],
-    allowlist: set[str],
-    allowed: bool,
-) -> None:
-    """只给角色、不发「应用名:admin」：白名单里的管理角色能用管理接口（账 134）。"""
-    base = session("admin", *scopes)
-    principal = base.principal.model_copy(update={"roles": roles})
-    fake = FakeAuthService({"s": base.model_copy(update={"principal": principal})})
-    monkeypatch.setattr(auth_middleware, "admin_auth_service", fake)
-    monkeypatch.setattr(
-        auth_middleware,
-        "_admin_profile",
-        dataclasses.replace(
-            auth_middleware._admin_profile, role_allowlist=frozenset(allowlist)
-        ),
+async def test_only_current_selected_job_can_enqueue_ping(
+    monkeypatch, legacy, choice, current, version, expected
+):
+    base = session("admin", f"{APP}:admin")
+    principal = base.principal.model_copy(update={"roles": (legacy,) if legacy else ()})
+    stored = base.model_copy(
+        update={
+            "principal": principal,
+            "selected_job": choice,
+            "staff_version": version,
+        }
     )
-    transport = httpx.ASGITransport(app=app)
+    monkeypatch.setattr(
+        auth_middleware, "admin_auth_service", FakeAuthService({"s": stored})
+    )
+
+    async def cleared(sid, session, role):
+        assert role is None
+        return session.model_copy(update={"selected_job": None, "staff_version": None})
+
+    monkeypatch.setattr(auth_middleware, "store_selection", cleared)
+
+    async def refresh(browser, settings, **kwargs):
+        return current
+
+    monkeypatch.setattr(auth_middleware, "live_staff", refresh)
+    profile = settings.browser_profile("admin")
     async with httpx.AsyncClient(
-        transport=transport, base_url="http://testserver"
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
     ) as client:
-        client.cookies.set("sunmoonai_knowbench_admin_sid", "s")
+        client.cookies.set(profile.session_cookie_name, "s")
+        choices = await client.get("/api/auth/admin/staff")
+        assert choices.status_code == 200
+        assert choices.json() == {
+            "csrf_token": base.csrf_token,
+            "assigned": list(current),
+            "current": choice if choice in current and version == VERSION else None,
+            "version": VERSION,
+        }
         response = await client.post(
             "/api/admin/v1/diagnostics/tasks/ping",
             headers={
-                "Origin": settings.browser_profile("admin").frontend_origins[0],
+                "Origin": profile.frontend_origins[0],
                 "X-CSRF-Token": base.csrf_token,
             },
         )
-    # 过了身份这一关就轮到任务队列（测试里没配，503）；没过是 403
-    assert response.status_code == (503 if allowed else 403), response.text
-
-
-@pytest.mark.parametrize(
-    ("roles", "scopes", "granted"),
-    [
-        (("admin",), (), None),  # 全部
-        (("operator",), (), {"knowbench:admin"}),  # 只有基本权限
-        (
-            ("operator",),
-            ("knowbench:release",),
-            {"knowbench:admin", "knowbench:release"},
-        ),
-        (("editor",), (), set()),
-        ((), ("knowbench:admin",), {"knowbench:admin"}),
-    ],
-)
-def test_admin_roles_become_scopes_and_only_admin_gets_everything(
-    monkeypatch: pytest.MonkeyPatch,
-    roles: tuple[str, ...],
-    scopes: tuple[str, ...],
-    granted: set[str] | None,
-) -> None:
-    """operator 不等于 admin（审读第 4 条）：要多一项权限的（交付、退回）它过不了。"""
-    monkeypatch.setattr(
-        auth_middleware,
-        "_admin_profile",
-        dataclasses.replace(
-            auth_middleware._admin_profile,
-            role_allowlist=frozenset({"admin", "operator"}),
-        ),
-    )
-    principal = session("admin", *scopes).principal.model_copy(update={"roles": roles})
-    result = auth_middleware.granted_scopes(principal)
-    assert (None if result is None else set(result)) == granted
+    # 通过岗位检查后，隔离测试中未配置的任务队列返回 503。
+    assert response.status_code == expected, response.text
 
 
 def test_admin_has_no_signup_and_web_has_signup_and_continue() -> None:
@@ -326,17 +322,19 @@ async def test_unknown_api_returns_stable_error_envelope() -> None:
 
 
 async def test_staff_operations_does_not_inherit_method_access(monkeypatch):
-    base = session("admin", "knowbench:admin")
-    jobs = ["knowbench.operations"]
+    base = session("admin", "knowbench:admin").model_copy(
+        update={"selected_job": OPS, "staff_version": VERSION}
+    )
+    jobs = [OPS]
 
-    async def refresh(browser, _):
-        return browser.model_copy(
-            update={
-                "principal": browser.principal.model_copy(
-                    update={"roles": tuple(jobs), "scopes": frozenset()}
-                )
-            }
-        )
+    async def cleared(sid, session, role):
+        assert role is None
+        return session.model_copy(update={"selected_job": None, "staff_version": None})
+
+    monkeypatch.setattr(auth_middleware, "store_selection", cleared)
+
+    async def refresh(browser, _, **kwargs):
+        return tuple(jobs)
 
     monkeypatch.setattr(
         auth_middleware, "admin_auth_service", FakeAuthService({"s": base})
@@ -362,3 +360,84 @@ async def test_staff_operations_does_not_inherit_method_access(monkeypatch):
         ).status_code == 403
         jobs[:] = ["knowbench.integration"]
         assert (await client.post(ping, headers=headers)).status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_concurrent_staff_switch_preserves_expiry_and_rejects_stale_form(
+    monkeypatch,
+    caplog,
+):
+    import asyncio
+    import os
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from redis.asyncio import Redis
+
+    from app.infrastructure.storage import staff_session
+
+    host = os.getenv("D02_VALKEY_HOST")
+    if not host:
+        pytest.skip("Requires isolated D02 Valkey")
+    password = await asyncio.to_thread(
+        Path(os.environ["D02_VALKEY_PASSWORD_FILE"]).read_text
+    )
+    connection = Redis(
+        host=host,
+        password=password.strip(),
+        decode_responses=True,
+    )
+    caplog.set_level("INFO", logger="app.bootstrap.api")
+    sid = uuid.uuid4().hex
+    profile = settings.browser_profile("admin")
+    key = profile.session_key_prefix + sid
+    before = session("admin")
+    monkeypatch.setattr(
+        staff_session, "get_redis", lambda: SimpleNamespace(client=connection)
+    )
+    monkeypatch.setattr(
+        auth_middleware, "admin_auth_service", FakeAuthService({sid: before})
+    )
+
+    async def refresh(browser, settings, **kwargs):
+        return (OPS, OTHER)
+
+    monkeypatch.setattr(auth_middleware, "live_staff", refresh)
+    async with (
+        connection,
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client,
+    ):
+        assert await connection.set(key, before.model_dump_json(), nx=True, ex=90)
+        try:
+            expiry = await connection.pexpiretime(key)
+            client.cookies.set(profile.session_cookie_name, sid)
+
+            async def submit(job, version=VERSION):
+                return await client.post(
+                    "/api/auth/admin/staff",
+                    headers={
+                        "Origin": profile.frontend_origins[0],
+                        "X-CSRF-Token": before.csrf_token,
+                    },
+                    json={"role": job, "version": version},
+                )
+
+            assert (await submit("other.operations")).status_code == 403
+            assert (await submit(OPS, "0" * 64)).status_code == 409
+            responses = await asyncio.gather(submit(OPS), submit(OTHER))
+            codes = [r.status_code for r in responses]
+            assert sorted(codes) == [204, 409]
+            assert f"status=204 actor_id={before.principal.actor_id}" in caplog.text
+            saved = BrowserSession.model_validate_json(await connection.get(key))
+            assert saved.selected_job == (OPS, OTHER)[codes.index(204)]
+            assert saved.staff_version == VERSION
+            assert saved.csrf_token != before.csrf_token
+            assert await connection.pexpiretime(key) == expiry
+            assert (await submit(OPS)).status_code == 409
+            await connection.delete(key)
+            assert (await submit(OPS)).status_code == 401
+            assert not await connection.exists(key)
+        finally:
+            await connection.delete(key)

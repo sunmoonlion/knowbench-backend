@@ -6,6 +6,7 @@ from uuid import uuid4
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
+from staff_fixtures import directory, staff_login
 from test_auth_routes_security import FakeAuthService
 from test_auth_routes_security import session as browser_session
 from test_service_function_publication_db import CONTRACT
@@ -133,7 +134,8 @@ async def test_management_finds_exact_pins_without_exposing_private_method_body(
             yield s
 
     app.dependency_overrides[get_db_session] = database
-    allowed = browser_session("admin", "knowbench:admin")
+    directory(monkeypatch, "integration")
+    allowed = staff_login(browser_session("admin"), "integration")
     monkeypatch.setattr(
         auth, "admin_auth_service", FakeAuthService({"manage": allowed})
     )
