@@ -236,6 +236,18 @@ class SessionService:
         await self._refuse_while_expert_works(session)
         return session
 
+    @staticmethod
+    def _stop_target_matches(session: dict, row: dict) -> bool:
+        # A queued stop waits for the original ACK. Once an ACK exists the
+        # current session pointer cannot supply a missing or superseded target.
+        return not row["ack_count"] or (
+            row["ack_count"] == 1
+            and bool(row["turn_id"])
+            and bool(row["accepted_thread"])
+            and row["accepted_thread"] == session.get("thread_id")
+            and row["accepted_command"] == str(row["command_id"])
+        )
+
     async def interrupt_user_turn(
         self,
         session_id: str,
@@ -268,7 +280,11 @@ class SessionService:
                 and turn_id != row["requested_turn"]
             ):
                 raise IdempotencyConflict("Stop parameters changed")
-            if row["finished"] or row["operation_id"]:
+            if row["finished"]:
+                return self.stop_receipt(row)
+            if not self._stop_target_matches(session, row):
+                raise StaleStateVersion("The original turn has no current thread")
+            if row["operation_id"]:
                 return self.stop_receipt(row)
             if row["session_revision"] != session["state_version"]:
                 raise StaleStateVersion("Session control changed")
@@ -322,7 +338,7 @@ class SessionService:
             or row["session_revision"] != session["state_version"]
             or session["wheel"] != Wheel.user
             or row["dispatch_state"] == "cancelled"
-            or row["ack_count"] > 1
+            or not self._stop_target_matches(session, row)
         ):
             return None
         owner, sid = str(session["owner_actor_id"]), str(session["id"])
@@ -351,7 +367,7 @@ class SessionService:
                 "request_id": row["request_id"],
                 "turn_id": row["turn_id"],
                 "operation_id": str(row["operation_id"]),
-                "thread_id": session["thread_id"],
+                "thread_id": row["accepted_thread"],
                 "session_revision": row["session_revision"],
             },
         )
@@ -395,6 +411,13 @@ class SessionService:
             status = "project_hold"
         elif row.get("version_hold") and not row.get("ack_count"):
             status = "version_hold"
+        elif (
+            turn_id
+            and not row.get("finished")
+            and row.get("accepted_thread") != row.get("current_thread")
+        ):
+            turn_id = None
+            status = "verification_required"
         elif turn_id:
             status = "finished" if row.get("finished") else "started"
         elif row.get("ack_count") or row.get("command_status") not in (

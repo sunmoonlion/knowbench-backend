@@ -2905,6 +2905,21 @@ class Runner:
                 persisted_turn = ((attempt or {}).get("refs") or {}).get(
                     "runtime_turn_id"
                 )
+                if (
+                    current.get("thread_id") != task.get("thread_id")
+                    or session.get("thread_id") != task.get("thread_id")
+                    or str(current.get("active_attempt_id"))
+                    != str(task.get("active_attempt_id"))
+                    or (
+                        attempt
+                        and (
+                            str(attempt["task_id"]) != str(task_id)
+                            or str(attempt["session_id"]) != str(current["session_id"])
+                            or attempt.get("thread_id") != task.get("thread_id")
+                        )
+                    )
+                ):
+                    raise StaleStateVersion("Recovery target changed")
             leftover, stopped = await asyncio.wait_for(
                 link.stop_and_confirm(
                     task.get("thread_id"),
@@ -3335,6 +3350,8 @@ class Runner:
             attempt = await repo.get_attempt(payload["attempt_id"])
             if (
                 str(attempt["task_id"]) != task_id
+                or task.get("thread_id") != payload["thread_id"]
+                or attempt.get("thread_id") != payload["thread_id"]
                 or (attempt.get("refs") or {}).get("runtime_turn_id") != turn
             ):
                 raise StaleStateVersion("Task turn changed")
@@ -3346,6 +3363,8 @@ class Runner:
                 or str(row["session_id"]) != cmd["session_id"]
                 or row["ack_count"] != 1
                 or row["turn_id"] != turn
+                or row["accepted_thread"] != payload["thread_id"]
+                or row["accepted_command"] != str(row["command_id"])
                 or str(row["operation_id"]) != payload["operation_id"]
                 or str(row["interrupt_id"]) != cmd["id"]
                 or row["session_revision"] != session["state_version"]

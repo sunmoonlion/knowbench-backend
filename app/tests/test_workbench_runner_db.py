@@ -2586,7 +2586,7 @@ async def test_stop_has_one_operation_and_waits_only_for_its_start_ack(
         await fake.close()
 
 
-@pytest.mark.parametrize("change", ["finished", "wheel", "next", "legacy"])
+@pytest.mark.parametrize("change", ["finished", "wheel", "next", "legacy", "unbound"])
 async def test_late_or_unbound_stop_never_interrupts_a_successor(db, change):
     fake = FakeAppServer()
     await fake.start()
@@ -2612,9 +2612,30 @@ async def test_late_or_unbound_stop_never_interrupts_a_successor(db, change):
                         payload={
                             "command_id": receipt["command_id"],
                             "request_id": "origin",
+                            **({} if change == "unbound" else {"thread_id": thread}),
                             "turn": {"id": "old"},
                         },
                     )
+                if change == "unbound":
+                    from app.domain.workbench.errors import StaleStateVersion
+
+                    with pytest.raises(StaleStateVersion):
+                        await svc.interrupt_user_turn(
+                            sid,
+                            OWNER,
+                            "old",
+                            request_id="origin",
+                            operation_id=str(uuid.uuid4()),
+                        )
+                    assert not await s.scalar(
+                        text("select count(*) from workbench_turn_stops")
+                    )
+                    assert not await s.scalar(
+                        text(
+                            "select count(*) from workbench_commands where kind='turn.interrupt'"
+                        )
+                    )
+                    return
                 await svc.interrupt_user_turn(
                     sid,
                     OWNER,
@@ -2635,7 +2656,10 @@ async def test_late_or_unbound_stop_never_interrupts_a_successor(db, change):
                             session_id=sid,
                             kind="turn",
                             event_type="turn/completed",
-                            payload={"turn": {"id": "old", "status": "completed"}},
+                            payload={
+                                "threadId": thread,
+                                "turn": {"id": "old", "status": "completed"},
+                            },
                         )
         link = runner.links[sb]
         link.active_turns[thread] = "old" if change == "wheel" else "new"

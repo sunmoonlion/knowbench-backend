@@ -73,7 +73,7 @@ async def observed(db, ctx, name, args, *, turn="turn-one", call="call-one", bin
                     session_id=sid,
                     kind="turn",
                     event_type="turn/accepted",
-                    payload={"by": "user", "turn": {"id": turn}},
+                    payload={"by": "user", "thread_id": thread, "turn": {"id": turn}},
                 )
             await repo.append_event(
                 session_id=sid,

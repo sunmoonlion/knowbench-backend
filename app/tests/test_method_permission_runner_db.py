@@ -72,7 +72,7 @@ async def test_permission_revocation_stops_only_current_attempt(
     runner = None
     running = None
     try:
-        runner, sb, sid, thread = await _started(db, fake)
+        runner, sb, sid, thread = await _started(db, fake, kind="expert")
         _, attempt = await _task(db, sid, "permission", attempt=True)
         link = runner.links[sb]
         running = asyncio.create_task(link.run_turn(thread, "work", timeout=20))
@@ -132,7 +132,7 @@ async def test_restart_recovers_revoked_step_without_dispatching_another_turn(
     await fake.start()
     first = second = None
     try:
-        first, _, sid, thread = await _started(db, fake)
+        first, _, sid, thread = await _started(db, fake, kind="expert")
         task_id, attempt_id = await _task(db, sid, "revoked-restart", attempt=True)
         fake.in_progress[thread] = "revoked-leftover-turn"
         async with db() as session:
@@ -143,10 +143,11 @@ async def test_restart_recovers_revoked_step_without_dispatching_another_turn(
                     "id": attempt_id,
                     "r": json.dumps(
                         {
+                            "runtime_turn_id": "revoked-leftover-turn",
                             "permission_revocation": {
                                 "context": "a" * 64,
                                 "revision": 2,
-                            }
+                            },
                         }
                     ),
                 },
@@ -230,7 +231,7 @@ async def test_paginated_restart_interrupts_persisted_turn_and_verifies_idle(
     await fake.start()
     first = second = None
     try:
-        first, _, sid, thread = await _started(db, fake)
+        first, _, sid, thread = await _started(db, fake, kind="expert")
         task_id, attempt_id = await _task(db, sid, "paginated-restart", attempt=True)
         fake.in_progress[thread] = "persisted-turn"
         async with db() as session:
@@ -273,4 +274,51 @@ async def test_paginated_restart_interrupts_persisted_turn_and_verifies_idle(
             await _close(second)
         elif first:
             await _close(first)
+        await fake.close()
+
+
+@pytest.mark.parametrize("problem", ["missing_turn", "another_thread", "replaced"])
+async def test_recovery_never_interrupts_without_original_attempt_and_thread(
+    db, problem
+):
+    fake = FakeAppServer()
+    await fake.start()
+    first = second = None
+    try:
+        first, _, sid, thread = await _started(db, fake, kind="expert")
+        task_id, aid = await _task(db, sid, "unbound-restart", attempt=True)
+        fake.in_progress[thread] = "one"
+        async with db() as session:
+            repo = WorkbenchRepository(session)
+            attempt = await repo.get_attempt(aid)
+            refs = {
+                **attempt["refs"],
+                "permission_revocation": {"context": "a" * 64, "revision": 2},
+            }
+            if problem != "missing_turn":
+                refs["runtime_turn_id"] = "one"
+            async with repo.transaction():
+                if problem == "replaced":
+                    await repo.set_session_thread(sid, "replacement")
+                await repo.update_attempt(
+                    aid,
+                    thread_id="different" if problem == "another_thread" else thread,
+                    refs=refs,
+                )
+        second = await _restart(db, first)
+        before = len(fake.requests)
+        await second.run_once()
+        await second.wait_drivers(timeout=5)
+        assert not [
+            r
+            for r in fake.requests[before:]
+            if r["method"] in {"turn/interrupt", "turn/start"}
+        ]
+        assert fake.in_progress[thread] == "one"
+        async with db() as session:
+            row = await WorkbenchRepository(session).get_task(task_id)
+            assert row["state"] == "FAILED" and row["active_interaction_id"] is None
+    finally:
+        if second or first:
+            await _close(second or first)
         await fake.close()

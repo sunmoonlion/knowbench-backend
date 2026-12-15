@@ -25,7 +25,9 @@ async def call_context(
     """
     session = await repo.get_session(invocation.session_id, owner_actor_id=owner)
     attempt = await repo.attempt_for_runtime_turn(
-        session_id=invocation.session_id, turn_id=invocation.turn_id
+        session_id=invocation.session_id,
+        thread_id=invocation.thread_id,
+        turn_id=invocation.turn_id,
     )
     active = session.get("active_task_id")
     if (str(active) if active else None) != task_id:

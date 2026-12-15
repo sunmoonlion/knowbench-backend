@@ -114,6 +114,7 @@ class LostStart(FakeAppServer):
     "mode",
     [
         "lost",
+        "prior_thread",
         "partial",
         "wrong",
         "duplicate",
@@ -137,6 +138,19 @@ async def test_original_reply_is_recovered_without_repeating_turn_or_action(db, 
         runner, _, sid, thread = await _started(db, host)
         async with db() as session:
             service = SessionService(WorkbenchRepository(session))
+            if mode == "prior_thread":
+                async with service.repo.transaction():
+                    await service.repo.append_event(
+                        session_id=sid,
+                        kind="turn",
+                        event_type="turn/accepted",
+                        payload={
+                            "thread_id": "prior",
+                            "turn": {"id": "actual"},
+                            "request_id": "prior",
+                            "by": "user",
+                        },
+                    )
             _, receipt = await service.accept_user_turn(sid, OWNER, "same", "client-1")
         assert await runner.run_once() == 1
         async with db() as session:
@@ -192,7 +206,10 @@ async def test_original_reply_is_recovered_without_repeating_turn_or_action(db, 
             events = await repo.list_events(session_id=sid)
             answered = [e for e in events if e["type"] == "item/completed"]
             accepted = [e for e in events if e["type"] == "turn/accepted"]
-            ok = mode in ("lost", "partial", "restart")
+            if mode == "prior_thread":
+                assert accepted[0]["payload"]["request_id"] == "prior"
+                accepted = accepted[1:]
+            ok = mode in ("lost", "partial", "restart", "prior_thread")
             assert len(accepted) == int(ok)
             if ok:
                 assert (

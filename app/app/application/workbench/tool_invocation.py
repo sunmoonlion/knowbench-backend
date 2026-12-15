@@ -90,7 +90,10 @@ async def verify_tool_invocation(
     deadline = asyncio.get_running_loop().time() + observe_seconds
     while True:
         observed = await repo.observed_mcp_call(
-            session_id=invocation.session_id, turn_id=turn_id, call_id=call_id
+            session_id=invocation.session_id,
+            thread_id=invocation.thread_id,
+            turn_id=turn_id,
+            call_id=call_id,
         )
         if observed:
             break

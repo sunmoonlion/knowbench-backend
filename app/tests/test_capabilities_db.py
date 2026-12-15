@@ -748,6 +748,7 @@ async def test_stable_gateway_does_not_renew_pending_approval_or_cancelled_turn(
                 payload={
                     "request_id": "bound-request",
                     "command_id": cmd["id"],
+                    "thread_id": meta["threadId"],
                     "turn": {"id": current_scope["turn_id"]},
                 },
             )

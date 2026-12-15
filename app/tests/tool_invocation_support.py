@@ -84,14 +84,18 @@ async def observe_capability_call(svc, sid, name, arguments, *, call_id=None):
             if not (attempt.get("refs") or {}).get("runtime_turn_id"):
                 await repo.update_attempt(
                     binding["attempt_id"],
-                    refs={**(attempt.get("refs") or {}), "runtime_turn_id": turn},
+                    thread_id=thread,
+                    refs={
+                        **(attempt.get("refs") or {}),
+                        "runtime_turn_id": turn,
+                    },
                 )
         else:
             await repo.append_event(
                 session_id=sid,
                 kind="turn",
                 event_type="turn/accepted",
-                payload={"by": "user", "turn": {"id": turn}},
+                payload={"by": "user", "thread_id": thread, "turn": {"id": turn}},
             )
         await repo.append_event(
             session_id=sid,
@@ -206,7 +210,11 @@ class ObservedPlatformTransport(httpx.ASGITransport):
                             session_id=sid,
                             kind="turn",
                             event_type="turn/accepted",
-                            payload={"by": "user", "turn": {"id": turn}},
+                            payload={
+                                "by": "user",
+                                "thread_id": thread,
+                                "turn": {"id": turn},
+                            },
                         )
                     else:
                         task = await repo.get_task(str(session["active_task_id"]))

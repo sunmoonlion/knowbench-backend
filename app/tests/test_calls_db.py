@@ -242,13 +242,16 @@ async def test_method_identity_survives_new_attempt(db):
             step_version=attempt["step_version"],
             role=attempt["role"],
         )
+        thread = (await repo.get_session(sid))["thread_id"]
         async with repo.transaction():
             await repo.update_attempt(
-                next_attempt["attempt_id"], refs={"runtime_turn_id": "retry-turn"}
+                next_attempt["attempt_id"],
+                thread_id=thread,
+                refs={"runtime_turn_id": "retry-turn"},
             )
         call, fresh = await CallLedger(repo, OWNER).begin(
             ToolInvocation(
-                sid, "thread", "retry-turn", "retry-tool", "sunmoon_workbench"
+                sid, thread, "retry-turn", "retry-tool", "sunmoon_workbench"
             ),
             PROJECT_LIST_REGISTRATION,
             {"task": task_id},

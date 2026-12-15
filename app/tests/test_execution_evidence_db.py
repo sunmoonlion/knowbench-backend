@@ -75,6 +75,36 @@ async def test_evidence_uses_only_its_own_host_events_and_never_prices_from_pref
     async with db() as s:
         repo = WorkbenchRepository(s)
         async with repo.transaction():
+            await repo.append_event(
+                session_id=sid,
+                kind="turn",
+                event_type="turn/accepted",
+                payload={
+                    "request_id": "new",
+                    "thread_id": "replacement",
+                    "turn": {"id": "one"},
+                    "by": "user",
+                },
+            )
+            await repo.append_event(
+                session_id=sid,
+                kind="turn",
+                event_type="turn/started",
+                payload={
+                    "threadId": "replacement",
+                    "turn": {"id": "one", "model": "different"},
+                },
+            )
+            await repo.append_event(
+                session_id=sid,
+                kind="turn",
+                event_type="thread/tokenUsage/updated",
+                payload={
+                    "threadId": "replacement",
+                    "turnId": "one",
+                    "cost": {"call_tokens": {"total": 300}},
+                },
+            )
             for method, data in [
                 (
                     "turn/started",
@@ -298,6 +328,18 @@ async def test_file_origins_need_exact_turn_thread_and_opening(db, make_client):
             dict(change_id=early["id"], opening_id=a["id"], attempt_id=first),
             dict(change_id=late["id"], opening_id=b["id"], attempt_id=second),
         ]
+        assert await origins() == expected
+        async with repo.transaction():
+            await repo.append_event(
+                session_id=sid,
+                kind="turn",
+                event_type="turn/accepted",
+                payload={
+                    "thread_id": "replacement",
+                    "turn": {"id": "original"},
+                    "by": "user",
+                },
+            )
         assert await origins() == expected
         async with make_client(OWNER) as client:
             response = await client.get(f"/api/workbench/tasks/{task}/steps")

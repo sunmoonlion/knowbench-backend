@@ -561,7 +561,7 @@ class WorkbenchStore(Protocol):
     ) -> list[dict[str, Any]]: ...
 
     async def execution_observations(
-        self, session_id: str, turn_id: str
+        self, session_id: str, turn_id: str, thread_id: str | None
     ) -> list[dict]: ...
 
     async def list_record_events(
@@ -1070,13 +1070,15 @@ class WorkbenchStore(Protocol):
     ) -> dict[str, Any] | None: ...
 
     async def attempt_for_runtime_turn(
-        self, *, session_id: str, turn_id: str
+        self, *, session_id: str, thread_id: str, turn_id: str
     ) -> dict[str, Any] | None: ...
 
-    async def is_accepted_user_turn(self, *, session_id: str, turn_id: str) -> bool: ...
+    async def is_accepted_user_turn(
+        self, *, session_id: str, thread_id: str, turn_id: str
+    ) -> bool: ...
 
     async def observed_mcp_call(
-        self, *, session_id: str, turn_id: str, call_id: str
+        self, *, session_id: str, thread_id: str, turn_id: str, call_id: str
     ) -> dict[str, Any] | None: ...
 
     async def get_interaction_by_request(

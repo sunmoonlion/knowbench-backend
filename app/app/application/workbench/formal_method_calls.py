@@ -224,7 +224,9 @@ class FormalMethodCalls:
                 )
             )
             or not await self.repo.is_accepted_user_turn(
-                session_id=session_id, turn_id=invocation["turn_id"]
+                session_id=session_id,
+                thread_id=invocation["thread_id"],
+                turn_id=invocation["turn_id"],
             )
         ):
             raise Forbidden(

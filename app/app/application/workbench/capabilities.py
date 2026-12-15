@@ -1561,7 +1561,9 @@ class Capabilities:
             binding = runtime.get("method")
             if ready and runtime.get("formal_probe"):
                 attempt = await self.repo.attempt_for_runtime_turn(
-                    session_id=session_id, turn_id=invocation.turn_id
+                    session_id=session_id,
+                    thread_id=invocation.thread_id,
+                    turn_id=invocation.turn_id,
                 )
                 if (
                     attempt
@@ -1571,7 +1573,9 @@ class Capabilities:
                 ready = attempt is not None
             elif ready and binding:
                 attempt = await self.repo.attempt_for_runtime_turn(
-                    session_id=session_id, turn_id=invocation.turn_id
+                    session_id=session_id,
+                    thread_id=invocation.thread_id,
+                    turn_id=invocation.turn_id,
                 )
                 if attempt and str(attempt["id"]) != binding["attempt_id"]:
                     raise Forbidden(
@@ -1585,7 +1589,9 @@ class Capabilities:
                         "Capability request is not from an accepted user turn"
                     )
                 ready = await self.repo.is_accepted_user_turn(
-                    session_id=session_id, turn_id=invocation.turn_id
+                    session_id=session_id,
+                    thread_id=invocation.thread_id,
+                    turn_id=invocation.turn_id,
                 )
             if ready:
                 break
@@ -2129,7 +2135,9 @@ class Capabilities:
             session["wheel"] != Wheel.user
             or session.get("active_task_id")
             or not await self.repo.is_accepted_user_turn(
-                session_id=call["session_id"], turn_id=intent["invocation"]["turn_id"]
+                session_id=call["session_id"],
+                thread_id=intent["invocation"]["thread_id"],
+                turn_id=intent["invocation"]["turn_id"],
             )
         ):
             raise CapabilityError("The approved chat turn is no longer active")

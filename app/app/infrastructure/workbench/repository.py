@@ -170,6 +170,42 @@ _TURN_SUPPORTED = """
 """
 
 
+def _thread_fields(alias: str) -> tuple[str, ...]:
+    p = f"{alias}.payload"
+    return (
+        f"{p}->>'thread_id'",
+        f"{p}->>'threadId'",
+        f"{p}->'turn'->>'threadId'",
+        f"{p}->'thread'->>'id'",
+        f"{p}->'item'->>'threadId'",
+    )
+
+
+def _event_thread(alias: str) -> str:
+    return f"coalesce({','.join(_thread_fields(alias))})"
+
+
+def _possibly_same_thread(alias: str, thread: str) -> str:
+    # Only a distinct, explicit thread can rule out a competing receipt.
+    return f"({_event_thread(alias)} IS NULL OR {thread} IN ({','.join(_thread_fields(alias))}))"
+
+
+def _same_turn(alias: str, thread: str, turn: str) -> str:
+    # Host events use camelCase. Acceptance records carry the thread selected
+    # by the runner. Never accept a contradictory echo on the same event.
+    p = f"{alias}.payload"
+    consistent = " AND ".join(
+        f"({field} IS NULL OR {field} IS NOT DISTINCT FROM {thread})"
+        for field in _thread_fields(alias)
+    )
+    return f"""(
+        {_event_thread(alias)} IS NOT DISTINCT FROM {thread}
+        AND {consistent}
+        AND coalesce({p}->'turn'->>'id', {p}->>'turnId')={turn}
+        AND coalesce({p}->>'turnId',{turn})={turn}
+    )"""
+
+
 def _route_parameters() -> dict:
     return {
         "target_fields": list(collaboration_runtime.TARGET_FIELDS),
@@ -1038,7 +1074,9 @@ class WorkbenchRepository(
         result = await self.session.execute(
             text(f"""
             select coalesce((select max(cursor) from workbench_session_events where session_id=:s),0) as cursor,
-                exists(select 1 from workbench_commands where session_id=:s and (status in ('pending','claimed') OR {_DISPATCH_HOLD}))
+                exists(select 1 from workbench_commands where session_id=:s and (status in ('pending','claimed') OR {
+                _DISPATCH_HOLD
+            }))
                 or exists(select 1 from workbench_interactions where session_id=:s and status='pending')
                 or exists(
                     select 1 from workbench_session_events started
@@ -1046,8 +1084,13 @@ class WorkbenchRepository(
                     and not exists (
                         select 1 from workbench_session_events finished
                         where finished.session_id=started.session_id and finished.event_type='turn/completed'
-                          and coalesce(finished.payload->'turn'->>'id',finished.payload->>'turnId') =
-                              coalesce(started.payload->'turn'->>'id',started.payload->>'turnId')
+                          and {
+                _same_turn(
+                    "finished",
+                    _event_thread("started"),
+                    "coalesce(started.payload->'turn'->>'id',started.payload->>'turnId')",
+                )
+            }
                     )
                 ) as busy
         """),
@@ -1594,9 +1637,10 @@ class WorkbenchRepository(
                   AND NOT EXISTS (SELECT FROM workbench_session_events x
                     WHERE x.session_id=t.session_id AND (
                        (x.event_type='attempt/opened' AND x.attempt_id=a.id AND x.id<>opened.id)
-                       OR (x.event_type='turn/accepted' AND x.payload#>>'{{turn,id}}'=c.turn)))
+                       OR (x.event_type='turn/accepted' AND x.payload#>>'{{turn,id}}'=c.turn
+                           AND {_possibly_same_thread("x", "c.thread")})))
                   AND NOT EXISTS (SELECT FROM workbench_attempts b
-                    WHERE b.session_id=t.session_id AND b.id<>a.id
+                    WHERE b.session_id=t.session_id AND b.id<>a.id AND (b.thread_id IS NULL OR b.thread_id=c.thread)
                       AND (b.refs->>'runtime_turn_id'=c.turn OR b.turn_ids ? c.turn))
                 ORDER BY c.cursor
             """),
@@ -1604,17 +1648,21 @@ class WorkbenchRepository(
         )
         return [{k: str(v) for k, v in row.items()} for row in rows.mappings()]
 
-    async def execution_observations(self, session_id: str, turn_id: str) -> list[dict]:
+    async def execution_observations(
+        self, session_id: str, turn_id: str, thread_id: str | None
+    ) -> list[dict]:
+        if not thread_id:
+            return []
         # One unambiguous work item must own the turn. An old attempt can
         # carry the settled id even when no separate runtime binding exists.
         result = await self.session.execute(
             text(f"""
                 WITH sources AS (
-                    SELECT id FROM workbench_session_events
+                    SELECT id FROM workbench_session_events ack
                     WHERE session_id=:session AND event_type='turn/accepted'
-                      AND payload#>>'{{turn,id}}'=:turn
+                      AND payload#>>'{{turn,id}}'=:turn AND {_possibly_same_thread("ack", ":thread")}
                     UNION ALL
-                    SELECT id FROM workbench_attempts WHERE session_id=:session
+                    SELECT id FROM workbench_attempts WHERE session_id=:session AND (thread_id IS NULL OR thread_id=:thread)
                       AND (refs->>'runtime_turn_id'=:turn OR turn_ids ? :turn)
                 )
                 SELECT e.event_type AS type, e.payload->>'threadId' AS thread_id,
@@ -1627,13 +1675,14 @@ class WorkbenchRepository(
                     e.payload->'cost'->'call_tokens' AS tokens
                 FROM workbench_session_events e
                 WHERE (SELECT count(*) FROM sources)=1 AND e.session_id=:session
+                  AND {_same_turn("e", ":thread", ":turn")}
                   AND {_visible_browser_event()} AND (
                    (e.event_type IN ('turn/started','turn/completed') AND e.payload#>>'{{turn,id}}'=:turn)
                    OR (e.event_type IN ('thread/tokenUsage/updated','item/completed')
                        AND e.payload->>'turnId'=:turn))
                 ORDER BY e.cursor LIMIT 1001
             """),
-            {"session": session_id, "turn": turn_id},
+            {"session": session_id, "thread": thread_id, "turn": turn_id},
         )
         return [dict(row) for row in result.mappings()]
 
@@ -4232,10 +4281,12 @@ class WorkbenchRepository(
                    blocker.active AS project_hold, blocker.visible_session AS blocking_session,
                    c.capability_scope,
                    st.operation_id,st.requested_turn,st.interrupt_id,si.dispatch_state AS interrupt_state,
-                   ack.turn_id, ack.ack_count,
+                   ack.turn_id, ack.ack_count, ack.thread_id AS accepted_thread,
+                   ack.command_id AS accepted_command, s.thread_id AS current_thread,
                    EXISTS(SELECT 1 FROM workbench_session_events e
                        WHERE e.session_id=r.session_id AND e.event_type='turn/completed'
-                        AND ack.ack_count=1 AND e.payload#>>'{{turn,id}}'=ack.turn_id) AS finished
+                        AND e.cursor>r.cursor AND ack.ack_count=1
+                        AND {_same_turn("e", "ack.thread_id", "ack.turn_id")}) AS finished
             FROM workbench_turn_requests r
             JOIN workbench_sessions s ON s.id=r.session_id AND s.owner_actor_id=r.owner_actor_id
             LEFT JOIN workbench_commands c ON c.id=r.command_id AND c.session_id=r.session_id
@@ -4255,9 +4306,11 @@ class WorkbenchRepository(
             LEFT JOIN workbench_turn_stops st ON st.owner_actor_id=r.owner_actor_id AND st.request_id=r.request_id
             LEFT JOIN workbench_commands si ON si.id=st.interrupt_id
             LEFT JOIN LATERAL (
-                SELECT count(*) AS ack_count,
+                SELECT count(*) AS ack_count, min({_event_thread("e")}) AS thread_id,
+                    min(e.payload->>'command_id') AS command_id,
                     min(nullif(e.payload#>>'{{turn,id}}','')) FILTER (
-                      WHERE e.payload->>'request_id'=r.request_id AND
+                      WHERE e.cursor>r.cursor AND e.payload->>'request_id'=r.request_id
+                       AND {_same_turn("e", _event_thread("e"), "e.payload->'turn'->>'id'")} AND
                        (NOT (e.payload ? 'command_id') OR e.payload->>'command_id'=r.command_id::text)
                     ) AS turn_id
                 FROM workbench_session_events e
@@ -4843,9 +4896,11 @@ class WorkbenchRepository(
                 AND l.runner_id=:reader AND l.expires_at>clock_timestamp()
                 AND {_LOOKUP_BOUND}
                 AND NOT EXISTS (SELECT 1 FROM workbench_session_events e WHERE e.session_id=h.session_id
-                    AND e.event_type='turn/accepted' AND (e.payload#>>'{{turn,id}}'=:turn_id
+                    AND e.event_type='turn/accepted' AND ((e.payload#>>'{{turn,id}}'=:turn_id
+                        AND {_possibly_same_thread("e", "s.thread_id")})
                         OR e.payload->>'request_id'=h.request_id OR e.payload->>'command_id'=c.id::text))
                 AND NOT EXISTS (SELECT 1 FROM workbench_attempts a WHERE a.session_id=h.session_id
+                    AND (a.thread_id IS NULL OR a.thread_id=s.thread_id)
                     AND (a.refs->>'runtime_turn_id'=:turn_id OR a.turn_ids ? :turn_id))
             FOR UPDATE OF c,h,l
         """),
@@ -5000,44 +5055,59 @@ class WorkbenchRepository(
         return _session_view(row) if row else None
 
     async def attempt_for_runtime_turn(
-        self, *, session_id: str, turn_id: str
+        self, *, session_id: str, thread_id: str, turn_id: str
     ) -> dict[str, Any] | None:
         result = await self.session.execute(
             text("""select a.* from workbench_attempts a
                     join workbench_tasks t on t.id = a.task_id
-                    where t.session_id = :session
+                    join workbench_sessions s on s.id=t.session_id
+                    where t.session_id = :session and s.thread_id=:thread
+                      and a.thread_id=:thread
+                      and (t.thread_id is null or t.thread_id=:thread)
                       and a.refs->>'runtime_turn_id' = :turn"""),
-            {"session": session_id, "turn": turn_id},
+            {"session": session_id, "thread": thread_id, "turn": turn_id},
         )
         rows = result.mappings().all()
         # Ambiguous identity is not authority, even if a corrupted row matches.
         return dict(rows[0]) if len(rows) == 1 else None
 
-    async def is_accepted_user_turn(self, *, session_id: str, turn_id: str) -> bool:
+    async def is_accepted_user_turn(
+        self, *, session_id: str, thread_id: str, turn_id: str
+    ) -> bool:
         result = await self.session.execute(
-            text("""select exists(select 1 from workbench_session_events
-                    where session_id = :session and event_type = 'turn/accepted'
-                      and payload->>'by' = 'user'
-                      and payload->'turn'->>'id' = :turn)"""),
-            {"session": session_id, "turn": turn_id},
+            text(f"""select exists(select 1 from workbench_session_events e
+                    join workbench_sessions s on s.id=e.session_id
+                    where e.session_id=:session and s.thread_id=:thread
+                      and e.event_type='turn/accepted' and e.payload->>'by'='user'
+                      and {_same_turn("e", "s.thread_id", ":turn")})"""),
+            {"session": session_id, "thread": thread_id, "turn": turn_id},
         )
         return bool(result.scalar())
 
     async def observed_mcp_call(
-        self, *, session_id: str, turn_id: str, call_id: str
+        self, *, session_id: str, thread_id: str, turn_id: str, call_id: str
     ) -> dict[str, Any] | None:
         result = await self.session.execute(
-            text("""select payload from workbench_session_events
-                    where session_id = :session and event_type = 'item/started'
-                      and payload->>'turnId' = :turn
-                      and payload->'item'->>'id' = :call
-                      and payload->'item'->>'type' = 'mcpToolCall'
+            # A legacy completion without a thread cannot prove the call is still live.
+            text(f"""select e.payload from workbench_session_events e
+                    join workbench_sessions s on s.id=e.session_id
+                    where e.session_id=:session and s.thread_id=:thread
+                      and e.event_type = 'item/started'
+                      and {_same_turn("e", "s.thread_id", ":turn")}
+                      and e.payload->'item'->>'id' = :call
+                      and e.payload->'item'->>'type' = 'mcpToolCall'
                       and not exists(select 1 from workbench_session_events done
-                        where done.session_id = :session
+                        where done.session_id = e.session_id
                           and done.event_type = 'turn/completed'
-                          and coalesce(done.payload->>'turnId', done.payload->'turn'->>'id') = :turn)
-                    order by cursor desc limit 1"""),
-            {"session": session_id, "turn": turn_id, "call": call_id},
+                          and :turn in (done.payload->>'turnId', done.payload->'turn'->>'id')
+                          and {_possibly_same_thread("done", "s.thread_id")})
+                    order by e.cursor desc limit 1"""),
+            {
+                "session": session_id,
+                "thread": thread_id,
+                "turn": turn_id,
+                "call": call_id,
+            },
         )
         row = result.scalar()
         return dict(row) if row else None

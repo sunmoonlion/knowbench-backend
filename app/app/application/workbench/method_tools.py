@@ -72,6 +72,9 @@ async def bind_turn(
         if (
             str(attempt["task_id"]) != task_id
             or attempt["status"] not in (AttemptState.CREATED, AttemptState.RUNNING)
+            or task.get("thread_id") not in (None, thread_id)
+            or attempt.get("thread_id") not in (None, thread_id)
+            or (refs.get("runtime_turn_id") and not attempt.get("thread_id"))
             or refs.get("runtime_turn_id") not in (None, turn_id)
         ):
             return False
@@ -80,7 +83,7 @@ async def bind_turn(
         if not refs.get("runtime_turn_id"):
             refs["execution_tools"] = execution_tools
         refs["runtime_turn_id"] = turn_id
-        await repo.update_attempt(attempt_id, refs=refs)
+        await repo.update_attempt(attempt_id, thread_id=thread_id, refs=refs)
         return True
 
 
@@ -120,7 +123,9 @@ class MethodToolGuard:
         session = await self.repo.get_session(invocation.session_id)
         active = session.get("active_task_id")
         source_attempt = await self.repo.attempt_for_runtime_turn(
-            session_id=str(session["id"]), turn_id=turn_id
+            session_id=str(session["id"]),
+            thread_id=invocation.thread_id,
+            turn_id=turn_id,
         )
         if source_attempt and (
             str(active) != str(source_attempt["task_id"])
@@ -141,13 +146,19 @@ class MethodToolGuard:
             raise RecordsRefused("the data session does not belong to this execution")
         if not active:
             while not await self.repo.is_accepted_user_turn(
-                session_id=str(session["id"]), turn_id=turn_id
+                session_id=str(session["id"]),
+                thread_id=invocation.thread_id,
+                turn_id=turn_id,
             ):
                 if asyncio.get_running_loop().time() >= deadline:
                     raise RecordsRefused("this is not an accepted user turn")
                 await asyncio.sleep(0.05)
             session = await self.repo.get_session(str(session["id"]))
-            if session["wheel"] != Wheel.user or session.get("active_task_id"):
+            if (
+                session["wheel"] != Wheel.user
+                or session.get("active_task_id")
+                or session.get("thread_id") != invocation.thread_id
+            ):
                 raise RecordsRefused("the conversation is no longer user-driven")
             return invocation, None
         task = await self.repo.get_task(str(active), owner_actor_id=self.owner)
@@ -169,7 +180,9 @@ class MethodToolGuard:
                 raise RecordsRefused("the active execution changed")
             attempt = await self.repo.get_attempt(str(attempt["id"]))
         source_attempt = await self.repo.attempt_for_runtime_turn(
-            session_id=str(session["id"]), turn_id=turn_id
+            session_id=str(session["id"]),
+            thread_id=invocation.thread_id,
+            turn_id=turn_id,
         )
         if (
             not source_attempt

@@ -205,6 +205,7 @@ async def test_managed_request_waits_for_runner_turn_acceptance(db):
                         event_type="turn/accepted",
                         payload={
                             "by": "user",
+                            "thread_id": meta["threadId"],
                             "turn": {"id": meta["x-codex-turn-metadata"]["turn_id"]},
                         },
                     )

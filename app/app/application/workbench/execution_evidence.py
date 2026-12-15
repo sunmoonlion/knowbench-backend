@@ -200,7 +200,9 @@ async def _conversation(
     result.path = "agent"
     result.enabled_tools = tool_names(source.get("enabled_tools"))
     result.planned = assigned.planned_model
-    observations = await repo.execution_observations(result.session_id, turn)
+    observations = await repo.execution_observations(
+        result.session_id, turn, source["thread_id"]
+    )
     if observations and source["model"] and source["thread_id"]:
         observations.append({**source, "type": "turn/started"})
     observe(result, observations, source["thread_id"])
@@ -550,7 +552,9 @@ async def _attempt(
         return
     observe(
         result,
-        await repo.execution_observations(result.session_id, turn),
+        await repo.execution_observations(
+            result.session_id, turn, attempt.get("thread_id")
+        ),
         attempt.get("thread_id"),
     )
 
