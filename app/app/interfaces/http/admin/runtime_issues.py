@@ -42,7 +42,7 @@ SID = Annotated[str, Cookie(alias=profile.session_cookie_name)]
 DB = Annotated[AsyncSession, Depends(get_db_session)]
 PRIVATE = {"Cache-Control": "private, no-store"}
 # Short-lived pointers in the same protected session store, never sent to clients.
-PRESENCE = "runtime-presence:" + profile.session_key_prefix
+PRESENCE = settings.app_slug + ":runtime-presence:"
 
 
 def private(response: Response):

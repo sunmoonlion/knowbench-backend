@@ -108,6 +108,8 @@ def test_web_return_to_allowlist_and_admin_root_policy_are_explicit() -> None:
     settings = production_settings()
     assert settings.browser_profile("admin").allowed_return_paths == ("/",)
     assert settings.browser_profile("web").allowed_return_paths == (
+        "/zh-CN/resume",
+        "/en/resume",
         "/zh-CN/dashboard",
         "/en/dashboard",
         "/zh-CN/login",

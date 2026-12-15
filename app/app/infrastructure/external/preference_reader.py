@@ -3,19 +3,29 @@
 
 import ssl
 from urllib.parse import urlsplit
+from uuid import UUID
 
 import httpx
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from app.application.dto.shared_preferences import Snapshot
+from app.application.dto.visit_contract import PersonalCard, Visit, VisitReceipt
 from app.application.errors.exceptions import (
+    AppException,
     ForbiddenError,
     ServiceUnavailableError,
     UnauthorizedError,
 )
 
 
-async def read_snapshot(origin: str, token: str, digest: str) -> Snapshot:
+async def _request[T: BaseModel](
+    origin: str,
+    token: str,
+    digest: str,
+    path: str,
+    schema: type[T],
+    body: Visit | None = None,
+) -> T:
     url = urlsplit(origin)
     if (
         url.scheme != "https"
@@ -31,8 +41,10 @@ async def read_snapshot(origin: str, token: str, digest: str) -> Snapshot:
         async with httpx.AsyncClient(
             verify=ssl.create_default_context(), timeout=4, trust_env=False
         ) as client:
-            result = await client.get(
-                origin.rstrip("/") + "/api/internal/v1/preferences",
+            result = await client.request(
+                "POST" if body else "GET",
+                origin.rstrip("/") + "/api/internal/v1/" + path,
+                json=body.model_dump(mode="json") if body else None,
                 headers={"Authorization": "Bearer " + token, "X-Owner-Digest": digest},
             )
         if result.status_code == 401:
@@ -40,7 +52,25 @@ async def read_snapshot(origin: str, token: str, digest: str) -> Snapshot:
         if result.status_code == 403:
             raise ForbiddenError(code="preferences_denied")
         if result.status_code == 200:
-            return Snapshot.model_validate_json(result.content)
+            return schema.model_validate_json(result.content)
+        if result.status_code in (404, 409, 410) and path.startswith("visits"):
+            raise AppException("visit_invalid", result.status_code)
     except (httpx.HTTPError, ValidationError, OSError):
         pass
     raise ServiceUnavailableError(code="preferences_unavailable")
+
+
+async def read_snapshot(origin: str, token: str, digest: str) -> Snapshot:
+    return await _request(origin, token, digest, "preferences", Snapshot)
+
+
+async def read_card(origin: str, token: str, digest: str) -> PersonalCard:
+    return await _request(origin, token, digest, "personal-card", PersonalCard)
+
+
+async def register(origin: str, token: str, digest: str, visit: Visit) -> VisitReceipt:
+    return await _request(origin, token, digest, "visits", VisitReceipt, visit)
+
+
+async def resolve(origin: str, token: str, digest: str, ref: UUID) -> Visit:
+    return await _request(origin, token, digest, f"visits/{ref}", Visit)
