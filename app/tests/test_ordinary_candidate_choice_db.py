@@ -63,15 +63,31 @@ async def test_frozen_input_selects_one_nested_expert(db, monkeypatch):
         db, monkeypatch, expert, qualified, ctx.owner, ctx.factory
     ) as match:
         client, path, selected, runner, factory, _ = match
-        prep = (await client.get(path + "/preparation")).json()
+        assert (await client.get(path + "/preparation")).json()[
+            "account_issue"
+        ] == "candidate_unmatched"
         bindings = {
             "expected_revision": 0,
             "review_digest": selected["review_digest"],
             "budget_limit": "1",
-            "accounts": {k: v[0]["pin"] for k, v in prep["account_options"].items()},
             "materials": {},
         }
         for revision, value in enumerate(["missing", recipients[1]], 1):
+            probe = await client.post(
+                path + "/preparation/accounts",
+                json={
+                    "expected_revision": revision - 1,
+                    "review_digest": selected["review_digest"],
+                    "values": {"to": value},
+                },
+            )
+            assert (
+                probe.status_code == 200
+                and "no-store" in probe.headers["cache-control"]
+            )
+            bindings["accounts"] = {
+                k: v[0]["pin"] for k, v in probe.json()["account_options"].items()
+            }
             r = await client.put(
                 path + "/preparation",
                 json={

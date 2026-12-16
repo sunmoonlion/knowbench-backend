@@ -3,6 +3,7 @@
 from decimal import Decimal
 
 from app.application.workbench.method_access import check_requirement
+from app.application.workbench.preparation_accounts import exact_policy, slot_of
 from app.domain.workbench.capabilities import CapabilityError, require_open_protocol
 from app.domain.workbench.formal_method_compiler_generated import FrozenMethod
 from app.domain.workbench.formal_method_generated import (
@@ -27,9 +28,7 @@ from app.domain.workbench.formal_method_plan_generated import (
 )
 from app.domain.workbench.method_authorization import (
     METHOD_SCOPE_HOURS,
-    covers_requirement,
 )
-from app.domain.workbench.tool_registry import connection_registration
 
 
 async def fixed_graph(
@@ -119,43 +118,19 @@ def mcp_quote(leaf, root, accounts, assets, operations, values, pending):
     if len(requirements) != 1:
         return None, "permission_unresolved"
     need = requirements[0]
-    step_slot = "/".join(leaf.path)
-    direct_slot = leaf.path[0]
-    scoped_keys = (
-        f"{step_slot}:{need.requirement_id}",
-        f"{direct_slot}:{need.requirement_id}",
-    )
-    scoped_matches = {
-        accounts[key]["asset_id"]
-        for key in scoped_keys
-        if key in accounts
-        and any(covers_requirement(r, need) for r in root.access_requirements)
-    }
-    if scoped_matches:
-        matches = scoped_matches
-    else:
-        matches = {
-            accounts[r.requirement_id]["asset_id"]
-            for r in root.access_requirements
-            if r.requirement_id in accounts and covers_requirement(r, need)
-        }
-    if len(matches) != 1:
+    key = slot_of(root, leaf, need)
+    pin = accounts.get(key)
+    if not pin:
         return None, "account_unresolved"
-    asset = assets.get(matches.pop())
-    if not asset or asset["status"] != "active":
+    asset = assets.get(pin["asset_id"])
+    if not asset or asset["status"] != "active" or asset["revision"] != pin["revision"]:
         return None, "account_unresolved"
     try:
-        registration = connection_registration(asset, impl.entry)
-        if (
-            registration.source != impl.kind
-            or registration.service != impl.source
-            or "sha256:" + registration.descriptor_digest != impl.digest
-        ):
+        registration, policy = exact_policy(asset, operations, impl, need)
+        from app.domain.workbench.match_requirements import digest
+
+        if digest([key, policy.policy_digest]) != pin["policies_digest"]:
             return None, "operation_changed"
-        policy = operations.formal_policy(registration)
-        if policy.version != impl.version:
-            return None, "operation_changed"
-        check_requirement(need, policy)
         if not (values.keys() | pending.keys()) <= set(
             need.data_transfer.argument_fields
         ):
@@ -278,7 +253,7 @@ async def execution_preview(
                 if k not in invalid_accounts
             }
             quote, problem = mcp_quote(
-                node, definition, accounts, assets_by_id, operations, values, pending
+                node, selected, accounts, assets_by_id, operations, values, pending
             )
             if problem:
                 issue(problem, node.path)

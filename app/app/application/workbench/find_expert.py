@@ -50,11 +50,6 @@ def operation_key(nonce: str) -> str:
     return "expert-request-" + hashlib.sha256(nonce.encode()).hexdigest()
 
 
-def legacy_task_key(project_id: str, question: str, nonce: str) -> str:
-    raw = f"{project_id}\n{question}\n{nonce}".encode()
-    return "find-expert-" + hashlib.sha256(raw).hexdigest()[:40]
-
-
 class FindExpertService:
     def __init__(
         self,
@@ -181,7 +176,6 @@ class FindExpertService:
                 "Pagination requires an unnamed formal expert search"
             )
         key = operation_key(idempotency_key)
-        legacy = legacy_task_key(project_id, text, idempotency_key)
         materials = [
             pin.model_dump(mode="json")
             for pin in sorted(source_materials, key=lambda m: str(m.material_id))
@@ -193,9 +187,9 @@ class FindExpertService:
         if materials and not source_event:
             raise FindExpertRefused("a source question is required")
 
-        def request(session_id: str, request_key: str = key) -> HandoverRequest:
+        def request(session_id: str) -> HandoverRequest:
             return HandoverRequest(
-                idempotency_key=request_key,
+                idempotency_key=key,
                 session_id=session_id,
                 profile_id=FIND_EXPERT.profile_id,
                 profile_version="5",
@@ -223,15 +217,12 @@ class FindExpertService:
             )
 
         async def prior_result() -> dict[str, str] | None:
-            prior = await self._by_key(owner_actor_id, key) or await self._by_key(
-                owner_actor_id, legacy
-            )
+            prior = await self._by_key(owner_actor_id, key)
             if not prior:
                 return None
             if (
                 str(prior["project_id"]) != project_id
-                or prior["request_digest"]
-                != request(str(prior["session_id"]), prior["idempotency_key"]).digest()
+                or prior["request_digest"] != request(str(prior["session_id"])).digest()
             ):
                 raise IdempotencyConflict(
                     "same idempotency key with a different request"

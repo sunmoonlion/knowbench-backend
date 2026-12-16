@@ -123,7 +123,34 @@ async def test_fixed_list_and_missing_object(db, monkeypatch, policy, expire):
         ctx.factory,
     ) as match:
         client, path, selected, runner, factory, _ = match
-        prep = (await client.get(path + "/preparation")).json()
+        assert (await client.get(path + "/preparation")).json()["account_options"] == {}
+        payload = {
+            "expected_revision": 0,
+            "review_digest": selected["review_digest"],
+            "values": {"members": members},
+        }
+        probe = await client.post(path + "/preparation/accounts", json=payload)
+        assert probe.status_code == 200
+        prep = probe.json()
+        leaves = [r for r in prep["account_rows"] if r["objects"]]
+        assert len(leaves) == len(members) and len({r["key"] for r in leaves}) == len(
+            members
+        )
+        assert not ctx.remote.calls
+        first, second = leaves[:2]
+        pin = prep["account_options"][first["key"]][0]["pin"]
+        assert (
+            await client.put(
+                path + "/preparation",
+                json={
+                    **payload,
+                    "materials": {},
+                    "budget_limit": "1",
+                    "accounts": {second["key"]: pin},
+                },
+            )
+        ).status_code == 409
+        assert (await client.get(path + "/preparation")).json()["revision"] == 0
         saved = await client.put(
             path + "/preparation",
             json={

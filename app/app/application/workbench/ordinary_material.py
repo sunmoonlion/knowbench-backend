@@ -4,15 +4,11 @@ from app.application.workbench.knowbase_method_read import TOOL
 from app.application.workbench.method_access import check_requirement
 from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.data_function import descriptor, registration
-from app.domain.workbench.formal_method_generated import CallerValue, LiteralValue
-
-
-def is_material_read(implementation):
-    return (implementation.kind, implementation.source, implementation.entry) == (
-        "service_function",
-        "knowbase",
-        TOOL,
-    )
+from app.domain.workbench.formal_method_generated import (
+    CallerValue,
+    LiteralValue,
+    is_material_read_implementation,
+)
 
 
 def declared_material_slots(definition) -> list[str]:
@@ -58,7 +54,9 @@ def material_inputs(graph, bindings):
         )
 
     for leaf in graph.leaf_nodes if graph else ():
-        if not is_material_read(leaf.definition.procedure.implementation):
+        if not is_material_read_implementation(
+            leaf.definition.procedure.implementation
+        ):
             continue
         inputs = leaf.step.inputs
         material = inputs.get("material_id")

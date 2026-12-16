@@ -35,6 +35,7 @@ from app.application.workbench.delegation_receipts import (
 from app.application.workbench.expert_data import refusal
 from app.application.workbench.expert_desk import ExpertDesk
 from app.application.workbench.formal_expert_preparation import (
+    AccountProbe,
     ExecutionConfirmation,
     Preparation,
     check_materials,
@@ -913,6 +914,20 @@ async def read_preparation(
 ):
     response.headers["Cache-Control"] = "private, no-store"
     return await _preparation(session, principal, task_id, token, browse=library)
+
+
+@router.post("/find-expert/{task_id}/preparation/accounts")
+async def check_draft_accounts(
+    task_id: UUID,
+    body: AccountProbe,
+    response: Response,
+    principal: Principal = Depends(get_web_current_user),
+    session: AsyncSession = Depends(get_db_session),
+    token: Callable[[], Awaitable[str]] = Depends(get_web_knowbase_token_provider),
+):
+    """Recheck selectable accounts for the preparation form without saving, reading or executing."""
+    response.headers["Cache-Control"] = "private, no-store"
+    return await _preparation(session, principal, task_id, token, probe=body)
 
 
 @router.put("/find-expert/{task_id}/preparation")

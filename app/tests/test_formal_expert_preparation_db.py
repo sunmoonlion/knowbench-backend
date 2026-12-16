@@ -123,7 +123,16 @@ async def test_prepare_from_browser_rechecks_version_connection_budget_and_revis
                 and "no-store" in page.headers["cache-control"]
                 and calls == []
             )
-            option = page.json()["account_options"]["deliver-notice"][0]
+            [row] = page.json()["account_rows"]
+            assert (
+                row["path"] == ["only"]
+                and row["requirement"] == "deliver-notice"
+                and row["destination"]
+                and row["purpose"]
+                and row["fields"]
+            )
+            key = row["key"]
+            option = page.json()["account_options"][key][0]
             assert (
                 option["pin"]["asset_id"] == asset["id"]
                 and "only-server-knows" not in page.text
@@ -134,10 +143,27 @@ async def test_prepare_from_browser_rechecks_version_connection_budget_and_revis
             body = {
                 "review_digest": result["review_digest"],
                 "expected_revision": 0,
-                "accounts": {"deliver-notice": option["pin"]},
+                "accounts": {key: option["pin"]},
                 "materials": {"to": pin},
                 "budget_limit": "10",
             }
+            for guessed in (
+                "deliver-notice",
+                "other:deliver-notice",
+                "only:deliver-notice",
+            ):
+                assert (
+                    await client.put(
+                        prep, json={**body, "accounts": {guessed: option["pin"]}}
+                    )
+                ).status_code == 422
+            assert (
+                await client.put(
+                    prep,
+                    json={**body, "accounts": {"sha256:" + "0" * 64: option["pin"]}},
+                )
+            ).status_code == 409
+            assert (await client.get(prep)).json()["revision"] == 0
             wrong = {**pin, "sha256": "b" * 64}
             assert (
                 await client.put(prep, json={**body, "materials": {"to": wrong}})
@@ -218,7 +244,7 @@ async def test_prepare_from_browser_rechecks_version_connection_budget_and_revis
                 )
                 await session.commit()
             stale = (await client.get(prep)).json()
-            assert stale["invalid_accounts"] == ["deliver-notice"] and stale[
+            assert stale["invalid_accounts"] == [key] and stale[
                 "invalid_materials"
             ] == ["to"]
             assert (

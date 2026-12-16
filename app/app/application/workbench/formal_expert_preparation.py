@@ -13,12 +13,10 @@ from app.application.workbench.formal_expert_intake import (
     read_verified,
     selected_definition,
 )
-from app.application.workbench.method_access import check_requirement
-from app.domain.workbench.capabilities import CapabilityError
+from app.application.workbench.preparation_accounts import account_choices
 from app.domain.workbench.errors import NotFound, StaleStateVersion
 from app.domain.workbench.match_requirements import digest
 from app.domain.workbench.ordinary_expert import CONFIRMED, MaterialPin
-from app.domain.workbench.tool_registry import ToolRegistration, connection_source
 
 PREPARATION = "task/formal_expert_preparation"
 Digest = Annotated[str, Field(pattern=r"^sha256:[a-f0-9]{64}$")]
@@ -47,11 +45,9 @@ class AccountPin(Strict):
     policies_digest: Digest
 
 
-class Preparation(Strict):
+class AccountProbe(Strict):
     review_digest: Digest
     expected_revision: int = Field(strict=True, ge=0)
-    materials: dict[str, MaterialPin] = Field(max_length=64)
-    accounts: dict[str, AccountPin] = Field(max_length=64)
     values: dict[str, JsonValue] = Field(default_factory=dict, max_length=100)
 
     @field_validator("values")
@@ -72,6 +68,10 @@ class Preparation(Strict):
                 raise ValueError("Method inputs cannot contain NUL")
         return values
 
+
+class Preparation(AccountProbe):
+    materials: dict[str, MaterialPin] = Field(max_length=64)
+    accounts: dict[Digest, AccountPin] = Field(max_length=1000)
     # Explicit null carries the user's existing uncapped-budget choice.
     budget_limit: Annotated[Decimal, Field(gt=0, le=100000, decimal_places=2)] | None
 
@@ -91,48 +91,6 @@ class Preparation(Strict):
                 else None,
             },
         }
-
-
-def connection_options(requirements, assets, operations):
-    result = {r.requirement_id: [] for r in requirements}
-    for asset in assets:
-        if asset["kind"] != "connection" or asset["status"] != "active":
-            continue
-        detail = asset["detail"]
-        policies = []
-        for tool in detail.get("tools", []):
-            try:
-                policy = operations.require(
-                    ToolRegistration.discover(
-                        connection_source(asset), detail["url"], tool
-                    )
-                )
-            except CapabilityError:
-                continue
-            policies.append(policy)
-        for req in requirements:
-            accepted = {}
-            for policy in policies:
-                try:
-                    check_requirement(req, policy)
-                except CapabilityError:
-                    continue
-                accepted.setdefault(policy.operation, []).append(policy.policy_digest)
-            if accepted and set(accepted) == set(req.operations):
-                result[req.requirement_id].append(
-                    {
-                        "pin": {
-                            "asset_id": str(asset["id"]),
-                            "revision": asset["revision"],
-                            "policies_digest": digest(
-                                {op: sorted(ds) for op, ds in accepted.items()}
-                            ),
-                        },
-                        "name": asset["name"],
-                        "account_label": detail.get("account_label") or "",
-                    }
-                )
-    return result
 
 
 async def check_materials(library, token, materials):
@@ -161,6 +119,7 @@ async def prepare(
     token,
     *,
     browse=False,
+    probe=None,
     body=None,
     preview_revision=None,
     submission=None,
@@ -227,37 +186,64 @@ async def prepare(
     slots = {
         name: ValueSlot.model_validate(item["slot"]) for name, item in inputs.items()
     }
-    if body:
-        if any(
+    draft = body or probe
+    if draft and (
+        draft.review_digest != review["review_digest"]
+        or any(
             name not in slots or not slots[name].accepts(value)
-            for name, value in body.values.items()
-        ):
-            raise StaleStateVersion("An input differs from its frozen slot contract")
-        if (
-            body.review_digest != review["review_digest"]
-            or not body.materials.keys() <= inputs.keys()
-        ):
-            raise StaleStateVersion(
-                "Preparation differs from the reviewed question or inputs"
-            )
-        bindings = body.bindings()
-    else:
-        bindings = (
-            saved["bindings"]
-            if saved
-            else {"materials": {}, "accounts": {}, "budget": None}
+            for name, value in draft.values.items()
         )
-    if "values" not in bindings:
-        bindings = {**bindings, "values": {}}
+    ):
+        raise StaleStateVersion(
+            "Inputs differ from the reviewed question or slot contract"
+        )
+    if body and not body.materials.keys() <= inputs.keys():
+        raise StaleStateVersion("Unknown material input")
+    bindings = (
+        body.bindings()
+        if body
+        else saved["bindings"]
+        if saved
+        else {"values": {}, "materials": {}, "accounts": {}, "budget": None}
+    )
     is_temp = bool(temporary and temporary["local_root"])
-    if preview_revision is not None:
-        if not saved or saved["revision"] != preview_revision:
-            raise StaleStateVersion("Save and review the current preparation first")
-        from app.application.workbench.formal_expert_preview import fixed_graph
+    if preview_revision is not None and (
+        not saved or saved["revision"] != preview_revision
+    ):
+        raise StaleStateVersion("Save and review the current preparation first")
+    from app.application.workbench.formal_expert_preview import fixed_graph
 
-        graph, graph_issue = await fixed_graph(
-            registry, owner, selected, definition, bindings["values"], temporary=is_temp
-        )
+    graph, graph_issue = await fixed_graph(
+        registry,
+        owner,
+        selected,
+        definition,
+        probe.values if probe else bindings["values"],
+        temporary=is_temp,
+    )
+    if probe:
+        async with repo.transaction():
+            await repo.get_task(task_id, owner_actor_id=owner)
+            if (
+                probe.expected_revision != (saved["revision"] if saved else 0)
+                or saved != await repo.latest_task_payload(task_id, PREPARATION)
+                or await repo.list_task_events(
+                    task_id, types=(REVISION, ENDED, CONFIRMED)
+                )
+            ):
+                raise StaleStateVersion("Review the current preparation first")
+            rows, choices = account_choices(
+                selected,
+                definition,
+                graph,
+                await repo.capability_assets(owner),
+                registry.methods.operations,
+            )
+        return {
+            "account_rows": rows,
+            "account_options": choices,
+            "account_issue": graph_issue,
+        }
     materials = bindings["materials"]
     user_token = await token() if materials or browse else None
     shelf = await library.preparation_shelf(user_token) if browse else []
@@ -302,18 +288,13 @@ async def prepare(
             ):
                 await repo.capability_asset(owner, asset_id, lock=True)
         assets = await repo.capability_assets(owner)
-        options = connection_options(
-            definition.access_requirements,
-            assets,
-            registry.methods.operations,
+        rows, options = account_choices(
+            selected, definition, graph, assets, registry.methods.operations
         )
         invalid_accounts = [
             k
             for k, p in bindings["accounts"].items()
-            if not any(
-                o["pin"] == p
-                for o in options.get(k.rsplit(":", 1)[-1] if ":" in k else k, [])
-            )
+            if not any(o["pin"] == p for o in options.get(k, ()))
         ]
         if body:
             if invalid_materials or invalid_accounts:
@@ -421,7 +402,12 @@ async def prepare(
                 )
             return preview
     from app.application.workbench.ordinary_material import declared_material_slots
+    from app.domain.workbench.formal_method_generated import Orchestration
 
+    proc = definition.procedure
+    dynamic = isinstance(proc, Orchestration) and bool(
+        proc.has_candidate_choice or proc.has_step_batch or proc.object_batch
+    )
     material_slots = declared_material_slots(definition)
     return {
         "execution": receipt,
@@ -432,9 +418,12 @@ async def prepare(
             for name, slot in slots.items()
         },
         "material_slots": material_slots,
+        "account_inputs": dynamic,
         "revision": revision,
         "bindings": bindings,
         "account_options": options,
+        "account_rows": rows,
+        "account_issue": graph_issue,
         "materials": shelf,
         "material_names": names,
         "invalid_materials": invalid_materials,
