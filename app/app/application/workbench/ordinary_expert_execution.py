@@ -52,7 +52,7 @@ async def confirm_execution(
     sources,
     *,
     temporary=False,
-    envelope_approved=False,
+    approved_actions=(),
 ):
     from uuid import UUID
 
@@ -97,6 +97,8 @@ async def confirm_execution(
                 )
         else:
             methods[node.reference] = method
+    from app.application.workbench.business_actions import decisions
+
     plan = ConsumerPlan(
         temporary=temporary,
         match_task_id=task["id"],
@@ -109,7 +111,7 @@ async def confirm_execution(
         arguments=preview["bindings"]["values"],
         dependencies=tuple(methods.values()),
         slot_sources=slot_sources,
-        envelope_approved=bool(envelope_approved),
+        business_actions=decisions(preview, nested, approved_actions),
         scope_hours=preview.get("scope_hours"),
         policies={
             plan_slot(s["path"], nested=graph.depth > 2): s["quote"]["basis"]
@@ -142,6 +144,7 @@ async def confirm_execution(
         "revision": preview["revision"],
         "preview_digest": plan.preview_digest,
         "snapshot_digest": plan.task_columns()["pack_digest"],
+        **approval_receipt(plan),
     }
     await repo.append_event(
         session_id=session_id,
@@ -178,10 +181,21 @@ async def confirm_execution(
     return receipt
 
 
+def approval_receipt(plan):
+    if not plan.business_actions:
+        return {}
+    return {
+        "approved_actions": sorted(
+            a.action_id for a in plan.business_actions.values() if a.approved
+        )
+    }
+
+
 def replay(receipt, submission):
     if (
         receipt["revision"] != submission.revision
         or receipt["preview_digest"] != submission.preview_digest
+        or receipt.get("approved_actions", []) != list(submission.approved_actions)
     ):
         raise IdempotencyConflict(
             "This match already has a different confirmed execution"
@@ -202,6 +216,7 @@ async def check_execution(methods, owner, task, plan, grants):
             "revision": plan.preparation_revision,
             "preview_digest": plan.preview_digest,
             "snapshot_digest": task["pack_digest"],
+            **approval_receipt(plan),
         }
     ):
         raise CapabilityError("Missing matching owner confirmation for this execution")

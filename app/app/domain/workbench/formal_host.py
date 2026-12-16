@@ -43,7 +43,8 @@ def host_intent_digest(intent: dict) -> str:
     original = {
         k: v
         for k, v in intent.items()
-        if k not in ("approval_token", "authorization", "result")
+        if k
+        not in ("approval_token", "authorization", "result", "envelope_approval_ref")
     }
     if original.get("execution_kind") == "formal_script":
         # The collector adds this flag after usage settlement, then removes it
@@ -157,6 +158,21 @@ def validate_host_call(task: dict, attempt: dict, call: dict) -> FormalMethodSou
         or not call.get("parent_call_id")
     ):
         raise CapabilityError("Formal call evidence belongs to different work")
+    if ref := call["detail"].get("envelope_approval_ref"):
+        from app.domain.workbench.ordinary_expert import decision_ref
+
+        if not isinstance(snapshot, ConsumerPlan) or call.get("interaction_id"):
+            raise CapabilityError("Wrong authority for this formal call")
+        if snapshot.business_actions:
+            approval = snapshot.business_actions.get(slot)
+            if (
+                not approval
+                or not approval.approved
+                or decision_ref(task, approval) != ref
+            ):
+                raise CapabilityError("The confirmed action changed")
+        elif not snapshot.envelope_approved or ref != snapshot.preview_digest:
+            raise CapabilityError("Unverifiable legacy approval evidence")
     if call["digest"] != host_intent_digest(call["detail"]):
         raise CapabilityError("Formal operation evidence changed after approval")
     return source

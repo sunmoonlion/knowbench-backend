@@ -149,4 +149,5 @@ async def read_source_and_quote(
         "maximum": cost.incremental_cost,
         "currency": cost.currency,
         "basis": policy.policy_digest,
+        "_policy": policy,
     }

@@ -139,6 +139,18 @@ async def test_normal_execution_uses_confirmed_revision_and_per_step_approval(
             assert responses[0].status_code == 200, responses[0].text
             receipt = responses[0].json()
             assert receipt == responses[1].json()
+            # An older window with different selections is not an exact retry.
+            assert (
+                await client.put(
+                    path + "/execution",
+                    json={**body, "approved_actions": ["sha256:" + "0" * 64]},
+                )
+            ).status_code == 409
+            assert (
+                await client.put(
+                    path + "/execution", json={**body, "accept_envelope": True}
+                )
+            ).status_code == 422
             task = receipt["task_id"]
             assert (await client.get(path)).json()["execution"] == receipt
             for i in range(steps):

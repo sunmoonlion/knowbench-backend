@@ -31,7 +31,14 @@ class Strict(BaseModel):
 class ExecutionConfirmation(Strict):
     revision: int = Field(strict=True, gt=0)
     preview_digest: Digest
-    accept_envelope: bool = False
+    approved_actions: tuple[Digest, ...] = Field(default=(), max_length=1000)
+
+    @field_validator("approved_actions")
+    @classmethod
+    def unique_ids(cls, items):
+        if len(items) != len(set(items)):
+            raise ValueError("Duplicate action selection")
+        return tuple(sorted(items))
 
 
 class AccountPin(Strict):
@@ -372,7 +379,10 @@ async def prepare(
                 and not service.material_read_enabled
             ):
                 unavailable = "driver_unavailable"
+            from app.application.workbench.business_actions import offer_actions
+
             preview["dispatch_gap"] = unavailable
+            offer_actions(owner, task, definition, graph, preview, sources)
             preview["preview_digest"] = digest(
                 [preview, [s.fingerprint() for s in sources.values()]]
             )
@@ -407,24 +417,12 @@ async def prepare(
                     preview,
                     sources,
                     temporary=is_temp,
-                    envelope_approved=bool(submission.accept_envelope),
+                    approved_actions=submission.approved_actions,
                 )
             return preview
     from app.application.workbench.ordinary_material import declared_material_slots
 
     material_slots = declared_material_slots(definition)
-    approval_summary = {
-        "envelope": [
-            r.requirement_id
-            for r in definition.what_requires_approval
-            if getattr(r, "scope", "per_action") == "envelope"
-        ],
-        "per_action": [
-            r.requirement_id
-            for r in definition.what_requires_approval
-            if getattr(r, "scope", "per_action") != "envelope"
-        ],
-    }
     return {
         "execution": receipt,
         "input_types": {
@@ -434,7 +432,6 @@ async def prepare(
             for name, slot in slots.items()
         },
         "material_slots": material_slots,
-        "approval_summary": approval_summary,
         "revision": revision,
         "bindings": bindings,
         "account_options": options,

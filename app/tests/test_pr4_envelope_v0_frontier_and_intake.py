@@ -12,8 +12,9 @@ from uuid import uuid4
 import pytest
 from test_formal_orchestration_admission import shape
 
+from app.application.workbench.business_actions import matching_action
 from app.application.workbench.formal_expert_intake import confirm, review
-from app.application.workbench.formal_host_calls import FormalHostCalls, HostContext
+from app.application.workbench.formal_host_calls import HostContext
 from app.application.workbench.ordinary_material import declared_material_slots
 from app.application.workbench.registry_catalog import SceneRegistry
 from app.domain.workbench.errors import NotFound
@@ -337,7 +338,8 @@ def test_envelope_authorization_eligibility_and_multi_account_slot_sources():
         operation={"effect": "read", "operation": "fetch"},
         intent={"execution_kind": "formal_mcp"},
     )
-    assert FormalHostCalls._can_auto_authorize_envelope(plan, read_ctx) is True
+    # The historical whole-plan flag cannot identify either approved action.
+    assert matching_action(plan, read_ctx) is None
 
     # Write effect is NEVER auto-authorized by envelope!
     write_ctx = HostContext(
@@ -349,11 +351,11 @@ def test_envelope_authorization_eligibility_and_multi_account_slot_sources():
         operation={"effect": "write", "operation": "send"},
         intent={"execution_kind": "formal_mcp"},
     )
-    assert FormalHostCalls._can_auto_authorize_envelope(plan, write_ctx) is False
+    assert matching_action(plan, write_ctx) is None
 
     # Unconfirmed envelope falls back to per-step Interaction!
     unconfirmed = plan.model_copy(update={"envelope_approved": False})
-    assert FormalHostCalls._can_auto_authorize_envelope(unconfirmed, read_ctx) is False
+    assert matching_action(unconfirmed, read_ctx) is None
 
 
 @pytest.mark.asyncio

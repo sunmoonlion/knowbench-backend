@@ -71,6 +71,10 @@ def public_call(call: dict) -> dict:
         # Formal results have their own typed, size-limited projection.
         call = {**call, "detail": {**call["detail"], "result": None}}
     copy = deepcopy(call)
+    if copy["detail"].get("envelope_approval_ref"):
+        copy["detail"]["approval_token"] = (
+            ""  # No pending question for an already approved call.
+        )
     preview = approval_preview(call)
     if preview:
         copy["detail"]["approval"] = preview
@@ -82,6 +86,7 @@ def public_call(call: dict) -> dict:
     ):
         copy.pop(key, None)
     for key in (
+        "envelope_approval_ref",
         "script_cleanup_pending",
         "read_offer_key",
         "read_offer_until",

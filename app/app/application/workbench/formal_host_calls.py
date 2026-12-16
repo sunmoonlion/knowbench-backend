@@ -576,31 +576,6 @@ class FormalHostCalls:
             raise CapabilityError("Formal Task is not its persisted case repetition")
         return request
 
-    @staticmethod
-    def _can_auto_authorize_envelope(snapshot, context: HostContext) -> bool:
-        if not isinstance(snapshot, ConsumerPlan) or not snapshot.envelope_approved:
-            return False
-        if context.artifact_read is not None:
-            return False
-        operation = context.operation
-        exec_kind = context.intent.get("execution_kind")
-        if exec_kind in ("formal_mcp", "formal_function"):
-            if operation.get("effect") != "read":
-                return False
-        elif exec_kind not in ("formal_script", "formal_instruction"):
-            return False
-        req_id = (context.access.get("requirement") or {}).get("requirement_id")
-        root_rules = [
-            r
-            for r in snapshot.draft.definition.what_requires_approval
-            if not req_id or r.requirement_id == req_id or not r.requirement_id
-        ]
-        if not root_rules or any(
-            getattr(r, "scope", "per_action") != "envelope" for r in root_rules
-        ):
-            return False
-        return True
-
     async def request(self, owner, task_id, attempt_id, *, model=None):
         grants = (
             {}
@@ -730,11 +705,20 @@ class FormalHostCalls:
             quote = context.intent.get("script_quote")
             model_quote = context.intent.get("instruction_quote")
             envelope_dispatch = None
-            if (
-                model is None
-                and isinstance(snapshot, ConsumerPlan)
-                and self._can_auto_authorize_envelope(snapshot, context)
-            ):
+            from app.application.workbench.business_actions import (
+                decision_basis,
+                dispatch_decision,
+            )
+
+            approval_ref, approval_reason = await dispatch_decision(
+                self.repo, snapshot, context
+            )
+            if model is None and approval_ref:
+                from app.application.workbench.approved_dispatch import check_control
+
+                await check_control(
+                    self.repo, owner, {"task_id": task_id, "attempt_id": attempt_id}
+                )
                 call = await self.repo.add_call(
                     {
                         "id": call_id,
@@ -760,7 +744,9 @@ class FormalHostCalls:
                 )
                 if call["id"] != call_id:
                     raise CapabilityError("Formal action was concurrently created")
-                intent = await self._authorize_envelope(owner, call, context, snapshot)
+                intent = await self.authorize(
+                    owner, call, context, approval_ref=approval_ref
+                )
                 await self.repo.update_call(owner, call_id, "dispatching", intent)
                 if intent.get("script_quote"):
                     from app.application.workbench.script_budget import reserve
@@ -768,25 +754,13 @@ class FormalHostCalls:
                     await reserve(self.repo, owner, call_id, intent["script_quote"])
                 extra_refs: dict[str, Any] = {
                     "capability_call_id": call_id,
-                    "envelope_approval_ref": snapshot.preview_digest,
+                    "envelope_approval_ref": approval_ref,
                 }
-                if intent.get("execution_kind") == "formal_instruction":
-                    prev_refs = context.attempt.get("refs") or {}
-                    extra_refs["instruction_unit"] = {
-                        **(prev_refs.get("instruction_unit") or {}),
-                        "approved_at": datetime.now(UTC).isoformat(),
-                    }
                 await self.repo.update_attempt(
                     attempt_id,
                     refs={**(context.attempt.get("refs") or {}), **extra_refs},
                 )
-                if intent.get("execution_kind") != "formal_instruction":
-                    envelope_dispatch = (
-                        call,
-                        context.asset,
-                        intent,
-                        context.knowbase_read,
-                    )
+                envelope_dispatch = (call, context.asset, intent, context.knowbase_read)
             else:
                 opened = await Ledger(self.repo).open_interaction(
                     task_id,
@@ -819,6 +793,8 @@ class FormalHostCalls:
                         ],
                         subject={
                             "approval_kind": "business",
+                            "approval_reason": approval_reason,
+                            **decision_basis(snapshot, context),
                             "capability_call_id": call_id,
                             "connection": context.asset["name"],
                             **(
@@ -1078,7 +1054,9 @@ class FormalHostCalls:
             return await self.capabilities.dispatch_approved(owner, call["id"])
         return public_call(await self.repo.capability_call(owner, call["id"]))
 
-    async def authorize(self, owner, call, context, resource=None):
+    async def authorize(
+        self, owner, call, context, resource=None, *, approval_ref=None
+    ):
         """An authenticated owner approved this exact action in this transaction."""
         root = await root_call(self.repo, context.task)
         recipient = context.method_call["id"] if context.method_call else root["id"]
@@ -1090,12 +1068,24 @@ class FormalHostCalls:
             raise CapabilityError(
                 "Formal action authority was already confirmed or revoked"
             )
-        interaction = await self.repo.get_interaction(str(call["interaction_id"]))
-        expiry = (
-            min(interaction["expires_at"], context.scopes[0].expires_at)
-            if context.scopes
-            else interaction["expires_at"]
-        )
+        if approval_ref:
+            from app.application.workbench.business_actions import (
+                approval_deadline,
+                dispatch_decision,
+            )
+
+            snapshot = host_snapshot(context.task)
+            valid, _ = await dispatch_decision(self.repo, snapshot, context)
+            if call["interaction_id"] or resource or valid != approval_ref:
+                raise CapabilityError(
+                    "This decision cannot authorize the requested action"
+                )
+            expiry = approval_deadline(context.task, snapshot)
+        else:
+            interaction = await self.repo.get_interaction(str(call["interaction_id"]))
+            expiry = interaction["expires_at"]
+        if context.scopes:
+            expiry = min(expiry, context.scopes[0].expires_at)
         if expiry <= datetime.now(UTC):
             raise CapabilityError("Formal action approval expired")
         declared = context.access["requirement"]
@@ -1116,7 +1106,9 @@ class FormalHostCalls:
             else "formal_host"
         ]
         grant = PermissionGrant(
-            grant_id=digest([call["id"], call["digest"]]),
+            grant_id=digest([call["id"], call["digest"], approval_ref])
+            if approval_ref
+            else digest([call["id"], call["digest"]]),
             confirmation_context=host["snapshot_digest"],
             **grant_binding(
                 context.registration.source,
@@ -1197,7 +1189,14 @@ class FormalHostCalls:
                 **scope_evidence,
                 **({"artifact_read_digest": digest(resource)} if resource else {}),
                 "context": host["snapshot_digest"],
-                "interaction_id": str(call["interaction_id"]),
+                **(
+                    {
+                        "authority_source": "consumer_envelope",
+                        "envelope_approval_ref": approval_ref,
+                    }
+                    if approval_ref
+                    else {"interaction_id": str(call["interaction_id"])}
+                ),
                 "action_digest": call["digest"],
                 **(
                     {
@@ -1212,118 +1211,7 @@ class FormalHostCalls:
         )
         return {
             **call["detail"],
-            "authorization": {
-                "call_id": str(authorization.call_id),
-                "revision": authorization.revision,
-            },
-        }
-
-    async def _authorize_envelope(self, owner, call, context: HostContext, snapshot):
-        """Mint exact direct/child authority from consumer's pre-approved envelope."""
-        from uuid import UUID
-
-        root = await root_call(self.repo, context.task)
-        recipient = context.method_call["id"] if context.method_call else root["id"]
-        raw = await self.repo.method_authorization(owner, root["id"], lock=True)
-        current = MethodAuthorization.model_validate(raw) if raw else None
-        if current and current.revoked:
-            raise CapabilityError("Envelope authorization has been revoked")
-        expiry = (
-            context.scopes[0].expires_at
-            if context.scopes
-            else datetime.now(UTC) + timedelta(hours=snapshot.scope_hours or 24)
-        )
-        declared = context.access["requirement"]
-        exact = AccessRequirement.model_validate(
-            {
-                **declared,
-                "operations": [context.operation["operation"]],
-                "resources": context.operation["resources"],
-                "data_transfer": {
-                    **declared["data_transfer"],
-                    "argument_fields": sorted(context.intent["arguments"]),
-                },
-            }
-        )
-        host = context.intent["formal_host"]
-        grant = PermissionGrant(
-            grant_id=digest([call["id"], call["digest"], snapshot.preview_digest]),
-            confirmation_context=host["snapshot_digest"],
-            **grant_binding(
-                context.registration.source,
-                context.asset["id"],
-                context.asset["revision"],
-            ),
-            operation_digest=context.access["operation_digest"],
-            requirement=exact,
-            delegable=False,
-            recipient_call_id=recipient,
-            expires_at=expiry,
-            method_ids=(host["method_id"],),
-        )
-        authorization = MethodAuthorization(
-            call_id=root["id"],
-            revision=current.revision + 1 if current else 1,
-            parent_call_id=None,
-            parent_revision=None,
-            method_id=current.method_id
-            if context.scopes and current
-            else host.get("parent_method_id", host["method_id"]),
-            revoked=False,
-            expires_at=current.expires_at if current else expiry,
-            grants=(*(current.grants if current else ()), grant),
-        )
-        await self.repo.save_method_authorization(
-            owner,
-            str(context.task["session_id"]),
-            authorization.model_dump(mode="json"),
-            previous=current.revision if current else 0,
-        )
-        parent_authorization = None
-        if context.method_call is not None:
-            if await self.repo.method_authorization(owner, recipient, lock=True):
-                raise CapabilityError(
-                    "Formal child already has an authorization history"
-                )
-            parent_authorization = authorization
-            authorization = delegate(
-                authorization,
-                call_id=UUID(recipient),
-                method_id=host["method_id"],
-                requirements=(grant,),
-            ).model_copy(update={"expires_at": expiry})
-            await self.repo.save_method_authorization(
-                owner,
-                str(context.task["session_id"]),
-                authorization.model_dump(mode="json"),
-                previous=0,
-            )
-        await self.repo.append_event(
-            session_id=str(context.task["session_id"]),
-            task_id=str(context.task["id"]),
-            attempt_id=str(context.attempt["id"]),
-            kind="task",
-            event_type="method/permissionsConfirmed",
-            payload={
-                "authorization": authorization.model_dump(mode="json"),
-                "authority_source": "consumer_envelope",
-                "envelope_approval_ref": snapshot.preview_digest,
-                "context": host["snapshot_digest"],
-                "action_digest": call["digest"],
-                **(
-                    {
-                        "parent_authorization": parent_authorization.model_dump(
-                            mode="json"
-                        )
-                    }
-                    if parent_authorization
-                    else {}
-                ),
-            },
-        )
-        return {
-            **call["detail"],
-            "envelope_approval_ref": snapshot.preview_digest,
+            **({"envelope_approval_ref": approval_ref} if approval_ref else {}),
             "authorization": {
                 "call_id": str(authorization.call_id),
                 "revision": authorization.revision,

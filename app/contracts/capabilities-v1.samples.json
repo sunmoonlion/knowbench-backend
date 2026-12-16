@@ -775,6 +775,8 @@
     "status": "awaiting_approval",
     "call": {
       "business_decision": {
+        "method_basis": null,
+        "reason": null,
         "status": "pending",
         "target_state_version": null,
         "expires_at": "2099-01-01T00:00:00Z",
@@ -847,6 +849,8 @@
         "status": "awaiting_approval",
         "call": {
           "business_decision": {
+            "method_basis": null,
+            "reason": null,
             "status": "pending",
             "target_state_version": null,
             "expires_at": "2099-01-01T00:00:00Z",
@@ -917,6 +921,8 @@
         "status": "awaiting_approval",
         "call": {
           "business_decision": {
+            "method_basis": null,
+            "reason": null,
             "status": "pending",
             "target_state_version": null,
             "expires_at": "2099-01-01T00:00:00Z",
@@ -1396,6 +1402,8 @@
     "status": "awaiting_approval",
     "call": {
       "business_decision": {
+        "method_basis": null,
+        "reason": null,
         "status": "pending",
         "target_state_version": null,
         "expires_at": "2099-01-01T00:00:00Z",

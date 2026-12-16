@@ -199,6 +199,30 @@ def review_view(
     if summary:
         return view
     reserve = step["reserve"] if step else None
+
+    def impact(option):
+        choice = str(option.get("id") or option.get("value"))
+        if subject.get("registry_action") == "permissions" and choice == "accept":
+            return "仅允许本轮使用列明的权限。"
+        if (
+            subject.get("capability_call_id")
+            and subject.get("approval_kind", "business") == "business"
+            and not subject.get("request_id")
+        ):
+            if choice == "decline":
+                if (subject.get("method_basis") or {}).get(
+                    "decline_impact"
+                ) == "end_execution":
+                    return "不执行本次操作，本次委托结束，后续步骤不再执行。已完成的成果与费用记录保留。"
+                return "不执行本次操作。已完成的成果与费用记录保留。"
+            if choice == "accept":
+                return "只允许列明的这一次业务操作。"
+            if choice == "accept_read_scope":
+                return "在所示范围和期限内允许重复读取。"
+        return consequence(
+            choice, kind, reserve=reserve, done=done, out_of_scope=declined
+        )
+
     view["pending"] = {
         "title": prompt.get("title") or "",
         "question": prompt.get("question") or "",
@@ -206,16 +230,7 @@ def review_view(
             {
                 "id": option.get("id") or option.get("value"),
                 "label": option.get("label"),
-                "consequence": "仅允许本轮使用列明的权限。"
-                if subject.get("registry_action") == "permissions"
-                and option.get("id") == "accept"
-                else consequence(
-                    str(option.get("id") or option.get("value")),
-                    kind,
-                    reserve=reserve,
-                    done=done,
-                    out_of_scope=declined,
-                ),
+                "consequence": impact(option),
                 "needs_amount": kind == "resource" and option.get("id") == "topup",
             }
             for option in prompt.get("options") or []

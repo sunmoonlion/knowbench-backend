@@ -18,6 +18,12 @@ from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStat
 DECISION_VIEW = """
  (select jsonb_build_object(
      'status',case when i.status='pending' and i.expires_at<=statement_timestamp() then 'expired' else i.status end,
+     'method_basis',case when c.detail->'formal_host'->>'task_id'=i.task_id::text and
+         i.prompt->'subject'->'method_basis'->>'decline_impact'='end_execution'
+         then i.prompt->'subject'->'method_basis' end,
+     'reason',case when i.prompt->'subject'->>'approval_reason' in
+         ('per_action','deferred','platform','unresolved','out_of_scope','revoked','unverified')
+         then i.prompt->'subject'->>'approval_reason' end,
      'target_state_version',i.target_state_version,
      'expires_at',i.expires_at,
      'options',case when i.status='pending' and (i.expires_at is null or i.expires_at>statement_timestamp())

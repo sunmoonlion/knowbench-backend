@@ -334,7 +334,14 @@ async def collect_script(db, factory):
 
 
 async def mixed_expert(
-    db, behavior, executor=None, *, shared_connector=None, registered=False
+    db,
+    behavior,
+    executor=None,
+    *,
+    shared_connector=None,
+    registered=False,
+    early=False,
+    known_script=False,
 ):
     from formal_plan_support import EchoRemote
     from test_capabilities_db import SCHEMA, URL, body
@@ -438,6 +445,20 @@ async def mixed_expert(
         )
 
     conductor = KnowbotTestConductor(workbench_stores(db), formal_capabilities=factory)
+
+    def rules(needs):
+        return [
+            dict(
+                requirement_id=r["requirement_id"],
+                operations=r["operations"],
+                when="Before performing the requested operation",
+                preview=["summary"],
+                on_denied="fail",
+                scope="envelope",
+            )
+            for r in needs
+        ]
+
     leaves = []
     for carrier in (source_read, None, source_send):
         doc = req.model_dump(mode="json", by_alias=True)
@@ -462,6 +483,11 @@ async def mixed_expert(
             doc["draft"]["definition"]["procedure"]["implementation"][
                 "requirement_ids"
             ] = [access["requirement_id"]]
+        if early:
+            leaf_doc = doc["draft"]["definition"]
+            leaf_doc["what_requires_approval"] = rules(leaf_doc["access_requirements"])
+            if known_script and carrier and carrier["entry"] == "lookup":
+                leaf_doc["what_requires_approval"][0]["scope"] = "per_action"
         case = doc["execution"]["suite"]["cases"][0]
         case["input"]["values"]["to"] = "test@example.test"
         case["expected"]["assertions"][0]["value"] = "test@example.test"
@@ -514,7 +540,7 @@ async def mixed_expert(
                             "step": prior,
                             "output": "receipt",
                         }
-                        if prior
+                        if prior and not (known_script and name == "calculate")
                         else {"source": "caller", "name": "to"},
                     }
                 },
@@ -535,6 +561,8 @@ async def mixed_expert(
         "max_replans": 0,
     }
     definition["access_requirements"] = ceiling
+    if early:
+        definition["what_requires_approval"] = rules(ceiling)
     doc.update(
         run_id=str(uuid4()),
         method_id=str(uuid4()),

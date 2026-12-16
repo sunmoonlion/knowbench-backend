@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.workbench import (
+    business_revocation,
     expert_duties,
     handoff_adoption,
     planning_probe,
@@ -951,6 +952,52 @@ async def confirm_ordinary_execution(
     receipt = await _preparation(session, principal, task_id, token, submission=body)
     await publish_commands_wakeup()
     return receipt
+
+
+async def _business_approvals(response, session, principal, task_id, **kwargs):
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await business_revocation.business_approvals(
+            workbench_store(session), _actor(principal), str(task_id), **kwargs
+        )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.get("/tasks/{task_id}/business-approvals")
+async def read_business_approvals(
+    task_id: UUID,
+    response: Response,
+    principal: Principal = Depends(get_web_current_user),
+    session: AsyncSession = Depends(get_db_session),
+):
+    return await _business_approvals(response, session, principal, task_id)
+
+
+@router.post("/tasks/{task_id}/business-approvals/withdrawal-preview")
+async def preview_withdrawal(
+    task_id: UUID,
+    response: Response,
+    body: business_revocation.Selection,
+    principal: Principal = Depends(get_web_current_user),
+    session: AsyncSession = Depends(get_db_session),
+):
+    return await _business_approvals(
+        response, session, principal, task_id, selection=body
+    )
+
+
+@router.put("/tasks/{task_id}/business-approvals/withdrawal")
+async def withdraw_business_approvals(
+    task_id: UUID,
+    response: Response,
+    body: business_revocation.Withdrawal,
+    principal: Principal = Depends(get_web_current_user),
+    session: AsyncSession = Depends(get_db_session),
+):
+    return await _business_approvals(
+        response, session, principal, task_id, confirmation=body
+    )
 
 
 @router.get("/tasks/{task_id}/handoffs")

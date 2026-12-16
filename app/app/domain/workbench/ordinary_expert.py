@@ -34,6 +34,34 @@ class ConsumerMethod(Strict):
     draft: FormalMethodDraft
 
 
+class BusinessAction(Strict):
+    """An offer identifies one execution path, even for repeated permissions."""
+
+    action_id: Digest
+    scope_id: Digest
+    operation: str
+    effect: str
+    reason: Literal["eligible", "per_action", "platform", "unresolved"]
+    approved: bool = Field(default=False, strict=True)
+
+    @model_validator(mode="after")
+    def eligible_only(self):
+        if self.approved and self.reason != "eligible":
+            raise ValueError("Only an eligible operation may be approved early")
+        return self
+
+
+def decision_ref(task, action):
+    return digest(
+        [
+            str(task["owner_actor_id"]),
+            str(task["id"]),
+            task["pack_digest"],
+            action.action_id,
+        ]
+    )
+
+
 class ConsumerPlan(Strict):
     runtime_contract: Literal["knowbench/formal-expert/v1"] = (
         "knowbench/formal-expert/v1"
@@ -52,6 +80,10 @@ class ConsumerPlan(Strict):
     slot_sources: dict[str, FormalMethodSource] = Field(
         default_factory=dict, exclude_if=lambda value: not value
     )
+    business_actions: dict[str, BusinessAction] = Field(
+        default_factory=dict, exclude_if=lambda values: not values
+    )
+    # Historical snapshots retain their digest. This flag confers no authority.
     envelope_approved: bool = Field(
         default=False, strict=True, exclude_if=lambda value: not value
     )
@@ -116,6 +148,13 @@ class ConsumerPlan(Strict):
             != {plan_slot(n.path, nested=graph.depth > 2) for n in graph.leaf_nodes}
         ):
             raise ValueError("Unsupported ordinary execution snapshot")
+        if self.business_actions and (
+            self.envelope_approved
+            or self.business_actions.keys() != self.policies.keys()
+            or len({a.action_id for a in self.business_actions.values()})
+            != len(self.business_actions)
+        ):
+            raise ValueError("Expected one decision for each confirmed operation")
         reads = set()
         for leaf in graph.leaf_nodes:
             procedure = leaf.definition.procedure

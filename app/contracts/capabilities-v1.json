@@ -3512,6 +3512,38 @@
       "BusinessDecision": {
         "additionalProperties": false,
         "properties": {
+          "method_basis": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BusinessMethodBasis"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "per_action",
+                  "deferred",
+                  "platform",
+                  "unresolved",
+                  "out_of_scope",
+                  "revoked",
+                  "unverified"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reason"
+          },
           "status": {
             "enum": [
               "pending",
@@ -3608,6 +3640,60 @@
           "decided_at"
         ],
         "title": "BusinessDecision",
+        "type": "object"
+      },
+      "BusinessMethodBasis": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Path",
+            "type": "array"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "method_scope": {
+            "enum": [
+              "envelope",
+              "per_action"
+            ],
+            "title": "Method Scope",
+            "type": "string"
+          },
+          "approved": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approved"
+          },
+          "decline_impact": {
+            "const": "end_execution",
+            "title": "Decline Impact",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "version",
+          "revision",
+          "method_scope",
+          "approved",
+          "decline_impact"
+        ],
+        "title": "BusinessMethodBasis",
         "type": "object"
       },
       "CallDetail": {
@@ -5172,6 +5258,38 @@
       "BusinessDecision": {
         "additionalProperties": false,
         "properties": {
+          "method_basis": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BusinessMethodBasis"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "per_action",
+                  "deferred",
+                  "platform",
+                  "unresolved",
+                  "out_of_scope",
+                  "revoked",
+                  "unverified"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reason"
+          },
           "status": {
             "enum": [
               "pending",
@@ -5268,6 +5386,60 @@
           "decided_at"
         ],
         "title": "BusinessDecision",
+        "type": "object"
+      },
+      "BusinessMethodBasis": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Path",
+            "type": "array"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "method_scope": {
+            "enum": [
+              "envelope",
+              "per_action"
+            ],
+            "title": "Method Scope",
+            "type": "string"
+          },
+          "approved": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approved"
+          },
+          "decline_impact": {
+            "const": "end_execution",
+            "title": "Decline Impact",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "version",
+          "revision",
+          "method_scope",
+          "approved",
+          "decline_impact"
+        ],
+        "title": "BusinessMethodBasis",
         "type": "object"
       },
       "Call": {
@@ -7370,6 +7542,38 @@
       "BusinessDecision": {
         "additionalProperties": false,
         "properties": {
+          "method_basis": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BusinessMethodBasis"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "per_action",
+                  "deferred",
+                  "platform",
+                  "unresolved",
+                  "out_of_scope",
+                  "revoked",
+                  "unverified"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reason"
+          },
           "status": {
             "enum": [
               "pending",
@@ -7466,6 +7670,60 @@
           "decided_at"
         ],
         "title": "BusinessDecision",
+        "type": "object"
+      },
+      "BusinessMethodBasis": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Path",
+            "type": "array"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "method_scope": {
+            "enum": [
+              "envelope",
+              "per_action"
+            ],
+            "title": "Method Scope",
+            "type": "string"
+          },
+          "approved": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approved"
+          },
+          "decline_impact": {
+            "const": "end_execution",
+            "title": "Decline Impact",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "version",
+          "revision",
+          "method_scope",
+          "approved",
+          "decline_impact"
+        ],
+        "title": "BusinessMethodBasis",
         "type": "object"
       },
       "Call": {
@@ -9104,6 +9362,38 @@
       "BusinessDecision": {
         "additionalProperties": false,
         "properties": {
+          "method_basis": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BusinessMethodBasis"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "per_action",
+                  "deferred",
+                  "platform",
+                  "unresolved",
+                  "out_of_scope",
+                  "revoked",
+                  "unverified"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reason"
+          },
           "status": {
             "enum": [
               "pending",
@@ -9200,6 +9490,60 @@
           "decided_at"
         ],
         "title": "BusinessDecision",
+        "type": "object"
+      },
+      "BusinessMethodBasis": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Path",
+            "type": "array"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "method_scope": {
+            "enum": [
+              "envelope",
+              "per_action"
+            ],
+            "title": "Method Scope",
+            "type": "string"
+          },
+          "approved": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approved"
+          },
+          "decline_impact": {
+            "const": "end_execution",
+            "title": "Decline Impact",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "version",
+          "revision",
+          "method_scope",
+          "approved",
+          "decline_impact"
+        ],
+        "title": "BusinessMethodBasis",
         "type": "object"
       },
       "Call": {

@@ -173,6 +173,7 @@ def mcp_quote(leaf, root, accounts, assets, operations, values, pending):
         "maximum": cost.incremental_cost,
         "currency": cost.currency,
         "basis": policy.policy_digest,
+        "_policy": policy,
         "asset_id": asset["id"],
         "revision": asset["revision"],
     }, None
@@ -329,6 +330,7 @@ async def execution_preview(
                     issue("local_tool_unavailable", node.path)
         else:
             issue("quote_unavailable", node.path)
+        policy = quote.pop("_policy", None) if quote else None
         if quote:
             total += Decimal(quote["maximum"])
         else:
@@ -370,6 +372,7 @@ async def execution_preview(
                     else {}
                 ),
                 "from_outputs": pending,
+                "_approval_inputs": (values, policy),
                 "quote": quote,
             }
         )

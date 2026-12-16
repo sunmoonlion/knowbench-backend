@@ -275,7 +275,29 @@ class FormalModelCallDetail(CommonCallDetail):
     method_title: str
 
 
+class BusinessMethodBasis(Strict):
+    path: list[str]
+    version: int
+    revision: int
+    method_scope: Literal["envelope", "per_action"]
+    approved: bool | None
+    decline_impact: Literal["end_execution"]
+
+
 class BusinessDecision(Strict):
+    method_basis: BusinessMethodBasis | None = None
+    reason: (
+        Literal[
+            "per_action",
+            "deferred",
+            "platform",
+            "unresolved",
+            "out_of_scope",
+            "revoked",
+            "unverified",
+        ]
+        | None
+    ) = None
     status: Literal["pending", "consumed", "cancelled", "expired"]
     target_state_version: int | None
     expires_at: datetime | None

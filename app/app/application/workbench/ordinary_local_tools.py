@@ -154,6 +154,7 @@ async def local_tool_quote(
         "maximum": tariff["maximum"],
         "currency": tariff["currency"],
         "basis": policy.policy_digest,
+        "_policy": policy,
         "per_container_second": tariff["per_container_second"],
         "maximum_seconds": tariff["maximum_seconds"],
     }
