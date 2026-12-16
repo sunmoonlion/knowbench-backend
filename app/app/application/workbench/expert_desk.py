@@ -10,7 +10,7 @@ from decimal import Decimal
 from typing import Any
 
 from app.application.ports.workbench import WorkbenchStore
-from app.application.workbench import commission_view
+from app.application.workbench import commission_control, commission_view
 from app.application.workbench.commission_view import question_of as question_of
 from app.application.workbench.execution_plan import (
     current_artifacts,
@@ -326,9 +326,11 @@ class ExpertDesk:
             if attempts
             else []
         )
+        control = await commission_control.view(self.repo, task, attempts)
         if pack is None:  # 无步骤的委托仍可能有执行记录
             return {
                 "file_origins": origins,
+                "control": control,
                 "task": await self._sheet(task, None, []),
                 "now": None,
                 "position": None,
@@ -338,6 +340,7 @@ class ExpertDesk:
         preparing = await self._preparing_data(task, attempts)
         return {
             "file_origins": origins,
+            "control": control,
             "task": await self._sheet(task, pack, steps),
             "now": await self._now(task, steps, preparing=preparing),
             "position": None

@@ -4652,6 +4652,51 @@ class WorkbenchRepository(
         if not changed:
             raise StaleStateVersion("No matching stop request")
 
+    async def task_interrupt_state(
+        self, session_id: str, task_id: str, command: str
+    ) -> str:
+        # An interrupt acknowledgement only proves the request reached the host.
+        # Require the original thread and turn's completion to report an ended turn.
+        state = await self.session.scalar(
+            text(f"""
+            SELECT CASE
+              WHEN EXISTS (SELECT FROM workbench_session_events e
+                WHERE e.session_id=c.session_id AND e.event_type='turn/completed'
+                  AND {_same_turn("e", "c.payload->>'thread_id'", "c.payload->>'turn_id'")})
+                THEN 'ended'
+              WHEN c.dispatch_state='ready' AND c.status IN ('pending','claimed') THEN 'queued'
+              WHEN EXISTS (SELECT FROM workbench_session_events e
+                WHERE e.session_id=c.session_id AND e.event_type='turn/stop_requested'
+                  AND e.payload->>'command_id'=c.id::text AND e.payload @> c.payload)
+                THEN 'requested'
+              ELSE 'check' END
+            FROM workbench_commands c
+            WHERE c.id=:cmd AND c.session_id=:sid AND c.kind='turn.interrupt'
+              AND c.payload->>'task_id'=:task
+        """),
+            {"cmd": command, "sid": session_id, "task": task_id},
+        )
+        return state or "check"
+
+    async def cancel_task_commands(self, session_id: str, task_id: str) -> int:
+        # Workers holding a ready command must still pass require_dispatch.
+        rows = await self.session.execute(
+            text("""
+            UPDATE workbench_commands c
+            SET status='done',dispatch_state='cancelled',finished_at=clock_timestamp()
+            WHERE c.session_id=:sid AND c.status IN ('pending','claimed')
+              AND c.dispatch_state='ready' AND c.dispatched_at IS NULL
+              AND ((c.kind IN ('task.drive','task.reconnect') AND c.payload->>'task_id'=:task)
+                OR (c.kind='approval.respond' AND EXISTS (
+                    SELECT 1 FROM workbench_interactions i
+                    WHERE i.session_id=c.session_id AND i.task_id::text=:task
+                      AND i.id::text=c.payload->>'interaction_id')))
+            RETURNING c.id
+        """),
+            {"sid": session_id, "task": task_id},
+        )
+        return len(rows.all())
+
     async def cancel_before_dispatch(
         self, session_id: str, command: str, request_id: str
     ) -> bool:

@@ -61,9 +61,9 @@ async def _verify(svc, owner, call, grants):
     return asset, read, script_input
 
 
-async def _record(svc, owner, call, status):
-    await svc.repo.update_call(owner, call["id"], status, call["detail"])
-    await svc.repo.append_event(
+async def record_dispatch(repo, owner, call, status):
+    await repo.update_call(owner, call["id"], status, call["detail"])
+    await repo.append_event(
         session_id=call["session_id"],
         task_id=call.get("task_id"),
         attempt_id=call.get("attempt_id"),
@@ -111,9 +111,9 @@ async def dispatch(svc, owner, call_id):
                     amount=Decimal(0),
                     evidence={"run_id": call_id, "stage": "before_provisioning"},
                 )
-            await _record(svc, owner, call, "not_dispatched")
+            await record_dispatch(repo, owner, call, "not_dispatched")
             return public_call(await repo.capability_call(owner, call_id))
-        await _record(svc, owner, call, "dispatching")
+        await record_dispatch(repo, owner, call, "dispatching")
     # Never recover past the committed claim. Adapters recheck again just before I/O.
     call["status"] = "dispatching"
     if script_input is not None:

@@ -340,6 +340,13 @@ async def test_stopping_the_expert_in_the_middle_of_a_step(make_client, db):  # 
         assert await d.until(interrupted_cost_settled)
         # 被停下的那一步，已经花的照记；金额断言仍检查完整结算。
         after = (await d.http.get(f"/api/workbench/tasks/{task_id}/steps")).json()
+        assert after["control"]["revision"] == 1
+        assert after["control"]["snapshot"] == shown["control"]["snapshot"]
+        assert after["control"]["cancellation"] == {
+            "turn": "ended",
+            "fees_pending": False,
+            "calls": [],
+        }
         assert after["task"]["state_word"] == "已取消"
         assert after["task"]["reason_text"] == "你取消了这个委托"
         assert after["task"]["budget"]["spent"] == "0.15"

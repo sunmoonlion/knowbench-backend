@@ -52,6 +52,8 @@ async def business_response(
     }
     if selected not in offered:
         raise InteractionRejected("This decision was not offered")
+    if it["status"] == "cancelled":
+        raise CapabilityError("This business approval was closed without a decision")
     if call["status"] != "awaiting_approval":
         if it["status"] == "consumed" and str(it["responded_by"]) != owner:
             raise Forbidden("The recipient of this approval changed")

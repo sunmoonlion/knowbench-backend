@@ -107,10 +107,28 @@ async def _snapshot(db, sid: str, tid: str, fake: ScriptedAppServer) -> dict[str
                 content = {k: v for k, v in content.items() if k != "verified"}
             artifacts[(a["name"], a["version"])] = (a["kind"], _norm(content))
         names = {str(a["id"]): a["name"] for a in await repo.list_artifacts(tid)}
-        stream = [
-            (e["type"], _norm(e["payload"]))
-            for e in await repo.list_events(session_id=sid)
-        ]
+        stream = []
+        for e in await repo.list_events(session_id=sid):
+            payload = e["payload"]
+            if e["type"] == "task/control_decided":
+                from app.application.workbench.commission_control import (
+                    snapshot as control_snapshot,
+                )
+
+                # Compare the two outcomes only after verifying their distinct originals.
+                # Recording the accepted plan takes an extra task version.
+                request = payload["request"]
+                result = payload["result"]
+                assert request["snapshot"] == control_snapshot(task)
+                assert result["task_id"] == str(task["id"])
+                assert result["state_version"] == task["state_version"]
+                assert result["operation_id"] == request["operation_id"]
+                payload = {
+                    **payload,
+                    "request": {**request, "snapshot": "<original>"},
+                    "result": {**result, "state_version": "<terminal version>"},
+                }
+            stream.append((e["type"], _norm(payload)))
         # 两路各自有序：工作台自己写的，和 runner 从 app-server 转录的（模型回了什么、turn
         # 结束）。两路同时写，谁先落库每次可能不同，不是行为差别；各自逐条比，不比交错
         relayed = [e for e in stream if e[0].split("/", 1)[0] in _RELAYED]

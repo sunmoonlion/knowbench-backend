@@ -37,6 +37,7 @@ from app.application.workbench.agent_service import (
     AgentServiceUnconfigured,
     validate_path,
 )
+from app.application.workbench.commission_control import CancelRequest
 from app.application.workbench.execution_evidence import (
     ExecutionEvidence,
     execution_evidence,
@@ -1279,16 +1280,28 @@ async def revoke_native_permissions(
         raise _http(exc) from exc
 
 
+class LegacyCancel(BaseModel):
+    """Queued tasks in the work view historically send an empty object."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
 @router.post("/tasks/{task_id}/cancel", status_code=202)
 async def cancel_task(
     task_id: str,
+    body: CancelRequest | LegacyCancel | None = None,
     principal: Principal = Depends(get_web_current_user),
     session: AsyncSession = Depends(get_db_session),
 ):
     repo = workbench_store(session)
     try:
-        # 专家正在做某一步（在跑，或卡在等你批准、等你回答）：马上把这一轮停下，不等它自己做完
-        result = await stop_task(repo, task_id, owner_actor_id=_actor(principal))
+        result = await stop_task(
+            repo,
+            task_id,
+            owner_actor_id=_actor(principal),
+            control=body if isinstance(body, CancelRequest) else None,
+            legacy=True,
+        )
     except WorkbenchError as exc:
         raise _http(exc) from exc
     await publish_commands_wakeup()

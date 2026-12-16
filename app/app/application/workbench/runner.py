@@ -3706,6 +3706,11 @@ class Runner:
                 )
                 if str(task["session_id"]) != str(session_id):
                     raise RuntimeError("Task command belongs to another session")
+                if (
+                    kind in ("task.drive", "task.reconnect")
+                    and TaskState(task["state"]) in TASK_TERMINAL
+                ):
+                    return
                 if kind in ("task.drive", "task.reconnect") and (
                     reason := retirement_code(task)
                 ):
@@ -3960,6 +3965,26 @@ class Runner:
                 or (attempt.get("refs") or {}).get("runtime_turn_id") != turn
             ):
                 raise StaleStateVersion("Task turn changed")
+            from app.application.workbench.commission_control import decisions, snapshot
+
+            history = await decisions(repo, task)
+            latest = history[-1] if history else None
+            if (
+                not latest
+                or latest["interrupt_id"] != cmd["id"]
+                or latest["attempt_id"] != payload["attempt_id"]
+                or latest["request"]["operation_id"] != payload["operation_id"]
+                or latest["request"]["action"] != "cancel"
+                or latest["request"]["snapshot"] != snapshot(task)
+            ):
+                raise StaleStateVersion("No matching task cancellation receipt")
+            if (
+                await repo.task_interrupt_state(
+                    cmd["session_id"], str(task["id"]), cmd["id"]
+                )
+                == "ended"
+            ):
+                return False
         else:
             owner = str(session["owner_actor_id"])
             row = await repo.accepted_request(owner, payload.get("request_id", ""))

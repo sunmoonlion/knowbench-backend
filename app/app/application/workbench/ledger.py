@@ -14,7 +14,7 @@ from decimal import Decimal
 from typing import Any
 
 from app.application.ports.workbench import WorkbenchStore
-from app.application.workbench import collaboration_runtime
+from app.application.workbench import collaboration_runtime, commission_control
 from app.application.workbench.catalog import (
     SNAPSHOT_SOURCES,
     PinnedPack,
@@ -919,13 +919,19 @@ class Ledger:
             return True
 
     async def request_cancel(
-        self, task_id: str, *, owner_actor_id: str, retired_reason: str | None = None
+        self,
+        task_id: str,
+        *,
+        owner_actor_id: str,
+        retired_reason: str | None = None,
+        control: commission_control.CancelRequest | None = None,
+        legacy: bool = False,
     ) -> dict[str, Any]:
         """取消意图先持久化（AT-13），同一事务里直接收成「已取消」，不等推它的程序来落实（0034 §三.1）。
 
         开着的那一轮尝试不论委托在跑还是在等，都一起关掉；撤权轮费用未核实仍保留预留，
         其它既有取消路径沿用原释放方式。
-        调用方照发一次中断；推它的程序若还活着，这一轮跑完撞上终态就只补记花费（`record_late_cost`）。
+        同一事务记录控制决定并按已核实的原回合排中断。推它的程序若还活着，这一轮跑完撞上终态就只补记花费（`record_late_cost`）。
         Codex 里那一轮可能还在跑（在跑、或等着那一轮里的审批与反问）：项目先不放行下一位（`turn_open`），
         等那一轮确认结束（`release_turn`），最多 TURN_HOLD_SECONDS。
         """
@@ -935,6 +941,12 @@ class Ledger:
             task = await self.repo.get_task(
                 task_id, owner_actor_id=owner_actor_id, for_update=True
             )
+            history = await commission_control.decisions(self.repo, task)
+            if legacy and history and TaskState(task["state"]) not in TASK_TERMINAL:
+                raise StaleStateVersion("Refresh the original task before cancellation")
+            request, replay = commission_control.cancellation(task, history, control)
+            if replay is not None:
+                return replay
             attempt = (
                 await self.repo.get_attempt(
                     str(task["active_attempt_id"]), for_update=True
@@ -994,6 +1006,7 @@ class Ledger:
                     failure_code="cancelled",
                     **_revoked_usage(attempt),
                 )
+            closed = await commission_control.close_unsent(self.repo, task)
             done = await self.transition(
                 task_id,
                 TaskState.CANCELLED,
@@ -1022,14 +1035,21 @@ class Ledger:
                     await settle_ancestors(
                         self.repo, task, snapshot, outcome="cancelled"
                     )
-            # WAITING 时那一轮可能还卡在等人批准、等人回答，在跑的那一轮还在 Codex 里：
-            # 都要调用方照样发一次中断把它收住（interrupt），不然 Codex 要等到时限
-            return {
-                **done,
-                "cancel_requested": True,
-                "interrupt": not uses_host_driver(task)
-                and (live or state is TaskState.WAITING),
-            }
+            return await commission_control.record_cancel(
+                self.repo,
+                task,
+                attempt,
+                request,
+                {
+                    **done,
+                    "cancel_requested": True,
+                    "interrupt": not uses_host_driver(task)
+                    and (live or state is TaskState.WAITING),
+                },
+                live=live,
+                closed=closed,
+                reason=retired_reason,
+            )
 
     async def end_turn_waits(
         self, task_id: str, *, attempt_id: str | None = None

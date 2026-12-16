@@ -8,9 +8,9 @@
 from __future__ import annotations
 
 from typing import Any
-from uuid import uuid4
 
 from app.application.ports.workbench import WorkbenchStore
+from app.application.workbench.commission_control import CancelRequest
 from app.application.workbench.ledger import Ledger
 
 
@@ -74,37 +74,16 @@ async def answer_interaction(
 
 
 async def cancel_task(
-    repo: WorkbenchStore, task_id: str, *, owner_actor_id: str
+    repo: WorkbenchStore,
+    task_id: str,
+    *,
+    owner_actor_id: str,
+    control: CancelRequest | None = None,
+    legacy: bool = False,
 ) -> dict[str, Any]:
-    """停下一个委托：先记下取消意图；专家正在做某一步（在跑或卡在等人）就马上中断这一轮。"""
-    async with repo.transaction():
-        result = await Ledger(repo).request_cancel(
-            task_id, owner_actor_id=owner_actor_id
-        )
-        if not result.get("interrupt"):
-            return result
-        task = await repo.get_task(task_id)
-        talk = await repo.get_session(str(task["session_id"]), for_update=True)
-        hold = (task["original_input"].get("client_context") or {}).get(
-            "turn_open"
-        ) or {}
-        attempt_id = hold.get("attempt_id")
-        if attempt_id:
-            attempt = await repo.get_attempt(attempt_id)
-            turn_id = (attempt.get("refs") or {}).get("runtime_turn_id")
-            if turn_id and str(attempt["task_id"]) == task_id and talk["thread_id"]:
-                await repo.enqueue_command(
-                    session_id=str(task["session_id"]),
-                    sandbox_id=str(talk["sandbox_id"]),
-                    kind="turn.interrupt",
-                    payload={
-                        "by": "user",
-                        "task_id": task_id,
-                        "attempt_id": attempt_id,
-                        "turn_id": turn_id,
-                        "thread_id": talk["thread_id"],
-                        "operation_id": str(uuid4()),
-                        "session_revision": talk["state_version"],
-                    },
-                )
-        return result
+    return await Ledger(repo).request_cancel(
+        task_id,
+        owner_actor_id=owner_actor_id,
+        control=control,
+        legacy=legacy and control is None,
+    )
