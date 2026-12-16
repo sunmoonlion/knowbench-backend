@@ -109,7 +109,9 @@ class ModelServer(ScriptedAppServer):
                 self.config.update(params.get("config", {}))
             await answer(
                 {
+                    "modelProvider": "kimi",
                     "thread": {
+                        "modelProvider": "kimi",
                         "id": params["threadId"],
                         "status": {"type": "idle"},
                         "turns": [],

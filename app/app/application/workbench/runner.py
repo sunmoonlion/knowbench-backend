@@ -81,6 +81,7 @@ from app.domain.workbench.native_target import (
     pinned_runtime,
     target_agrees,
     thread_agrees,
+    thread_route_agrees,
 )
 from app.domain.workbench.packs import SEALED_INPUT
 from app.domain.workbench.pricing import (
@@ -389,7 +390,9 @@ class SandboxLink:
             )
             return client
 
-    async def ensure_thread(self, thread_id: str) -> None:
+    async def ensure_thread(
+        self, thread_id: str, *, control_only: bool = False
+    ) -> None:
         """让对面的 app-server 装载这个线程：新进程从盘上 resume；已在跑的线程 resume 等于重新加入，无副作用。
         rollout 不在了（换过持久卷等）会抛 AppServerError（thread not found），由调用方决定要不要另起线程。"""
         if thread_id in self.live_threads:
@@ -402,13 +405,19 @@ class SandboxLink:
         )
         if not thread_agrees(resumed, thread_id):
             raise RuntimeError("Sandbox resumed an unexpected thread")
-        self.remember_model(thread_id, resumed)
+        # An exact interrupt must survive a provider change. A control-only
+        # resume with a mismatched route must never authorize the next turn.
+        matches = thread_route_agrees(resumed, provider=DEFAULT_MODEL.provider)
+        if matches:
+            self.remember_model(thread_id, resumed)
+            self.live_threads.add(thread_id)
+        elif not control_only:
+            raise RoleUnavailable()
         # 还在跑的那一轮（上一任 runner 开的）：记下来，接手时才停得下它（0034 §三.2）
         for turn in ((resumed or {}).get("thread") or {}).get("turns") or []:
             if turn.get("status") == "inProgress" and turn.get("id"):
                 self.active_turns[thread_id] = str(turn["id"])
                 self._remember_turn(thread_id, str(turn["id"]))
-        self.live_threads.add(thread_id)
         log.info("thread resumed sandbox=%s thread=%s", self.sandbox_id, thread_id)
 
     async def configure_search_scope(
@@ -458,6 +467,8 @@ class SandboxLink:
         )
         if not thread_agrees(resumed, thread_id):
             raise RuntimeError("stage tools resumed an unexpected thread")
+        if not thread_route_agrees(resumed, provider=DEFAULT_MODEL.provider):
+            raise RoleUnavailable()
         self.remember_model(thread_id, resumed)
         self.live_threads.add(thread_id)
         self.search_scopes[thread_id] = scope
@@ -525,6 +536,8 @@ class SandboxLink:
         )
         if not thread_agrees(resumed, thread_id):
             raise RuntimeError("Candidate configuration resumed another thread")
+        if not thread_route_agrees(resumed, provider=DEFAULT_MODEL.provider):
+            raise RoleUnavailable()
         self.remember_model(thread_id, resumed)
         self.live_threads.add(thread_id)
         inventory = await probe_inventory(client, thread_id)
@@ -1602,7 +1615,7 @@ class SandboxLink:
         """
         if not thread_id:
             return None, True
-        await self.ensure_thread(thread_id)
+        await self.ensure_thread(thread_id, control_only=True)
         if await self.turn_running(thread_id, turn_id) is False:
             self.active_turns.pop(thread_id, None)
             return turn_id, True
@@ -1692,7 +1705,7 @@ class SandboxLink:
         if not thread_id or not turn_id:
             return None
         client = await self.ensure_connected()
-        await self.ensure_thread(thread_id)
+        await self.ensure_thread(thread_id, control_only=True)
         if self.active_turns.get(thread_id) not in (turn_id, None):
             raise StaleStateVersion("A different turn is running")
         await client.request(
@@ -3571,7 +3584,7 @@ class Runner:
         payload = cmd["payload"]
         session_id = cmd["session_id"]
         thread, turn = payload["thread_id"], payload["turn_id"]
-        await link.ensure_thread(thread)
+        await link.ensure_thread(thread, control_only=True)
         async with self.stores() as repo, repo.transaction():
             if not await self._verify_interrupt(repo, cmd):
                 return
@@ -3914,6 +3927,10 @@ class Runner:
             or not thread_agrees(result, thread_id)
         ):
             raise RuntimeError("thread/start returned no thread id")
+        if not thread_route_agrees(
+            result, provider=DEFAULT_MODEL.provider, initial_model=DEFAULT_MODEL.model
+        ):
+            raise RoleUnavailable()
         sid = link.bind_session(session)
         if link.threads.get(thread_id, sid) != sid:
             raise RuntimeError("Thread belongs to another session")

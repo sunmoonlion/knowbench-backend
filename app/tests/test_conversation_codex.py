@@ -351,3 +351,62 @@ async def test_first_question_queued_across_sandbox_replacement(
             assert await runner.run_once() == 0
         finally:
             await runner._shutdown()
+
+
+async def test_followup_after_tool_reload_keeps_provider_and_question_receipts(
+    db, make_client, monkeypatch
+):
+    monkeypatch.setattr(routes, "ensure_data_session", AsyncMock())
+    monkeypatch.setattr(routes, "publish_commands_wakeup", AsyncMock())
+    monkeypatch.setattr(routes, "knowbase_v2", lambda: None)
+    runner = build_runner(
+        db, publisher=RedisPublisher(None, "t"), runner_id="resume-provider"
+    )
+    async with sandbox("followup", 2) as url, make_client(A) as http:
+        await http.seed_sandbox(url, "inline:ephemeral-conversation-fixture", "0.170.0")
+
+        async def submit(path, **extra):
+            rid = str(uuid4())
+            body = {"request_id": rid, "text": "Same question", **extra}
+            accepted = await http.post(path, json=body)
+            assert accepted.status_code == 202
+            async with asyncio.timeout(25):
+                while True:
+                    await runner.run_once()
+                    status = (await http.get(ENDPOINT + "/" + rid)).json()
+                    if status["status"] == "finished":
+                        break
+                    assert status["status"] in {"accepted", "started"}
+                    await asyncio.sleep(0.1)
+            assert (await http.post(path, json=body)).json() == accepted.json()
+            assert not await runner.run_once()
+            return status
+
+        try:
+            first = await submit(ENDPOINT, kind="chat")
+            sid = first["session_id"]
+            async with db() as conn:
+                row = await WorkbenchRepository(conn).get_session(sid)
+            link = runner.links[str(row["sandbox_id"])]
+            thread = row["thread_id"]
+            # Detach and reload the same durable thread under another tool scope.
+            await link.configure_search_scope(thread, restricted=True)
+            follow = await submit(
+                f"/api/workbench/sessions/{sid}/turns",
+                expected_revision=row["state_version"],
+            )
+            assert follow["session_id"] == sid and follow["entry"] == "followup"
+            assert link.search_scopes[thread] == (False, False)
+            assert follow["turn_id"] != first["turn_id"]
+            assert (
+                await http.get(ENDPOINT + "/" + first["request_id"])
+            ).json() == first
+            async with db() as conn:
+                events = await WorkbenchRepository(conn).list_events(session_id=sid)
+            assert [
+                (e["payload"]["thread_id"], e["payload"]["request_id"])
+                for e in events
+                if e["type"] == "turn/accepted"
+            ] == [(thread, first["request_id"]), (thread, follow["request_id"])]
+        finally:
+            await runner._shutdown()

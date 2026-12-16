@@ -72,3 +72,18 @@ def thread_agrees(data: object, thread_id: str) -> bool:
         isinstance(turn, dict) and target_agrees({"turn": turn}, thread_id=thread_id)
         for turn in turns
     )
+
+
+def thread_route_agrees(
+    data: dict, *, provider: str, initial_model: str | None = None
+) -> bool:
+    """The loaded thread selects the provider. A turn may select its own model."""
+    thread = data.get("thread")
+    if not isinstance(thread, dict) or (
+        data.get("modelProvider") != provider or thread.get("modelProvider") != provider
+    ):
+        return False
+    return initial_model is None or (
+        data.get("model") == initial_model
+        and thread.get("model") in (None, initial_model)
+    )

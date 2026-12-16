@@ -205,7 +205,9 @@ class PaginatedServer(FakeAppServer):
                     {
                         "id": msg["id"],
                         "result": {
+                            "modelProvider": "kimi",
                             "thread": {
+                                "modelProvider": "kimi",
                                 "id": tid,
                                 "turns": [],
                                 "status": {
@@ -213,7 +215,7 @@ class PaginatedServer(FakeAppServer):
                                     if tid in self.in_progress
                                     else "idle"
                                 },
-                            }
+                            },
                         },
                     }
                 )

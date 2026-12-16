@@ -86,7 +86,12 @@ class FakeAppServer:
                 {
                     "id": rid,
                     "result": {
-                        "thread": {"id": tid, "cwd": p.get("cwd")},
+                        "thread": {
+                            "id": tid,
+                            "cwd": p.get("cwd"),
+                            "modelProvider": "kimi",
+                        },
+                        "modelProvider": "kimi",
                         "model": MODEL,
                     },
                 }
@@ -105,15 +110,17 @@ class FakeAppServer:
                     {
                         "id": rid,
                         "result": {
+                            "modelProvider": "kimi",
                             "thread": {
                                 "id": tid,
+                                "modelProvider": "kimi",
                                 "turns": turns,
                                 "status": {
                                     "type": "active"
                                     if tid in self.in_progress
                                     else "idle"
                                 },
-                            }
+                            },
                         },
                     }
                 )

@@ -89,7 +89,14 @@ class ReplayAppServer:
             thread = f"thread-{uuid.uuid4().hex[:12]}"
             self.threads[thread] = self.plans.pop(0) if self.plans else Plan()
             await send(
-                {"id": rid, "result": {"thread": {"id": thread}, "model": MODEL}}
+                {
+                    "id": rid,
+                    "result": {
+                        "thread": {"id": thread, "modelProvider": "kimi"},
+                        "modelProvider": "kimi",
+                        "model": MODEL,
+                    },
+                }
             )
             return
         if method == "turn/interrupt":
@@ -130,7 +137,11 @@ class ReplayAppServer:
             await send(
                 {
                     "id": rid,
-                    "result": {"model": MODEL, "thread": {"id": params["threadId"]}},
+                    "result": {
+                        "model": MODEL,
+                        "modelProvider": "kimi",
+                        "thread": {"id": params["threadId"], "modelProvider": "kimi"},
+                    },
                 }
             )
             # 真的 Codex 在重新装载一条线时，把上一次的用量原样再报一遍

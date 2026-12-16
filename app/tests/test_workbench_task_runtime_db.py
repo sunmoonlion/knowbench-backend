@@ -61,13 +61,24 @@ class ScriptedAppServer:
             await send({"id": rid, "result": {"userAgent": "scripted/0.170.0"}})
         elif m == "thread/start":
             tid = f"thread-{uuid.uuid4().hex[:8]}"
-            await send({"id": rid, "result": {"thread": {"id": tid}, "model": MODEL}})
+            await send(
+                {
+                    "id": rid,
+                    "result": {
+                        "thread": {"id": tid, "modelProvider": "kimi"},
+                        "modelProvider": "kimi",
+                        "model": MODEL,
+                    },
+                }
+            )
         elif m in ("thread/read", "thread/resume"):
             await send(
                 {
                     "id": rid,
                     "result": {
+                        "modelProvider": "kimi",
                         "thread": {
+                            "modelProvider": "kimi",
                             "id": p["threadId"],
                             "turns": [],
                             "status": {"type": "idle"},
