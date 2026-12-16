@@ -18,7 +18,7 @@ from joserfc.jwk import ECKey
 from method_access_support import ACCESS
 from pydantic import ValidationError
 from sqlalchemy import text
-from test_capabilities_db import CIPHER, OPERATION, OWNER, Remote, approval
+from test_capabilities_db import CIPHER, OWNER, Remote, approval
 from test_formal_execution_db import approve, settle, status
 from test_formal_expert_intake_db import web_app
 from test_formal_host_calls_db import FORMAL_OPERATION
@@ -101,17 +101,43 @@ class MultiSubjectDataPeer:
         self.parent_limits: dict[tuple, datetime] = {}
         self.read_calls: list[tuple[str, dict]] = []
 
-    async def method_parent_grant(self, token, read, sha256, expires_at):
+    async def method_receipt(self, token, method_call_id):
+        return getattr(self, "receipts", {}).get((token, method_call_id))
+
+    async def approve_method_read(self, token, read, sha256, expires_at):
         assert token in ("author-token", "buyer-token") and sha256 == REPORT_SHA
         key = (token, read["task_id"], read["material_id"], read["version_no"])
-        return self.grant_id, self.parent_limits.setdefault(key, expires_at)
-
-    async def consent_method_read(self, token, grant_id, read, expires_at):
-        assert token in ("author-token", "buyer-token") and grant_id == self.grant_id
         self.consent_by_token[read["path"][-1]["call_id"]] = deepcopy(read)
+        leaf = read["path"][-1]["call_id"]
+        self.receipts = getattr(self, "receipts", {})
+        self.receipts[token, leaf] = {
+            "grant_id": self.grant_id,
+            "method_call_id": leaf,
+            "sha256": sha256,
+            "expires_at": min(
+                expires_at, self.parent_limits.setdefault(key, expires_at)
+            ).isoformat(),
+            "read": deepcopy(read),
+            "revision": 1,
+            "state": "active",
+            "revoked_at": None,
+            "withdrawal_id": None,
+            "preview_id": str(uuid4()),
+            "released": 0,
+            "in_flight": 0,
+        }
+        return self.receipts[token, leaf]
 
-    async def revoke_method_read(self, token, grant_id, call_id):
+    async def revoke_method_read(self, token, grant_id, call_id, withdrawal):
+        assert self.receipts[token, call_id]["preview_id"] == withdrawal["preview_id"]
+        self.receipts[token, call_id].update(
+            state="revoked",
+            revoked_at=datetime.now(UTC).isoformat(),
+            withdrawal_id=withdrawal["operation_id"],
+        )
         self.consent_by_token.pop(call_id, None)
+
+        return self.receipts[token, call_id]
 
     async def invoke_data_query(self, name, token, body):
         claims = jwt.decode(token, self.key, algorithms=["ES256"]).claims
@@ -216,7 +242,9 @@ class SupplyScriptExecutor:
         pass
 
 
-def _str_slot(desc: str, *, source_policy: dict | None = None, meaning: dict | None = None):
+def _str_slot(
+    desc: str, *, source_policy: dict | None = None, meaning: dict | None = None
+):
     return {
         "description": desc,
         "schema": {"type": "string"},
@@ -335,7 +363,9 @@ async def _build_supply_ecosystem(db):
                 OWNER,
                 std_source_id,
                 1,
-                SourceDraft(kind="script", name="standardize.py", content=STANDARDIZE_SRC),
+                SourceDraft(
+                    kind="script", name="standardize.py", content=STANDARDIZE_SRC
+                ),
             )
         await base_svc.create_skill(
             OWNER,
@@ -402,7 +432,9 @@ async def _build_supply_ecosystem(db):
     }
 
     # 1. Qualify & register private `read_doc` (service_function: knowbase/read_method_input)
-    read_doc_req_raw = validation_request(src_read).model_dump(mode="json", by_alias=True)
+    read_doc_req_raw = validation_request(src_read).model_dump(
+        mode="json", by_alias=True
+    )
     rdef = read_doc_req_raw["draft"]["definition"]
     rdef["capability_declaration"]["title"] = "读取财报原文"
     rdef["procedure"]["inputs"] = {
@@ -620,7 +652,9 @@ async def _build_supply_ecosystem(db):
         "capability_declaration": {
             "title": "Q01 净资产收益率核算",
             "purpose": "根据标准化财务报表行计算净资产收益率 ROE",
-            "applies_when": ["仅提供 KnowBase 原始财报资料，需自动读取并标准化后核算 ROE"],
+            "applies_when": [
+                "仅提供 KnowBase 原始财报资料，需自动读取并标准化后核算 ROE"
+            ],
             "excludes": [],
             "promises": {"roe_ready": "输出经核验的 ROE 指标"},
         },
@@ -742,9 +776,7 @@ async def _build_supply_ecosystem(db):
                     },
                 },
             ],
-            "slot_map": {
-                "rows": {"step_id": "supply_2_std", "output": "rows"}
-            },
+            "slot_map": {"rows": {"step_id": "supply_2_std", "output": "rows"}},
         },
     }
     v_suite = _suite(
@@ -856,7 +888,9 @@ async def test_slot_source_policy_enforced_in_consumer_plan(db):
     q01_def = eco.q01_frozen.draft.definition
     bypass_orch = {
         "contract": "knowlab/formal-method/v1",
-        "capability_declaration": q01_def.capability_declaration.model_dump(mode="json"),
+        "capability_declaration": q01_def.capability_declaration.model_dump(
+            mode="json"
+        ),
         "access_requirements": [
             r.model_dump(mode="json") for r in q01_def.access_requirements
         ],
@@ -892,9 +926,7 @@ async def test_slot_source_policy_enforced_in_consumer_plan(db):
             "max_steps": 2,
             "max_replans": 0,
         },
-        "how_to_validate": [
-            r.model_dump(mode="json") for r in q01_def.how_to_validate
-        ],
+        "how_to_validate": [r.model_dump(mode="json") for r in q01_def.how_to_validate],
         "what_requires_approval": [],
     }
     # Layer 1: stripping source_policy on a CallerValue is caught by compile_method.
@@ -973,10 +1005,9 @@ async def test_cross_account_buyer_executes_supply_variant_with_interrupt_resume
         )
         assert parent_delivery["method_kind"] == "tool"
         assert len(parent_delivery["variants"]) == 1
-        assert (
-            parent_delivery["variants"][0]["reference"]
-            == eco.v_frozen.reference.model_dump(mode="json")
-        )
+        assert parent_delivery["variants"][0][
+            "reference"
+        ] == eco.v_frozen.reference.model_dump(mode="json")
         assert (
             parent_delivery["public_contract"]["intake_modes"][0]["variant_kind"]
             == "supply"
@@ -984,6 +1015,8 @@ async def test_cross_account_buyer_executes_supply_variant_with_interrupt_resume
 
         from app.domain.workbench.formal_method_admission_generated import (
             CONTRACT as ADMISSION_CONTRACT,
+        )
+        from app.domain.workbench.formal_method_admission_generated import (
             FormalMethodValidationRequest,
         )
 
@@ -1211,9 +1244,9 @@ async def test_cross_account_buyer_executes_supply_variant_with_interrupt_resume
 
         app.dependency_overrides[capability_routes.service] = buyer_service
         app.dependency_overrides[capability_routes.method_read_service] = buyer_service
-        app.dependency_overrides[
-            expert_routes.get_web_knowbase_token_provider
-        ] = lambda: _buyer_token
+        app.dependency_overrides[expert_routes.get_web_knowbase_token_provider] = (
+            lambda: _buyer_token
+        )
         monkeypatch.setattr(expert_routes, "knowbase_v2", lambda: eco.library)
 
         async with httpx.AsyncClient(
@@ -1257,9 +1290,7 @@ async def test_cross_account_buyer_executes_supply_variant_with_interrupt_resume
             assert (
                 await client.put(path + "/preparation", json=prep_body)
             ).status_code == 200
-            preview = (
-                await client.get(path + "/execution-preview?revision=1")
-            ).json()
+            preview = (await client.get(path + "/execution-preview?revision=1")).json()
             assert not preview["dispatch_gap"] and not preview["issues"], preview
             assert [s["path"] for s in preview["steps"]] == [
                 ["supply_1_read"],

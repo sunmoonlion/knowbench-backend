@@ -64,22 +64,48 @@ class DataPeer:
         self.key = ECKey.import_key(issuer.public_pem())
         self.consent = None
 
-    async def method_parent_grant(self, token, read, sha256, expires_at):
+    async def method_receipt(self, token, method_call_id):
+        return getattr(self, "receipts", {}).get((token, method_call_id))
+
+    async def approve_method_read(self, token, read, sha256, expires_at):
         assert (
             token == "owner-token" and sha256 == hashlib.sha256(b"verified").hexdigest()
         )
         key = (read["task_id"], read["material_id"], read["version_no"])
         self.parent_limits = getattr(self, "parent_limits", {})
-        return self.grant_id, self.parent_limits.setdefault(key, expires_at)
-
-    async def consent_method_read(self, token, grant_id, read, expires_at):
-        assert token == "owner-token" and grant_id == self.grant_id
         self.consent = deepcopy(read)
+        leaf = read["path"][-1]["call_id"]
+        self.receipts = getattr(self, "receipts", {})
+        self.receipts[token, leaf] = {
+            "grant_id": self.grant_id,
+            "method_call_id": leaf,
+            "sha256": sha256,
+            "expires_at": min(
+                expires_at, self.parent_limits.setdefault(key, expires_at)
+            ).isoformat(),
+            "read": deepcopy(read),
+            "revision": 1,
+            "state": "active",
+            "revoked_at": None,
+            "withdrawal_id": None,
+            "preview_id": str(uuid4()),
+            "released": 0,
+            "in_flight": 0,
+        }
+        return self.receipts[token, leaf]
 
-    async def revoke_method_read(self, token, grant_id, call_id):
+    async def revoke_method_read(self, token, grant_id, call_id, withdrawal):
+        assert self.receipts[token, call_id]["preview_id"] == withdrawal["preview_id"]
+        self.receipts[token, call_id].update(
+            state="revoked",
+            revoked_at=datetime.now(UTC).isoformat(),
+            withdrawal_id=withdrawal["operation_id"],
+        )
         assert token == "owner-token" and grant_id == self.grant_id
         assert self.consent["path"][-1]["call_id"] == call_id
         self.consent = None
+
+        return self.receipts[token, call_id]
 
     async def invoke_data_query(self, name, token, body):
         from app.domain.workbench.capabilities import CapabilityError
@@ -366,10 +392,7 @@ async def run_host_tree(db, ctx, peer):
             assert len(path) == depth and len({n["call_id"] for n in path}) == depth
             assert projection["read"]["material_id"] == peer.material_id
             assert projection["subject_digest"] == action["subject_digest"]
-            assert (
-                projection["parent_run_ref"]
-                == "formal-task:" + projection["read"]["task_id"]
-            )
+            assert "parent_run_ref" not in projection
             if previous is not None:
                 assert path[1]["method_id"] == str(previous.reference.method_id)
                 assert path[1]["definition_digest"] == previous.reference.digest
@@ -444,6 +467,14 @@ async def check_two_readers(db, ctx):
     assert (await advance(db, expr))["status"] == "passed"
 
 
+def withdrawal(receipt):
+    return {
+        "operation_id": str(uuid4()),
+        "revision": receipt["revision"],
+        "preview_id": receipt["preview_id"],
+    }
+
+
 async def run_host_denial(db, ctx, peer, mode):
     doc = ctx.request.model_dump(mode="json", by_alias=True)
     doc.update(request_id=str(uuid4()), run_id=str(uuid4()))
@@ -471,7 +502,10 @@ async def run_host_denial(db, ctx, peer, mode):
                 svc,
             )
             await peer.revoke_method_read(
-                "owner-token", consent["grant_id"], consent["method_call_id"]
+                "owner-token",
+                consent["grant_id"],
+                consent["method_call_id"],
+                withdrawal(consent),
             )
     await approve(db, case.request, case.factory, pending)
     result = await advance(db, case)
@@ -492,7 +526,6 @@ async def run_model_read(db, ctx, sandbox, peer, mode):
     from formal_model_support import ModelServer, model_runner, pending_model_call
     from httpx import ASGITransport, AsyncClient
     from test_capabilities_db import approval
-    from test_workbench_task_runtime_db import close
 
     from app.interfaces.endpoints.capability_routes import (
         get_web_knowbase_token_provider,
@@ -548,10 +581,21 @@ async def run_model_read(db, ctx, sandbox, peer, mode):
                 assert result.status_code == 200, result.text
                 consent = result.json()
                 if mode == "revoked":
-                    revoked = await http.delete(
-                        f"/api/workbench/knowbase-method-reads/{consent['grant_id']}/{consent['method_call_id']}"
+                    restored = (await http.get(path + "/knowbase-read")).json()[
+                        "receipt"
+                    ]
+                    assert restored == consent
+                    body = withdrawal(restored)
+                    revoked = await http.post(
+                        f"/api/workbench/knowbase-method-reads/{consent['grant_id']}/{consent['method_call_id']}/withdraw",
+                        json=body,
                     )
-                    assert revoked.status_code == 204, revoked.text
+                    assert revoked.status_code == 200, revoked.text
+                    ended = (await http.get(path + "/knowbase-read")).json()["receipt"]
+                    assert (
+                        ended == revoked.json()
+                        and ended["withdrawal_id"] == body["operation_id"]
+                    )
             response = await http.post(
                 path + "/decision", json=approval(call).model_dump()
             )
@@ -597,7 +641,8 @@ async def run_model_read(db, ctx, sandbox, peer, mode):
             assert "verified" not in json.dumps(delivered["result"])
     finally:
         if runner:
-            await close(runner)
+            # Successive trials use distinct runner incarnations on one sandbox.
+            await runner._shutdown()
         await fake.close()
 
 

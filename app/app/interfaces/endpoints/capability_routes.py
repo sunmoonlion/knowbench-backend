@@ -796,17 +796,10 @@ async def narrow_artifact_read(
         raise _http(exc) from exc
 
 
-class KnowbaseReadApproval(BaseModel):
+class PinnedParentApproval(BaseModel):
     model_config = ConfigDict(extra="forbid")
     subject_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
     expires_at: AwareDatetime
-
-
-class ExistingParentApproval(KnowbaseReadApproval):
-    grant_id: UUID
-
-
-class PinnedParentApproval(KnowbaseReadApproval):
     sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
@@ -814,12 +807,30 @@ class PinnedParentApproval(KnowbaseReadApproval):
 async def preview_knowbase_read(
     call_id: UUID,
     user: Principal = Depends(get_web_current_user),
+    user_token: Callable[[], Awaitable[str]] = Depends(get_web_knowbase_token_provider),
     svc=Depends(method_read_service),
 ):
-    from app.application.workbench.knowbase_method_read import pending_read
+    from app.application.errors.exceptions import AppException
+    from app.application.workbench.knowbase_method_read import (
+        pending_read,
+        verified_receipt,
+    )
+    from app.infrastructure.external.knowbase_client import KnowbaseRefused
 
     try:
-        return await pending_read(svc, _actor(user), call_id)
+        pending = await pending_read(svc, _actor(user), call_id)
+        leaf = pending["read"]["path"][-1]["call_id"]
+        result = await svc.data_function.client.method_receipt(await user_token(), leaf)
+        return {
+            **pending,
+            "receipt": None if result is None else verified_receipt(result, pending),
+        }
+    except KnowbaseRefused as exc:
+        raise AppException(
+            status_code=exc.status,
+            code=exc.code,
+            msg="KnowBase could not verify the original consent",
+        ) from exc
     except WorkbenchError as exc:
         raise _http(exc) from exc
 
@@ -827,12 +838,15 @@ async def preview_knowbase_read(
 @router.post("/workbench/capability-calls/{call_id}/knowbase-read")
 async def approve_knowbase_read(
     call_id: UUID,
-    body: ExistingParentApproval | PinnedParentApproval,
+    body: PinnedParentApproval,
     user: Principal = Depends(get_web_current_user),
     user_token: Callable[[], Awaitable[str]] = Depends(get_web_knowbase_token_provider),
     svc=Depends(method_read_service),
 ):
-    from app.application.workbench.knowbase_method_read import pending_read
+    from app.application.workbench.knowbase_method_read import (
+        pending_read,
+        verified_receipt,
+    )
     from app.infrastructure.external.knowbase_client import KnowbaseRefused
 
     try:
@@ -843,28 +857,12 @@ async def approve_knowbase_read(
         if not datetime.now(UTC) < expiry <= request["expires_at"]:
             raise Forbidden("Consent expiry exceeds the pending read window")
         expected = request.get("material_sha256")
-        if expected and (
-            not isinstance(body, PinnedParentApproval) or body.sha256 != expected
-        ):
+        if expected is not None and body.sha256 != expected:
             raise Forbidden("Consent must use the confirmed material digest")
-        token = await user_token()
-        client = svc.data_function.client
-        if isinstance(body, ExistingParentApproval):
-            grant_id = str(body.grant_id)
-        else:
-            grant_id, parent_expiry = await client.method_parent_grant(
-                token,
-                request["read"],
-                body.sha256,
-                expiry,
-            )
-            expiry = min(expiry, parent_expiry)
-        await client.consent_method_read(token, grant_id, request["read"], expiry)
-        return {
-            "grant_id": grant_id,
-            "method_call_id": request["read"]["path"][-1]["call_id"],
-            "expires_at": expiry,
-        }
+        result = await svc.data_function.client.approve_method_read(
+            await user_token(), request["read"], body.sha256, expiry
+        )
+        return verified_receipt(result, request, sha256=body.sha256, expiry=expiry)
     except KnowbaseRefused as exc:
         from app.application.errors.exceptions import AppException
 
@@ -877,12 +875,18 @@ async def approve_knowbase_read(
         raise _http(exc) from exc
 
 
-@router.delete(
-    "/workbench/knowbase-method-reads/{grant_id}/{method_call_id}", status_code=204
-)
+class MethodWithdrawal(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    operation_id: UUID
+    revision: int = Field(ge=1, strict=True)
+    preview_id: UUID
+
+
+@router.post("/workbench/knowbase-method-reads/{grant_id}/{method_call_id}/withdraw")
 async def revoke_knowbase_read(
     grant_id: UUID,
     method_call_id: UUID,
+    body: MethodWithdrawal,
     user_token: Callable[[], Awaitable[str]] = Depends(get_web_knowbase_token_provider),
     client=Depends(knowbase_v2),
 ):
@@ -890,16 +894,34 @@ async def revoke_knowbase_read(
     from app.infrastructure.external.knowbase_client import KnowbaseRefused
 
     try:
-        await client.revoke_method_read(
-            await user_token(), str(grant_id), str(method_call_id)
+        from app.application.workbench.knowbase_method_read import parse_receipt
+
+        result = await client.revoke_method_read(
+            await user_token(),
+            str(grant_id),
+            str(method_call_id),
+            body.model_dump(mode="json"),
         )
+        receipt = parse_receipt(result)
+        if (
+            receipt.grant_id != grant_id
+            or receipt.method_call_id != method_call_id
+            or receipt.revision != body.revision
+            or receipt.preview_id != body.preview_id
+            or receipt.withdrawal_id != body.operation_id
+            or receipt.state != "revoked"
+            or receipt.revoked_at is None
+        ):
+            raise CapabilityError("Verify the original withdrawal receipt")
+        return receipt.model_dump(mode="json")
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
     except KnowbaseRefused as exc:
         raise AppException(
             status_code=exc.status,
             code=exc.code,
             msg="KnowBase refused to revoke the method consent",
         ) from exc
-    return Response(status_code=204)
 
 
 @router.post(

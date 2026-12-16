@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
 from typing import Any
 
 import httpx
@@ -362,29 +361,33 @@ class KnowbaseDataV2(KnowbaseClient):
     def function_configured(self) -> bool:
         return bool(self._environ.get("KNOWBASE_INTERNAL_URL", "").strip())
 
-    async def method_parent_grant(self, token, read, sha256, expires_at):
-        _, grant, _ = await self._send(
+    async def method_receipt(self, token, method_call_id):
+        _, body, _ = await self._send(
+            "GET", "/method-read-consents/" + _segment(method_call_id), token
+        )
+        if not isinstance(body, dict) or "receipt" not in body:
+            from app.domain.workbench.capabilities import CapabilityOutcomeUnknown
+
+            raise CapabilityOutcomeUnknown("KnowBase could not verify the method read")
+        return body["receipt"]
+
+    async def approve_method_read(self, token, read, sha256, expires_at):
+        _, receipt, _ = await self._send(
             "POST",
-            "/method-parent-grants",
+            "/method-read-consents",
             token,
             json={"read": read, "sha256": sha256, "expires_at": expires_at.isoformat()},
         )
-        return grant["grant_id"], datetime.fromisoformat(grant["expires_at"])
+        return receipt
 
-    async def consent_method_read(self, token, grant_id, read, expires_at):
-        await self._send(
+    async def revoke_method_read(self, token, grant_id, method_call_id, withdrawal):
+        _, receipt, _ = await self._send(
             "POST",
-            "/run-grants/" + _segment(grant_id) + "/method-read-consents",
+            f"/run-grants/{_segment(grant_id)}/method-read-consents/{_segment(method_call_id)}/withdraw",
             token,
-            json={"read": read, "expires_at": expires_at.isoformat()},
+            json=withdrawal,
         )
-
-    async def revoke_method_read(self, token, grant_id, method_call_id):
-        await self._send(
-            "DELETE",
-            f"/run-grants/{_segment(grant_id)}/method-read-consents/{_segment(method_call_id)}",
-            token,
-        )
+        return receipt
 
     async def invoke_data_query(self, name, token, body):
         from app.domain.workbench.capabilities import (

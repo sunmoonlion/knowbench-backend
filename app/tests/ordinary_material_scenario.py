@@ -94,12 +94,18 @@ async def ordinary_read(db, monkeypatch, factory, chain, library, *, changed_rec
             "subject_digest": request["subject_digest"],
             "expires_at": request["expires_at"],
         }
-        for mismatch in ({"sha256": "0" * 64}, {"grant_id": str(uuid4())}):
-            assert (
-                await client.post(consent, json={**grant, **mismatch})
-            ).status_code == 403
+        assert request["receipt"] is None
+        for mismatch, code in (
+            ({"sha256": "0" * 64}, 403),
+            ({"grant_id": str(uuid4())}, 422),
+        ):
+            denied = await client.post(consent, json={**grant, **mismatch})
+            assert denied.status_code == code, denied.text
         result = await client.post(consent, json={**grant, "sha256": pin["sha256"]})
         assert result.status_code == 200, result.text
+        receipt = (await client.get(consent)).json()["receipt"]
+        assert receipt == result.json()
+        assert receipt["state"] == "active" and receipt["read"] == request["read"]
         response = await client.post(
             action + "/decision", json=approval(call).model_dump(mode="json")
         )

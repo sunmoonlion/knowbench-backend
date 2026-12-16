@@ -1,7 +1,11 @@
 """A formal method read through the registered KnowBase function and its owner consent."""
 
 import hashlib
+from datetime import UTC, datetime
+from typing import Literal
 from uuid import UUID
+
+from pydantic import AwareDatetime, BaseModel, Field, ValidationError
 
 from app.domain.workbench.capabilities import CapabilityError, CapabilityOutcomeUnknown
 from app.domain.workbench.formal_execution import expanded_plan
@@ -124,7 +128,6 @@ async def pending_read(svc, owner, call_id, *, for_consent=False):
             if call["detail"]["execution_kind"] == "formal_probe"
             else "host",
             "subject_digest": call["digest"],
-            "parent_run_ref": "formal-task:" + host["task_id"],
             **(
                 {"material_sha256": context.intent["material_sha256"]}
                 if "material_sha256" in context.intent
@@ -132,3 +135,45 @@ async def pending_read(svc, owner, call_id, *, for_consent=False):
             ),
             "read": context.knowbase_read,
         }
+
+
+class _MethodReceipt(BaseModel):
+    grant_id: UUID
+    revision: int = Field(strict=True, ge=1)
+    method_call_id: UUID
+    read: dict
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    expires_at: AwareDatetime
+    state: Literal["active", "revoked", "expired"]
+    revoked_at: AwareDatetime | None
+    withdrawal_id: UUID | None
+    preview_id: UUID
+    in_flight: int = Field(strict=True, ge=0)
+    released: int = Field(strict=True, ge=0)
+
+
+def parse_receipt(result):
+    """Check the original operation even on a successful HTTP response."""
+    try:
+        return _MethodReceipt.model_validate(result)
+    except ValidationError as exc:
+        raise CapabilityOutcomeUnknown("KnowBase consent receipt unavailable") from exc
+
+
+def verified_receipt(result, pending, *, sha256=None, expiry=None):
+    receipt = parse_receipt(result)
+    expected = sha256 or pending.get("material_sha256")
+    if (
+        receipt.read != pending["read"]
+        or receipt.withdrawal_id is not None
+        and receipt.state != "revoked"
+        or str(receipt.method_call_id) != pending["read"]["path"][-1]["call_id"]
+        or expected is not None
+        and receipt.sha256 != expected
+        or receipt.expires_at > (expiry or pending["expires_at"])
+        or (receipt.state == "revoked") != (receipt.revoked_at is not None)
+        or expiry is not None
+        and (receipt.state != "active" or receipt.expires_at <= datetime.now(UTC))
+    ):
+        raise CapabilityOutcomeUnknown("KnowBase consent does not match this request")
+    return receipt.model_dump(mode="json")
