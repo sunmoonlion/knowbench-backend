@@ -14,6 +14,27 @@ class OriginalReply:
     message_id: str
     user_item_id: str
     text: str
+    reasoning_ids: frozenset[str] = frozenset()
+
+
+def reasoning_id(item: dict) -> str | None:
+    """Only native reasoning metadata can sit between the question and reply."""
+    key = item.get("id")
+    if (
+        item.get("type") != "reasoning"
+        or not isinstance(key, str)
+        or not key.strip()
+        or item.get("clientId") is not None
+        or item.get("delivery") is not None
+    ):
+        return None
+    for name in ("summary", "content"):
+        parts = item.get(name)
+        if not isinstance(parts, list) or not all(
+            isinstance(part, str) for part in parts
+        ):
+            return None
+    return key
 
 
 def original_reply(
@@ -55,10 +76,10 @@ def original_reply(
             or turn.get("error") is not None
             or turn.get("threadId", thread_id) != thread_id
             or not target_agrees({"turn": turn}, thread_id=thread_id, turn_id=tid)
-            or len(items) != 2
+            or len(items) < 2
         ):
             return None
-        user, answer = items
+        user, *middle, answer = items
         if (
             user.get("type") != "userMessage"
             or user.get("clientId") != request_id
@@ -81,6 +102,13 @@ def original_reply(
             or not text.strip()
         ):
             return None
-        # Discard native metadata and all other turns at this boundary.
-        match = OriginalReply(tid, mid, uid, text)
+        # A thinking model can emit multiple reasoning items. Never replay
+        # their contents, a tool operation or a second user/assistant message.
+        reasoning = set()
+        for item in middle:
+            key = reasoning_id(item)
+            if key is None or key in (uid, mid) or key in reasoning:
+                return None
+            reasoning.add(key)
+        match = OriginalReply(tid, mid, uid, text, frozenset(reasoning))
     return match

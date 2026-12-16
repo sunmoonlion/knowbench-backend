@@ -13,7 +13,11 @@ from app.application.workbench.default_agent import Assignment
 from app.domain.workbench.ai_roles import INTERACTOR
 from app.domain.workbench.native_target import target_agrees
 from app.domain.workbench.projects import CODEX_VERSION
-from app.domain.workbench.turn_history import OriginalReply, original_reply
+from app.domain.workbench.turn_history import (
+    OriginalReply,
+    original_reply,
+    reasoning_id,
+)
 
 if TYPE_CHECKING:
     from app.application.workbench.runner import Runner
@@ -108,6 +112,11 @@ def _missing(
             completed = True
         if kind.startswith("item/"):
             item = data.get("item") or {}
+            if item.get("type") == "reasoning":
+                key = reasoning_id(item)
+                if key is None or key not in reply.reasoning_ids:
+                    return None
+                continue
             if (
                 item.get("type") == "userMessage"
                 and item.get("id") == reply.user_item_id

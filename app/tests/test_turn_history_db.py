@@ -68,6 +68,26 @@ class LostStart(FakeAppServer):
                     method = "turn/completed"
                     data["turn"] = {"id": "other", "status": "completed"}
                 await ws.send(json.dumps({"method": method, "params": data}))
+            if self.mode in ("reasoning_partial", "reasoning_conflict"):
+                await ws.send(
+                    json.dumps(
+                        {
+                            "method": "item/started",
+                            "params": {
+                                "threadId": params["threadId"],
+                                "turnId": "actual",
+                                "item": {
+                                    "id": "r"
+                                    if self.mode == "reasoning_partial"
+                                    else "other",
+                                    "type": "reasoning",
+                                    "summary": [],
+                                    "content": [],
+                                },
+                            },
+                        }
+                    )
+                )
             if self.mode in ("partial", "conflict"):
                 answer = {
                     "id": "answer",
@@ -111,6 +131,16 @@ class LostStart(FakeAppServer):
                 "status": "completed",
                 "items": [user, answer],
             }
+            if self.mode.startswith("reasoning_"):
+                native["items"].insert(
+                    1,
+                    {
+                        "type": "reasoning",
+                        "id": "r",
+                        "summary": ["never share"],
+                        "content": ["never share"],
+                    },
+                )
             turns = [native]
             if self.mode == "duplicate":
                 turns.append({**native, "id": "other", "rootTurnId": "other"})
@@ -135,6 +165,9 @@ class LostStart(FakeAppServer):
     "mode",
     [
         "lost",
+        "reasoning_lost",
+        "reasoning_partial",
+        "reasoning_conflict",
         "prior_thread",
         "offline_device",
         "partial",
@@ -252,6 +285,8 @@ async def test_original_reply_is_recovered_without_repeating_turn_or_action(db, 
                 accepted = accepted[1:]
             ok = mode in (
                 "lost",
+                "reasoning_lost",
+                "reasoning_partial",
                 "partial",
                 "restart",
                 "prior_thread",

@@ -99,3 +99,55 @@ def test_history_reply_cannot_disagree_with_the_requested_thread():
     assert (
         original_reply(data, thread_id="one", request_id="key", question="same") is None
     )
+
+
+def reasoning(key="r"):
+    return {
+        "type": "reasoning",
+        "id": key,
+        "summary": ["private summary"],
+        "content": ["private reasoning"],
+    }
+
+
+def test_original_text_after_reasoning_keeps_only_ids_for_matching():
+    turn = record("key", "1")
+    turn["items"][1:1] = [reasoning(), reasoning("s")]
+    reply = lookup(turn)
+    assert reply and reply.text == "answer 1"
+    assert reply.reasoning_ids == frozenset({"r", "s"})
+    assert "private" not in repr(reply)
+    turn["items"].insert(2, {"type": "fileChange", "id": "file"})
+    assert lookup(turn) is None
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"id": None},
+        {"id": " "},
+        {"id": "u1"},
+        {"id": "a1"},
+        {"id": "other"},
+        {"clientId": "key"},
+        {"clientId": "neighbour"},
+        {"turnId": "other"},
+        {"threadId": "other"},
+        {"type": "mcpToolCall"},
+        {"type": "agentMessage"},
+        {"delivery": "internal"},
+        {"summary": "wrong"},
+        {"content": [{"type": "fileChange"}]},
+    ],
+)
+def test_ambiguous_intermediate_item_is_not_a_receipt(changes):
+    turn = record("key", "1")
+    turn["items"][1:1] = [reasoning("other"), {**reasoning(), **changes}]
+    assert lookup(turn) is None
+
+
+@pytest.mark.parametrize("index", [0, 2])
+def test_reasoning_must_be_between_question_and_final_answer(index):
+    turn = record("key", "1")
+    turn["items"].insert(index, reasoning())
+    assert lookup(turn) is None
