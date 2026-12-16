@@ -100,7 +100,7 @@ from app.domain.workbench.resource_permissions import (
     ResourcePage,
     ResourceReceipt,
 )
-from app.domain.workbench.skill_execution import public_result
+from app.domain.workbench.skill_execution import observed_status, public_result
 from app.domain.workbench.skill_installation import (
     SkillInstall,
     SkillSourcePreview,
@@ -1169,9 +1169,6 @@ async def capability_rpc(
                         "formal_probe"
                     ):
                         raise Forbidden("Action result is outside the selected scope")
-                    await svc.repo.recover_calls(
-                        selected["owner_actor_id"], str(session_id)
-                    )
                     call = await svc.repo.capability_call(
                         selected["owner_actor_id"], str(UUID(args["call_id"]))
                     )
@@ -1190,7 +1187,7 @@ async def capability_rpc(
                     else:
                         value = {
                             "call_id": call["id"],
-                            "status": call["status"],
+                            "status": observed_status(call),
                             "result": public_result(
                                 call["detail"].get("result"), call["id"]
                             ),

@@ -3092,6 +3092,8 @@ class Runner:
         self.script_receipts: asyncio.Task | None = None
         self.approved_actions: asyncio.Task[None] | None = None
         self.next_approval_scan = 0.0
+        self.call_receipts: asyncio.Task[None] | None = None
+        self.next_receipt_scan = 0.0
         self.fixed_as_plan_owners = fixed_as_plan_owners  # SDD 0050；默认没人
         self.deliverables = deliverables
         # 第四版：数值验收回查事实编号、资料页码（run_reader.RunReader）
@@ -3197,6 +3199,8 @@ class Runner:
         running = list(self.driving.values())
         if self.instruction_cleanup:
             running.append(self.instruction_cleanup)
+        if self.call_receipts:
+            running.append(self.call_receipts)
         if self.approved_actions:
             running.append(self.approved_actions)
         if self.script_receipts:
@@ -3476,6 +3480,14 @@ class Runner:
         except Exception:
             log.exception("could not reconcile instruction execution units")
 
+    async def _call_receipts(self) -> None:
+        from app.application.workbench.call_recovery import reconcile_calls
+
+        try:
+            await reconcile_calls(self.stores)
+        except Exception:
+            log.exception("Could not check outstanding call receipts")
+
     async def _approved_actions(self) -> None:
         try:
             async with self.stores() as repo:
@@ -3492,6 +3504,13 @@ class Runner:
 
     async def run_once(self) -> int:
         now = asyncio.get_running_loop().time()
+        if now >= self.next_receipt_scan and (
+            self.call_receipts is None or self.call_receipts.done()
+        ):
+            self.next_receipt_scan = now + 5
+            self.call_receipts = asyncio.create_task(
+                self._call_receipts(), name="call-receipts"
+            )
         if (
             self.capabilities is not None
             and now >= self.next_approval_scan

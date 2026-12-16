@@ -11,6 +11,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.domain.workbench.errors import NotFound
 from app.infrastructure.workbench.capability_repository import DECISION_VIEW, row
 
+# The command boundary and worker use the same deadline predicates. Only a
+# script's dedicated collector can decide whether its Job was ever started.
+_DUE = """c.kind='tool' AND (
+  (c.status='dispatching' AND c.updated_at < statement_timestamp()-interval '2 minutes'
+    AND (c.origin <> 'managed' OR coalesce(c.detail->>'execution_kind','') NOT IN ('skill_script','formal_script','registry_script'))
+    AND (c.detail->>'execution_kind' IS DISTINCT FROM 'formal_instruction' OR EXISTS
+      (SELECT 1 FROM workbench_tasks t WHERE t.id=c.task_id AND t.active_attempt_id IS DISTINCT FROM c.attempt_id))) OR
+  (c.status='awaiting_approval' AND EXISTS
+    (SELECT 1 FROM workbench_interactions i WHERE i.id=c.interaction_id
+      AND (i.expires_at <= statement_timestamp() OR i.status IN ('cancelled','expired'))))
+)"""
+
 
 class CallRepositoryMixin:
     session: AsyncSession
@@ -108,6 +120,37 @@ class CallRepositoryMixin:
         assert existing is not None
         return existing
 
+    async def finish_platform_call(self, owner, call, result, status):
+        # Only the adapter holding the original invocation can settle a lost reply.
+        await self.session.execute(
+            text("""UPDATE workbench_calls SET status=:status,
+            detail=jsonb_set(detail,'{response}',cast(:response as jsonb)),updated_at=statement_timestamp()
+            WHERE owner_actor_id=:owner AND session_id=:sid AND id=:cid AND call_key=:key
+            AND kind='tool' AND origin='platform' AND digest=:digest AND status IN ('dispatching','unknown')
+            AND NOT jsonb_exists(detail,'response') AND detail=cast(:intent as jsonb)"""),
+            {
+                "status": status,
+                "response": json.dumps(result),
+                "owner": owner,
+                "sid": call["session_id"],
+                "cid": call["id"],
+                "key": call["call_key"],
+                "digest": call["digest"],
+                "intent": json.dumps(call["detail"]),
+            },
+        )
+
+    async def update_call_status(self, owner, parent_id, child_id, status):
+        await self.session.execute(
+            text("""UPDATE workbench_calls p SET status=:status,updated_at=statement_timestamp()
+             FROM workbench_calls c
+             WHERE p.owner_actor_id=:owner AND p.id=:parent AND p.kind='method' AND p.origin='method'
+             AND p.call_key LIKE 'formal-session:%' AND p.task_id IS NULL AND p.parent_call_id IS NULL
+             AND c.id=:child AND c.parent_call_id=p.id AND c.owner_actor_id=:owner AND c.session_id=p.session_id
+             AND c.interaction_id=p.interaction_id AND p.detail->>'child_call_id'=c.id::text"""),
+            {"parent": parent_id, "child": child_id, "owner": owner, "status": status},
+        )
+
     async def update_call(self, owner, call_id, status, detail):
         result = await self.session.execute(
             text("""UPDATE workbench_calls SET
@@ -204,25 +247,47 @@ class CallRepositoryMixin:
         )
         return [dict(item) for item in result.mappings()]
 
+    async def due_call_scopes(self):
+        """Discover without claiming. Recheck after taking the task and session locks."""
+        result = await self.session.execute(
+            text(f"""
+            SELECT c.owner_actor_id,c.session_id,c.task_id
+            FROM workbench_calls c
+            WHERE ({_DUE}) OR (
+                c.kind='tool' AND c.status='expired' AND c.origin='managed'
+                AND c.detail->'method'->>'attempt_id'=c.attempt_id::text
+                AND EXISTS (SELECT 1 FROM workbench_tasks t
+                    JOIN workbench_interactions i ON i.id=t.active_interaction_id
+                    WHERE t.id=c.task_id AND t.owner_actor_id=c.owner_actor_id
+                    AND t.session_id=c.session_id AND t.state='WAITING' AND t.active_attempt_id=c.attempt_id
+                    AND i.id=c.interaction_id AND i.status='expired' AND t.cancel_requested_at IS NULL
+                    AND i.attempt_id=c.attempt_id AND i.subject_digest=c.digest
+                    AND i.target_state_version=t.state_version AND c.detail->'method'->>'task_id'=c.task_id::text
+                    AND i.task_id=t.id AND i.session_id=t.session_id AND i.kind='tool_approval'
+                    AND i.prompt->'subject'->>'capability_call_id'=c.id::text)
+            )
+            GROUP BY c.owner_actor_id,c.session_id,c.task_id
+            ORDER BY min(c.updated_at),c.session_id,c.task_id LIMIT 64
+        """)
+        )
+        return [dict(row) for row in result.mappings()]
+
     async def recover_calls(self, owner, session_id):
-        # Remote adapter has a 45 s deadline. After 2 min a lost dispatch receipt
-        # is unknown, never retried. Expired/cancelled approvals cannot authorize
-        # an operation; an undelivered intent remains distinct from unknown I/O.
-        # Isolated Jobs retain their own receipts. Only their reconciler can
-        # distinguish a finished Job from a lost submission after a restart.
         async with self.transaction():
             await self.session.execute(
-                text("""UPDATE workbench_calls c
-                SET status=CASE WHEN c.status='dispatching' THEN 'unknown' ELSE 'expired' END,
-                    updated_at=now()
-                WHERE c.kind='tool' AND c.owner_actor_id=:o AND c.session_id=:s AND
-                  ((c.status='dispatching' AND c.updated_at < now()-interval '2 minutes'
-                    AND (c.origin <> 'managed' OR coalesce(c.detail->>'execution_kind','') NOT IN ('skill_script','formal_script','registry_script'))
-                    AND (c.detail->>'execution_kind' IS DISTINCT FROM 'formal_instruction' OR EXISTS
-                      (SELECT 1 FROM workbench_tasks t WHERE t.id=c.task_id AND t.active_attempt_id IS DISTINCT FROM c.attempt_id))) OR
-                   (c.status='awaiting_approval' AND EXISTS
-                     (SELECT 1 FROM workbench_interactions i WHERE i.id=c.interaction_id
-                       AND (i.expires_at <= now() OR i.status IN ('cancelled','expired')))))"""),
+                text(f"""WITH settled AS (
+                    UPDATE workbench_calls c SET
+                        status=CASE WHEN c.status='dispatching' THEN 'unknown' ELSE 'expired' END,
+                        updated_at=statement_timestamp()
+                    WHERE c.owner_actor_id=:o AND c.session_id=:s AND {_DUE}
+                    RETURNING id, status, parent_call_id, interaction_id
+                )
+                UPDATE workbench_calls root SET status=c.status,updated_at=statement_timestamp()
+                FROM settled c WHERE root.id=c.parent_call_id AND root.session_id=:s
+                  AND root.owner_actor_id=:o AND root.kind='method' AND root.origin='method'
+                  AND root.task_id IS NULL AND root.parent_call_id IS NULL
+                  AND root.call_key LIKE 'formal-session:%' AND root.interaction_id=c.interaction_id
+                  AND root.detail->>'child_call_id'=c.id::text"""),
                 {"o": owner, "s": session_id},
             )
             # Expiry is neither a user's refusal nor permission to drop sibling waits.
@@ -231,7 +296,7 @@ class CallRepositoryMixin:
                     from workbench_calls c where c.owner_actor_id=:o and c.session_id=:s
                       and c.status='expired' and c.kind='tool' and c.origin='managed'
                       and c.interaction_id=i.id and c.session_id=i.session_id
-                      and i.kind='tool_approval' and i.status='pending' and i.expires_at<=now()
+                      and i.kind='tool_approval' and i.status='pending' and i.expires_at<=statement_timestamp()
                       and i.prompt->'subject'->>'capability_call_id'=c.id::text"""),
                 {"o": owner, "s": session_id},
             )

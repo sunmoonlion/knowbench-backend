@@ -314,6 +314,18 @@ async def test_unsettled_platform_call_becomes_unknown_and_cannot_be_dispatched_
         )
         assert not fresh and same["id"] == call["id"] and same["status"] == "unknown"
         assert "response" not in same["detail"]
+        await ledger.finish(
+            {**call, "digest": "wrong"}, {"error": {"code": 2}}, "failed"
+        )
+        assert (await repo.call_by_key(OWNER, sid, invocation.key))[
+            "status"
+        ] == "unknown"
+        await ledger.finish(call, {"result": {"done": True}}, "succeeded")
+        await ledger.finish(call, {"error": {"code": 3}}, "failed")
+        settled = await repo.call_by_key(OWNER, sid, invocation.key)
+        assert settled["status"] == "succeeded" and settled["detail"]["response"] == {
+            "result": {"done": True}
+        }
 
 
 @pytest.mark.parametrize("origin", ["platform", "managed_step"])
@@ -333,7 +345,7 @@ async def test_session_cleanup_removes_call_tree_and_authority_only_for_that_ses
                 service(repo, remote), sid, token, key, {"to": "test@example.test"}
             )
         else:
-            await CallLedger(repo, OWNER).begin(
+            platform_call, _ = await CallLedger(repo, OWNER).begin(
                 ToolInvocation(sid, "thread", "turn", "call", "sunmoon_workbench"),
                 PROJECT_LIST_REGISTRATION,
                 {"task": tid},
@@ -358,8 +370,35 @@ async def test_session_cleanup_removes_call_tree_and_authority_only_for_that_ses
                 {"s": other_sid},
             )
         ).all()
+        from call_receipt_support import trial
+
+        from app.domain.workbench.errors import TestCleanupPending
+
+        await trial(repo, sid, tid)
+        if origin == "platform":
+            with pytest.raises(TestCleanupPending):
+                async with repo.transaction():
+                    await repo.purge_test_run(sid)
+            await CallLedger(repo, OWNER).finish(
+                platform_call, {"result": {"ok": True}}, "succeeded"
+            )
         async with repo.transaction():
-            await repo.delete_session_tree(sid)
+            await repo.purge_test_run(sid)
+        sealed = await s.scalar(
+            text("select retained_receipt from workbench_test_cases where run_id=:id"),
+            {"id": sid},
+        )
+        assert sealed["task_id"] == tid and sealed["session_id"] == sid
+        assert sealed["decisions"] and sealed["authorizations"] and sealed["calls"]
+        assert "test@example.test" not in str(sealed) and "approval_token" not in str(
+            sealed
+        )
+        assert not await s.scalar(
+            text(
+                "select count(*) from workbench_task_resource_decisions where task_id=:t"
+            ),
+            {"t": tid},
+        )
         for table in (
             "workbench_method_authorizations",
             "workbench_calls",

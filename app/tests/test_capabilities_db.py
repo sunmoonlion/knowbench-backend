@@ -285,6 +285,10 @@ async def test_timeout_and_crash_are_unknown_never_retried(db):
                 ),
                 {"id": call["id"]},
             )
+        from call_receipt_support import scan
+
+        assert (await svc.calls(OWNER, sid))[0]["status"] == "dispatching"
+        await scan(db)
         recovered = await svc.calls(OWNER, sid)
         assert recovered[0]["status"] == "unknown" and len(remote.calls) == 1
 
@@ -411,7 +415,14 @@ async def test_dedupe_is_not_limited_to_latest_100_and_expiry(db):
                 ),
                 {"s": sid},
             )
-        await svc.calls(OWNER, sid)
+        from call_receipt_support import scan
+
+        page = await svc.calls(OWNER, sid)
+        assert len(page) == 100 and all(row["status"] == "expired" for row in page)
+        assert (await repo.capability_call(OWNER, first["call_id"]))[
+            "status"
+        ] == "awaiting_approval"
+        await scan(db)
         assert (await repo.capability_call(OWNER, first["call_id"]))[
             "status"
         ] == "expired"
@@ -443,8 +454,11 @@ async def test_parallel_approval_dispatches_only_once_and_session_cleanup(db):
     assert len(remote.calls) == 1
     async with db() as s:
         repo = WorkbenchRepository(s)
+        from call_receipt_support import trial
+
+        await trial(repo, sid)
         async with repo.transaction():
-            await repo.delete_session_tree(sid)
+            await repo.purge_test_run(sid)
         assert not await repo.capability_runtime_by_session(sid)
 
 

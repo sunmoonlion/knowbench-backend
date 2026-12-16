@@ -134,6 +134,4 @@ class CallLedger:
         # The MCP request id is transport-local and must not be replayed from storage.
         result = {k: v for k, v in response.items() if k not in ("id", "jsonrpc")}
         async with self.repo.transaction():
-            await self.repo.update_call(
-                self.owner, call["id"], status, {**call["detail"], "response": result}
-            )
+            await self.repo.finish_platform_call(self.owner, call, result, status)

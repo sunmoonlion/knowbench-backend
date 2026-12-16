@@ -113,6 +113,8 @@ async def _verify(svc, owner, call, grants):
 
 async def record_dispatch(repo, owner, call, status):
     await repo.update_call(owner, call["id"], status, call["detail"])
+    if call["detail"].get("execution_kind") in ("formal_method", "formal_method_model"):
+        await repo.update_call_status(owner, call["parent_call_id"], call["id"], status)
     await repo.append_event(
         session_id=call["session_id"],
         task_id=call.get("task_id"),

@@ -64,5 +64,5 @@ async def test_projection_bounds_schema_valid_output_before_public_dto(overflow)
     assert result["call"]["status"] == "succeeded"
     assert result["call"]["detail"]["result"] is None
     assert child["detail"]["result"]["structuredContent"]["receipt"] == value
-    assert repo.update_call.await_args.args[2] == "failed"
-    assert repo.update_call.await_args.args[3]["projection"]["outputs"] is None
+    repo.update_call.assert_not_awaited()
+    assert root["status"] == "dispatching" and "projection" not in root["detail"]

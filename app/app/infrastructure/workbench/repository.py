@@ -284,16 +284,29 @@ def _visible_session_entry(alias: str) -> str:
         or exists (select 1 from workbench_tasks ct where ct.id={alias}.task_id and not {_retired_task("ct")}))"""
 
 
+def _trial_scope(session: str, project: str) -> str:
+    # A missing origin cannot turn an actual trial into a personal conversation.
+    return f"""(exists (select from workbench_test_cases bound where bound.session_id={session})
+        or exists (select from workbench_projects trial where trial.id={project} and trial.purpose='knowlab-test'))"""
+
+
+def _trial_task(alias: str) -> str:
+    return f"""(coalesce({alias}.pack_source, '') in ('knowlab-test', 'formal-test')
+        or {_trial_scope(alias + ".session_id", alias + ".project_id")}
+        or exists(select from workbench_test_cases bound where bound.task_id={alias}.id))"""
+
+
 def _test_task(alias: str) -> str:
-    # K29 只认存下来的列（SDD 0052 第二节）：建测试委托时就写 pack_source，迁移 0039 回填，
-    # #85 后线上对账与现算一致（11-06）。不再现算 workbench_test_cases
-    return f"(coalesce({alias}.pack_source, '') in ('knowlab-test', 'formal-test') or {_retired_task(alias)})"
+    return f"({_trial_task(alias)} or {_retired_task(alias)})"
+
+
+def _trial_session(alias: str) -> str:
+    return f"""(coalesce({alias}.origin, '')='knowlab-test'
+        or {_trial_scope(alias + ".id", alias + ".project_id")})"""
 
 
 def _test_session(alias: str) -> str:
-    return (
-        f"(coalesce({alias}.origin, '') = 'knowlab-test' or {_retired_session(alias)})"
-    )
+    return f"({_trial_session(alias)} or {_retired_session(alias)})"
 
 
 # Match the execution lane used by SessionService at submission. A task
@@ -1214,15 +1227,17 @@ class WorkbenchRepository(
         ):
             raise NotFound("session not found", session_id=session_id)
         if self.browser_view or visible_only:
-            retired = await self.session.scalar(
-                text(
-                    f"select {_retired_session('s')} from workbench_sessions s where s.id=:id"
-                ),
-                {"id": session_id},
-            )
+            retired, trial = (
+                await self.session.execute(
+                    text(
+                        f"select {_retired_session('s')}, {_trial_session('s')} from workbench_sessions s where s.id=:id"
+                    ),
+                    {"id": session_id},
+                )
+            ).one()
             if retired:
                 raise NotFound("session not found", session_id=session_id)
-            if self.browser_view and row["origin"] == "knowlab-test":
+            if self.browser_view and trial:
                 raise TestManagedInKnowlab("Manage this test in knowlab")
         return _session_view(row)
 
@@ -1930,15 +1945,17 @@ class WorkbenchRepository(
         ):
             raise NotFound("task not found", task_id=task_id)
         if self.browser_view:
-            retired = await self.session.scalar(
-                text(
-                    f"select {_retired_task('t')} from workbench_tasks t where t.id=:id"
-                ),
-                {"id": task_id},
-            )
+            retired, trial = (
+                await self.session.execute(
+                    text(
+                        f"select {_retired_task('t')}, {_trial_task('t')} from workbench_tasks t where t.id=:id"
+                    ),
+                    {"id": task_id},
+                )
+            ).one()
             if retired:
                 raise NotFound("task not found", task_id=task_id)
-            if row["pack_source"] in ("knowlab-test", "formal-test"):
+            if trial:
                 raise TestManagedInKnowlab("Manage this test in knowlab")
         return _task_row(row)
 
@@ -3439,11 +3456,10 @@ class WorkbenchRepository(
         )
         return [dict(m) for m in r.mappings().all()]
 
-    async def delete_session_tree(self, session_id: str) -> None:
-        """删一段对话与它下面的一切（只给测试产出到期清理用）。
+    async def _purge_trial_session(self, run_id: str, session_id: str) -> None:
+        from app.infrastructure.workbench.trial_retention import seal_trial
 
-        交回物、尝试、账、交互随委托级联；事件、交互随对话级联；其余按 session_id 删。
-        """
+        await seal_trial(self.session, run_id, session_id)
         params = {"s": session_id}
         await self.session.execute(
             text("update workbench_sessions set active_task_id = null where id = :s"),
@@ -3474,7 +3490,9 @@ class WorkbenchRepository(
                 """update workbench_test_cases set outputs = null
                    where outputs is not null and run_id in (
                      select run_id from workbench_test_runs
-                     where finished_at is not null and finished_at < :b)
+                     where finished_at is not null and finished_at < :b and cleanup_after is null)
+                   and session_id is null and task_id is null
+                   and retained_receipt is not null
                    and not exists (
                      select 1 from workbench_formal_methods m
                      join workbench_formal_validations v on v.run_id=m.run_id
@@ -3547,6 +3565,12 @@ class WorkbenchRepository(
                     raise TestCleanupPending(
                         "Model test usage and stopped execution must be confirmed before cleanup"
                     )
+        if (
+            not run
+            or not run.get("finished_at")
+            or run["status"] in ("accepted", "running", "waiting")
+        ):
+            raise TestCleanupPending("The trial is not finished")
         # Preserve the cost of historical timeouts before their task rows expire.
         await self.reconcile_test_run_spent(run_id)
         sessions = [
@@ -3562,7 +3586,7 @@ class WorkbenchRepository(
             ).scalars()
         ]
         for session_id in sessions:
-            await self.delete_session_tree(session_id)
+            await self._purge_trial_session(run_id, session_id)
         # 每次测试一个项目（账 129）：到期一起收起，作者的项目列表不越积越长
         await self.session.execute(
             text(

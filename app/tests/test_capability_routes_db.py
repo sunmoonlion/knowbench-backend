@@ -144,12 +144,7 @@ async def test_http_contract_authentication_approval_and_mcp_scope(db):
         )
         async with db() as session:
             reads = await WorkbenchRepository(session).list_events(session_id=sid)
-            [evidence] = [
-                e["payload"] for e in reads if e["type"] == "capability/resource_read"
-            ]
-            assert evidence["resource"] == {"call_id": call_id}
-            assert evidence["registered_source"]["name"] == "action_result"
-            assert evidence["invocation"]["call_id"]
+            assert not [e for e in reads if e["type"] == "capability/resource_read"]
         app.dependency_overrides[get_web_current_user] = lambda: principal(OTHER)
         assert (
             await http.get(f"/api/workbench/sessions/{sid}/capabilities")

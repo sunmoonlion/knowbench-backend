@@ -63,6 +63,7 @@ from app.domain.workbench.skill_dependencies import (
     skill_dependencies,
 )
 from app.domain.workbench.skill_execution import (
+    observed_status,
     public_call,
     public_result,
     script_tool,
@@ -1418,6 +1419,8 @@ class Capabilities:
             if not schema_validator(revision.contract.input_schema).is_valid(arguments):
                 raise Forbidden("Invalid session tool arguments")
             yield selected, revision
+            if name == "action_result":
+                return
             await self.repo.append_event(
                 session_id=session_id,
                 kind="tool",
@@ -1426,9 +1429,7 @@ class Capabilities:
                     "registered_source": revision.model_dump(exclude={"contract"}),
                     "invocation": invocation.snapshot(),
                     "arguments_digest": digest(arguments),
-                    "resource": {"call_id": arguments["call_id"]}
-                    if name == "action_result"
-                    else {
+                    "resource": {
                         "skill_id": arguments["skill_id"],
                         **selected["runtime"]["packages"][arguments["skill_id"]],
                     },
@@ -1930,7 +1931,6 @@ class Capabilities:
 
     async def calls(self, owner, session_id, call_id=None):
         await self.repo.get_session(session_id, owner_actor_id=owner)
-        await self.repo.recover_calls(owner, session_id)
         return [
             public_call(c)
             for c in await self.repo.capability_calls(owner, session_id, call_id)
@@ -1950,7 +1950,6 @@ class Capabilities:
             await self._locked_call_session(selected["owner_actor_id"], call)
             selected = await self.runtime(session_id, token)
             owner = selected["owner_actor_id"]
-            await self.repo.recover_calls(owner, session_id)
             call = await self.repo.capability_call(owner, call_id)
             if selected["runtime"].get("formal_probe"):
                 bound = selected["runtime"]["formal_probe"]
@@ -1965,7 +1964,7 @@ class Capabilities:
                     raise Forbidden("Operation belongs to another model probe")
                 return {
                     "call_id": call_id,
-                    "status": call["status"],
+                    "status": observed_status(call),
                     "result": public_result(call["detail"].get("result"), call_id),
                 }
             if (
@@ -1974,51 +1973,9 @@ class Capabilities:
                 or call["detail"]["runtime"] != selected["runtime"]["token_hash"]
             ):
                 raise Forbidden("Operation belongs to another method execution")
-            if call["status"] == "expired":
-                binding = call["detail"].get("method")
-                if binding:
-                    task = await self.repo.get_task(binding["task_id"], for_update=True)
-                    if (
-                        task["state"] == TaskState.WAITING
-                        and str(task.get("active_attempt_id")) == binding["attempt_id"]
-                        and str(task.get("active_interaction_id"))
-                        == str(call["interaction_id"])
-                    ):
-                        remaining = await self.repo.task_waits(str(task["id"]))
-                        if remaining:
-                            await self.repo.point_to_wait(
-                                str(task["id"]),
-                                version=task["state_version"],
-                                interaction_id=str(remaining[0]["id"]),
-                                waiting_reason=WaitingReason.APPROVAL
-                                if remaining[0]["kind"] == "tool_approval"
-                                else WaitingReason.INPUT,
-                            )
-                            return {
-                                "call_id": call_id,
-                                "status": call["status"],
-                                "result": public_result(
-                                    call["detail"].get("result"), call_id
-                                ),
-                            }
-                        await self.repo.cas_task(
-                            str(task["id"]),
-                            expected_version=task["state_version"],
-                            active_interaction_id=None,
-                        )
-                        await Ledger(self.repo).transition(
-                            str(task["id"]),
-                            TaskState.QUEUED,
-                            reason={"capability_approval_expired": call_id},
-                        )
-                        await Ledger(self.repo).transition(
-                            str(task["id"]),
-                            TaskState.RUNNING,
-                            reason={"resume_active_attempt": binding["attempt_id"]},
-                        )
             return {
                 "call_id": call_id,
-                "status": call["status"],
+                "status": observed_status(call),
                 "result": public_result(call["detail"].get("result"), call["id"]),
             }
 
@@ -2368,6 +2325,7 @@ class Capabilities:
         if connection and external_account(connection):
             require_open_protocol("a2a")
         call_id = call["id"]
+        original_intent = digest(intent)
         # Receipt is committed before outbound I/O. No automatic retry after a crash.
         from app.application.workbench.approved_dispatch import (
             DeferredBeforeSend,
@@ -2495,6 +2453,27 @@ class Capabilities:
         async with self.repo.transaction():
             await self._locked_call_session(owner, call)
             current = await self.repo.capability_call(owner, call_id, lock=True)
+            # The timeout sweep can race a real response. It never submits a new
+            # request. Accept only this adapter's original, still unanswered claim.
+            if (
+                current["status"] not in ("dispatching", "unknown")
+                or current["status"] == "unknown"
+                and ("result" in current["detail"] or status == "unknown")
+                or any(
+                    current.get(k) != call.get(k)
+                    for k in (
+                        "session_id",
+                        "call_key",
+                        "digest",
+                        "parent_call_id",
+                        "attempt_id",
+                        "task_id",
+                        "interaction_id",
+                    )
+                )
+                or digest(current["detail"]) != original_intent
+            ):
+                return public_call(current)
             if call.get("task_id") and call.get("attempt_id"):
                 from app.application.workbench.delegation_receipts import record_late
                 from app.domain.workbench.states import ATTEMPT_TERMINAL, TASK_TERMINAL
@@ -2513,9 +2492,13 @@ class Capabilities:
                         status,
                         intent["result"],
                     )
-            if current["status"] != "dispatching":
-                return public_call(current)
             await self.repo.update_call(owner, call_id, status, intent)
+            if intent.get("execution_kind") in ("formal_method", "formal_method_model"):
+                from app.application.workbench.formal_method_calls import (
+                    FormalMethodCalls,
+                )
+
+                await FormalMethodCalls(self).record_outcome(owner, call)
             await self.repo.append_event(
                 session_id=call["session_id"],
                 kind="tool",

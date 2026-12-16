@@ -75,6 +75,21 @@ async def test_process_is_bound_to_owner_run_and_case_and_reuses_archived_output
                 run_id, "c1"
             )
             assert "inline:t" not in json.dumps(jsonable_encoder(final))
+            from sqlalchemy import text
+
+            from app.application.workbench.test_runs import KnowbotTestService
+
+            # Cleanup may be held for accounting. The hold grants no extra access.
+            await session.execute(
+                text("""update workbench_test_runs set finished_at=now()-interval '32 days',
+                cleanup_after=now()-interval '25 days' where run_id=:r"""),
+                {"r": run_id},
+            )
+            assert await repo.get_test_case_outputs(run_id, "c1")
+            with pytest.raises(NotFound):
+                await execution_view(repo, run_id, owner_subject=AUTHOR, case_id="c1")
+            with pytest.raises(NotFound):
+                await KnowbotTestService(repo).outputs(run_id, "c1")
     finally:
         await close(runner)
         await fake.close()

@@ -139,6 +139,7 @@ def test_one_linear_canonical_migration_chain() -> None:
         "20261216_0095_retire_session_settings.py",
         "20261216_0096_turn_receipt_binding.py",
         "20261216_0097_task_resource_decisions.py",
+        "20261216_0098_trial_receipts.py",
     ]
     contents = [path.read_text() for path in revisions]
     for path, content in zip(revisions, contents, strict=True):

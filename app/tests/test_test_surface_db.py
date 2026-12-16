@@ -41,11 +41,11 @@ async def test_test_history_hidden_from_browser_but_available_to_author_runtime(
             tid, sid, pid = map(
                 str, (task["id"], task["session_id"], task["project_id"])
             )
-            # K29 只认存下来的列（SDD 0052 第二节）：建出来就带标记
+            # 创建试跑就带来源标记。
             assert task["pack_source"] == "knowlab-test"
             assert (await internal.get_session(sid))["origin"] == "knowlab-test"
             if mismatched:
-                # 标记被改掉的委托（线上 #85 后对账为 0）：浏览只看列，不再按用例绑定现算。
+                # 任一路径仍绑定试跑，就不能转成普通委托或普通会话。
                 await session.execute(
                     text("update workbench_sessions set origin = null where id = :id"),
                     {"id": sid},
@@ -57,13 +57,13 @@ async def test_test_history_hidden_from_browser_but_available_to_author_runtime(
                     {"id": tid},
                 )
                 await session.commit()
-                assert [
-                    str(t["id"]) for t in await browser.list_tasks(owner_actor_id=OWNER)
-                ] == [tid]
-                assert [
-                    str(c["id"])
-                    for c in await browser.list_sessions(owner_actor_id=OWNER)
-                ] == [sid]
+                assert not await browser.list_tasks(owner_actor_id=OWNER)
+                assert not await browser.list_sessions(owner_actor_id=OWNER)
+                for read, key in ((browser.get_task, tid), (browser.get_session, sid)):
+                    with pytest.raises(ManagedInKnowlab):
+                        await read(key, owner_actor_id=OWNER)
+                    with pytest.raises(NotFound):
+                        await read(key, owner_actor_id=OTHER)
                 # A mismatched binding must not become executable.
                 with pytest.raises(NotFound):
                     await execution_view(internal, run, owner_subject=AUTHOR)

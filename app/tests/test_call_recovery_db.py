@@ -1,0 +1,198 @@
+"""Queries inspect existing facts, including when the background sweep is offline."""
+
+import asyncio
+
+from call_receipt_support import scan
+from sqlalchemy import text
+from test_capabilities_db import OWNER, approval, service
+from test_formal_method_calls_db import setup_registered
+from test_method_capabilities_db import setup_method
+from test_workbench_ledger_db import db as db
+from tool_invocation_support import request_call
+
+from app.application.workbench.formal_method_calls import FormalMethodCalls
+from app.application.workbench.runner import Runner
+from app.bootstrap.workbench import workbench_stores
+from app.infrastructure.workbench.repository import WorkbenchRepository
+
+
+async def evidence(s):
+    return [
+        list(
+            (
+                await s.execute(text(f"select to_jsonb(r) from {table} r order by 1"))
+            ).scalars()
+        )
+        for table in (
+            "workbench_tasks",
+            "workbench_interactions",
+            "workbench_calls",
+            "workbench_attempts",
+            "workbench_commands",
+            "workbench_session_events",
+            "workbench_budget_ledger",
+        )
+    ]
+
+
+async def expire(s, iid):
+    await s.execute(
+        text(
+            "update workbench_interactions set expires_at=now()-interval '1 minute' where id=:id"
+        ),
+        {"id": iid},
+    )
+    await s.commit()
+
+
+async def test_task_poll_cannot_advance_owner_wait_but_worker_advances_once(db):
+    sid, tid, _, _, _, _, key, token, remote = await setup_method(db)
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        caps = service(repo, remote)
+        item = await request_call(caps, sid, token, key, {"to": "test@example.test"})
+        cid = item["call_id"]
+        original = await repo.capability_call(OWNER, cid)
+        await expire(s, original["interaction_id"])
+        before = await evidence(s)
+        for _ in range(2):
+            result = await caps.method_call_result(sid, token, cid)
+            assert result["status"] == "expired"
+            [shown] = await caps.calls(OWNER, sid, cid)
+            assert shown["status"] == "expired"
+            assert (await repo.get_task(tid))["state"] == "WAITING"
+        assert before == await evidence(s)
+        await s.rollback()
+        await asyncio.gather(scan(db), scan(db))
+        assert (await repo.get_task(tid))["state"] == "RUNNING"
+        assert (await repo.capability_call(OWNER, cid))["status"] == "expired"
+        assert (await repo.get_interaction(original["interaction_id"]))[
+            "status"
+        ] == "expired"
+        settled = await evidence(s)
+        await s.rollback()
+        await scan(db)
+        assert settled == await evidence(s)
+        assert not remote.calls
+
+
+async def test_formal_history_is_read_only_and_background_expires_the_original_pair(db):
+    factory, remote, sid, body, _, _ = await setup_registered(db)
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        formal = FormalMethodCalls(factory(repo))
+        request = await formal.request(OWNER, sid, body)
+        await expire(s, request["call"]["interaction_id"])
+        before = await evidence(s)
+        for _ in range(2):
+            item = await formal.status(OWNER, sid, body.request_id)
+            assert item["status"] == item["call"]["status"] == "expired"
+            assert [item] == await formal.list_calls(OWNER, sid)
+        assert before == await evidence(s)
+        await s.rollback()
+        runner = Runner(
+            workbench_stores(db), connector=None, publisher=None, runner_id="receipts"
+        )
+        await runner.run_once()
+        assert runner.call_receipts
+        await runner.call_receipts
+        assert (
+            await repo.call_by_key(OWNER, sid, "formal-session:" + str(body.request_id))
+        )["status"] == "expired"
+        assert (await repo.capability_call(OWNER, request["call"]["id"]))[
+            "status"
+        ] == "expired"
+        assert not remote.calls
+
+
+async def test_late_approved_reply_settles_the_same_call_after_timeout_without_another_send(
+    db, monkeypatch
+):
+    factory, remote, sid, body, _, _ = await setup_registered(db)
+    original = remote.call
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        formal = FormalMethodCalls(factory(repo))
+        request = await formal.request(OWNER, sid, body)
+        child = request["call"]
+
+        async def delayed(*args):
+            async with db() as check:
+                await check.execute(
+                    text(
+                        "UPDATE workbench_calls SET updated_at=now()-interval '3 minutes' WHERE id=:id"
+                    ),
+                    {"id": child["id"]},
+                )
+                await check.commit()
+                await scan(db)
+                other = WorkbenchRepository(check)
+                assert (await other.capability_call(OWNER, child["id"]))[
+                    "status"
+                ] == "unknown"
+                assert (
+                    await other.call_by_key(
+                        OWNER, sid, "formal-session:" + str(body.request_id)
+                    )
+                )["status"] == "unknown"
+            return await original(*args)
+
+        monkeypatch.setattr(remote, "call", delayed)
+        result = await formal.decide(OWNER, child["id"], approval(child))
+        assert result["status"] == result["call"]["status"] == "succeeded"
+        assert (
+            await repo.call_by_key(OWNER, sid, "formal-session:" + str(body.request_id))
+        )["status"] == "succeeded"
+        assert await formal.request(OWNER, sid, body) == result
+        assert len(remote.calls) == 1
+
+
+async def test_trial_retention_migration_blocks_loss_and_checks_exact_case_mapping(db):
+    import pytest
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from call_receipt_support import trial
+    from sqlalchemy.exc import DBAPIError
+    from test_calls_db import migration
+    from test_workbench_ledger_db import seed
+
+    from app.domain.workbench.errors import TestCleanupPending
+
+    module = migration("20261216_0098_trial_receipts.py")
+
+    def apply(sync, operation):
+        with Operations.context(MigrationContext.configure(sync)):
+            operation()
+
+    _, _, sid = await seed(db)
+    async with db() as s:
+        conn = await s.connection()
+        await conn.run_sync(apply, module.downgrade)
+        await conn.run_sync(apply, module.upgrade)
+        await s.commit()
+        repo = WorkbenchRepository(s)
+        await trial(repo, sid)
+        async with repo.transaction():
+            await s.execute(
+                text("update workbench_sessions set origin=null where id=:s"),
+                {"s": sid},
+            )
+        with pytest.raises(TestCleanupPending):
+            async with repo.transaction():
+                await repo.purge_test_run(sid)
+        assert await repo.get_session(sid)
+        async with repo.transaction():
+            await s.execute(
+                text("update workbench_sessions set origin='knowlab-test' where id=:s"),
+                {"s": sid},
+            )
+            await repo.purge_test_run(sid)
+        with pytest.raises(DBAPIError, match="Trial receipts must remain accessible"):
+            await (await s.connection()).run_sync(apply, module.downgrade)
+        await s.rollback()
+        assert await s.scalar(
+            text(
+                "select retained_receipt is not null from workbench_test_cases where run_id=:s"
+            ),
+            {"s": sid},
+        )

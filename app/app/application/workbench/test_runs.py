@@ -714,6 +714,8 @@ class KnowbotTestService:
             )
         ):
             raise NotFound("no such test run", run_id=run_id)
+        if run.get("finished_at") and run["finished_at"] + KEEP_OUTPUTS <= self.now():
+            raise NotFound("no outputs for this case", run_id=run_id, case_id=case_id)
         found = await self.repo.get_test_case_outputs(run_id, case_id)
         if not found:
             raise NotFound("no outputs for this case", run_id=run_id, case_id=case_id)

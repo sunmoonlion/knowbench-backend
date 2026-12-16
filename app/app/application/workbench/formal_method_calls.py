@@ -5,6 +5,7 @@ dispatch. Both refer to the same exact approval and never imply permission to
 compose another method or to retry an uncertain external action.
 """
 
+import logging
 import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Literal
@@ -30,7 +31,7 @@ from app.domain.workbench.method_authorization import (
 )
 from app.domain.workbench.method_capabilities import AccessRequirement
 from app.domain.workbench.models import InteractionPrompt
-from app.domain.workbench.skill_execution import public_call
+from app.domain.workbench.skill_execution import observed_status, public_call
 from app.domain.workbench.tool_operations import McpOperation
 
 
@@ -452,13 +453,9 @@ class FormalMethodCalls:
         return frozen
 
     async def _project(self, owner, session_id, root):
-        # Session lock serializes these roots; capability_call deliberately only
-        # exposes managed children, never a method row through the legacy API.
-        child = await self.repo.capability_call(
-            owner, root["detail"]["child_call_id"], lock=True
-        )
+        child = await self.repo.capability_call(owner, root["detail"]["child_call_id"])
         frozen = self._check_pair(owner, session_id, root, child)
-        state, outputs, detail = child["status"], None, ""
+        state, outputs, detail = observed_status(child), None, ""
         if state == "succeeded":
             try:
                 outputs = structured_outputs(
@@ -479,11 +476,6 @@ class FormalMethodCalls:
             detail = "The action was not dispatched: " + state
         elif state == "failed":
             detail = "The external operation reported failure. Any external effects are not rolled back."
-        projection = {"status": state, "outputs": outputs, "detail": detail}
-        if root["status"] != state or root["detail"].get("projection") != projection:
-            await self.repo.update_call(
-                owner, root["id"], state, {**root["detail"], "projection": projection}
-            )
         return {
             "request_id": root["detail"]["request"]["request_id"],
             "method_call_id": root["id"],
@@ -497,10 +489,34 @@ class FormalMethodCalls:
             "detail": detail,
         }
 
+    async def record_outcome(self, owner, child):
+        """Writers already hold the session. Store the status only, never duplicate the output."""
+        sid = child["session_id"]
+        try:
+            root = await self.repo.call_by_key(
+                owner, sid, _root_key(child["detail"]["formal_method"]["request_id"])
+            )
+            if (
+                root is None
+                or root["id"] != child["parent_call_id"]
+                or root["detail"]["child_call_id"] != child["id"]
+            ):
+                raise NotFound("Formal call not found")
+            result = await self._project(owner, sid, root)
+        except (Forbidden, NotFound, ValueError, KeyError, TypeError):
+            # A mismatched root is not authority to discard a real delivery receipt.
+            logging.getLogger(__name__).warning(
+                "Cannot match method receipt for call %s", child["id"]
+            )
+            return
+        if root["status"] != result["status"]:
+            await self.repo.update_call_status(
+                owner, root["id"], child["id"], result["status"]
+            )
+
     async def status(self, owner, session_id, request_id):
         async with self.repo.transaction():
-            await self._session(owner, session_id)
-            await self.repo.recover_calls(owner, session_id)
+            await self._session(owner, session_id, lock=False)
             root = await self.repo.call_by_key(owner, session_id, _root_key(request_id))
             if root is None:
                 raise NotFound("Formal call not found")
@@ -508,8 +524,7 @@ class FormalMethodCalls:
 
     async def list_calls(self, owner, session_id):
         async with self.repo.transaction():
-            await self._session(owner, session_id)
-            await self.repo.recover_calls(owner, session_id)
+            await self._session(owner, session_id, lock=False)
             roots = await self.repo.list_formal_session_calls(
                 owner, session_id, limit=50
             )
@@ -522,7 +537,6 @@ class FormalMethodCalls:
             session = await self._session(owner, session_id, active=True)
             await self.repo.capability_selection(owner, session_id, lock=True)
             selected = await self.capabilities.runtime(session_id, token)
-            await self.repo.recover_calls(owner, session_id)
             child = await self.repo.capability_call(owner, child_id)
             if (
                 child["session_id"] != session_id
@@ -641,7 +655,12 @@ class FormalMethodCalls:
                 "pending_dispatch" if resolved else "declined",
                 intent,
             )
-            await self._project(owner, session_id, root)
+            await self.repo.update_call_status(
+                owner,
+                root["id"],
+                child["id"],
+                "pending_dispatch" if resolved else "declined",
+            )
         if resolved:
             await self.capabilities.dispatch_approved(owner, child_call_id)
         return await self.status(

@@ -64,6 +64,15 @@ def public_result(result, call_id: str):
     return result
 
 
+def observed_status(call: dict) -> str:
+    """Show an elapsed approval immediately, even while the worker is offline."""
+    if call["status"] == "awaiting_approval" and (
+        call.get("business_decision") or {}
+    ).get("status") in ("expired", "cancelled"):
+        return "expired"
+    return call["status"]
+
+
 def public_call(call: dict) -> dict:
     from app.domain.workbench.call_approval import approval_preview
 
@@ -71,6 +80,7 @@ def public_call(call: dict) -> dict:
         # Formal results have their own typed, size-limited projection.
         call = {**call, "detail": {**call["detail"], "result": None}}
     copy = deepcopy(call)
+    copy["status"] = observed_status(call)
     if copy["detail"].get("envelope_approval_ref"):
         copy["detail"]["approval_token"] = (
             ""  # No pending question for an already approved call.

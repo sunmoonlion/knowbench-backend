@@ -235,8 +235,19 @@ async def test_real_execution_approves_once_seals_private_receipt_and_survives_c
         proof = (await repo.formal_validation(OWNER, run_id))["execution_evidence"]
         assert proof["cases"][0]["model_turn_ids"] == []
         assert proof["cases"][0]["governance"]["approved"]
+        from sqlalchemy import text
+
         async with repo.transaction():
             await repo.purge_test_run(run_id)
+        retained = await s.scalar(
+            text("select retained_receipt from workbench_test_cases where run_id=:id"),
+            {"id": run_id},
+        )
+        assert retained["owner_actor_id"] == OWNER and retained["calls"]
+        assert retained["calls"][-1]["status"] == "succeeded"
+        assert "test@example.test" not in str(
+            retained
+        ) and "expected-never-sent" not in str(retained)
         assert (await service.status("author", run_id, caller="knowlab"))["admission"][
             "receipt"
         ] == receipt
@@ -260,6 +271,38 @@ async def test_unknown_external_result_never_replayed_or_admitted(db):
     result = await status(db, request, factory)
     assert result["status"] == "failed" and result["admission"]["receipt"] is None
     assert result["cases"][0]["outcome"] == "unknown"
+    from sqlalchemy import text
+
+    from app.domain.workbench.errors import TestCleanupPending
+
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        rid = str(request.run_id)
+        async with repo.transaction():
+            await s.execute(
+                text("""update workbench_test_runs set finished_at=now()-interval '35 days'
+                where run_id=:id"""),
+                {"id": rid},
+            )
+            await s.execute(
+                text(
+                    """update workbench_test_cases set outputs='{"test":"held"}' where run_id=:id"""
+                ),
+                {"id": rid},
+            )
+        with pytest.raises(TestCleanupPending):
+            async with repo.transaction():
+                await repo.purge_test_run(rid)
+        async with repo.transaction():
+            await repo.clear_test_outputs(
+                await s.scalar(text("select now() - interval '30 days'"))
+            )
+        assert await s.scalar(
+            text(
+                "select outputs is not null and session_id is not null from workbench_test_cases where run_id=:id"
+            ),
+            {"id": rid},
+        )
     await settle(
         KnowbotTestConductor(workbench_stores(db), formal_capabilities=factory), request
     )

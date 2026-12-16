@@ -4,6 +4,7 @@ import asyncio
 import json
 
 import pytest
+from call_receipt_support import scan
 from httpx import AsyncClient
 from method_access_support import ACCESS
 from resource_support import decide_current
@@ -286,6 +287,8 @@ async def test_step_approval_expiry_and_revoke_before_dispatch(db):
         assert (await svc.method_call_result(sid, token, call["id"]))[
             "status"
         ] == "expired"
+        assert (await repo.get_task(tid))["state"] == TaskState.WAITING
+        await scan(db)
         assert (await repo.get_task(tid))["state"] == TaskState.RUNNING
 
 
@@ -489,6 +492,8 @@ async def test_business_and_native_decisions_share_attempt_but_not_permission(
                     )
                 result = await svc.method_call_result(sid, token, action["id"])
                 assert result["status"] == "expired"
+
+                await scan(db)
             else:
                 result = await svc.decide(OWNER, action["id"], approval(action, choice))
                 assert result["status"] == (
