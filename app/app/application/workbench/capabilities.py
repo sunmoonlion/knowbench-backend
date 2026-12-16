@@ -888,13 +888,54 @@ class Capabilities:
         if raw is None:
             raise CapabilityError("This method has no confirmed permissions")
         old = MethodAuthorization.model_validate(raw)
-        revoked = old.model_copy(update={"revoked": True, "revision": old.revision + 1})
+        context = scope["context"]
+        paths = selected["detail"]["method_selections"]
+        detail = paths.get(context) or {}
+        signed = detail.get("authorization") or {}
+        if signed.get("call_id") != root["id"] or not signed.get("invocation_id"):
+            raise CapabilityError("This path has no confirmed permissions")
+        retained = tuple(g for g in old.grants if g.confirmation_context != context)
+        other = any(
+            key != context
+            and (doc.get("authorization") or {}).get("call_id") == root["id"]
+            and not doc["authorization"].get("withdrawn")
+            for key, doc in paths.items()
+        )
+        revoked = old.model_copy(
+            update={
+                "grants": retained,
+                "revoked": old.revoked or not (other or retained),
+                "revision": old.revision + 1,
+            }
+        )
+        paths[context] = {**detail, "authorization": {**signed, "withdrawn": True}}
         await self.repo.save_method_authorization(
             owner,
             session_id,
             revoked.model_dump(mode="json"),
             previous=old.revision,
         )
+        if signed["invocation_id"] != root["id"]:
+            child_raw = await self.repo.method_authorization(
+                owner, signed["invocation_id"], lock=True
+            )
+            if child_raw:
+                child = MethodAuthorization.model_validate(child_raw)
+                if str(child.parent_call_id) != root["id"] or any(
+                    g.confirmation_context != context for g in child.grants
+                ):
+                    raise CapabilityError("Method permission path changed")
+                await self.repo.save_method_authorization(
+                    owner,
+                    session_id,
+                    child.model_copy(
+                        update={
+                            "revoked": True,
+                            "revision": child.revision + 1,
+                        }
+                    ).model_dump(mode="json"),
+                    previous=child.revision,
+                )
         await self.repo.append_event(
             session_id=session_id,
             task_id=str(scope["task"]["id"]),
@@ -903,17 +944,22 @@ class Capabilities:
             payload={
                 "call_id": root["id"],
                 "revision": revoked.revision,
+                "context": context,
+                "invocation_id": signed["invocation_id"],
+                "grants": signed["grants"],
                 "reason": reason,
             },
         )
         selected = await self.repo.capability_save_selection(
             owner, session_id, revision, selected["detail"]
         )
-        await self.repo.capability_runtime(
-            owner,
-            session_id,
-            {**selected["runtime"], "aborted": True, "status": "completed"},
-        )
+        runtime = selected["runtime"]
+        if (runtime.get("method") or {}).get("context") == context:
+            await self.repo.capability_runtime(
+                owner,
+                session_id,
+                {**runtime, "aborted": True, "status": "completed"},
+            )
         attempt = scope.get("attempt")
         if attempt and attempt["status"] not in ATTEMPT_TERMINAL:
             await self.repo.update_attempt(
@@ -935,7 +981,9 @@ class Capabilities:
             # even if the display pointer happened to name its native sibling.
             waits = await self.repo.task_waits(str(task["id"]))
             if any(
-                row.get("capability_call_id") or row.get("request_id") for row in waits
+                str(row.get("attempt_id")) == str(attempt["id"])
+                and (row.get("capability_call_id") or row.get("request_id"))
+                for row in waits
             ):
                 await self.repo.cancel_pending_interactions(
                     task_id=str(task["id"]),
@@ -955,7 +1003,6 @@ class Capabilities:
         from app.application.workbench.method_authorizations import (
             check_method_permissions,
         )
-        from app.domain.workbench.method_authorization import MethodAuthorization
 
         async with self.repo.transaction():
             task = await self.repo.get_task(expected[0], for_update=True)
@@ -982,12 +1029,6 @@ class Capabilities:
             scope = await method_scope(self.repo, owner, session, lock=True)
             if scope is None or scope["context"] != binding.get("context"):
                 return
-            raw = await self.repo.method_authorization(owner, binding["call_id"])
-            if raw is None:
-                return
-            authority = MethodAuthorization.model_validate(raw)
-            if not any(g.resource_authority is not None for g in authority.grants):
-                return
             try:
                 await check_method_permissions(
                     self.repo,
@@ -1003,7 +1044,7 @@ class Capabilities:
                     scope,
                     selected,
                     revision=selected["revision"],
-                    reason="resource_delegation_unavailable",
+                    reason="method_permission_unavailable",
                 )
 
     async def hold_method(self, owner, session_id):

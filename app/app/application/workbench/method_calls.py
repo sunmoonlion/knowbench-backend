@@ -58,9 +58,15 @@ def step_identity(root_call_id: str, meta: dict) -> tuple[dict, str]:
     return identity, invocation_digest
 
 
-def matches_step_digest(stored: str, invocation_digest: str, identity: dict) -> bool:
-    """Both recorded forms require a row found under the exact parent-bound call key."""
-    return stored == invocation_digest or stored == digest(identity)
+def matches_step(call, root, task, identity, invocation_digest) -> bool:
+    return bool(
+        call is not None
+        and call["kind"] == "method"
+        and str(call["task_id"]) == str(task["id"])
+        and call["parent_call_id"] == root["id"]
+        and call["digest"] == invocation_digest
+        and all(call["detail"].get(k) == v for k, v in identity.items())
+    )
 
 
 async def step_call(repo: WorkbenchStore, task: dict, meta: dict) -> dict:
@@ -83,10 +89,6 @@ async def step_call(repo: WorkbenchStore, task: dict, meta: dict) -> dict:
             "detail": {"identity_basis": "accepted_plan", **identity},
         }
     )
-    # Earlier rows used only the step digest. add_call can return one on a
-    # retry of the exact owner/session/key, under this same root call.
-    if call["parent_call_id"] != root["id"] or not matches_step_digest(
-        call["digest"], invocation_digest, identity
-    ):
+    if not matches_step(call, root, task, identity, invocation_digest):
         raise RecordsRefused("method invocation identity changed")
     return call

@@ -18,7 +18,9 @@ async def hold_revoked_method(repo, task, attempt, *, cost_unknown=False):
         # An external MCP approval is owned by the same turn, but is not a native
         # app-server request. Invalidate its token before replacing the wait.
         await repo.cancel_pending_interactions(
-            task_id=task_id, reason="method permission revoked"
+            task_id=task_id,
+            attempt_id=str(attempt["id"]),
+            reason="method permission revoked",
         )
         await led.transition(
             task_id,

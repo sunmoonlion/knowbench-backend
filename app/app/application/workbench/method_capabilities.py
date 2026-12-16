@@ -28,6 +28,11 @@ async def method_scope(repo, owner, session, *, lock=False):
         if task.get("active_attempt_id")
         else None
     )
+    return step_scope(task, step, attempt)
+
+
+def step_scope(task, step, attempt=None):
+    """Project an exact accepted step without moving the task cursor."""
     special = bool(
         attempt
         and attempt["status"] not in ATTEMPT_TERMINAL
@@ -38,6 +43,8 @@ async def method_scope(repo, owner, session, *, lock=False):
         {
             "task": str(task["id"]),
             "plan": task.get("accepted_plan_version"),
+            "index": int(task["current_step"]),
+            "snapshot": task.get("pack_digest"),
             "step": step.model_dump(mode="json") if step and not special else None,
             "special": attempt["step_id"] if special and attempt else None,
         }

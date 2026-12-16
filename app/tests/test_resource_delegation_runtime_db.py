@@ -31,7 +31,7 @@ from app.domain.workbench.states import TaskState
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
 
-async def setup(db):
+async def setup(db, *, include_report=False):
     tid, sid = await task(db)
     remote: Any = Remote()
     records = []
@@ -63,6 +63,14 @@ async def setup(db):
             ],
             "skills": [],
         }
+        if include_report:
+            report = next(
+                u["contract"]
+                for u in pack["method_units"]
+                if u["contract"]["step_id"] == "report"
+            )
+            report["access_requirements"] = [ACCESS]
+            report["managed_capabilities"] = unit["managed_capabilities"]
         async with repo.transaction():
             await session.execute(
                 text(
@@ -197,12 +205,16 @@ async def test_explicit_confirmation_binds_one_child_and_preserves_action_approv
     assert len(ctx.remote.calls) == 1
 
 
-async def test_parent_bound_step_remains_authorized_with_either_persisted_digest(db):
+@pytest.mark.parametrize("delegated", [True, False])
+async def test_step_requires_the_digest_of_this_parent_on_open_and_dispatch(
+    db, delegated
+):
     from app.application.workbench.execution_plan import _meta, execution_for_task
     from app.application.workbench.method_calls import step_call, step_identity
+    from app.domain.workbench.errors import RecordsRefused
 
     ctx = await setup(db)
-    await confirm(db, ctx)
+    await confirm(db, ctx, delegated=delegated)
     await open_step(db, ctx.tid)
     async with db() as session:
         repo = WorkbenchRepository(session)
@@ -213,20 +225,21 @@ async def test_parent_bound_step_remains_authorized_with_either_persisted_digest
         identity, current_digest = step_identity(root["id"], meta)
         row = await repo.call_by_key(OWNER, ctx.sid, "method:" + current_digest)
         assert row["parent_call_id"] == root["id"] and row["digest"] == current_digest
-        for stored in (current_digest, digest(identity)):
-            async with repo.transaction():
-                await session.execute(
-                    text("update workbench_calls set digest=:stored where id=:id"),
-                    {"stored": stored, "id": row["id"]},
-                )
-                assert (await step_call(repo, task, meta))["id"] == row["id"]
-            prepared = await ctx.service(repo).prepare(OWNER, ctx.sid, scene="method")
-            assert (
-                "Authorization"
-                in prepared["config"]["mcp_servers.sunmoon_capabilities"][
-                    "http_headers"
-                ]
+        async with repo.transaction():
+            assert (await step_call(repo, task, meta))["id"] == row["id"]
+            await session.execute(
+                text("update workbench_calls set digest=:stored where id=:id"),
+                {"stored": digest(identity), "id": row["id"]},
             )
+        with pytest.raises(RecordsRefused):
+            async with repo.transaction():
+                await step_call(repo, task, meta)
+        svc = ctx.service(repo)
+        assert (await svc.selection(OWNER, ctx.sid))["method"][
+            "permission_status"
+        ] != "active"
+        with pytest.raises(CapabilityError):
+            await svc.prepare(OWNER, ctx.sid, scene="method")
     assert not ctx.remote.calls
 
 
@@ -367,11 +380,12 @@ async def test_old_attempt_poll_cannot_revoke_after_attempt_has_finished(
 @pytest.mark.parametrize(
     "change", ["expiry", "grant_expiry", "child_expiry", "parent_scope", "revoked"]
 )
-async def test_runtime_guard_rechecks_ancestors_even_while_resource_record_is_active(
-    db, change
+@pytest.mark.parametrize("delegated", [False, True])
+async def test_runtime_guard_rechecks_each_path_even_while_resource_record_is_active(
+    db, change, delegated
 ):
     ctx = await setup(db)
-    await confirm(db, ctx)
+    await confirm(db, ctx, delegated=delegated)
     opened, _ = await prepare(db, ctx)
     async with db() as session:
         repo = WorkbenchRepository(session)
@@ -408,4 +422,48 @@ async def test_runtime_guard_rechecks_ancestors_even_while_resource_record_is_ac
         assert attempt["refs"]["permission_revocation"]
         assert ctx.record.expires_at > datetime.now(UTC)
         assert ctx.record.status == "active"
+        assert not ctx.remote.calls
+
+
+async def test_shorter_grant_and_revocation_leave_another_invocation_intact(db):
+    from app.application.workbench.execution_plan import execution_for_task
+    from app.application.workbench.method_access import declared_access
+    from app.application.workbench.method_authorizations import (
+        confirm_method_permissions,
+        permission_status,
+    )
+    from app.application.workbench.method_capabilities import step_scope
+    from app.domain.workbench.capabilities import MethodPermissionRevoke
+
+    ctx = await setup(db, include_report=True)
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        async with repo.transaction():
+            task = await repo.get_task(ctx.tid, for_update=True)
+            view = await execution_for_task(repo, task)
+            other = step_scope({**task, "current_step": 1}, view.pack.step(1))
+            [asset] = await repo.capability_assets(OWNER)
+            other_access = {ctx.key: declared_access(other, OPERATION)}
+            sibling = await confirm_method_permissions(
+                repo, OWNER, other, other_access, {ctx.key: asset}
+            )
+        detail = {"authorization": sibling}
+        assert await permission_status(repo, OWNER, other, detail) == "active"
+    current = await confirm(db, ctx, delegated=True)
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        assert await permission_status(repo, OWNER, other, detail) == "active"
+        svc = ctx.service(repo)
+        result = await svc.revoke_method_permissions(
+            OWNER,
+            ctx.sid,
+            MethodPermissionRevoke(
+                revision=current["revision"],
+                method_context=current["method"]["context"],
+            ),
+        )
+        assert result["method"]["permission_status"] == "revoked"
+        assert await permission_status(repo, OWNER, other, detail) == "active"
+        parent = await repo.method_authorization(OWNER, sibling["call_id"])
+        assert [g["grant_id"] for g in parent["grants"]] == sibling["grants"]
         assert not ctx.remote.calls

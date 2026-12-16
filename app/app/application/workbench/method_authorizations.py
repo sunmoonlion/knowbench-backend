@@ -5,7 +5,7 @@ from uuid import UUID
 
 from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench.method_calls import (
-    matches_step_digest,
+    matches_step,
     root_call,
     step_identity,
 )
@@ -49,46 +49,49 @@ async def delegation_binding(repo, scope):
 
 
 async def check_resource_authorities(repo, owner, scope, grants, catalog=None):
-    """Revalidate resource evidence independently of the owner's confirmation."""
-    backed = [g for g in grants if g.resource_authority is not None]
-    if not backed:
-        return
-    binding = await delegation_binding(repo, scope)
-    if binding is None:
-        raise CapabilityError("Resource delegation requires an accepted child method")
-    catalog = catalog or ResourceDelegationCatalog()
-    # Rebuild the logical child from the host's accepted plan. Neither a grant
-    # document nor a caller-supplied parent id establishes invocation lineage.
+    """Resolve the exact invocation for direct and delegated permissions alike."""
     from app.application.workbench.execution_plan import _meta, execution_for_task
 
     task = scope["task"]
+    backed = [g for g in grants if g.resource_authority is not None]
+    if task.get("accepted_plan_version") is None:
+        if backed:
+            raise CapabilityError(
+                "Resource delegation requires an accepted child method"
+            )
+        return None
     root = await repo.call_by_key(
         owner, str(task["session_id"]), "task:" + str(task["id"])
     )
     view = await execution_for_task(repo, task)
-    if root is None or view is None or view.receipt is None:
-        raise CapabilityError("Resource delegation invocation is unavailable")
+    if (
+        root is None
+        or root["kind"] != "method"
+        or str(root["task_id"]) != str(task["id"])
+        or view is None
+        or view.receipt is None
+    ):
+        raise CapabilityError("Method invocation is unavailable")
     meta = _meta(view, int(task["current_step"]))
     identity, invocation_digest = step_identity(root["id"], meta)
     child = await repo.call_by_key(
         owner, str(task["session_id"]), "method:" + invocation_digest
     )
+    refs = (scope.get("attempt") or {}).get("refs") or {}
     if (
-        root.get("kind") != "method"
-        or str(root.get("task_id")) != str(task["id"])
-        or child is None
-        or child.get("kind") != "method"
-        or child.get("parent_call_id") != root["id"]
-        or str(child.get("task_id")) != str(task["id"])
-        or not matches_step_digest(child["digest"], invocation_digest, identity)
-        or any(child["detail"].get(key) != value for key, value in identity.items())
+        not matches_step(child, root, task, identity, invocation_digest)
+        or (refs.get("method_call_id") and refs["method_call_id"] != child["id"])
         or any(
-            not g.delegable and str(g.recipient_call_id) != child["id"] for g in backed
+            not g.delegable and str(g.recipient_call_id) != child["id"] for g in grants
         )
     ):
-        raise CapabilityError(
-            "Resource delegation differs from its accepted method invocation"
-        )
+        raise CapabilityError("Permission differs from its accepted method invocation")
+    if not backed:
+        return child["id"]
+    binding = await delegation_binding(repo, scope)
+    if binding is None:
+        raise CapabilityError("Resource delegation requires an accepted child method")
+    catalog = catalog or ResourceDelegationCatalog()
     try:
         for grant in backed:
             if grant.connection_id is None or grant.connection_revision is None:
@@ -107,6 +110,7 @@ async def check_resource_authorities(repo, owner, scope, grants, catalog=None):
                 raise ValueError("Delegated authority exceeds its resource expiry")
     except ValueError as exc:
         raise CapabilityError("Resource delegation is no longer valid") from exc
+    return child["id"]
 
 
 async def confirm_method_permissions(
@@ -116,6 +120,7 @@ async def confirm_method_permissions(
     access: dict,
     assets_by_tool: dict,
     *,
+    expires_at: datetime | None = None,
     delegations=None,
     resource_delegations=None,
 ) -> dict:
@@ -137,7 +142,14 @@ async def confirm_method_permissions(
     )
     previous = await repo.method_authorization(owner, root["id"], lock=True)
     current = MethodAuthorization.model_validate(previous) if previous else None
-    expiry = datetime.now(UTC) + timedelta(hours=METHOD_SCOPE_HOURS)
+    now = datetime.now(UTC)
+    expiry = now + timedelta(hours=METHOD_SCOPE_HOURS)
+    if expires_at is not None:
+        if expires_at.tzinfo is None or not now < expires_at <= expiry:
+            raise CapabilityError(
+                "Method permission deadline is outside the allowed term"
+            )
+        expiry = expires_at
     method_id = scope["step"].step_id
     delegations = delegations or {}
     if not set(delegations) <= access.keys():
@@ -168,7 +180,10 @@ async def confirm_method_permissions(
             raise CapabilityError(
                 "Resource delegation does not cover this method"
             ) from exc
-        expiry = min(expiry, *(record.expires_at for record in records.values()))
+        upstream = min(record.expires_at for record in records.values())
+        if expires_at and expires_at > upstream:
+            raise CapabilityError("Method permission outlasts its resource authority")
+        expiry = min(expiry, upstream)
     granted = tuple(
         PermissionGrant(
             grant_id=digest([scope["context"], key]),
@@ -185,11 +200,15 @@ async def confirm_method_permissions(
         )
         for key, value in access.items()
     )
+    live = (
+        current
+        if current and not current.revoked and current.expires_at > now
+        else None
+    )
     retained = tuple(
         g
-        for g in (current.grants if current and not current.revoked else ())
-        if g.confirmation_context != scope["context"]
-        and g.expires_at > datetime.now(UTC)
+        for g in (live.grants if live else ())
+        if g.confirmation_context != scope["context"] and g.expires_at > now
     )
     authorization = MethodAuthorization(
         call_id=UUID(root["id"]),
@@ -198,7 +217,8 @@ async def confirm_method_permissions(
         parent_revision=None,
         method_id=str(task["profile_id"]),
         revoked=False,
-        expires_at=expiry,
+        # The parent covers all active paths. Each grant and child keeps its own deadline.
+        expires_at=max(expiry, live.expires_at) if live else expiry,
         grants=(*retained, *granted),
     )
     await repo.save_method_authorization(
@@ -212,7 +232,7 @@ async def confirm_method_permissions(
     if call["id"] != root["id"]:
         previous_child = await repo.method_authorization(owner, call["id"], lock=True)
         child = delegate(
-            authorization,
+            authorization.model_copy(update={"expires_at": expiry}),
             call_id=UUID(call["id"]),
             method_id=method_id,
             requirements=granted,
@@ -240,6 +260,8 @@ async def confirm_method_permissions(
     return {
         "call_id": root["id"],
         "revision": authorization.revision,
+        "invocation_id": call["id"],
+        "expires_at": expiry.isoformat(),
         "grants": [g.grant_id for g in granted],
     }
 
@@ -271,9 +293,18 @@ async def permission_status(
         return "unconfirmed"
     parent = MethodAuthorization.model_validate(raw)
     now = datetime.now(UTC)
-    if parent.revoked:
+    if confirmation.get("withdrawn") or parent.revoked:
         return "revoked"
-    if parent.expires_at <= now:
+    if (
+        not confirmation.get("expires_at")
+        or not confirmation.get("invocation_id")
+        or not 0 < confirmation.get("revision", 0) <= parent.revision
+    ):
+        return "unconfirmed"
+    if (
+        parent.expires_at <= now
+        or datetime.fromisoformat(confirmation["expires_at"]) <= now
+    ):
         return "expired"
     wanted = set(confirmation.get("grants", []))
     grants = {
@@ -286,14 +317,15 @@ async def permission_status(
     if any(grants[key].expires_at <= now for key in wanted):
         return "expired"
     try:
-        await check_resource_authorities(
+        child_id = await check_resource_authorities(
             repo, owner, scope, [grants[key] for key in wanted], resource_delegations
         )
     except CapabilityError:
         return "unconfirmed"
-    refs = (scope.get("attempt") or {}).get("refs") or {}
-    if refs.get("method_call_id"):
-        child_raw = await repo.method_authorization(owner, refs["method_call_id"])
+    if confirmation["invocation_id"] != (child_id or root["id"]):
+        return "unconfirmed"
+    if child_id:
+        child_raw = await repo.method_authorization(owner, child_id)
         if child_raw is None:
             return "unconfirmed"
         child = MethodAuthorization.model_validate(child_raw)
@@ -301,6 +333,11 @@ async def permission_status(
             return "revoked"
         if child.expires_at <= now:
             return "expired"
+        if (
+            str(child.call_id) != child_id
+            or {g.grant_id for g in child.grants} != wanted
+        ):
+            return "unconfirmed"
         try:
             check_delegation(parent, child, now=now)
         except CapabilityError:
@@ -316,10 +353,7 @@ async def bind_method_permissions(
     *,
     resource_delegations=None,
 ) -> str:
-    """Bind the accepted-plan method invocation, not a caller-supplied parent ID."""
-    from app.application.workbench.execution_plan import _meta, execution_for_task
-    from app.application.workbench.method_calls import step_call
-
+    """Dispatch may bind only the exact, already confirmed invocation."""
     task = scope["task"]
     confirmation = selected.get("authorization")
     root = await root_call(repo, task)
@@ -329,7 +363,14 @@ async def bind_method_permissions(
     if raw is None:
         raise CapabilityError("Method authorization is unavailable")
     parent = MethodAuthorization.model_validate(raw)
-    if parent.revoked or parent.expires_at <= datetime.now(UTC):
+    now = datetime.now(UTC)
+    if (
+        parent.revoked
+        or parent.expires_at <= now
+        or confirmation.get("withdrawn")
+        or not confirmation.get("expires_at")
+        or datetime.fromisoformat(confirmation["expires_at"]) <= now
+    ):
         raise CapabilityError("Method authorization expired or was revoked")
     allowed = set(confirmation["grants"])
     grants = tuple(g for g in parent.grants if g.grant_id in allowed)
@@ -337,9 +378,12 @@ async def bind_method_permissions(
         g.confirmation_context != scope["context"] for g in grants
     ):
         raise CapabilityError("Method permission confirmation changed")
-    await check_resource_authorities(repo, owner, scope, grants, resource_delegations)
-    view = await execution_for_task(repo, task)
-    if view is None or view.receipt is None:
+    child_id = await check_resource_authorities(
+        repo, owner, scope, grants, resource_delegations
+    )
+    if confirmation.get("invocation_id") != (child_id or root["id"]):
+        raise CapabilityError("Method invocation differs from the authorization")
+    if not child_id:
         # A fixed workflow has no independently registered method children.
         if any(
             g.expires_at <= datetime.now(UTC)
@@ -350,27 +394,14 @@ async def bind_method_permissions(
                 "Method direct authorization changed; reconfirm the step"
             )
         return root["id"]
-    call = await step_call(repo, task, _meta(view, int(task["current_step"])))
-    existing = await repo.method_authorization(owner, call["id"], lock=True)
-    if existing:
-        child = MethodAuthorization.model_validate(existing)
-        check_delegation(parent, child)
-        if {g.grant_id for g in child.grants} != allowed:
-            raise CapabilityError("Method authorization changed; reconfirm the step")
-    else:
-        child = delegate(
-            parent,
-            call_id=UUID(call["id"]),
-            method_id=scope["step"].step_id,
-            requirements=grants,
-        )
-        await repo.save_method_authorization(
-            owner,
-            str(task["session_id"]),
-            child.model_dump(mode="json"),
-            previous=0,
-        )
-    return call["id"]
+    existing = await repo.method_authorization(owner, child_id, lock=True)
+    if not existing:
+        raise CapabilityError("Method child authorization is unavailable")
+    child = MethodAuthorization.model_validate(existing)
+    check_delegation(parent, child)
+    if str(child.call_id) != child_id or {g.grant_id for g in child.grants} != allowed:
+        raise CapabilityError("Method authorization changed; reconfirm the step")
+    return child_id
 
 
 async def check_method_permissions(
