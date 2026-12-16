@@ -725,7 +725,7 @@ class WorkbenchStore(Protocol):
         ...
 
     async def cancel_pending_interactions(
-        self, *, task_id: str, reason: str
+        self, *, task_id: str, reason: str, attempt_id: str | None = None
     ) -> int: ...
 
     async def put_artifact(
@@ -949,6 +949,12 @@ class WorkbenchStore(Protocol):
     async def revoke_native_grants(
         self, task_id: str, owner: str, ids: list[str]
     ) -> list[str]: ...
+
+    async def approval_receipt(
+        self, interaction_id: str, owner: str
+    ) -> dict[str, Any] | None:
+        """Status only for a consumed owner interaction. Never return the previous form."""
+        ...
 
     async def native_dispatch(
         self, channel_id: str, rpc_id: Any, thread: str, turn: str

@@ -1137,6 +1137,45 @@
   "ActionDecision": {
     "additionalProperties": false,
     "properties": {
+      "interaction_id": {
+        "anyOf": [
+          {
+            "format": "uuid",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Interaction Id"
+      },
+      "answer_id": {
+        "anyOf": [
+          {
+            "format": "uuid",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Answer Id"
+      },
+      "target_state_version": {
+        "anyOf": [
+          {
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Target State Version"
+      },
       "remember_read": {
         "default": false,
         "title": "Remember Read",
@@ -3470,6 +3509,107 @@
         "title": "AttachmentPreview",
         "type": "object"
       },
+      "BusinessDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "enum": [
+              "pending",
+              "consumed",
+              "cancelled",
+              "expired"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "target_state_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target State Version"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "options": {
+            "items": {
+              "enum": [
+                "accept",
+                "accept_read_scope",
+                "decline"
+              ],
+              "type": "string"
+            },
+            "title": "Options",
+            "type": "array"
+          },
+          "choice": {
+            "anyOf": [
+              {
+                "enum": [
+                  "accept",
+                  "accept_read_scope",
+                  "decline"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Choice"
+          },
+          "answer_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answer Id"
+          },
+          "decided_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided At"
+          }
+        },
+        "required": [
+          "status",
+          "target_state_version",
+          "expires_at",
+          "options",
+          "choice",
+          "answer_id",
+          "decided_at"
+        ],
+        "title": "BusinessDecision",
+        "type": "object"
+      },
       "CallDetail": {
         "additionalProperties": false,
         "properties": {
@@ -4805,6 +4945,17 @@
     },
     "additionalProperties": false,
     "properties": {
+      "business_decision": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/BusinessDecision"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
       "receipt_retry_at": {
         "anyOf": [
           {
@@ -5016,9 +5167,121 @@
         "title": "AttachmentPreview",
         "type": "object"
       },
+      "BusinessDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "enum": [
+              "pending",
+              "consumed",
+              "cancelled",
+              "expired"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "target_state_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target State Version"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "options": {
+            "items": {
+              "enum": [
+                "accept",
+                "accept_read_scope",
+                "decline"
+              ],
+              "type": "string"
+            },
+            "title": "Options",
+            "type": "array"
+          },
+          "choice": {
+            "anyOf": [
+              {
+                "enum": [
+                  "accept",
+                  "accept_read_scope",
+                  "decline"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Choice"
+          },
+          "answer_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answer Id"
+          },
+          "decided_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided At"
+          }
+        },
+        "required": [
+          "status",
+          "target_state_version",
+          "expires_at",
+          "options",
+          "choice",
+          "answer_id",
+          "decided_at"
+        ],
+        "title": "BusinessDecision",
+        "type": "object"
+      },
       "Call": {
         "additionalProperties": false,
         "properties": {
+          "business_decision": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BusinessDecision"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "receipt_retry_at": {
             "anyOf": [
               {
@@ -7100,9 +7363,121 @@
         "title": "AttachmentPreview",
         "type": "object"
       },
+      "BusinessDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "enum": [
+              "pending",
+              "consumed",
+              "cancelled",
+              "expired"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "target_state_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target State Version"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "options": {
+            "items": {
+              "enum": [
+                "accept",
+                "accept_read_scope",
+                "decline"
+              ],
+              "type": "string"
+            },
+            "title": "Options",
+            "type": "array"
+          },
+          "choice": {
+            "anyOf": [
+              {
+                "enum": [
+                  "accept",
+                  "accept_read_scope",
+                  "decline"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Choice"
+          },
+          "answer_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answer Id"
+          },
+          "decided_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided At"
+          }
+        },
+        "required": [
+          "status",
+          "target_state_version",
+          "expires_at",
+          "options",
+          "choice",
+          "answer_id",
+          "decided_at"
+        ],
+        "title": "BusinessDecision",
+        "type": "object"
+      },
       "Call": {
         "additionalProperties": false,
         "properties": {
+          "business_decision": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BusinessDecision"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "receipt_retry_at": {
             "anyOf": [
               {
@@ -8718,9 +9093,121 @@
         "title": "AttachmentPreview",
         "type": "object"
       },
+      "BusinessDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "enum": [
+              "pending",
+              "consumed",
+              "cancelled",
+              "expired"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "target_state_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target State Version"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "options": {
+            "items": {
+              "enum": [
+                "accept",
+                "accept_read_scope",
+                "decline"
+              ],
+              "type": "string"
+            },
+            "title": "Options",
+            "type": "array"
+          },
+          "choice": {
+            "anyOf": [
+              {
+                "enum": [
+                  "accept",
+                  "accept_read_scope",
+                  "decline"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Choice"
+          },
+          "answer_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answer Id"
+          },
+          "decided_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided At"
+          }
+        },
+        "required": [
+          "status",
+          "target_state_version",
+          "expires_at",
+          "options",
+          "choice",
+          "answer_id",
+          "decided_at"
+        ],
+        "title": "BusinessDecision",
+        "type": "object"
+      },
       "Call": {
         "additionalProperties": false,
         "properties": {
+          "business_decision": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BusinessDecision"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "receipt_retry_at": {
             "anyOf": [
               {

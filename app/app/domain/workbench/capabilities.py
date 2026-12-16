@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from typing import Any, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -149,6 +150,9 @@ class SelectionPut(Strict):
 
 
 class ActionDecision(Strict):
+    interaction_id: UUID | None = None
+    answer_id: UUID | None = None
+    target_state_version: int | None = Field(default=None, strict=True, ge=0)
     remember_read: bool = Field(default=False, strict=True)
 
     decision: Literal["accept", "decline"]

@@ -129,8 +129,22 @@ async def check_runtime_method(
             raise CapabilityError("Method is waiting outside the current operation")
         interaction = await repo.get_interaction(str(task["active_interaction_id"]))
         subject = (interaction.get("prompt") or {}).get("subject") or {}
+        native_sibling = (
+            interaction["kind"] == "tool_approval"
+            and interaction["status"] == "pending"
+            and subject.get("approval_kind") == "codex"
+            and subject.get("request_id")
+            and subject.get("native_binding")
+            and subject.get("turnId")
+            and subject.get("turnId") == runtime.get("turn_id")
+            and subject.get("threadId")
+            and subject.get("threadId") == session.get("thread_id")
+            and subject.get("turnId")
+            == (attempt.get("refs") or {}).get("runtime_turn_id")
+            and interaction["target_state_version"] == task["state_version"]
+        )
         if (
-            not subject.get("capability_call_id")
+            not (subject.get("capability_call_id") or native_sibling)
             or str(interaction.get("task_id")) != str(task["id"])
             or str(interaction.get("attempt_id")) != str(attempt["id"])
         ):

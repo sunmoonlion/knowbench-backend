@@ -302,6 +302,7 @@ class FormalMethodCalls:
                     {"value": "decline", "label": "拒绝"},
                 ],
                 subject={
+                    "approval_kind": "business",
                     "capability_call_id": child_id,
                     "method_call_id": root_id,
                     "reference": frozen.reference.model_dump(mode="json"),
@@ -595,10 +596,11 @@ class FormalMethodCalls:
                 raise Forbidden("Formal action has no matching method invocation")
             child = await self.repo.capability_call(owner, child_call_id, lock=True)
             frozen = self._check_pair(owner, session_id, root, child)
-            if child["status"] != "awaiting_approval":
+            from app.application.workbench.business_approval import business_response
+
+            response = await business_response(self.repo, owner, child, body)
+            if response is None:
                 return await self._project(owner, session_id, root)
-            if body.subject_digest != child["digest"]:
-                raise Forbidden("Approval does not match this formal operation")
             resolved = None
             intent = child["detail"]
             if body.decision == "accept":
@@ -631,7 +633,8 @@ class FormalMethodCalls:
             await Ledger(self.repo).respond_interaction(
                 child["interaction_id"],
                 token=body.token,
-                response={"decision": body.decision},
+                response=response,
+                target_state_version=body.target_state_version,
                 owner_actor_id=owner,
                 subject_digest=body.subject_digest,
             )

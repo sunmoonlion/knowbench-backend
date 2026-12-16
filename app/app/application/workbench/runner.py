@@ -1910,6 +1910,7 @@ class SandboxLink:
             if (
                 attempt["task_id"] != task["id"]
                 or attempt["status"] != "RUNNING"
+                or (attempt.get("refs") or {}).get("permission_revocation")
                 or (attempt.get("refs") or {}).get("runtime_turn_id")
                 != summary["turnId"]
             ):

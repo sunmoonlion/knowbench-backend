@@ -26,6 +26,10 @@ async def answer_interaction(
 ) -> dict[str, Any]:
     async with repo.transaction():
         it = await repo.get_interaction(interaction_id, owner_actor_id=owner_actor_id)
+        if (it.get("prompt") or {}).get("subject", {}).get("capability_call_id"):
+            from app.domain.workbench.errors import InteractionRejected
+
+            raise InteractionRejected("Business decisions require the original action")
         result = await Ledger(repo).respond_interaction(
             interaction_id,
             token=token,
@@ -34,6 +38,13 @@ async def answer_interaction(
             subject_digest=subject_digest,
             target_state_version=target_state_version,
         )
+        if result.get("replayed"):
+            return result
+        if response.get("answer_id") and it["kind"] == "tool_approval":
+            result["native_decision"] = {
+                "answer_id": response["answer_id"],
+                "decision": response["decision"],
+            }
         if it["task_id"] is not None and result.get("state") == "QUEUED":
             session = await repo.get_session(str(it["session_id"]))
             await repo.enqueue_command(

@@ -198,6 +198,11 @@ async def test_current_revision_after_late_usage_and_other_tab(db, make_client):
         ).status_code == 409
         actual = (await http.get(url)).json()["interaction"]
         assert actual["decision"]["chosen"] == "accept"
+        assert actual["decision"]["receipt"] == {
+            "kind": "codex",
+            "delivery": "submitted",
+            "outcome": None,
+        }
         assert not actual["pending"]["options"] and not actual["subject"]
         (other,) = (await http.get("/api/workbench/interactions")).json()[
             "interactions"
@@ -294,4 +299,63 @@ async def test_late_completion_does_not_cancel_new_questions_and_real_turn_end_p
                 {"s": sid},
             )
             == 0
+        )
+
+
+async def test_native_two_answer_ids_return_original_and_queue_one_reply(
+    db, make_client
+):
+    import asyncio
+    from uuid import uuid4
+
+    sid, tid, aid = await start(db)
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        first = await ask(Ledger(repo), tid, aid, "a")
+        await ask(Ledger(repo), tid, aid, "b")
+        version = (await repo.get_task(tid))["state_version"]
+    url = "/api/workbench/interactions/" + first["interaction_id"] + "/respond"
+    payload = {
+        "token": first["token"],
+        "subject_digest": digest_for("a"),
+        "target_state_version": version,
+    }
+    allow = payload | {"decision": "accept", "answer_id": str(uuid4())}
+    decline = payload | {"decision": "decline", "answer_id": str(uuid4())}
+    async with make_client(OWNER) as http:
+        one, two = await asyncio.gather(
+            http.post(url, json=allow), http.post(url, json=decline)
+        )
+        assert one.status_code == two.status_code == 200, (one.text, two.text)
+        original = one.json()["native_decision"]
+        assert two.json()["native_decision"] == original
+        assert original in [
+            {"decision": x["decision"], "answer_id": x["answer_id"]}
+            for x in [allow, decline]
+        ]
+        assert "token" not in one.text + two.text
+        opposite = decline if original["decision"] == "accept" else allow
+        assert (
+            await http.post(url, json=opposite | {"answer_id": original["answer_id"]})
+        ).status_code == 409
+        assert (
+            await http.post(url, json=allow | {"token": "wrong" * 8})
+        ).status_code == 409
+    async with db() as s:
+        assert (
+            await s.scalar(
+                text(
+                    "select count(*) from workbench_commands where session_id=:sid and kind='approval.respond'"
+                ),
+                {"sid": sid},
+            )
+            == 1
+        )
+        assert (
+            len(
+                await WorkbenchRepository(s).list_interactions(
+                    session_id=sid, status="pending"
+                )
+            )
+            == 1
         )

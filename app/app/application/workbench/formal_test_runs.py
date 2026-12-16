@@ -458,7 +458,20 @@ class FormalExecutions:
             )
         ):
             raise Forbidden("Action does not belong to this execution case")
-        await self.capabilities.decide(owner, call_id, body)
+        from pydantic import ValidationError
+
+        from app.domain.workbench.capabilities import ActionDecision
+
+        try:
+            answer = ActionDecision(
+                token=body.token,
+                decision=body.decision,
+                subject_digest=body.subject_digest,
+                interaction_id=call.get("interaction_id"),
+            )
+        except ValidationError as exc:
+            raise Forbidden("Invalid action decision") from exc
+        await self.capabilities.decide(owner, call_id, answer)
         return await self.status(subject, run_id, caller=caller)
 
     async def cancel(self, subject, run_id, *, caller):

@@ -760,9 +760,7 @@ class FormalHostCalls:
                 )
                 if call["id"] != call_id:
                     raise CapabilityError("Formal action was concurrently created")
-                intent = await self._authorize_envelope(
-                    owner, call, context, snapshot
-                )
+                intent = await self._authorize_envelope(owner, call, context, snapshot)
                 await self.repo.update_call(owner, call_id, "dispatching", intent)
                 if intent.get("script_quote"):
                     from app.application.workbench.script_budget import reserve
@@ -783,7 +781,12 @@ class FormalHostCalls:
                     refs={**(context.attempt.get("refs") or {}), **extra_refs},
                 )
                 if intent.get("execution_kind") != "formal_instruction":
-                    envelope_dispatch = (call, context.asset, intent, context.knowbase_read)
+                    envelope_dispatch = (
+                        call,
+                        context.asset,
+                        intent,
+                        context.knowbase_read,
+                    )
             else:
                 opened = await Ledger(self.repo).open_interaction(
                     task_id,
@@ -815,6 +818,7 @@ class FormalHostCalls:
                             {"value": "decline", "label": "拒绝"},
                         ],
                         subject={
+                            "approval_kind": "business",
                             "capability_call_id": call_id,
                             "connection": context.asset["name"],
                             **(
@@ -911,7 +915,7 @@ class FormalHostCalls:
             return await self.capabilities._dispatch_call(
                 owner, d_call, d_asset, d_intent, d_kb
             )
-        return public_call(call)
+        return public_call(await self.repo.capability_call(owner, call["id"]))
 
     @staticmethod
     def pending_invocation(task, call):
@@ -1004,10 +1008,11 @@ class FormalHostCalls:
                 str(peek["task_id"]), owner_actor_id=owner, for_update=True
             )
             call = await self.repo.capability_call(owner, peek["id"], lock=True)
-            if call["status"] != "awaiting_approval":
+            from app.application.workbench.business_approval import business_response
+
+            response = await business_response(self.repo, owner, call, body)
+            if response is None:
                 return public_call(call)
-            if body.subject_digest != call["digest"]:
-                raise Forbidden("Approval does not match the operation")
             host = self.pending_invocation(task, call)
             intent = call["detail"]
             context = None
@@ -1016,7 +1021,8 @@ class FormalHostCalls:
             await Ledger(self.repo).respond_interaction(
                 call["interaction_id"],
                 token=body.token,
-                response={"decision": body.decision},
+                response=response,
+                target_state_version=body.target_state_version,
                 owner_actor_id=owner,
                 subject_digest=body.subject_digest,
             )

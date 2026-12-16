@@ -549,7 +549,7 @@ async def test_set_scope_covers_subsets_without_combining_approvals_and_filters_
         )["status"] == "succeeded"
 
 
-@pytest.mark.parametrize("surface", ["card", "interaction"])
+@pytest.mark.parametrize("surface", ["card", "interaction", "race"])
 async def test_http_approval_and_revoke_use_authenticated_owner_receipt(
     db, monkeypatch, surface
 ):
@@ -587,6 +587,50 @@ async def test_http_approval_and_revoke_use_authenticated_owner_receipt(
     ) as http:
         path = "/api/workbench/capability-calls/" + pending["id"]
         body = approval(pending).model_dump() | {"remember_read": True}
+        if surface == "race":
+            from uuid import uuid4
+
+            first, second = str(uuid4()), str(uuid4())
+            alternate = (
+                "/api/workbench/interactions/" + pending["interaction_id"] + "/respond"
+            )
+            action = body | {
+                "interaction_id": pending["interaction_id"],
+                "answer_id": first,
+            }
+            denial = {
+                "answer_id": second,
+                "token": body["token"],
+                "subject_digest": body["subject_digest"],
+                "decision": "decline",
+            }
+            one, two = await asyncio.gather(
+                http.post(path + "/decision", json=action),
+                http.post(alternate, json=denial),
+            )
+            assert one.status_code == two.status_code == 200, (one.text, two.text)
+            recorded = one.json()["business_decision"]
+            assert recorded == two.json()["business_decision"]
+            assert recorded["options"] == [] and recorded["status"] == "consumed"
+            allowed = recorded["choice"] == "accept_read_scope"
+            assert recorded["answer_id"] == (first if allowed else second)
+            assert len(remote.calls) == int(allowed)
+            collision = await http.post(
+                alternate,
+                json=denial
+                | {
+                    "answer_id": recorded["answer_id"],
+                    "decision": "decline" if allowed else "accept",
+                },
+            )
+            assert collision.status_code == 409
+            repeated = await http.post(path + "/decision", json=action)
+            assert (
+                repeated.status_code == 200
+                and repeated.json()["business_decision"] == recorded
+            )
+            assert len(remote.calls) == int(allowed)
+            return
         if surface == "card":
             receipt = await http.post(path + "/decision", json=body)
         else:
@@ -606,6 +650,23 @@ async def test_http_approval_and_revoke_use_authenticated_owner_receipt(
         assert listed.status_code == 200, listed.text
         calls = listed.json()["calls"]
         assert len(calls) == 1 and calls[0]["detail"]["approval"]["granted"]
+        assert calls[0]["business_decision"] == receipt.json()["business_decision"]
+        assert calls[0]["business_decision"]["choice"] == "accept_read_scope"
+        async with db() as s:
+            from app.application.workbench.expert_desk import ExpertDesk
+
+            review = await ExpertDesk(WorkbenchRepository(s, browser_view=True)).review(
+                pending["interaction_id"], owner_actor_id=OWNER
+            )
+        assert (
+            not review["subject"]
+            and review["decision"]["chosen"] == "accept_read_scope"
+        )
+        assert review["decision"]["receipt"] == {
+            "kind": "business",
+            "status": "succeeded",
+            "call_id": pending["id"],
+        }
         missing = await http.get(
             f"/api/workbench/sessions/{sid}/capability-calls", params={"call_id": sid}
         )
@@ -646,3 +707,64 @@ async def test_read_hint_or_empty_purpose_cannot_create_scope(db, reason):
                 approval(first).model_copy(update={"remember_read": True}),
             )
         assert not remote.calls
+
+
+@pytest.mark.parametrize("bad", ["subject_digest", "token", "identity", "category"])
+async def test_completed_action_rechecks_the_original_decision_before_replay(db, bad):
+    from uuid import uuid4
+
+    from app.domain.workbench.errors import WorkbenchError
+
+    remote = Records()
+    sid, _, key, token = await setup(db, remote, READ)
+    async with db() as s:
+        svc = service(WorkbenchRepository(s), remote, operations=(READ_POLICY,))
+        first = await prompt(svc, sid, token, key, {"id": "a"}, "original")
+        answer = approval(first)
+        done = await svc.decide(OWNER, first["id"], answer)
+        assert done["status"] == "succeeded"
+        if bad == "category":
+            async with svc.repo.transaction():
+                await s.execute(
+                    text("""UPDATE workbench_interactions
+                  SET prompt=jsonb_set(prompt,'{subject,approval_kind}','"codex"'::jsonb)
+                  WHERE id=:id"""),
+                    {"id": first["interaction_id"]},
+                )
+        else:
+            change = {
+                "subject_digest": {"subject_digest": "0" * 64},
+                "token": {"token": "x" * 32},
+                "identity": {"interaction_id": uuid4()},
+            }[bad]
+            answer = answer.model_copy(update=change)
+        with pytest.raises(WorkbenchError):
+            await svc.decide(OWNER, first["id"], answer)
+        assert len(remote.calls) == 1
+
+
+async def test_changed_read_offer_cannot_create_a_remembered_permission(db):
+    from app.domain.workbench.errors import WorkbenchError
+
+    remote = Records()
+    sid, _, key, token = await setup(db, remote, READ)
+    async with db() as s:
+        svc = service(WorkbenchRepository(s), remote, operations=(READ_POLICY,))
+        first = await prompt(svc, sid, token, key, {"id": "a"}, "scope")
+        async with svc.repo.transaction():
+            await s.execute(
+                text("""UPDATE workbench_interactions
+                SET prompt=jsonb_set(prompt,'{options}',(prompt->'options')-1)
+                WHERE id=:id"""),
+                {"id": first["interaction_id"]},
+            )
+        with pytest.raises(WorkbenchError):
+            await svc.decide(
+                OWNER,
+                first["id"],
+                approval(first).model_copy(update={"remember_read": True}),
+            )
+        assert not remote.calls
+        assert not (await svc.repo.capability_call(OWNER, first["id"]))[
+            "read_scope_key"
+        ]

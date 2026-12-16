@@ -2409,7 +2409,10 @@ class WorkbenchRepository(
     async def task_waits(self, task_id: str) -> list[dict[str, Any]]:
         rows = await self.session.execute(
             text("""select id, session_id, task_id, attempt_id, audience, target_state_version,
-                           kind, prompt->'subject'->>'request_id' as request_id
+                           kind, prompt->'subject'->>'request_id' as request_id,
+                           prompt->'subject'->>'capability_call_id' as capability_call_id,
+                           prompt->'subject'->>'threadId' as thread_id,
+                           prompt->'subject'->>'turnId' as turn_id
                     from workbench_interactions where task_id=:task and status='pending'
                     order by created_at, id for update"""),
             {"task": task_id},
@@ -2454,11 +2457,14 @@ class WorkbenchRepository(
         )
         return r.scalar_one_or_none() is not None
 
-    async def cancel_pending_interactions(self, *, task_id: str, reason: str) -> int:
+    async def cancel_pending_interactions(
+        self, *, task_id: str, reason: str, attempt_id: str | None = None
+    ) -> int:
         r = await self.session.execute(
             text("""update workbench_interactions set status = 'cancelled', response = cast(:r as jsonb), consumed_at = now()
-                    where task_id = :t and status = 'pending' returning id"""),
-            {"r": _j({"cancelled": reason}), "t": task_id},
+                    where task_id = :t and status = 'pending'
+                    and (cast(:attempt as uuid) is null or attempt_id=:attempt) returning id"""),
+            {"r": _j({"cancelled": reason}), "t": task_id, "attempt": attempt_id},
         )
         return len(r.all())
 
@@ -4304,6 +4310,59 @@ class WorkbenchRepository(
             {"task": task_id, "owner": owner, "ids": ids},
         )
         return [str(row) for row in rows.scalars()]
+
+    async def approval_receipt(
+        self, interaction_id: str, owner: str
+    ) -> dict[str, Any] | None:
+        record = (
+            (
+                await self.session.execute(
+                    text(f"""
+        select c.id as call_id,c.status as call_state,a.sent_at,a.resolved_at,a.outcome,
+               i.prompt->'subject'->>'approval_kind' as kind
+          from workbench_interactions i
+          join workbench_sessions s on s.id=i.session_id
+          left join workbench_calls c on c.interaction_id=i.id and c.owner_actor_id=s.owner_actor_id
+            and c.session_id=i.session_id and c.task_id is not distinct from i.task_id
+            and c.attempt_id is not distinct from i.attempt_id and c.digest=i.subject_digest
+            and c.origin='managed' and i.prompt->'subject'->>'capability_call_id'=c.id::text
+            and i.prompt->'subject'->>'request_id' is null
+          left join workbench_approval_log a on a.interaction_id=i.id and a.session_id=s.id
+            and a.task_id is not distinct from i.task_id and a.channel_id is not null
+            and a.request_id=i.prompt->'subject'->>'request_id' and a.source='user'
+            and a.decision=i.response->>'decision'
+         where i.id=:iid and i.status='consumed' and i.kind='tool_approval'
+           and i.responded_by=:owner and s.owner_actor_id=:owner and {_owner_wait("i", self.browser_view)}
+         limit 2
+        """),
+                    {"iid": interaction_id, "owner": owner},
+                )
+            )
+            .mappings()
+            .all()
+        )
+        if len(record) != 1:
+            return None
+        row = record[0]
+        if row["call_id"] and row["kind"] in (None, "business"):
+            return {
+                "kind": "business",
+                "call_id": str(row["call_id"]),
+                "status": row["call_state"],
+            }
+        if row["kind"] == "codex" and not row["call_id"]:
+            return {
+                "kind": "codex",
+                "delivery": "resolved"
+                if row["resolved_at"]
+                else "sent"
+                if row["sent_at"]
+                else "submitted",
+                "outcome": row["outcome"]
+                if row["outcome"] in ("completed", "failed", "declined")
+                else None,
+            }
+        return None
 
     async def native_dispatch(
         self, channel_id: str, rpc_id: Any, thread: str, turn: str

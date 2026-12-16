@@ -203,6 +203,7 @@ class Handover(Strict):
 
 
 class RespondInteraction(Strict):
+    answer_id: uuid.UUID | None = None
     task_permission_digest: str | None = Field(default=None, pattern="^[a-f0-9]{64}$")
     target_state_version: int | None = Field(default=None, strict=True, ge=0)
     token: str = Field(min_length=16)
@@ -1874,16 +1875,21 @@ async def respond_interaction(
         if capability_call:
             from app.bootstrap.workbench import capability_service
             from app.domain.workbench.capabilities import ActionDecision
+            from app.domain.workbench.capability_contract import BusinessDecision
 
             if (
                 body.decision not in ("accept", "decline", "accept_read_scope")
                 or not body.subject_digest
+                or not re.fullmatch("[0-9a-f]{64}", body.subject_digest)
+                or len(body.token) > 256
+                or body.answer is not None
+                or body.amount is not None
             ):
                 raise HTTPException(
                     status_code=422,
                     detail="Choose an offered connector approval decision with its subject digest",
                 )
-            await capability_service(repo).decide(
+            resolved = await capability_service(repo).decide(
                 _actor(principal),
                 capability_call,
                 ActionDecision(
@@ -1891,15 +1897,30 @@ async def respond_interaction(
                     if body.decision == "accept_read_scope"
                     else body.decision,
                     remember_read=body.decision == "accept_read_scope",
+                    interaction_id=uuid.UUID(str(interaction["id"])),
+                    answer_id=body.answer_id,
+                    target_state_version=body.target_state_version,
                     token=body.token,
                     subject_digest=body.subject_digest,
                 ),
             )
+            decision_view = resolved.get("business_decision")
+            receipt = (
+                BusinessDecision.model_validate(decision_view)
+                if decision_view
+                else None
+            )
             return {
                 "interaction_id": interaction_id,
                 "session_id": str(interaction["session_id"]),
-                "consumed": True,
+                "consumed": receipt is not None and receipt.status == "consumed",
+                "business_decision": receipt.model_dump(mode="json")
+                if receipt
+                else None,
+                "status": resolved["status"],
             }
+        if body.answer_id and interaction["kind"] == "tool_approval":
+            response["answer_id"] = str(body.answer_id)
         # 消费交互，并排上接着驾驶 / 把答复送到 runner 的命令（与跑分身测试共用）
         result = await answer_interaction(
             repo,
@@ -1912,5 +1933,6 @@ async def respond_interaction(
         )
     except WorkbenchError as exc:
         raise _http(exc) from exc
-    await publish_commands_wakeup()
+    if not result.get("replayed"):
+        await publish_commands_wakeup()
     return result

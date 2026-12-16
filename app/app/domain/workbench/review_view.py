@@ -184,6 +184,12 @@ def review_view(
         "expires_at": expires,
         "created_at": interaction.get("created_at"),
     }
+    if (
+        subject.get("capability_call_id")
+        and subject.get("approval_kind", "business") == "business"
+    ):
+        where["about"] = "业务审批"
+        view["why"] = prompt.get("question")
     if subject.get("approval_kind") == "codex":
         where["about"] = prompt["title"]
         view["why"] = subject.get("reason") or "本次请求未提供理由"
@@ -220,7 +226,9 @@ def review_view(
     view["subject"] = {
         **(
             {"connector_call_id": subject["capability_call_id"]}
-            if subject.get("capability_call_id") and subject.get("data_transfer")
+            if subject.get("capability_call_id")
+            and subject.get("approval_kind", "business") == "business"
+            and not subject.get("request_id")
             else {}
         ),
         "digest": interaction.get("subject_digest"),
@@ -283,6 +291,10 @@ def review_view(
         else None,
     }
     if decided:
+        if subject.get("capability_call_id") and (
+            interaction.get("response") or {}
+        ).get("remember_read"):
+            view["decision"]["chosen"] = "accept_read_scope"
         chosen = view["decision"]["chosen"]
         view["decision"]["label"] = next(
             (

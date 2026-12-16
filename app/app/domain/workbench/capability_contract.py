@@ -275,7 +275,18 @@ class FormalModelCallDetail(CommonCallDetail):
     method_title: str
 
 
+class BusinessDecision(Strict):
+    status: Literal["pending", "consumed", "cancelled", "expired"]
+    target_state_version: int | None
+    expires_at: datetime | None
+    options: list[Literal["accept", "accept_read_scope", "decline"]]
+    choice: Literal["accept", "accept_read_scope", "decline"] | None
+    answer_id: UUID | None
+    decided_at: datetime | None
+
+
 class Call(Strict):
+    business_decision: BusinessDecision | None = None
     receipt_retry_at: datetime | None = None
     receipt_problem: str | None = None
     id: UUID

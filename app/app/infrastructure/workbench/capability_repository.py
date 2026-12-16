@@ -13,6 +13,34 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.domain.workbench.capabilities import default_selection
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
 
+# Both approval routes read the same original decision. Expose no answer token,
+# free text, native binding or vendor result through this projection.
+DECISION_VIEW = """
+ (select jsonb_build_object(
+     'status',case when i.status='pending' and i.expires_at<=statement_timestamp() then 'expired' else i.status end,
+     'target_state_version',i.target_state_version,
+     'expires_at',i.expires_at,
+     'options',case when i.status='pending' and (i.expires_at is null or i.expires_at>statement_timestamp())
+         and c.status='awaiting_approval'
+         then (select coalesce(jsonb_agg(opt->>'value'),'[]'::jsonb)
+            from jsonb_array_elements(i.prompt->'options') opt
+            where opt->>'value' in ('accept','accept_read_scope','decline'))
+         else '[]'::jsonb end,
+     'choice',case when i.status='consumed' and i.responded_by=c.owner_actor_id
+            then case when i.response->>'decision'='accept' and i.response->>'remember_read'='true'
+                 then 'accept_read_scope' else i.response->>'decision' end end,
+     'answer_id',case when i.status='consumed' and i.responded_by=c.owner_actor_id then i.response->>'answer_id' end,
+     'decided_at',case when i.status='consumed' and i.responded_by=c.owner_actor_id then i.consumed_at end)
+   from workbench_interactions i
+   where i.id=c.interaction_id and i.kind='tool_approval' and i.audience='owner'
+     and i.session_id=c.session_id and i.task_id is not distinct from c.task_id
+     and i.attempt_id is not distinct from c.attempt_id and i.subject_digest=c.digest
+     and i.prompt->'subject'->>'capability_call_id'=c.id::text
+     and coalesce(i.prompt->'subject'->>'approval_kind','business')='business'
+     and i.prompt->'subject'->>'native_binding' is null and i.prompt->'subject'->>'request_id' is null
+ ) AS business_decision
+"""
+
 # Only a reserve without a final debit, or a settled Job awaiting deletion, is due.
 PENDING_SCRIPTS = """
     FROM workbench_calls c
@@ -488,7 +516,7 @@ class CapabilityRepositoryMixin:
             for r in (
                 await self.session.execute(
                     text(
-                        """SELECT c.*, grant_call.read_revoked_at AS origin_read_revoked_at
+                        f"""SELECT c.*, {DECISION_VIEW}, grant_call.read_revoked_at AS origin_read_revoked_at
                         FROM workbench_calls c LEFT JOIN workbench_calls grant_call
                         ON grant_call.id=cast(c.detail->>'read_approval_id' AS uuid)
                         AND grant_call.owner_actor_id=c.owner_actor_id AND grant_call.session_id=c.session_id
@@ -582,8 +610,8 @@ class CapabilityRepositoryMixin:
             (
                 await self.session.execute(
                     text(
-                        "SELECT * FROM workbench_calls WHERE origin='managed' AND owner_actor_id=:o AND id=:id"
-                        + (" FOR UPDATE" if lock else "")
+                        f"SELECT c.*, {DECISION_VIEW} FROM workbench_calls c WHERE c.origin='managed' AND c.owner_actor_id=:o AND c.id=:id"
+                        + (" FOR UPDATE OF c" if lock else "")
                     ),
                     {"o": owner, "id": call_id},
                 )

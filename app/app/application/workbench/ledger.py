@@ -87,12 +87,26 @@ def _same_turn_waits(task: dict[str, Any], waits: list[dict[str, Any]]) -> bool:
     attempt = task.get("active_attempt_id")
     if not attempt or not waits or task.get("cancel_requested_at"):
         return False
-    request_ids = {row["request_id"] for row in waits}
+    request_ids = {(row["request_id"], row.get("capability_call_id")) for row in waits}
+    if any(bool(native) == bool(action) for native, action in request_ids):
+        return False
+    if any(action for _, action in request_ids):
+        # A method action may coexist with a native ask only in the same live turn.
+        if (
+            sum(bool(action) for _, action in request_ids) != 1
+            or not all(
+                row.get("thread_id")
+                and row.get("turn_id")
+                and row["kind"] == "tool_approval"
+                for row in waits
+            )
+            or len({(row["thread_id"], row["turn_id"]) for row in waits}) != 1
+        ):
+            return False
     return (
         task["state"] == TaskState.WAITING
         and task["waiting_reason"] in (WaitingReason.APPROVAL, WaitingReason.INPUT)
         and len(request_ids) == len(waits)
-        and all(request_ids)
         and all(
             row["kind"] in ("tool_approval", "question")
             and row["attempt_id"] == attempt
@@ -1051,7 +1065,14 @@ class Ledger:
             return False
         waits = await self.repo.task_waits(str(task["id"]))
         return bool(waits) and all(
-            row["request_id"]
+            (
+                row["request_id"]
+                or (
+                    row.get("capability_call_id")
+                    and row.get("thread_id")
+                    and row.get("turn_id")
+                )
+            )
             and (
                 row["attempt_id"] is None
                 or row["attempt_id"] == task.get("active_attempt_id")
@@ -1685,13 +1706,21 @@ class Ledger:
             if additional:
                 waits = await self.repo.task_waits(task_id)
                 request_id = prompt.subject.get("request_id")
+                upcoming = {
+                    "request_id": str(request_id) if request_id is not None else None,
+                    "capability_call_id": prompt.subject.get("capability_call_id"),
+                    "thread_id": prompt.subject.get("threadId"),
+                    "turn_id": prompt.subject.get("turnId"),
+                    "attempt_id": task["active_attempt_id"],
+                    "session_id": task["session_id"],
+                    "target_state_version": task["state_version"],
+                    "kind": kind,
+                }
                 if not (
-                    _same_turn_waits(task, waits)
+                    waits
+                    and _same_turn_waits(task, [*waits, upcoming])
                     and attempt_id == str(task["active_attempt_id"])
-                    and kind in ("tool_approval", "question")
                     and waiting_reason in (WaitingReason.INPUT, WaitingReason.APPROVAL)
-                    and request_id
-                    and all(str(request_id) != row["request_id"] for row in waits)
                 ):
                     raise InteractionRejected(
                         "request does not belong to the waiting turn"
@@ -1854,6 +1883,36 @@ class Ledger:
                         raise InteractionRejected(
                             "Original request changed", interaction_id=interaction_id
                         )
+                    if (
+                        it["status"] == "consumed"
+                        and response.get("answer_id")
+                        and offered
+                        and str(it["responded_by"]) == owner_actor_id
+                    ):
+                        stored = it["response"] or {}
+                        if (
+                            stored.get("answer_id") == response["answer_id"]
+                            and stored != response
+                        ):
+                            raise InteractionRejected(
+                                "An answer identifier cannot change its decision",
+                                interaction_id=interaction_id,
+                            )
+                        if stored.get("answer_id") and stored.get("decision") in (
+                            "accept",
+                            "decline",
+                            "cancel",
+                        ):
+                            return {
+                                "replayed": True,
+                                "consumed": True,
+                                "interaction_id": interaction_id,
+                                "session_id": str(session["id"]),
+                                "native_decision": {
+                                    "answer_id": stored["answer_id"],
+                                    "decision": stored["decision"],
+                                },
+                            }
                     if (
                         decision == "accept"
                         and offered

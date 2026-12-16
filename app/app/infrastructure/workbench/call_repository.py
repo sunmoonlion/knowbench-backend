@@ -9,7 +9,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.workbench.errors import NotFound
-from app.infrastructure.workbench.capability_repository import row
+from app.infrastructure.workbench.capability_repository import DECISION_VIEW, row
 
 
 class CallRepositoryMixin:
@@ -54,8 +54,8 @@ class CallRepositoryMixin:
         result = (
             (
                 await self.session.execute(
-                    text("""SELECT * FROM workbench_calls
-          WHERE owner_actor_id=:o AND session_id=:s AND call_key=:k"""),
+                    text(f"""SELECT c.*, {DECISION_VIEW} FROM workbench_calls c
+          WHERE c.owner_actor_id=:o AND c.session_id=:s AND c.call_key=:k"""),
                     {"o": owner, "s": session_id, "k": key},
                 )
             )
@@ -208,5 +208,15 @@ class CallRepositoryMixin:
                    (c.status='awaiting_approval' AND EXISTS
                      (SELECT 1 FROM workbench_interactions i WHERE i.id=c.interaction_id
                        AND (i.expires_at <= now() OR i.status IN ('cancelled','expired')))))"""),
+                {"o": owner, "s": session_id},
+            )
+            # Expiry is neither a user's refusal nor permission to drop sibling waits.
+            await self.session.execute(
+                text("""update workbench_interactions i set status='expired',consumed_at=now()
+                    from workbench_calls c where c.owner_actor_id=:o and c.session_id=:s
+                      and c.status='expired' and c.kind='tool' and c.origin='managed'
+                      and c.interaction_id=i.id and c.session_id=i.session_id
+                      and i.kind='tool_approval' and i.status='pending' and i.expires_at<=now()
+                      and i.prompt->'subject'->>'capability_call_id'=c.id::text"""),
                 {"o": owner, "s": session_id},
             )

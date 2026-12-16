@@ -504,9 +504,16 @@ class ExpertDesk:
         )
         # 归属按对话认；不是自己的，和不存在一样答
         try:
-            return await self._review(
+            view = await self._review(
                 interaction, owner_actor_id=owner_actor_id, summary=False
             )
+            if interaction["kind"] == "tool_approval" and view["status"] == "consumed":
+                receipt = await self.repo.approval_receipt(
+                    interaction_id, owner_actor_id
+                )
+                if receipt:
+                    view["decision"]["receipt"] = receipt
+            return view
         except NotFound:
             raise NotFound(
                 "interaction not found", interaction_id=interaction_id

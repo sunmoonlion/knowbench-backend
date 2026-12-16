@@ -444,3 +444,122 @@ async def test_author_catalog_is_owned_active_and_excludes_secrets_and_bodies(db
             await service(repo, remote).runtime(
                 "00000000-0000-4000-8000-000000000000", "unknown"
             )
+
+
+@pytest.mark.parametrize(
+    "open_business_first, answer_business_first, choice",
+    [
+        (True, True, "accept"),
+        (False, True, "decline"),
+        (True, False, "decline"),
+        (False, False, "accept"),
+        (True, True, "expire"),
+        (False, True, "expire"),
+    ],
+)
+async def test_business_and_native_decisions_share_attempt_but_not_permission(
+    db, open_business_first, answer_business_first, choice
+):
+    from test_workbench_native_waits_db import prompt_for
+    from tool_invocation_support import observe_capability_call
+
+    from app.application.workbench.expert_desk import ExpertDesk
+    from app.application.workbench.interactions import answer_interaction
+    from app.domain.workbench.states import WaitingReason
+
+    sid, tid, aid, _, _, _, key, token, remote = await setup_method(db)
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        svc = service(repo, remote)
+        args = {"to": "test@example.test"}
+        meta = await observe_capability_call(svc, sid, key, args)
+        proposal = prompt_for("a")
+        proposal.subject.update(
+            threadId=meta["x-codex-turn-metadata"]["thread_id"],
+            turnId=meta["x-codex-turn-metadata"]["turn_id"],
+        )
+        native_digest = digest(proposal.model_dump())
+
+        async def native():
+            return await Ledger(repo).open_interaction(
+                tid,
+                kind="tool_approval",
+                attempt_id=aid,
+                waiting_reason=WaitingReason.APPROVAL,
+                subject_digest=native_digest,
+                prompt=proposal,
+            )
+
+        async def business():
+            result = await svc.request_call(sid, token, key, args, meta=meta)
+            return await repo.capability_call(OWNER, result["call_id"])
+
+        if open_business_first:
+            action, n = await business(), await native()
+        else:
+            n, action = await native(), await business()
+
+        async def answer_business():
+            if choice == "expire":
+                async with repo.transaction():
+                    await s.execute(
+                        text(
+                            "update workbench_interactions set expires_at=now()-interval '1 second' where id=:iid"
+                        ),
+                        {"iid": action["interaction_id"]},
+                    )
+                result = await svc.method_call_result(sid, token, action["id"])
+                assert result["status"] == "expired"
+            else:
+                result = await svc.decide(OWNER, action["id"], approval(action, choice))
+                assert result["status"] == (
+                    "succeeded" if choice == "accept" else "declined"
+                )
+
+        async def answer_native():
+            await answer_interaction(
+                repo,
+                n["interaction_id"],
+                token=n["token"],
+                owner_actor_id=OWNER,
+                subject_digest=native_digest,
+                target_state_version=version,
+                response={"decision": "decline"},
+            )
+
+        version = (await repo.get_task(tid))["state_version"]
+        desk = ExpertDesk(repo)
+        assert (await desk.waiting_page(owner_actor_id=OWNER))["total"] == 2
+        if answer_business_first:
+            await answer_business()
+        else:
+            await answer_native()
+            assert not remote.calls
+        waiting = await repo.get_task(tid)
+        assert waiting["state"] == "WAITING" and waiting["state_version"] == version
+        assert (await desk.waiting_page(owner_actor_id=OWNER))["total"] == 1
+        assert str(waiting["active_interaction_id"]) == (
+            n["interaction_id"] if answer_business_first else action["interaction_id"]
+        )
+        if answer_business_first:
+            await answer_native()
+        else:
+            await answer_business()
+        assert (await desk.waiting_page(owner_actor_id=OWNER))["total"] == 0
+        assert (await repo.get_task(tid))["state"] in ("QUEUED", "RUNNING")
+        assert len(remote.calls) == int(choice == "accept")
+        assert (await repo.get_interaction(n["interaction_id"]))["response"] == {
+            "decision": "decline"
+        }
+        assert (await repo.get_interaction(action["interaction_id"]))["status"] == (
+            "expired" if choice == "expire" else "consumed"
+        )
+        assert (
+            await s.scalar(
+                text(
+                    "select count(*) from workbench_commands where kind='approval.respond' and payload->>'interaction_id'=:i"
+                ),
+                {"i": n["interaction_id"]},
+            )
+            == 1
+        )

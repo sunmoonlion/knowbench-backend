@@ -926,14 +926,17 @@ class Capabilities:
         # A withdrawn permission invalidates an unexecuted action immediately.
         # Keep a running/unknown receipt intact; stopping a turn is separate.
         task = scope["task"]
-        if task.get("active_interaction_id"):
-            interaction = await self.repo.get_interaction(
-                str(task["active_interaction_id"])
-            )
-            subject = (interaction.get("prompt") or {}).get("subject") or {}
-            if subject.get("capability_call_id"):
+        if task["state"] == TaskState.WAITING and attempt:
+            # All live requests in the revoked method attempt lose their basis,
+            # even if the display pointer happened to name its native sibling.
+            waits = await self.repo.task_waits(str(task["id"]))
+            if any(
+                row.get("capability_call_id") or row.get("request_id") for row in waits
+            ):
                 await self.repo.cancel_pending_interactions(
-                    task_id=str(task["id"]), reason=reason
+                    task_id=str(task["id"]),
+                    reason=reason,
+                    attempt_id=str(attempt["id"]),
                 )
                 await self.repo.recover_calls(owner, session_id)
         return selected
@@ -1745,15 +1748,28 @@ class Capabilities:
                     resource_delegations=self.resource_delegations,
                 )
                 task = await self.repo.get_task(binding["task_id"])
-                if task["state"] != TaskState.RUNNING or task.get(
+                if task["state"] == TaskState.WAITING:
+                    waits = await self.repo.task_waits(binding["task_id"])
+                    if not waits or any(
+                        row["kind"] != "tool_approval"
+                        or not row["request_id"]
+                        or row.get("capability_call_id")
+                        or row.get("thread_id") != invocation.thread_id
+                        or row.get("turn_id") != invocation.turn_id
+                        for row in waits
+                    ):
+                        raise CapabilityError(
+                            "Resolve the current method approval before another operation"
+                        )
+                elif task["state"] != TaskState.RUNNING or task.get(
                     "active_interaction_id"
                 ):
-                    raise CapabilityError(
-                        "Resolve the current method approval before another operation"
-                    )
+                    raise CapabilityError("The step cannot open an action request")
             call_id = str(uuid.uuid4())
             origin = None
-            if intent.get("read_offer_key"):
+            if intent.get("read_offer_key") and (
+                not binding or task["state"] != TaskState.WAITING
+            ):
                 origin = await self.repo.active_call_read_scope(
                     owner,
                     session_id,
@@ -1834,6 +1850,9 @@ class Capabilities:
                 {"value": "decline", "label": "拒绝"},
             ],
             subject={
+                "approval_kind": "business",
+                "threadId": intent["invocation"]["thread_id"],
+                "turnId": intent["invocation"]["turn_id"],
                 "capability_call_id": call_id,
                 "purpose": intent["purpose"],
                 **(
@@ -1984,9 +2003,29 @@ class Capabilities:
                 binding = call["detail"].get("method")
                 if binding:
                     task = await self.repo.get_task(binding["task_id"], for_update=True)
-                    if task["state"] == TaskState.WAITING and str(
-                        task.get("active_interaction_id")
-                    ) == str(call["interaction_id"]):
+                    if (
+                        task["state"] == TaskState.WAITING
+                        and str(task.get("active_attempt_id")) == binding["attempt_id"]
+                        and str(task.get("active_interaction_id"))
+                        == str(call["interaction_id"])
+                    ):
+                        remaining = await self.repo.task_waits(str(task["id"]))
+                        if remaining:
+                            await self.repo.point_to_wait(
+                                str(task["id"]),
+                                version=task["state_version"],
+                                interaction_id=str(remaining[0]["id"]),
+                                waiting_reason=WaitingReason.APPROVAL
+                                if remaining[0]["kind"] == "tool_approval"
+                                else WaitingReason.INPUT,
+                            )
+                            return {
+                                "call_id": call_id,
+                                "status": call["status"],
+                                "result": public_result(
+                                    call["detail"].get("result"), call_id
+                                ),
+                            }
                         await self.repo.cas_task(
                             str(task["id"]),
                             expected_version=task["state_version"],
@@ -2038,10 +2077,11 @@ class Capabilities:
         async with self.repo.transaction():
             await self._locked_call_session(owner, peek)
             call = await self.repo.capability_call(owner, call_id, lock=True)
-            if call["status"] != "awaiting_approval":
+            from app.application.workbench.business_approval import business_response
+
+            response = await business_response(self.repo, owner, call, body)
+            if response is None:
                 return public_call(call)
-            if body.subject_digest != call["digest"]:
-                raise Forbidden("Approval does not match the operation")
             selected = await self.repo.capability_selection(
                 owner, call["session_id"], lock=True
             )
@@ -2049,12 +2089,6 @@ class Capabilities:
                 owner, call["source_asset_id"], lock=True
             )
             intent = call["detail"]
-            if body.remember_read and (
-                body.decision != "accept" or not intent.get("read_offer_key")
-            ):
-                raise CapabilityError(
-                    "This action only accepts an exact once-only decision"
-                )
             if body.decision == "accept":
                 await self._check_managed_action(
                     owner, call, connection, selected, intent
@@ -2075,17 +2109,15 @@ class Capabilities:
                 script_input = execution_input(
                     connection, intent["arguments"], resources
                 )
-            await Ledger(self.repo).respond_interaction(
+            answered = await Ledger(self.repo).respond_interaction(
                 call["interaction_id"],
                 token=body.token,
-                response={
-                    "decision": body.decision,
-                    **({"remember_read": True} if body.remember_read else {}),
-                },
+                response=response,
+                target_state_version=body.target_state_version,
                 owner_actor_id=owner,
                 subject_digest=body.subject_digest,
             )
-            if intent.get("method"):
+            if intent.get("method") and answered.get("state") != TaskState.WAITING:
                 await Ledger(self.repo).transition(
                     intent["method"]["task_id"],
                     TaskState.RUNNING,
