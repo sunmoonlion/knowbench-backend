@@ -254,6 +254,7 @@ ContinuationState = Literal[
     "claimed",
     "version_hold",
     "project_hold",
+    "device_hold",
     "task_closed",
     "changed",
     "awaiting",

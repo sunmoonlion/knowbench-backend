@@ -743,3 +743,30 @@ async def test_history_does_not_infer_old_claims_or_cross_request_proof(
     assert mismatched.continuation.claims is None
     assert mismatched.continuation.state == "unverified"
     assert mismatched.facts == first.facts
+
+
+async def test_device_hold_keeps_the_assigned_issue_and_original_snapshot(
+    db, monkeypatch
+):
+    staff, peer, issue, original, _, _ = await start(db, monkeypatch, "accepted")
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        async with repo.transaction():
+            env = str(
+                (await repo.get_session(str(original.source_session)))["environment_id"]
+            )
+            await repo.set_environment_status(env, "offline")
+        current = await call(db, desk.inspect_issue, staff, issue)
+        assert current.continuation.state == "device_hold"
+        assert (
+            current.facts == original.facts
+            and current.observed_state == original.observed_state
+        )
+        assert not current.continuation.claims.items
+        with pytest.raises(AppException):
+            await call(db, desk.inspect_issue, peer, issue)
+        async with repo.transaction():
+            await repo.set_environment_status(env, "online")
+        restored = await call(db, desk.inspect_issue, staff, issue)
+        assert restored.continuation.state == "queued"
+        assert restored.facts == original.facts

@@ -410,6 +410,8 @@ class SessionService:
             status = "verification_required"
         elif row.get("project_hold") and not row.get("ack_count"):
             status = "project_hold"
+        elif row.get("device_hold") and not row.get("ack_count"):
+            status = "device_hold"
         elif row.get("version_hold") and not row.get("ack_count"):
             status = "version_hold"
         elif (

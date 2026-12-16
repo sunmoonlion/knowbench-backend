@@ -136,6 +136,7 @@ class LostStart(FakeAppServer):
     [
         "lost",
         "prior_thread",
+        "offline_device",
         "partial",
         "wrong",
         "duplicate",
@@ -182,6 +183,12 @@ async def test_original_reply_is_recovered_without_repeating_turn_or_action(db, 
             ] == "verification_required"
             with pytest.raises(StaleStateVersion):
                 await service.accept_user_turn(sid, OWNER, "same", "client-2")
+        if mode == "offline_device":
+            async with db() as session:
+                await session.execute(
+                    text("update workbench_environments set status='offline'")
+                )
+                await session.commit()
         if mode == "restart":
             await runner._shutdown()
             runner = build_runner(
@@ -243,7 +250,13 @@ async def test_original_reply_is_recovered_without_repeating_turn_or_action(db, 
             if mode == "prior_thread":
                 assert accepted[0]["payload"]["request_id"] == "prior"
                 accepted = accepted[1:]
-            ok = mode in ("lost", "partial", "restart", "prior_thread")
+            ok = mode in (
+                "lost",
+                "partial",
+                "restart",
+                "prior_thread",
+                "offline_device",
+            )
             assert len(accepted) == int(ok)
             if ok:
                 assert (

@@ -528,6 +528,8 @@ async def _continuation(
             return result("started")
         if status == "project_hold":
             return result("project_hold")
+        if status == "device_hold":
+            return result("device_hold")
         if status == "version_hold":
             return result("version_hold", "unavailable")
         if receipt["dispatch_state"] != "ready":

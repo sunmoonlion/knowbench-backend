@@ -999,3 +999,87 @@ async def test_cannot_start_on_an_unavailable_sandbox_or_change_an_existing_targ
             assert not await s.scalar(
                 text("select count(*) from workbench_budget_ledger")
             )
+
+
+async def test_claimed_thread_and_first_turn_wait_for_device_before_any_network(
+    db, make_client
+):
+    from test_workbench_ledger_db import OWNER
+    from test_workbench_runner_db import FakeAppServer, _close, seed, wait_for
+
+    from app.bootstrap.workbench import build_runner
+    from app.infrastructure.workbench.publisher import RedisPublisher
+    from app.infrastructure.workbench.repository import WorkbenchRepository
+
+    fake = FakeAppServer()
+    await fake.start()
+    runner = build_runner(
+        db,
+        publisher=RedisPublisher(None, "test"),
+        runner_id="reconnect",
+        poll_seconds=0.05,
+    )
+    try:
+        env, _, sid = await seed(db, fake)
+        async with make_client(OWNER) as http, db() as session:
+            repo = WorkbenchRepository(session)
+
+            async def disconnect_after_claim(kind):
+                async with repo.transaction():
+                    await repo.acquire_leases(
+                        runner_id=runner.runner_id, ttl_seconds=60
+                    )
+                    [cmd] = await repo.claim_commands(claimed_by=runner.runner_id)
+                    assert cmd["kind"] == kind
+                    await repo.set_environment_status(env, "offline")
+                before = len(fake.requests)
+                await runner._dispatch([cmd])
+                assert await runner.run_once() == 0
+                assert len(fake.requests) == before
+                assert (
+                    await session.scalar(
+                        text("select status from workbench_commands where id=:id"),
+                        {"id": cmd["id"]},
+                    )
+                    == "pending"
+                )
+                return cmd
+
+            await disconnect_after_claim("session.start_thread")
+            assert not fake.requests
+            async with repo.transaction():
+                await repo.set_environment_status(env, "online")
+            assert await runner.run_once() == 1
+            project_id = str((await repo.get_session(sid))["project_id"])
+            path = "/api/workbench/turn-requests"
+            request = str(uuid.uuid4())
+            body = {
+                "kind": "work",
+                "project_id": project_id,
+                "text": "hello",
+                "request_id": request,
+            }
+            response = await http.post(path, json=body)
+            assert response.status_code == 202
+            first = response.json()
+            original = path + "/" + request
+            cmd = await disconnect_after_claim("turn.start")
+            assert cmd["id"] == first["command_id"]
+            held = (await http.get(original)).json()
+            assert held["status"] == "device_hold" and held["turn_id"] is None
+            assert (await http.post(path, json=body)).json() == first
+            assert not any(r["method"] == "turn/start" for r in fake.requests)
+            async with repo.transaction():
+                await repo.set_environment_status(env, "online")
+            assert await runner.run_once() == 1
+
+            async def finished():
+                return (await http.get(original)).json()["status"] == "finished"
+
+            assert await wait_for(finished)
+            assert (await http.get(original)).json()["command_id"] == cmd["id"]
+            assert await runner.run_once() == 0
+            assert sum(r["method"] == "turn/start" for r in fake.requests) == 1
+    finally:
+        await _close(runner)
+        await fake.close()

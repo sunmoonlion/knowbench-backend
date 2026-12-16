@@ -3247,7 +3247,7 @@ class Runner:
                     try:
                         await repo.require_dispatch(cmd, begin=True)
                     except StaleStateVersion:
-                        if cmd["kind"] != "turn.start":
+                        if cmd["kind"] not in ("turn.start", "session.start_thread"):
                             raise
                         await repo.defer_unsent_claim(cmd)
                         continue

@@ -1185,3 +1185,142 @@ async def test_turn_waits_for_new_project_owner_before_dispatch(db, claimed):
                 original["dispatch_state"] == "sent"
                 and original["command_status"] == "claimed"
             )
+
+
+@pytest.mark.parametrize("claimed", [False, True])
+@pytest.mark.parametrize("fault", ["offline", "unidentified", "withdrawn"])
+async def test_queued_work_waits_for_its_device_and_directory(db, claimed, fault):
+    from app.domain.workbench.errors import StaleStateVersion
+
+    env, sandbox = await machine(db)
+    made = await project(db, env)
+    key = str(uuid.uuid4())
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        service = SessionService(repo)
+
+        async def submit():
+            return await service.accept_user_turn(
+                None, OWNER, "same", key, first_kind="work", project_id=made["id"]
+            )
+
+        original, receipt = await submit()
+        async with repo.transaction():
+            if claimed:
+                assert await repo.acquire_leases(
+                    runner_id="worker", ttl_seconds=60
+                ) == [sandbox]
+                [command] = await repo.claim_commands(claimed_by="worker")
+            await session.execute(
+                text(
+                    {
+                        "offline": "update workbench_environments set status='offline' where id=:env",
+                        "unidentified": "update workbench_environments set device_id=null where id=:env",
+                        "withdrawn": "update workbench_environments set roots='[]' where id=:env",
+                    }[fault]
+                ),
+                {"env": env},
+            )
+        async with repo.transaction():
+            if claimed:
+                with pytest.raises(StaleStateVersion):
+                    await repo.require_dispatch(command, begin=True)
+                await repo.defer_unsent_claim(command)
+            else:
+                assert not await repo.acquire_leases(runner_id="worker", ttl_seconds=60)
+            assert not await repo.claim_commands(claimed_by="worker")
+        held = await service.lookup_turn(OWNER, key)
+        assert held["status"] == "device_hold" and held["turn_id"] is None
+        assert held["command_id"] == receipt["command_id"]
+        _, replay = await submit()
+        assert replay["_replay"] and replay["command_id"] == receipt["command_id"]
+        async with repo.transaction():
+            assert not await session.scalar(
+                text(
+                    "select count(*) from workbench_commands where dispatched_at is not null"
+                )
+            )
+            assert not await session.scalar(
+                text("select count(*) from workbench_calls")
+            )
+            assert not await session.scalar(
+                text("select count(*) from workbench_budget_ledger")
+            )
+            await session.execute(
+                text(
+                    "update workbench_environments set status='online',device_id=:device,roots=jsonb_build_array(cast(:root as text)) where id=:env"
+                ),
+                {"env": env, "device": LAPTOP, "root": WORKSPACE},
+            )
+        assert (await service.lookup_turn(OWNER, key))["status"] == "accepted"
+        async with repo.transaction():
+            await repo.acquire_leases(runner_id="worker", ttl_seconds=60)
+            [ready] = await repo.claim_commands(claimed_by="worker")
+            assert ready["id"] == receipt["command_id"] and ready["session_id"] == str(
+                original["id"]
+            )
+            await repo.require_dispatch(ready, begin=True)
+            await repo.set_environment_status(env, "offline")
+        async with repo.transaction():
+            with pytest.raises(StaleStateVersion):
+                await repo.require_dispatch(ready)
+            await repo.defer_unsent_claim(ready)
+            assert (await repo.accepted_request(OWNER, key))["dispatch_state"] == "sent"
+            assert not await repo.claim_commands(claimed_by="worker")
+
+
+async def test_cancel_during_device_hold_never_resumes(db):
+    env, _ = await machine(db)
+    made = await project(db, env)
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        service = SessionService(repo)
+        row, _ = await service.accept_user_turn(
+            None, OWNER, "stop", "before-stop", first_kind="work", project_id=made["id"]
+        )
+        async with repo.transaction():
+            await repo.set_environment_status(env, "offline")
+        assert (await service.lookup_turn(OWNER, "before-stop"))[
+            "status"
+        ] == "device_hold"
+        await service.interrupt_user_turn(
+            str(row["id"]),
+            OWNER,
+            None,
+            request_id="before-stop",
+            operation_id=str(uuid.uuid4()),
+        )
+        async with repo.transaction():
+            await repo.set_environment_status(env, "online")
+            assert not await repo.acquire_leases(runner_id="idle", ttl_seconds=60)
+        assert (await service.lookup_turn(OWNER, "before-stop"))[
+            "status"
+        ] == "cancelled"
+
+
+async def test_device_hold_does_not_block_project_chat_on_the_same_sandbox(db):
+    env, sandbox = await machine(db)
+    made = await project(db, env)
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        service = SessionService(repo)
+        _, work = await service.accept_user_turn(
+            None, OWNER, "same", "work", first_kind="work", project_id=made["id"]
+        )
+        async with repo.transaction():
+            await repo.set_environment_status(env, "offline")
+        chat, receipt = await service.accept_user_turn(
+            None, OWNER, "same", "chat", first_kind="chat", project_id=made["id"]
+        )
+        assert (await service.lookup_turn(OWNER, "chat"))["status"] == "accepted"
+        async with repo.transaction():
+            assert await repo.acquire_leases(runner_id="worker", ttl_seconds=60) == [
+                sandbox
+            ]
+            [command] = await repo.claim_commands(claimed_by="worker")
+            assert command["session_id"] == str(chat["id"])
+            assert command["id"] == receipt["command_id"]
+            await repo.require_dispatch(command, begin=True)
+        held = await service.lookup_turn(OWNER, "work")
+        assert held["status"] == "device_hold"
+        assert held["command_id"] == work["command_id"]

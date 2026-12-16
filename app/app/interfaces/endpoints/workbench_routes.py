@@ -159,6 +159,7 @@ class TurnReceipt(Strict):
         "verification_required",
         "version_hold",
         "project_hold",
+        "device_hold",
     ]
     turn_id: str | None
 

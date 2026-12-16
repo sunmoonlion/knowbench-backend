@@ -314,6 +314,22 @@ _EXECUTABLE = f"""({_COMMAND_ROUTE}) AND {_TURN_SUPPORTED}
     AND (c.kind<>'turn.start' OR s.archived_at IS NULL)"""
 
 
+# Only new local work needs the currently connected Link and root. Reading
+# the original sandbox history and stopping a turn must survive a disconnect.
+_DEVICE_AVAILABLE = """
+    (s.kind <> ALL(:hands_on) OR EXISTS (
+        SELECT 1 FROM workbench_projects p
+        JOIN workbench_environments device ON device.id=p.environment_id
+        WHERE p.id=s.project_id AND p.owner_actor_id=s.owner_actor_id
+          AND device.id=s.environment_id AND device.owner_actor_id=s.owner_actor_id
+          AND device.status='online' AND length(btrim(device.device_id))>0
+          AND jsonb_typeof(device.roots)='array' AND jsonb_exists(device.roots,p.workspace_root)
+    ))
+"""
+_DISPATCHABLE = f"""({_EXECUTABLE})
+    AND (c.kind NOT IN ('turn.start','session.start_thread') OR {_DEVICE_AVAILABLE})"""
+
+
 # Re-read the exact native thread only for an unresolved *sent* claim.
 # The old delivery outcome stays on its claim. Reading history grants no
 # authority to send another model turn, interrupt or approve anything.
@@ -4329,6 +4345,8 @@ class WorkbenchRepository(
                    ) IS NOT TRUE THEN 'check' ELSE c.dispatch_state END AS dispatch_state,
                    (c.status='pending' AND c.dispatch_state='ready' AND c.dispatched_at IS NULL
                     AND ({_TURN_SUPPORTED}) IS NOT TRUE) AS version_hold,
+                   (c.status IN ('pending','claimed') AND c.dispatch_state='ready'
+                    AND c.dispatched_at IS NULL AND NOT {_DEVICE_AVAILABLE}) AS device_hold,
                    blocker.active AS project_hold, blocker.visible_session AS blocking_session,
                    c.capability_scope,
                    st.operation_id,st.requested_turn,st.interrupt_id,si.dispatch_state AS interrupt_state,
@@ -4615,7 +4633,7 @@ class WorkbenchRepository(
                      select c.sandbox_id from workbench_commands c join workbench_sessions s
                        on s.id=c.session_id and s.sandbox_id=c.sandbox_id and s.agent_target=c.agent_target
                      where c.status = 'pending' and c.dispatch_state='ready' and c.agent_target=any(:targets)
-                       and {_EXECUTABLE}
+                       and {_DISPATCHABLE}
                      union
                      select h.sandbox_id {_LOOKUP_SOURCE}
                      where {_LOOKUP_DUE}
@@ -4866,7 +4884,7 @@ class WorkbenchRepository(
                      join workbench_sessions s on s.id=c.session_id and s.sandbox_id=c.sandbox_id
                           and s.agent_target=c.agent_target
                      where c.status = 'pending' and c.dispatch_state='ready' and l.runner_id = :by and l.expires_at > clock_timestamp()
-                       and c.agent_target=any(:targets) and {_EXECUTABLE}
+                       and c.agent_target=any(:targets) and {_DISPATCHABLE}
                      order by c.created_at limit :l for update of c skip locked
                    ) returning workbench_commands.*"""
             ),
@@ -4913,7 +4931,7 @@ class WorkbenchRepository(
                 AND c.lease_generation=:lease_generation AND c.lease_generation=l.generation
                 AND l.runner_id=c.claimed_by AND l.sandbox_id=c.sandbox_id AND l.expires_at>clock_timestamp()
                 AND s.id=c.session_id AND s.agent_target=c.agent_target AND s.sandbox_id=c.sandbox_id
-                AND {_EXECUTABLE}
+                AND {_DISPATCHABLE}
                 RETURNING c.id
             """),
             {
@@ -5036,8 +5054,8 @@ class WorkbenchRepository(
             UPDATE workbench_commands c SET status='pending', claimed_at=NULL,
                 claimed_by=NULL,lease_generation=NULL
             FROM workbench_sandbox_leases l
-            WHERE c.id=:id AND c.kind='turn.start' AND c.session_id=:session_id
-              AND c.sandbox_id=:sandbox_id AND c.agent_target=:agent_target
+            WHERE c.id=:id AND c.kind=:kind AND c.kind IN ('turn.start','session.start_thread')
+              AND c.session_id=:session_id AND c.sandbox_id=:sandbox_id AND c.agent_target=:agent_target
               AND c.payload=CAST(:body AS jsonb) AND c.status='claimed'
               AND c.dispatch_state='ready' AND c.dispatched_at IS NULL
               AND c.claimed_by=:claimed_by AND c.claimed_at=:claimed_at
