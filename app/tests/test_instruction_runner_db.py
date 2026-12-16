@@ -202,9 +202,8 @@ async def stack(db, *, setup_case=setup, result=None, **kwargs):
         root = f"/v1/instruction-executions/{OWNER}/"
         assert req.url.path.startswith(root)
         task_id, path = req.url.path[len(root) :].split("/", 1)
-        scope = None
-        if path.startswith("attempts/"):
-            _, scope, path = path.split("/", 2)
+        route, scope, path = path.split("/", 2)
+        assert route == "attempts" and scope
         if getattr(units, "review_fixture", False):
             key = (task_id, scope)
             if path.endswith("/binding"):
@@ -519,17 +518,45 @@ async def test_missing_runner_credentials_reject_new_trial_without_reserving(db)
     assert not s.units.ops
 
 
-async def test_pre_upgrade_attempt_resumes_and_reclaims_its_task_scoped_unit(db):
+@pytest.mark.parametrize("unit_scope", [None, "task", "unexpected"])
+async def test_unbound_unit_is_never_reissued_or_reclaimed(db, unit_scope):
+    from app.application.workbench.provisioning import ProvisionerFailed
+
     s = await stack(db)
     _, attempt_id = await s.driver.start(s.task)
     async with s.host() as svc, svc.repo.transaction():
         attempt = await svc.repo.get_attempt(attempt_id, for_update=True)
         refs = dict(attempt["refs"])
-        refs["instruction_unit"] = {"pending": True}
+        unit = {"pending": True, "prepare_requested": True}
+        if unit_scope is not None:
+            unit["scope"] = unit_scope
+        refs["instruction_unit"] = unit
         await svc.repo.update_attempt(attempt_id, refs=refs)
     s.units.ready = True
     await drive(s)
-    await s.driver.cleanup(OWNER, s.task, attempt_id)
-    await s.driver.cleanup(OWNER, s.task, attempt_id)
-    assert set(s.units.scopes) == {None}
-    assert s.units.reclaimed and s.turns == [1]
+    async with s.host() as svc:
+        original = await svc.repo.get_attempt(attempt_id)
+        assert original["refs"]["instruction_unit"] == unit
+        with pytest.raises(ProvisionerFailed, match="original attempt"):
+            s.driver.units.for_attempt(original)
+        await Ledger(svc.repo).request_cancel(
+            s.task, owner_actor_id=OWNER, control="runtime"
+        )
+    with pytest.raises(ProvisionerFailed, match="original attempt"):
+        await s.driver.cleanup(OWNER, s.task, attempt_id)
+    assert not s.units.ops and not s.units.scopes and not s.turns
+    assert not s.units.reclaimed
+
+
+async def test_unit_cannot_use_another_task_identifier(db):
+    from uuid import uuid4
+
+    from app.application.workbench.provisioning import ProvisionerFailed
+
+    s = await stack(db)
+    _, aid = await s.driver.start(s.task)
+    async with s.host() as svc:
+        request = s.driver.units.for_attempt(await svc.repo.get_attempt(aid))
+    with pytest.raises(ProvisionerFailed, match="another task"):
+        await request(OWNER, str(uuid4()), "POST", "prepare")
+    assert not s.units.ops and not s.units.scopes
