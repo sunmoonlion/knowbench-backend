@@ -1,10 +1,9 @@
-"""Validate marketplace references, frozen input bindings and v3 method catalogs."""
+"""Validate author trial bindings and v3 method catalogs."""
 
 from __future__ import annotations
 
 import hashlib
 import json
-import re
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -17,10 +16,6 @@ PREFIX = "knowbot:"
 MANIFEST_SCHEMA_V2 = "knowbot-manifest/v2"
 MANIFEST_SCHEMA_V3 = "knowbot-manifest/v3"
 RUNTIME = "knowbench"
-KNOWBOT_ID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
-VERSION = r"[1-9][0-9]{0,5}"
-REF = re.compile(rf"^({KNOWBOT_ID})@({VERSION})$")
-PROFILE = re.compile(rf"^{PREFIX}({KNOWBOT_ID})@({VERSION})$")
 # 分身能用的工具：可在当前步骤选择的 KnowBase 资料函数、要数据、查主体、计算
 EXPERT_DATA_TOOLS: frozenset[str] = frozenset(
     {
@@ -58,21 +53,6 @@ class FrozenBinding(BaseModel):
     basis_ref: str = Field(pattern=_FROZEN)
 
 
-def parse_ref(value: str | None) -> tuple[str, str] | None:
-    """`<分身>@<版本>`：knowmart 回跳带回来的。不合规则当作没带。"""
-    found = REF.fullmatch(value or "")
-    return (found.group(1), found.group(2)) if found else None
-
-
-def profile_id(knowbot_id: str, version: str) -> str:
-    return f"{PREFIX}{knowbot_id}@{version}"
-
-
-def parse_profile(value: str | None) -> tuple[str, str] | None:
-    found = PROFILE.fullmatch(value or "")
-    return (found.group(1), found.group(2)) if found else None
-
-
 def is_knowbot(value: str | None) -> bool:
     return (value or "").startswith(PREFIX)
 
@@ -80,12 +60,6 @@ def is_knowbot(value: str | None) -> bool:
 def consumer_of(knowbot_id: str, version: str) -> str:
     """在 knowbase 那边这位专家这一版叫什么：解析的使用者、冻结绑定的依据都是它。"""
     return f"expert:{knowbot_id}@{version}"
-
-
-def no_declarations(manifest: object, *, knowbot_id: str) -> None:
-    """清单 v2 不带数据需求声明（decisions ⑭）；带了就是不认得的清单。"""
-    if isinstance(manifest, dict) and "data_needs" in manifest:
-        raise KnowbotInvalid("a v2 manifest declares no data needs", knowbot=knowbot_id)
 
 
 def frozen_bindings(manifest: object, *, knowbot_id: str) -> tuple[FrozenBinding, ...]:

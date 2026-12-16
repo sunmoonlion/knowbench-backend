@@ -199,15 +199,8 @@ class AgentInstallUnavailable(WorkbenchError):
     http_status = 404
 
 
-class ExpertNotReady(WorkbenchError):
-    """筹备中的专家：进清单让人看，但请不了（所有者 2026-10-13 定先占位）。"""
-
-    code = "expert_not_ready"
-    http_status = 409
-
-
 class KnowbotInvalid(WorkbenchError):
-    """请来的分身清单工作台跑不了：格式不对、运行方不是这里、越权的工具或审批（SDD 0027 P4）。"""
+    """作者试跑清单、运行方、工具或审批范围不符合要求。"""
 
     code = "knowbot_invalid"
     http_status = 422
@@ -220,13 +213,6 @@ class UserDataUnavailable(WorkbenchError):
     http_status = 503
 
 
-class DataRequired(WorkbenchError):
-    """分身的委托要从请专家页建（先建好解析清单，SDD 0043）。"""
-
-    code = "data_required"
-    http_status = 422
-
-
 class DataChoiceInvalid(WorkbenchError):
     """用户确认、改的数据不成：没有在等确认的、清单不合规则、资料读不到、knowbase 拒了……"""
 
@@ -235,7 +221,7 @@ class DataChoiceInvalid(WorkbenchError):
 
 
 class KnowbotUnavailable(WorkbenchError):
-    """knowmart 暂时取不到：只影响新的「请」，在跑的委托读自己钉住的那份。"""
+    """暂时无法向 KnowMart 核实正式方法或孵化工具资格。"""
 
     code = "knowbot_unavailable"
     http_status = 503

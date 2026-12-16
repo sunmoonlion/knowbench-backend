@@ -16,7 +16,7 @@ from uuid import UUID
 
 from pydantic import Field, TypeAdapter, model_validator
 
-from app.domain.workbench.packs import AcceptanceRule, Scope, StepContract, Strict
+from app.domain.workbench.packs import AcceptanceRule, Scope, StepDefinition, Strict
 
 RUNTIME_CONTRACT = "knowbench/dynamic-methods/v1"
 METHOD_ID = r"^[A-Za-z][A-Za-z0-9_-]{0,47}$"
@@ -51,15 +51,11 @@ class PlanningContract(Strict):
         return self
 
 
-class MethodContract(StepContract):
+class MethodContract(StepDefinition):
     """Same execution contract, with bounded counts for repeatable catalog methods."""
 
-    # The catalog template assigns execution to ordinary method units.
-    # The planning attempt is defined separately by PlanningContract.
-    human_role: Literal["not_required"] = Field(default="not_required", exclude=True)
-    ai_role: Literal["executor", "planner"] = Field(
-        default="executor", exclude_if=lambda value: value == "executor"
-    )
+    # Execution duties belong only to StepContract, never to author input.
+
     step_id: str = Field(pattern=METHOD_ID)
     output_artifact: str = Field(pattern=METHOD_ID)
     tools: tuple[str, ...] = Field(default=(), max_length=30)

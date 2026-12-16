@@ -8,12 +8,12 @@ from decimal import Decimal
 
 import pytest
 from bound_session_fixture import seed_bound_project
+from internal_task_fixture import seed_task
 from sample_replies import ALL, say
 from test_workbench_ledger_db import OWNER
 from test_workbench_ledger_db import db as db
 from test_workbench_task_runtime_db import ScriptedAppServer, close, drive
 
-from app.application.workbench.delegation import DelegationService
 from app.application.workbench.expert_desk import ExpertDesk
 from app.bootstrap.workbench import build_runner
 from app.infrastructure.workbench.publisher import RedisPublisher
@@ -64,7 +64,8 @@ async def test_a_new_conversation_gets_its_thread_and_the_expert_finishes(db):
                 workspace_root=WORKSPACE,
                 path="hengrui",
             )
-            made = await DelegationService(repo).from_expert_entry(
+            made = await seed_task(
+                repo,
                 owner_actor_id=OWNER,
                 project_id=project["id"],
                 profile_id="FIN_REVIEW",

@@ -13,7 +13,7 @@ from test_knowbot_runtime_routes import client as client  # noqa: F401
 from test_workbench_ledger_db import db as db  # noqa: F401
 
 from app.application.errors.exceptions import ForbiddenError, UnauthorizedError
-from app.domain.workbench.packs import INCUBATE, listed_packs
+from app.domain.workbench.packs import INCUBATE
 from app.infrastructure.security.relation_auth import (
     RelationServiceVerifier,
     ServiceCaller,
@@ -174,14 +174,7 @@ async def test_only_knowlabs_service_identity_passes() -> None:
 
 def test_the_incubation_method_is_not_an_expert_users_can_ask() -> None:
     """孵化方法只供孵化用（专家孵化方案第八节）：不在请专家的列表里，也看不了、请不了。"""
-    from app.application.workbench.catalog import builtin_on_offer, builtin_on_view
-    from app.domain.workbench.errors import NoSuchExpert
-
     assert INCUBATE.internal
-    assert INCUBATE.profile_id not in {p.profile_id for p in listed_packs()}
-    for look in (builtin_on_view, builtin_on_offer):
-        with pytest.raises(NoSuchExpert):
-            look(INCUBATE.profile_id)
     [step] = INCUBATE.workflow
     assert step.tools == () and step.on_reject == "rework" and step.max_reworks == 1
     policy = INCUBATE.policy_for(step)

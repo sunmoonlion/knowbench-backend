@@ -148,11 +148,9 @@ class AskBefore(Strict):
     allow_other: bool = True
 
 
-class StepContract(MethodAccess):
-    # Required on every runnable pack step. Other duties have their own
-    # entry points (conversation, isolated review, ...).
-    human_role: Literal["not_required"]
-    ai_role: Literal["executor", "planner"]
+class StepDefinition(MethodAccess):
+    """Method content shared across author definitions and runnable steps."""
+
     step_id: str
     step_version: str = "1"
     title: str
@@ -189,7 +187,7 @@ class StepContract(MethodAccess):
     output_file: str | None = None
 
     @model_validator(mode="after")
-    def _output_file_stays_inside(self) -> StepContract:
+    def _output_file_stays_inside(self) -> StepDefinition:
         """成稿路径只许项目内的相对路径（审读 10-19 第 4 条）：它会拼进读跑测试那台电脑上文件的请求，
         代理的白名单是最后一道，不是唯一一道。"""
         if self.output_file is not None and not safe_relative_path(self.output_file):
@@ -197,6 +195,12 @@ class StepContract(MethodAccess):
                 "output_file must be a plain relative path inside the project"
             )
         return self
+
+
+class StepContract(StepDefinition):
+    # Duties are assigned by the host when it creates an executable step.
+    human_role: Literal["not_required"]
+    ai_role: Literal["executor", "planner"]
 
 
 class Scope(Strict):
@@ -234,9 +238,6 @@ class ExpertPack(Strict):
     name: str = ""  # 给用户看的名字。代号不给用户看
     tagline: str = ""
     internal: bool = False  # 只给我们自己测机制用，不进清单
-    # 筹备中的专家：进清单让人看得见、读得到它要做什么，但请不了（所有者 2026-10-13 定：先占位，做好再切）
-    status: Literal["ready", "preparing"] = "ready"
-    preparing_note: str = ""  # 筹备中时给用户的一句话：在做什么、什么时候能用
     dossier: tuple[DossierBlock, ...] = ()
 
     def deliverable_files(self) -> tuple[str, ...]:
@@ -692,11 +693,6 @@ BUILTIN_PACKS: dict[str, ExpertPack] = {
 }
 # 模型只看契约列死的材料（0029 第 6.4 节）：不加用户的记忆、不给读项目记录的说明
 SEALED_INPUT = frozenset({INCUBATE.profile_id, FIND_EXPERT.profile_id})
-
-
-def listed_packs() -> list[ExpertPack]:
-    """给用户看的专家。只给我们自己测机制用的不在里面。"""
-    return [p for p in BUILTIN_PACKS.values() if not p.internal]
 
 
 def find_pack(profile_id: str, version: str | None = None) -> ExpertPack | None:

@@ -28,14 +28,12 @@ import asyncio
 import logging
 import uuid
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol, TypeGuard
 
 from pydantic import ValidationError
 
 from app.application.ports.workbench import WorkbenchStore, WorkbenchStores
-from app.application.workbench.catalog import PinnedPack
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.data_plan import Plan, gap, item_ref, plan
 from app.domain.workbench.data_request import (
@@ -90,21 +88,7 @@ def preference_consumer(row: dict[str, Any]) -> str:
     return str(row["consumer"]).split("@", 1)[0]
 
 
-def new_run_ref() -> str:
-    """一件委托的运行授权 ref：服务端生成、每件唯一，只用 `[A-Za-z0-9._:-]`。"""
-    return f"knowbench:run:{uuid.uuid4()}"
-
-
 class KnowbaseData(Protocol):
-    async def resolve(
-        self,
-        user_token: str,
-        *,
-        consumer: str,
-        needs: list[dict[str, Any]],
-        params: dict[str, Any],
-        task_ref: str | None = None,
-    ) -> dict[str, Any]: ...
     async def resolution(
         self, user_token: str, resolution_id: str, revision: int | None = None
     ) -> dict[str, Any]: ...
@@ -183,20 +167,6 @@ class SupplyDemands(Protocol):
     ) -> dict[str, Any]: ...
 
 
-@dataclass
-class Prepared:
-    """建委托前定好的：要钉的、清单与等数据的记录（task_id 建委托时补）。"""
-
-    pins: list[dict[str, Any]] = field(default_factory=list)
-    grant_id: str | None = None
-    resolution_row: dict[str, Any] | None = None
-
-
-def params_of() -> dict[str, Any]:
-    """解析用的任务参数只有任务日期（主体写在每一样上，decisions ⑭）。"""
-    return {"task_date": datetime.now(UTC).date().isoformat()}
-
-
 class ExpertData:
     def __init__(
         self,
@@ -213,45 +183,6 @@ class ExpertData:
             supply_enabled and supply is not None and supply.configured()
         )
         self.now = now
-
-    async def prepare(self, pinned: PinnedPack, *, user_token: UserToken) -> Prepared:
-        """建委托之前（本人在场）：先建一张空清单，第 0 步提出的数据在上面出新修订；
-        作者挑选的数据（冻结的绑定）这时就本人签授权、钉住。运行授权的 ref 这时生成。"""
-        ref = new_run_ref()
-        token = await user_token()
-        params = params_of()
-        resolution = await self.knowbase.resolve(
-            token, consumer=pinned.consumer, needs=[], params=params, task_ref=ref
-        )
-        prepared = Prepared(
-            resolution_row={
-                "resolution_id": str(resolution["resolution_id"]),
-                "revision": int(resolution["revision"]),
-                "consumer": pinned.consumer,
-                "params": params,
-                "grant_ref": ref,
-                "picks": {},
-                "dropped": [],
-                "status": "planning",
-                "detail": {},
-            }
-        )
-        bound = plan({"items": []}, [], pinned.bindings)
-        if bound.pins:
-            prepared.grant_id = await self._grant_by_user(token, ref, bound)
-            prepared.pins = _with_grant(bound.pins, prepared.grant_id)
-        return prepared
-
-    async def release(self, prepared: Prepared) -> None:
-        """建委托没成：刚签的授权交还、刚提的需求单撤掉（不成也不挡，到期自己失效）。"""
-        try:
-            if prepared.grant_id:
-                await self.knowbase.release_run_grant(prepared.grant_id)
-            demand = (prepared.resolution_row or {}).get("demand_id")
-            if demand and self.supply is not None:
-                await self.supply.cancel(str(demand))
-        except Exception:  # noqa: BLE001 — 交还失败不挡，记一行
-            log.warning("could not hand back an unused grant or demand")
 
     async def confirm_requests(
         self,
@@ -1439,7 +1370,7 @@ class DataWaiter:
         async with self.stores() as repo:
             async with repo.transaction():
                 current = await repo.get_task_resolution(task_id, for_update=True)
-                if not _owns_resolution(current, row):
+                if current is None or not _owns_resolution(current, row):
                     return
                 await repo.update_task_resolution(
                     task_id,

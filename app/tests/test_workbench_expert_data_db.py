@@ -21,7 +21,8 @@ from typing import Any
 import pytest
 from commission_client import cancel_commission
 from httpx import ASGITransport, AsyncClient
-from knowbot_fixtures import KNOWBOT, FakeSummoner
+from internal_task_fixture import seed_data_trial
+from knowbot_fixtures import KNOWBOT
 from sqlalchemy import text
 from test_method_planner_db import Driver as PlanningTurn
 from test_referenced_method_catalog import manifest as dynamic_manifest
@@ -52,7 +53,6 @@ from app.infrastructure.security.relation_auth import (
 )
 from app.interfaces.http.middleware.auth import get_web_knowbase_token_provider
 
-PROFILE = f"knowbot:{KNOWBOT}@1"
 SHA = {"2025": "a" * 64, "2024": "b" * 64, "2023": "d" * 64}
 BOUND = {
     "material_id": "m-bound",
@@ -306,15 +306,11 @@ def data_manifest() -> dict[str, Any]:
 
 @pytest.fixture
 def world(make_client, monkeypatch):  # noqa: F811
-    summoner = FakeSummoner()
-    from app.bootstrap import workbench
-    from core.config import Settings
-
-    config = Settings(KNOWBOT_DYNAMIC_MARKET_OWNERS=[f"sub-{A}"])
-    monkeypatch.setattr(workbench, "get_settings", lambda: config)
-    summoner.give(f"sub-{A}", data_manifest())
-    monkeypatch.setattr(expert_routes, "knowmart_summoner", lambda: summoner)
-    state: dict[str, Any] = {"kb": FakeKnowbase(), "supply": FakeSupply()}
+    state: dict[str, Any] = {
+        "kb": FakeKnowbase(),
+        "supply": FakeSupply(),
+        "doc": data_manifest(),
+    }
     monkeypatch.setattr(
         expert_routes,
         "expert_data",
@@ -328,10 +324,6 @@ def world(make_client, monkeypatch):  # noqa: F811
         user_token
     )
     return state
-
-
-def ask(key_: str) -> dict[str, Any]:
-    return {"idempotency_key": key_, "expert": PROFILE, "question": "分析茅台"}
 
 
 async def known(db) -> None:  # noqa: F811
@@ -365,13 +357,19 @@ async def asked(http, db, world, key_: str, propose=PROPOSED):  # noqa: F811
     """请专家、起线、跑第 0 步；回委托编号与那一轮的替身。"""
     env = await machine(http)
     pid = (await project(http, env)).json()["id"]
-    pinned = await http.post(
-        "/api/workbench/knowbots/pin", json={"knowbot": f"{KNOWBOT}@1"}
-    )
-    assert pinned.status_code == 200, pinned.text
-    made = await http.post(f"/api/workbench/projects/{pid}/delegations", json=ask(key_))
-    assert made.status_code == 201, made.text
-    task_id = made.json()["task_id"]
+    async with db() as s:
+        made = await seed_data_trial(
+            workbench_store(s),
+            owner=A,
+            project=pid,
+            question="分析茅台",
+            key=key_,
+            doc=world["doc"],
+            kb=world["kb"],
+            expert_id=KNOWBOT,
+            user_task=True,
+        )
+    task_id = made["task_id"]
     async with db() as s, s.begin():
         await s.execute(
             text("update workbench_tasks set thread_id = 'th-1' where id = :t"),
@@ -602,19 +600,6 @@ async def test_asking_lists_nothing_and_step_zero_proposes_the_data(
     kb, supply = world["kb"], world["supply"]
     await known(db)
     async with make_client(A) as http:
-        await http.post("/api/workbench/knowbots/pin", json={"knowbot": f"{KNOWBOT}@1"})
-        needs = await http.get(f"/api/workbench/packs/{PROFILE}/data-needs")
-        assert (needs.json()["contract"], needs.json()["bound"]) == (
-            "knowbot-manifest/v3",
-            1,
-        )
-        assert set(needs.json()) == {
-            "contract_version",
-            "contract",
-            "bound",
-            "scope_check_required",
-        }
-        assert needs.json()["scope_check_required"] is False
         task_id, turn, state = await asked(http, db, world, "k-v2-0001")
         # 请专家：空清单、作者挑选的那一份本人签、钉住
         [(_, resolved)] = [c for c in kb.calls if c[0] == "resolve"]

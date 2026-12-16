@@ -77,6 +77,9 @@ def test_atomic_methods_use_the_same_plan_and_execution_engine(review):
         profile_id="synthetic",
     )
     assert len(view.pack.workflow) == (3 if review else 2)
+    assert {(s.human_role, s.ai_role) for s in view.pack.workflow} == {
+        ("not_required", "executor")
+    }
     assert view.pack.workflow[-1].on_reject == "human"
 
 

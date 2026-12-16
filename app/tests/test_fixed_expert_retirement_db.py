@@ -78,6 +78,15 @@ async def test_retired_snapshot_never_dispatches_or_reserves_money(db, source, c
     )
     async with db() as session:
         repo = WorkbenchRepository(session)
+        assert (await repo.get_task(task_id))["state"] == TaskState.RECEIVED
+        assert await repo.list_attempts(task_id) == []
+        await repo.enqueue_command(
+            session_id=sid, sandbox_id=sb, kind=command, payload={"task_id": task_id}
+        )
+        await session.commit()
+    await runner.run_once()
+    async with db() as session:
+        repo = WorkbenchRepository(session)
         task = await repo.get_task(task_id)
         assert TaskState(task["state"]) == TaskState.CANCELLED
         assert await repo.list_attempts(task_id) == []

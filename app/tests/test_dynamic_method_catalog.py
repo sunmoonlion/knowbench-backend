@@ -85,6 +85,9 @@ def test_planning_limits_and_required_outputs_are_hard_bounds(changes):
 @pytest.mark.parametrize(
     "changes",
     [
+        {"human_role": "not_required"},
+        {"ai_role": "planner"},
+        {"ai_role": "executor"},
         {"tools": ["run_sql"]},
         {"tools": ["read_input", "read_input"]},
         {"input_refs": ["invented"]},

@@ -1,27 +1,23 @@
-"""Question -> public match -> verified delegation -> chosen methods -> delivery.
-
-Real database and runner; synthetic app-server and providers, no paid model calls.
-"""
+"""Manual author trials preserve the original question and require no directory search."""
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
+import pytest
 from bound_session_fixture import seed_bound_project
-from knowbot_fixtures import KNOWBOT, FakeSummoner
+from internal_task_fixture import seed_task, trial_snapshot
 from test_knowbot_test_runs_db import (
-    AUTHOR,
     ENV,
     WORKSPACE,
     setup_test_computer,
 )
-from test_workbench_expert_data_db import FakeKnowbase, FakeSupply
 from test_workbench_ledger_db import OWNER
 from test_workbench_ledger_db import db as db  # noqa: F401
 from test_workbench_task_runtime_db import ScriptedAppServer
 
-from app.application.workbench.catalog import pin_knowbot
-from app.application.workbench.delegation import DelegationService
-from app.application.workbench.expert_data import ExpertData
+from app.domain.workbench.errors import IdempotencyConflict
+from app.domain.workbench.test_runs import trial_profile_id
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
 QUESTION = "核对文件并复核，交付报告。"
@@ -49,37 +45,24 @@ async def test_manual_expert_enters_delegation_without_directory_or_model_matchi
                 workspace_root=WORKSPACE,
                 path="manual-declaration",
             )
-            summoner = FakeSummoner()
-            summoner.give(AUTHOR, doc)
-            pinned = await pin_knowbot(
-                repo,
-                summoner,
-                owner_actor_id=OWNER,
-                owner_subject=AUTHOR,
-                ref=f"{KNOWBOT}@1",
-                dynamic_method_owners=frozenset({AUTHOR}),
-            )
-
-            async def token():
-                return "synthetic-token"
-
-            svc = DelegationService(repo, dynamic_method_owners=frozenset({AUTHOR}))
-            assert (
-                await svc.data_needs(owner_actor_id=OWNER, profile_id=pinned.profile_id)
-            )["scope_check_required"] is False
             args = dict(
                 owner_actor_id=OWNER,
                 project_id=project["id"],
-                profile_id=pinned.profile_id,
                 question=QUESTION,
                 idempotency_key="manual-without-ai",
-                user_token=token,
-                expert_data=ExpertData(
-                    FakeKnowbase(), FakeSupply(), supply_enabled=False
-                ),
+                profile_id=trial_profile_id("manual"),
+                snapshot=trial_snapshot(doc),
             )
-            made = await svc.from_expert_entry(**args)
-            assert (await svc.from_expert_entry(**args))["task_id"] == made["task_id"]
+            made = await seed_task(repo, **args)
+            same = await seed_task(repo, session_id=made["session_id"], **args)
+            assert not same["created"] and same["task_id"] == made["task_id"]
+            changed = replace(args["snapshot"], digest="sha256:" + "f" * 64)
+            with pytest.raises(IdempotencyConflict):
+                await seed_task(
+                    repo,
+                    session_id=made["session_id"],
+                    **(args | {"snapshot": changed}),
+                )
             task = await repo.get_task(made["task_id"])
             brief = task["original_input"]["task_requirements"]
             assert brief["selection_basis"] == "manual"

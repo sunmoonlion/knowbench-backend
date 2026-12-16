@@ -32,7 +32,8 @@ TAPES = json.loads(
 class Desk:
     """一个用户、一台机器、一个沙箱（假的对面）、一个项目，和转着的 runner。"""
 
-    def __init__(self, http, runner, fake, project_id):
+    def __init__(self, http, runner, fake, project_id, db):
+        self.db = db
         self.http, self.runner, self.fake, self.project = http, runner, fake, project_id
 
     async def until(self, check, seconds: float = 20.0) -> bool:
@@ -58,17 +59,19 @@ class Desk:
 
     async def delegate(self, plan: Plan, **body) -> dict:
         self.fake.next_thread(plan)
-        made = await self.http.post(
-            f"/api/workbench/projects/{self.project}/delegations",
-            json={
-                "idempotency_key": "usage-test-0001",
-                "expert": "FIN_REVIEW",
-                "question": HENGRUI.question(),
+        from internal_task_fixture import seed_task
+
+        from app.infrastructure.workbench.repository import WorkbenchRepository
+
+        async with self.db() as s:
+            return await seed_task(
+                WorkbenchRepository(s),
+                owner_actor_id=A,
+                project_id=self.project,
+                idempotency_key="usage-test-0001",
+                question=HENGRUI.question(),
                 **body,
-            },
-        )
-        assert made.status_code == 201, made.text
-        return made.json()
+            )
 
     async def state(self, task_id: str, wanted: str) -> bool:
         async def there() -> bool:
@@ -91,7 +94,7 @@ async def desk(make_client, db, *, prices=None):  # noqa: F811
     env = await machine(http, sandbox=False)
     await http.seed_sandbox(f"ws://127.0.0.1:{fake.port}", "inline:t")
     made = await project(http, env)
-    return Desk(http, runner, fake, made.json()["id"])
+    return Desk(http, runner, fake, made.json()["id"], db)
 
 
 async def close(d: Desk) -> None:

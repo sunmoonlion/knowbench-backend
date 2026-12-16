@@ -1,14 +1,12 @@
 from decimal import Decimal
 
 import pytest
-from knowbot_fixtures import FakeSummoner
 from test_referenced_method_catalog import manifest
 from test_workbench_expert_data_db import (
     PROPOSED,
     A,
     StepZero,
     asked,
-    expert_routes,
     known,
     reviewed_post,
 )  # noqa: F401
@@ -34,9 +32,7 @@ async def test_unseeded_data_phase_never_looks_like_scope_or_retries_itself(
     monkeypatch,
     failure,
 ):
-    summoner = FakeSummoner()
-    summoner.give(f"sub-{A}", {**manifest(), "bindings": []})
-    monkeypatch.setattr(expert_routes, "knowmart_summoner", lambda: summoner)
+    world["doc"] = {**manifest(), "bindings": []}
     original = StepZero.run_turn
     seen = []
 

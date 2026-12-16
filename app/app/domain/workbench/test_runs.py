@@ -251,7 +251,7 @@ class Answers(Strict):
 
 
 def trial_profile_id(run_id: str) -> str:
-    """测试用的专家 id：不进用户的专家清单、不进钉表，只在这次测试的委托上。"""
+    """测试用的专家 id：只在本次作者试跑中使用。"""
     return "knowlab-test:" + hashlib.sha256(run_id.encode("utf-8")).hexdigest()[:32]
 
 

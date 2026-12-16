@@ -229,7 +229,8 @@ def changed_files_with_a_patch() -> dict[str, Any]:
 
 
 class World:
-    def __init__(self, http, runner, fake, recorder: Recorder) -> None:
+    def __init__(self, http, runner, fake, recorder: Recorder, db, actor) -> None:
+        self.db, self.actor = db, actor
         self.http, self.runner, self.fake, self.rec = http, runner, fake, recorder
         self.environment = ""
         self.projects: dict[str, str] = {}
@@ -366,6 +367,19 @@ class World:
             await self.say(name, turn["prompt"], waits_for_approval=asks)
             assert not asks or n == len(turns) - 1
 
+    async def internal_task(self, project, **args):
+        from internal_task_fixture import seed_task
+
+        from app.infrastructure.workbench.repository import WorkbenchRepository
+
+        async with self.db() as s:
+            return await seed_task(
+                WorkbenchRepository(s),
+                owner_actor_id=self.actor,
+                project_id=self.projects[project],
+                **args,
+            )
+
     async def delegate(
         self,
         name: str,
@@ -380,17 +394,12 @@ class World:
         until: str,
     ) -> str:
         self.fake.next_thread(Plan(expert=replies, tools=tools, tokens=tokens))
-        made = await self.rec.call(
-            self.http,
-            "POST",
-            f"/api/workbench/projects/{self.projects[project]}/delegations",
-            expect=201,
-            json_body={
-                "idempotency_key": f"preview-{name}-0001",
-                "expert": expert,
-                "question": question,
-                **({"budget_limit": budget} if budget else {}),
-            },
+        made = await self.internal_task(
+            project,
+            profile_id=expert,
+            question=question,
+            idempotency_key=f"preview-{name}-0001",
+            budget_limit=budget,
         )
         self.tasks[name] = made["task_id"]
         self.sessions[name] = made["session_id"]
@@ -487,7 +496,6 @@ async def record_everything(world: World) -> None:
         "tasks",
         "interactions",
         "expert/overview",
-        "packs",
         "prefs",
         "credentials",
     ):
@@ -496,8 +504,6 @@ async def record_everything(world: World) -> None:
     await rec.get(http, "/api/workbench/projects", include_archived="true")
     await rec.get(http, "/api/workbench/sessions", without_project="true")
     await rec.get(http, "/api/workbench/interactions", status="all")
-    for pack in (await http.get("/api/workbench/packs")).json()["packs"]:
-        await rec.get(http, f"/api/workbench/packs/{pack['id']}")
     for project in world.projects.values():
         await rec.get(http, f"/api/workbench/projects/{project}")
         await rec.get(http, "/api/workbench/sessions", project_id=project)
@@ -672,32 +678,24 @@ async def build_full(world: World) -> None:
 
     # 打回：在独立专家会话里请了一位不存在的专家
     await world.conversation("refused", Plan(), kind="expert", project="中国平安")
-    asked = await rec.call(
-        http,
-        "POST",
-        f"/api/workbench/sessions/{world.sessions['refused']}/handover",
-        expect=201,
-        json_body={
-            "idempotency_key": "preview-refused-0001",
-            "profile_id": "BOND_REVIEW",
-            "original_input": {"text": "中国平安 2025 年的偿付能力怎么样？"},
-        },
+    asked = await world.internal_task(
+        "中国平安",
+        session_id=world.sessions["refused"],
+        idempotency_key="preview-refused-0001",
+        profile_id="BOND_REVIEW",
+        question="中国平安 2025 年的偿付能力怎么样？",
     )
     world.tasks["refused"] = asked["task_id"]
     await world.reach("refused", "REJECTED")
 
     # 这个项目里专家还在做：再请一位就排队（0017 专家团：一次一位）
-    await rec.call(
-        http,
-        "POST",
-        f"/api/workbench/projects/{world.projects['五粮液']}/delegations",
-        expect=201,
-        json_body={
-            "idempotency_key": "preview-busy-0001",
-            "expert": "DATA_QUERY",
-            "question": "五粮液近五年的净利率分别是多少？",
-        },
+    queued = await world.internal_task(
+        "五粮液",
+        profile_id="DATA_QUERY",
+        question="五粮液近五年的净利率分别是多少？",
+        idempotency_key="preview-busy-0001",
     )
+    assert queued["queued_behind"]
 
     await record_everything(world)
     p, s, t = world.projects, world.sessions, world.tasks
@@ -766,7 +764,6 @@ async def build_empty(world: World) -> None:
         "tasks",
         "interactions",
         "expert/overview",
-        "packs",
         "prefs",
         "credentials",
     ):
@@ -788,7 +785,7 @@ async def build_empty(world: World) -> None:
 
 async def build_offline(world: World, db) -> None:  # noqa: F811
     """机器离线：聊天可用；新建工作、请专家用不了；已有的对话与底稿可以看。"""
-    rec, http = world.rec, world.http
+    rec = world.rec
     await world.machine("家里的电脑")
     await world.project("恒瑞医药")
     await world.delegate(
@@ -804,17 +801,14 @@ async def build_offline(world: World, db) -> None:  # noqa: F811
     async with db() as s:
         await s.execute(text("update workbench_environments set status = 'offline'"))
         await s.commit()
-    await rec.call(
-        http,
-        "POST",
-        f"/api/workbench/projects/{world.projects['恒瑞医药']}/delegations",
-        expect=409,
-        json_body={
-            "idempotency_key": "preview-offline-0001",
-            "expert": "FIN_REVIEW",
-            "question": HENGRUI.question(),
-        },
-    )
+    from app.domain.workbench.errors import EnvironmentOffline
+
+    with pytest.raises(EnvironmentOffline):
+        await world.internal_task(
+            "恒瑞医药",
+            idempotency_key="preview-offline-0001",
+            question=HENGRUI.question(),
+        )
     await record_everything(world)
     p, s, t = world.projects, world.sessions, world.tasks
     rec.page("首页", "/zh-CN/workbench")
@@ -879,7 +873,7 @@ async def run(
                 ),
             ):
                 await recorder.get(http, "/api/workbench/agent/download")
-            world = World(http, runner, fake, recorder)
+            world = World(http, runner, fake, recorder, db, actor)
             if scenario == "full":
                 await build_full(world)
             elif scenario == "empty":
@@ -1040,9 +1034,4 @@ async def test_a_machine_that_is_offline(make_client, db, tmp_path):  # noqa: F8
     )
     body = json.loads((directory / spaces["file"]).read_text())
     assert [w["online"] for w in body["workspaces"]] == [False, False]
-    refused = [
-        r
-        for r in manifest["responses"]
-        if r["path"].endswith("/delegations") and r["status"] == 409
-    ]
-    assert len(refused) == 1
+    assert not any(r["path"].endswith("/delegations") for r in manifest["responses"])

@@ -31,7 +31,6 @@ from app.domain.workbench.ai_roles import INTERACTOR
 from app.domain.workbench.collaboration_rules import CollaborationRules
 from app.domain.workbench.errors import (
     IdempotencyConflict,
-    KnowbotInvalid,
     KnowbotTestConflict,
     MachineStillConnected,
     NotFound,
@@ -2617,89 +2616,6 @@ class WorkbenchRepository(
                    from workbench_artifacts where task_id = :t order by name, version desc"""
             ),
             {"t": task_id},
-        )
-        return [dict(m) for m in r.mappings().all()]
-
-    # ---------- 请来的分身（SDD 0027 P4）----------
-    async def pin_knowbot(
-        self,
-        *,
-        owner_actor_id: str,
-        owner_subject: str,
-        knowbot_id: str,
-        version: str,
-        digest: str,
-        manifest: dict[str, Any],
-    ) -> dict[str, Any]:
-        await self.session.execute(
-            text(
-                """insert into workbench_knowbot_pins
-                   (owner_actor_id, owner_subject, knowbot_id, version, digest, manifest)
-                   values (:o, :s, :k, :v, :d, cast(:m as jsonb))
-                   on conflict (owner_actor_id, knowbot_id, version) do nothing"""
-            ),
-            {
-                "o": owner_actor_id,
-                "s": owner_subject,
-                "k": knowbot_id,
-                "v": version,
-                "d": digest,
-                "m": _j(manifest),
-            },
-        )
-        pin = await self.get_knowbot_pin(
-            owner_actor_id=owner_actor_id, knowbot_id=knowbot_id, version=version
-        )
-        assert pin is not None
-        if pin["digest"] != digest:
-            raise KnowbotInvalid(
-                "this knowbot version changed after it was pinned", knowbot=knowbot_id
-            )
-        await self.session.execute(
-            text(
-                "DELETE FROM workbench_hidden_experts WHERE owner_actor_id=:o AND profile_id=:p"
-            ),
-            {"o": owner_actor_id, "p": f"knowbot:{knowbot_id}@{version}"},
-        )
-        return pin
-
-    async def get_knowbot_pin(
-        self, *, owner_actor_id: str, knowbot_id: str, version: str
-    ) -> dict[str, Any] | None:
-        r = await self.session.execute(
-            text(
-                """select * from workbench_knowbot_pins
-                   where owner_actor_id = :o and knowbot_id = :k and version = :v"""
-            ),
-            {"o": owner_actor_id, "k": knowbot_id, "v": version},
-        )
-        row = r.mappings().first()
-        return dict(row) if row else None
-
-    async def hidden_experts(self, *, owner_actor_id: str) -> set[str]:
-        rows = await self.session.execute(
-            text(
-                "SELECT profile_id FROM workbench_hidden_experts WHERE owner_actor_id=:o"
-            ),
-            {"o": owner_actor_id},
-        )
-        return set(rows.scalars().all())
-
-    async def hide_expert(self, *, owner_actor_id: str, profile_id: str) -> None:
-        await self.session.execute(
-            text(
-                "INSERT INTO workbench_hidden_experts (owner_actor_id,profile_id) VALUES (:o,:p) ON CONFLICT DO NOTHING"
-            ),
-            {"o": owner_actor_id, "p": profile_id},
-        )
-
-    async def list_knowbot_pins(self, *, owner_actor_id: str) -> list[dict[str, Any]]:
-        r = await self.session.execute(
-            text(
-                """select * from workbench_knowbot_pins where owner_actor_id = :o
-                   order by created_at desc, knowbot_id, version"""
-            ),
-            {"o": owner_actor_id},
         )
         return [dict(m) for m in r.mappings().all()]
 

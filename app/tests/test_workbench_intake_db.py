@@ -199,17 +199,11 @@ def test_intake_scope_comes_from_the_six_answers_unless_written():
 def test_builtin_experts_are_withdrawn_from_users():
     """待办账 111、数据拓扑：平台不带自己的投资逻辑与数据，内置专家用户看不到、请不了；
     10-28 从产品里删了（decisions ⑰），只剩跑机制的 SMOKE。"""
-    import pytest
-
-    from app.application.workbench.catalog import builtin_on_offer, builtin_on_view
-    from app.domain.workbench.errors import NoSuchExpert
-
-    assert packs.listed_packs() == []
+    assert all(pack.internal for pack in packs.BUILTIN_PACKS.values())
     for pid in ("DATA_QUERY", "FIN_REVIEW", "FIN_FORECAST"):
         assert not hasattr(packs, pid)
-        for look in (builtin_on_view, builtin_on_offer):
-            with pytest.raises(NoSuchExpert):
-                look(pid)
+        sample = packs.find_pack(pid)
+        assert sample is None or sample.internal
 
 
 def test_each_published_sample_has_an_intake():

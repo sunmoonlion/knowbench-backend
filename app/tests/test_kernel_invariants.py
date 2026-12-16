@@ -143,6 +143,7 @@ def test_one_linear_canonical_migration_chain() -> None:
         "20261216_0099_read_withdrawals.py",
         "20261216_0100_usage_preferences.py",
         "20261216_0101_resource_returns.py",
+        "20261216_0102_retire_market_pins.py",
     ]
     contents = [path.read_text() for path in revisions]
     for path, content in zip(revisions, contents, strict=True):
@@ -191,15 +192,3 @@ def test_package_version_matches_the_formal_release() -> None:
     api = (ROOT / "app/bootstrap/api.py").read_text()
     assert 'version="2.0.0"' not in api
     assert f'version("{name}")' in api
-
-
-def test_market_retirement_precheck_uses_every_terminal_task_state() -> None:
-    from app.domain.workbench.states import TASK_TERMINAL
-
-    sql = (ROOT / "scripts/retire_legacy_finance_pins.sql").read_text()
-    predicate = re.search(r"t\.state NOT IN \(([^)]+)\)", sql)
-    assert predicate
-    assert set(re.findall(r"'([A-Z]+)'", predicate[1])) == {
-        state.value for state in TASK_TERMINAL
-    }
-    assert "AND t.pack_digest = v.digest" in sql

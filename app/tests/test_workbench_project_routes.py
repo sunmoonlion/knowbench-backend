@@ -7,6 +7,7 @@ import uuid
 
 import pytest
 from commission_client import cancel_commission
+from internal_task_fixture import task_in_session
 from sqlalchemy import text
 from test_workbench_ledger_db import db as db  # noqa: F401
 from test_workbench_routes import A, B
@@ -243,10 +244,7 @@ async def test_a_chat_is_put_into_a_project_becomes_work_and_is_renamed(
                 "budget_limit": "2",
             },
         )
-        assert (
-            ask.status_code == 409
-            and ask.json()["code"] == "conversation_change_refused"
-        )
+        assert ask.status_code == 404
 
         attached = await http.post(
             f"/api/workbench/sessions/{sid}/project", json={"project_id": one["id"]}
@@ -289,11 +287,6 @@ async def test_a_chat_is_put_into_a_project_becomes_work_and_is_renamed(
 
 async def test_the_two_rules_over_http(make_client, db):  # noqa: F811
     """一个项目一个专家；专家在时别的对话可以聊天、不可以工作。AT-INV-13"""
-    body = {
-        "profile_id": "DATA_QUERY",
-        "original_input": {"text": "毛利率"},
-        "budget_limit": "2",
-    }
     async with make_client(A) as http:
         env = await machine(http)
         made = (await project(http, env)).json()
@@ -309,19 +302,10 @@ async def test_the_two_rules_over_http(make_client, db):  # noqa: F811
             await new("work"),
             await new("chat"),
         )
-        first = await http.post(
-            f"/api/workbench/sessions/{handed}/handover",
-            json={**body, "idempotency_key": "k-0000-0001"},
-        )
-        assert first.status_code == 201
+        first = await task_in_session(db, A, handed, "k-0000-0001")
         another = await new("expert")
-        second = await http.post(
-            f"/api/workbench/sessions/{another}/handover",
-            json={**body, "idempotency_key": "k-0000-0002"},
-        )
-        # 同一项目第二位专家排队，不再拒绝（0017：一次一位，其余排队）
-        assert second.status_code == 201
-        assert second.json()["queued_behind"] == first.json()["task_id"]
+        second = await task_in_session(db, A, another, "k-0000-0002")
+        assert second["queued_behind"] == first["task_id"]
 
         async def say(sid):
             return await http.post(
@@ -335,29 +319,29 @@ async def test_the_two_rules_over_http(make_client, db):  # noqa: F811
         assert blocked.json()["code"] == "project_held_by_expert"
         assert (await say(chatting)).status_code == 202
         seen = (await http.get(f"/api/workbench/projects/{made['id']}")).json()
-        assert seen["active_task_id"] == first.json()["task_id"]
+        assert seen["active_task_id"] == first["task_id"]
         assert seen["commissions"][0]["question"] == "毛利率"
         assert "tasks" not in seen and len(seen["commissions"]) == 2
         assert {row["id"] for row in seen["commissions"]} == {
-            first.json()["task_id"],
-            second.json()["task_id"],
+            first["task_id"],
+            second["task_id"],
         }
-        assert seen["active_commission_id"] == first.json()["task_id"]
+        assert seen["active_commission_id"] == first["task_id"]
         entries = f"/api/workbench/projects/{made['id']}/sessions/{handed}/commissions"
         opened = (await http.get(entries)).json()
         assert opened["selected"]["id"] == seen["active_commission_id"]
         assert (
-            await http.get(entries, params={"selected": second.json()["task_id"]})
+            await http.get(entries, params={"selected": second["task_id"]})
         ).status_code == 404
-        location = f"/api/workbench/tasks/{first.json()['task_id']}/location"
+        location = f"/api/workbench/tasks/{first['task_id']}/location"
         for _ in range(2):
             assert (await http.get(location)).json() == {
                 "actor_id": A,
-                "task_id": first.json()["task_id"],
+                "task_id": first["task_id"],
                 "session_id": handed,
                 "kind": "expert",
                 "project_id": made["id"],
-                "commission_id": first.json()["task_id"],
+                "commission_id": first["task_id"],
             }
         assert (
             await http.get("/api/workbench/tasks/invalid/location")
@@ -367,7 +351,7 @@ async def test_the_two_rules_over_http(make_client, db):  # noqa: F811
         )
         assert busy.status_code == 409 and busy.json()["code"] == "project_busy"
 
-        cancelled = await cancel_commission(http, first.json()["task_id"])
+        cancelled = await cancel_commission(http, first["task_id"])
         assert cancelled.status_code in (200, 202)
         # 排队的第二位自动开始：它那段对话的方向盘到了专家手里；聊天照常
         assert (await say(working)).json()["code"] == "project_held_by_expert"
@@ -377,7 +361,7 @@ async def test_the_two_rules_over_http(make_client, db):  # noqa: F811
         )
         assert (await say(chatting)).status_code == 202
         seen = (await http.get(f"/api/workbench/projects/{made['id']}")).json()
-        assert seen["active_task_id"] == second.json()["task_id"]
+        assert seen["active_task_id"] == second["task_id"]
     async with make_client(B) as other:
         assert (await other.get(location)).status_code == 404
 
@@ -396,17 +380,7 @@ async def test_legacy_link_does_not_follow_a_same_name_replacement(
                 json={"kind": "expert", "project_id": made["id"]},
             )
         ).json()["session_id"]
-        start = await http.post(
-            f"/api/workbench/sessions/{session}/handover",
-            json={
-                "profile_id": "DATA_QUERY",
-                "original_input": {"text": "毛利率"},
-                "budget_limit": "2",
-                "idempotency_key": "k-0000-0001",
-            },
-        )
-        assert start.status_code == 201
-        task = start.json()["task_id"]
+        task = (await task_in_session(db, A, session, "k-0000-0001"))["task_id"]
         assert (await cancel_commission(http, task)).status_code in (
             200,
             202,
@@ -492,32 +466,6 @@ async def test_nobody_reaches_somebody_elses_projects_or_conversations(
         assert refused.status_code == 404 and other_env != env
 
 
-async def test_the_experts_on_offer(make_client, db):  # noqa: F811
-    """AT-INV-17、AT-INV-19"""
-    async with make_client(A) as http:
-        got = await http.get("/api/workbench/packs")
-        assert got.status_code == 200
-        body = got.json()
-        assert body["contract_version"] == 2
-        assert body["budget"] == {"currency": "CNY", "default": None}
-        assert [p["name"] for p in body["packs"]] == [
-            "问数",
-            "财报体检",
-            "财务分析与预测",
-        ]
-        # 筹备中的那位看得见、请不了（所有者 2026-10-13 定先占位）
-        assert [p["status"] for p in body["packs"]] == ["ready", "ready", "ready"]
-        assert "method" not in got.text and "Reply with ONE JSON" not in got.text
-
-        one = await http.get("/api/workbench/packs/FIN_REVIEW")
-        assert one.status_code == 200
-        assert len(one.json()["pack"]["steps"]) == 7
-
-        # 只给我们自己测机制用的，不给用户看
-        assert (await http.get("/api/workbench/packs/SMOKE")).status_code == 404
-        assert (await http.get("/api/workbench/packs/NOPE")).status_code == 404
-
-
 async def test_remove_conversation_and_project_hide_them_but_keep_history(
     make_client, db
 ):  # noqa: F811
@@ -582,16 +530,7 @@ async def test_refused_archive_keeps_original_title(make_client, db):
         )
         assert created.status_code == 201
         session = created.json()["session_id"]
-        task = await http.post(
-            f"/api/workbench/sessions/{session}/handover",
-            json={
-                "profile_id": "DATA_QUERY",
-                "original_input": {"text": "测试"},
-                "budget_limit": "2",
-                "idempotency_key": "project-patch-0001",
-            },
-        )
-        assert task.status_code == 201
+        await task_in_session(db, A, session, "project-patch-0001", "测试")
         changed = await http.patch(
             path, json={"title": "修改后的名称", "archived": True}
         )
@@ -717,7 +656,7 @@ async def test_chat_within_project_has_no_file_scope_and_binding_requires_a_veri
                     "original_input": {"text": "x"},
                 },
             )
-        ).status_code == 409
+        ).status_code == 404
         env = await machine(http, sandbox=False)
         body = {**old, "environment_id": env}
         reader = make_client.app.dependency_overrides.pop(optional_agent_service)
@@ -824,10 +763,11 @@ async def test_direct_handover_never_takes_control_of_the_source_conversation(
                 "budget_limit": "2",
             }
             denied = await http.post(path + "/handover", json=body)
-            assert (
-                denied.status_code == 409
-                and denied.json()["code"] == "conversation_change_refused"
-            )
+            assert denied.status_code == 404
+            from app.domain.workbench.errors import ConversationChangeRefused
+
+            with pytest.raises(ConversationChangeRefused):
+                await task_in_session(db, A, sid, body["idempotency_key"])
             assert (await http.get(path)).json()["session"] == original
             async with db() as session:
                 assert (

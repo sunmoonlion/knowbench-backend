@@ -6,19 +6,19 @@ import json
 from decimal import Decimal
 
 import pytest
-from sample_packs import DATA_QUERY, FIN_FORECAST, FIN_REVIEW, SAMPLE_PACKS
+from sample_packs import DATA_QUERY, FIN_REVIEW, SAMPLE_PACKS
 
-from app.domain.workbench.pack_view import after_rejection, pack_view
-from app.domain.workbench.packs import BUILTIN_PACKS, SMOKE, listed_packs
+from app.domain.workbench.pack_view import after_rejection, step_view
+from app.domain.workbench.packs import BUILTIN_PACKS, SMOKE
 from app.domain.workbench.step_view import budget_view, money, reason_text
 
-LISTED = [p.profile_id for p in listed_packs()]
+
+def render_steps(pack):
+    return [step_view(s, pack, i) for i, s in enumerate(pack.workflow)]
 
 
-def test_the_smoke_pack_is_ours_and_not_listed():
+def test_the_smoke_pack_is_internal():
     assert SMOKE.internal
-    # 2026-10-18 内置专家全部撤下（待办账 111，数据拓扑）：给用户看的清单是空的
-    assert LISTED == []
 
 
 @pytest.mark.parametrize("pack", SAMPLE_PACKS, ids=lambda pack: pack.profile_id)
@@ -44,7 +44,7 @@ def test_sample_pack_can_be_explained_to_a_user(pack):
 def test_the_method_never_leaves(pack_id):
     """AT-INV-19"""
     pack = BUILTIN_PACKS[pack_id]
-    shown = json.dumps(pack_view(pack), ensure_ascii=False)
+    shown = json.dumps(render_steps(pack), ensure_ascii=False)
     for step in pack.workflow:
         assert step.method_text not in shown
         # 方法里成句的话也不在：取每个方法开头的一段
@@ -56,12 +56,8 @@ def test_the_method_never_leaves(pack_id):
 @pytest.mark.parametrize("pack", SAMPLE_PACKS, ids=lambda pack: pack.profile_id)
 def test_words_shown_to_users_carry_no_code_names(pack):
     """AT-INV-17：任何地方都没有代号。编号只在 id 里，页面用它发请求，不显示。"""
-    view = pack_view(pack)
-    words = [
-        view[k]
-        for k in ("name", "tagline", "solves", "does_not_solve", "input", "output")
-    ]
-    for step in view["steps"]:
+    words = []
+    for step in render_steps(pack):
         words += [step["title"], step["summary"], step["after_rejection"]["text"]]
         words += [c["label"] for c in step["checks"]]
     text = "\n".join(words)
@@ -78,11 +74,8 @@ def test_words_shown_to_users_carry_no_code_names(pack):
 
 
 def test_the_view_of_the_financial_review():
-    view = pack_view(FIN_REVIEW)
-    assert view["id"] == "FIN_REVIEW"
-    assert view["name"] == "财报体检"
-    assert view["uses_our_data"] is True
-    assert [s["title"] for s in view["steps"]] == [
+    shown = render_steps(FIN_REVIEW)
+    assert [s["title"] for s in shown] == [
         "定范围",
         "数据摸底",
         "勾稽",
@@ -91,8 +84,8 @@ def test_the_view_of_the_financial_review():
         "对照官方",
         "成稿",
     ]
-    assert [s["index"] for s in view["steps"]] == [1, 2, 3, 4, 5, 6, 7]
-    reconcile = view["steps"][2]
+    assert [s["index"] for s in shown] == [1, 2, 3, 4, 5, 6, 7]
+    reconcile = shown[2]
     assert reconcile["uses"] == [
         {"artifact": "scope", "step": 1, "title": "定范围"},
         {"artifact": "profile", "step": 2, "title": "数据摸底"},
@@ -104,7 +97,6 @@ def test_the_view_of_the_financial_review():
         "每条勾稽规则都平",
         "跨期的断点都有解释",
     ]
-    assert view["least_budget"] == "0.35"
 
 
 def test_what_happens_after_a_rejection():
@@ -249,29 +241,6 @@ def test_why_a_delegation_ended_in_words_for_the_user(state, reason, said):
         assert word not in said
 
 
-def test_the_preparing_expert_is_listed_but_cannot_be_asked(monkeypatch):
-    """所有者 2026-10-13 定的「筹备中」一档：看得见、读得到它要做什么，请不了。
-
-    财务分析与预测同日切成可用；这一档留着给以后的专家，这里用一个筹备中的副本来验。
-    """
-    from app.application.workbench.delegation import expert_on_offer
-    from app.domain.workbench.errors import ExpertNotReady
-
-    preparing = FIN_FORECAST.model_copy(
-        update={
-            "status": "preparing",
-            "preparing_note": "数据和方法正在接入。",
-            "internal": False,  # 内置的已撤下，借一个对外的副本来验这一档
-        }
-    )
-    monkeypatch.setitem(BUILTIN_PACKS, "FIN_FORECAST", preparing)
-    view = pack_view(preparing)
-    assert view["status"] == "preparing" and view["preparing_note"]
-    assert view["name"] == "财务分析与预测" and len(view["steps"]) == 5
-    with pytest.raises(ExpertNotReady):
-        expert_on_offer("FIN_FORECAST")
-
-
 def test_the_builtin_experts_are_gone_from_the_product():
     """10-18 撤下、10-28 删掉（0027、decisions ⑰）：问数、财报体检、财务分析与预测读平台的
     旧数据工具；专家改由用户（包括我们这个普通用户）经 knowlab 孵化。只剩跑机制的 SMOKE。"""
@@ -279,7 +248,7 @@ def test_the_builtin_experts_are_gone_from_the_product():
 
     for name in ("DATA_QUERY", "FIN_REVIEW", "FIN_FORECAST"):
         assert not hasattr(packs, name), name
-    assert [p.profile_id for p in packs.listed_packs()] == []
+    assert all(pack.internal for pack in packs.BUILTIN_PACKS.values())
 
 
 def test_same_named_intermediate_uses_different_source_in_preview():
@@ -306,4 +275,4 @@ def test_same_named_intermediate_uses_different_source_in_preview():
         pack_id="demo", profile_id="demo", version="1", title="核验", workflow=steps
     )
     assert fixed_plan(pack).steps[-1].inputs[0].instance_id == "verified"
-    assert pack_view(pack)["steps"][-1]["uses"][0]["title"] == "verified"
+    assert render_steps(pack)[-1]["uses"][0]["title"] == "verified"

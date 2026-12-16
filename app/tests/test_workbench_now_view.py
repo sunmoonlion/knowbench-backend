@@ -5,9 +5,12 @@ from __future__ import annotations
 from sample_packs import DATA_QUERY, FIN_REVIEW, SAMPLE_PACKS
 
 from app.domain.workbench.now_view import doing_of, now_view
-from app.domain.workbench.pack_view import pack_view
+from app.domain.workbench.pack_view import step_view
 
-STEPS = [{**s, "times": 0, "rejected": 0} for s in pack_view(FIN_REVIEW)["steps"]]
+STEPS = [
+    {**step_view(s, FIN_REVIEW, i), "times": 0, "rejected": 0}
+    for i, s in enumerate(FIN_REVIEW.workflow)
+]
 
 
 def event(kind: str, item: dict | None = None, at: str = "t1") -> dict:

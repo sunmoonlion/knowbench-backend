@@ -17,35 +17,17 @@ from app.domain.workbench import knowbots
 from app.domain.workbench.errors import KnowbotInvalid
 
 
-def test_market_rejects_fixed_manifest_before_pinning():
-    from app.application.workbench.catalog import pack_from_pin
+def test_author_trial_rejects_fixed_manifest():
+    from internal_task_fixture import trial_snapshot
 
     with pytest.raises(KnowbotInvalid, match="retired"):
-        pack_from_pin(
-            {
-                "knowbot_id": KNOWBOT,
-                "version": "1",
-                "manifest": manifest(),
-                "digest": "d",
-            }
-        )
+        trial_snapshot(manifest())
 
 
-def test_refs_and_profile_ids() -> None:
-    assert knowbots.parse_ref(f"{KNOWBOT}@3") == (KNOWBOT, "3")
-    for bad in (
-        None,
-        "",
-        KNOWBOT,
-        f"{KNOWBOT}@0",
-        f"{KNOWBOT}@1@2",
-        "x@1",
-        f"{KNOWBOT.upper()}@1",
-    ):
-        assert knowbots.parse_ref(bad) is None
-    pid = knowbots.profile_id(KNOWBOT, "3")
-    assert knowbots.parse_profile(pid) == (KNOWBOT, "3")
-    assert knowbots.is_knowbot(pid) and not knowbots.is_knowbot("FIN_REVIEW")
+def test_direct_market_profiles_are_recognized_including_malformed_values():
+    for value in (f"knowbot:{KNOWBOT}@3", "knowbot:", "knowbot:unknown"):
+        assert knowbots.is_knowbot(value)
+    assert not knowbots.is_knowbot("FIN_REVIEW")
 
 
 def test_the_digest_is_knowmarts_canonical_json_sha256() -> None:
@@ -56,28 +38,22 @@ def test_the_digest_is_knowmarts_canonical_json_sha256() -> None:
 
 
 def test_tasks_read_their_own_snapshot() -> None:
+    from internal_task_fixture import trial_snapshot
     from test_referenced_method_catalog import manifest as dynamic_manifest
 
-    from app.application.workbench.catalog import pack_from_pin
+    from app.domain.workbench.test_runs import trial_profile_id
 
-    doc = dynamic_manifest()
-    pin = pack_from_pin(
-        {
-            "knowbot_id": KNOWBOT,
-            "version": doc["version"],
-            "manifest": doc,
-            "digest": "sha256:" + "a" * 64,
-        }
-    )
-    pack = pin.pack
+    snapshot = trial_snapshot(dynamic_manifest())
     task = {
-        **pin.task_columns(),
-        "profile_id": pack.profile_id,
-        "profile_version": pack.version,
+        **snapshot.task_columns(),
+        "profile_id": trial_profile_id("sample"),
+        "profile_version": snapshot.pack.version,
     }
     assert pack_for_task(task | {"pack_snapshot": manifest()["pack"]}) is None
     first = pack_for_task(task)
-    assert first == pack
+    assert first is not None
+    pack = first
+    assert pack.version == snapshot.pack.version
     assert pack_for_task(dict(task)) is first  # 同一份快照只解析一次
     assert pack_for_task(task | {"pack_snapshot": None}) is None
     builtin = pack_for_task({"profile_id": "FIN_REVIEW", "profile_version": None})

@@ -205,8 +205,7 @@ class Settings(BaseSettings):
     web_frontend_allowed_origins: str | None = None
     web_auth_default_return_to: str = "/zh-CN/dashboard"
     web_auth_allowed_return_paths: str = (
-        "/zh-CN/resume,/en/resume,"
-        "/zh-CN/dashboard,/en/dashboard,/zh-CN/login,/en/login"
+        "/zh-CN/resume,/en/resume,/zh-CN/dashboard,/en/dashboard,/zh-CN/login,/en/login"
     )
     web_frontend_default_locale: str = "zh-CN"
 
@@ -309,11 +308,6 @@ class Settings(BaseSettings):
     )
     expert_planning_owners: tuple[str, ...] = Field(
         default=(), max_length=100, validation_alias="EXPERT_PLANNING_OWNERS"
-    )
-    knowbot_dynamic_market_owners: tuple[str, ...] = Field(
-        default=(),
-        max_length=100,
-        validation_alias="KNOWBOT_DYNAMIC_MARKET_OWNERS",
     )
     # 作为运行方跑孵化的一轮（专家孵化方案第八节）：在作者的账号下、他的电脑上跑（decisions ⑯）。
     # 推进器隔这么多秒推一次在跑的孵化
@@ -541,7 +535,6 @@ class Settings(BaseSettings):
 
     @field_validator(
         "knowbot_dynamic_test_owners",
-        "knowbot_dynamic_market_owners",
         "expert_planning_owners",
         "workbench_fixed_as_plan_owners",
     )

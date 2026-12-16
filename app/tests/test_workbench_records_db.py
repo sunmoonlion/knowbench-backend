@@ -11,13 +11,13 @@ from decimal import Decimal
 
 import pytest
 from bound_session_fixture import seed_bound_project
+from internal_task_fixture import seed_task
 from sample_replies import ALL, PROFILE, SCOPE, say
 from test_workbench_ledger_db import OWNER
 from test_workbench_ledger_db import db as db
 from test_workbench_review_db import unbalanced
 from test_workbench_task_runtime_db import ScriptedAppServer, close, drive
 
-from app.application.workbench.delegation import DelegationService
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.records import ProjectRecords
 from app.application.workbench.session_service import SessionService
@@ -111,7 +111,8 @@ async def world(db, replies, *, records=False):
             repo, hengrui["id"], "work", [("整理年报要点", "已整理到 notes.md")]
         )
         elsewhere = await talk(repo, other["id"], "chat", [("茅台的事", "……")])
-        made = await DelegationService(repo).from_expert_entry(
+        made = await seed_task(
+            repo,
             owner_actor_id=OWNER,
             project_id=hengrui["id"],
             profile_id="FIN_REVIEW",

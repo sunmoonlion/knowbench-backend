@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-from decimal import Decimal
 from typing import Any
 
 from app.domain.workbench.packs import ExpertPack, StepContract
@@ -67,30 +66,3 @@ def step_view(step: StepContract, pack: ExpertPack, index: int) -> dict[str, Any
         "after_rejection": after_rejection(step, pack),
         "reserve": step.reserve,
     }
-
-
-def pack_view(pack: ExpertPack) -> dict[str, Any]:
-    answers = pack.answers
-    return {
-        "id": pack.profile_id,
-        "version": pack.version,
-        "name": pack.name or pack.title,
-        "tagline": pack.tagline,
-        "solves": answers.get("解决什么", ""),
-        "does_not_solve": answers.get("不解决什么", ""),
-        "input": answers.get("输入", ""),
-        "output": answers.get("输出", ""),
-        "who_judges": answers.get("谁做判断", ""),
-        "on_failure": answers.get("失败怎么办", ""),
-        "uses_our_data": pack.requires_tools,
-        # 筹备中的专家：看得见、请不了
-        "status": pack.status,
-        "preparing_note": pack.preparing_note,
-        "steps": [step_view(s, pack, i) for i, s in enumerate(pack.workflow)],
-        # 每一步预留之和：预算低于它，专家连一遍都走不完
-        "least_budget": str(sum_reserves(pack)),
-    }
-
-
-def sum_reserves(pack: ExpertPack) -> Decimal:
-    return sum((Decimal(s.reserve) for s in pack.workflow), Decimal("0"))

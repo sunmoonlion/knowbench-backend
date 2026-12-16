@@ -256,16 +256,21 @@ async def test_session_turn_handover_and_events(make_client, db):  # noqa: F811
             "original_input": {"text": "核对附注"},
             "budget_limit": "10",
         }
-        r = await http.post(f"/api/workbench/sessions/{sid}/handover", json=body)
-        assert r.status_code == 201 and r.json()["created"] is True
-        task_id = r.json()["task_id"]
-        r2 = await http.post(f"/api/workbench/sessions/{sid}/handover", json=body)
-        assert r2.json()["task_id"] == task_id and r2.json()["created"] is False
-        r3 = await http.post(
-            f"/api/workbench/sessions/{sid}/handover",
-            json={**body, "original_input": {"text": "别的"}},
-        )
-        assert r3.status_code == 409 and r3.json()["code"] == "idempotency_conflict"
+        from internal_task_fixture import task_in_session
+
+        from app.domain.workbench.errors import IdempotencyConflict
+
+        for _ in range(2):
+            r = await http.post(f"/api/workbench/sessions/{sid}/handover", json=body)
+            assert r.status_code == 404
+        args = (db, A, sid, body["idempotency_key"])
+        first = await task_in_session(*args, question="核对附注", limit="10")
+        assert first["created"]
+        task_id = first["task_id"]
+        same = await task_in_session(*args, question="核对附注", limit="10")
+        assert same["task_id"] == task_id and not same["created"]
+        with pytest.raises(IdempotencyConflict):
+            await task_in_session(*args, question="别的", limit="10")
         r = await http.post(
             f"/api/workbench/sessions/{sid}/turns", json={"text": "sneak"}
         )

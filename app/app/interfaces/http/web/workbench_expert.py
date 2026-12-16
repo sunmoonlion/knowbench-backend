@@ -1,8 +1,4 @@
-"""专家：有哪些专家、请专家、委托的步骤、底稿、等我决定的事（PRD/apps/investment-expert.md）。
-
-方法的原文不出后端：这里的任何接口都不返回它。专家有两种来源：内置专家包，和用户从 knowmart
-请来、在这里核验钉住的自己的分身（SDD 0027 P4，id 写作 `knowbot:<分身>@<版本>`）。
-"""
+"""委托进度、资料请求和待本人决定的事项。方法原文不出后端。"""
 
 from __future__ import annotations
 
@@ -22,11 +18,6 @@ from app.application.workbench import (
     planning_probe,
     temporary_planning,
 )
-from app.application.workbench.catalog import (
-    my_knowbots,
-    pin_knowbot,
-    viewable_expert,
-)
 from app.application.workbench.delegation_receipts import handoffs
 from app.application.workbench.expert_data import refusal
 from app.application.workbench.expert_desk import ExpertDesk
@@ -44,12 +35,9 @@ from app.application.workbench.ordinary_partial_delivery import (
 )
 from app.application.workbench.temporary_planning import Adoption, PlanningRequest
 from app.bootstrap.workbench import (
-    delegation_service,
-    dynamic_market_owners,
     expert_data,
     find_expert_service,
     knowbase_v2,
-    knowmart_summoner,
 )
 from app.bootstrap.workbench import (
     web_workbench_store as workbench_store,
@@ -63,8 +51,6 @@ from app.domain.workbench.errors import (
 )
 from app.domain.workbench.formal_method_generated import MethodRef
 from app.domain.workbench.ordinary_expert import MaterialPin
-from app.domain.workbench.pack_view import pack_view
-from app.domain.workbench.packs import listed_packs
 from app.domain.workbench.supply_prematch import eta_of
 from app.infrastructure.storage.postgres import get_db_session
 from app.interfaces.endpoints.commands_wakeup import publish_commands_wakeup
@@ -92,17 +78,6 @@ class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-class Delegate(Strict):
-    """请专家。专家看得到什么、能做什么由后端按项目定，这里不收任何设置。"""
-
-    idempotency_key: str = Field(min_length=8, max_length=128)
-    expert: str = Field(min_length=1, max_length=128)
-    question: str = Field(min_length=1, max_length=4000)
-    # 上限可以不给：不给就没有上限。页面上实时显示花了多少，用户随时可以停
-    budget_limit: Decimal | None = Field(default=None, gt=0, le=Decimal("100000"))
-    budget_currency: str = Field(default="CNY", pattern=r"^CNY$")
-
-
 class ConfirmData(Strict):
     """用户确认专家提出的数据（第 0 步或运行中，decisions ⑭）：可以先改（`needs` 是
     改过的整份：换主体、改期间、去掉、自己加一样），换一份（条目编号 → 资料与版本）、
@@ -112,121 +87,6 @@ class ConfirmData(Strict):
     picks: dict[str, Pick] = Field(default_factory=dict, max_length=200)
     dropped: list[str] = Field(default_factory=list, max_length=200)
     needs: list[dict[str, Any]] | None = Field(default=None, max_length=20)
-
-
-class PinKnowbot(Strict):
-    """从 knowmart「我的分身」选定回来：`<分身>@<版本>`。"""
-
-    knowbot: str = Field(min_length=3, max_length=64)
-
-
-def _view(pack: Any, source: str) -> dict[str, Any]:
-    return {**pack_view(pack), "source": source}
-
-
-@router.get("/packs")
-async def packs(
-    principal: Principal = Depends(get_web_current_user),
-    session: AsyncSession = Depends(get_db_session),
-) -> dict[str, Any]:
-    """有哪些专家：名字、解决什么、不解决什么、每一步的名字与一句白话、不通过时怎么办。
-
-    内置的在前，然后是这个人请过的分身（只有他自己的）。
-    """
-    store = workbench_store(session)
-    mine = await my_knowbots(store, owner_actor_id=_actor(principal))
-    hidden = await store.hidden_experts(owner_actor_id=_actor(principal))
-    return {
-        "contract_version": CONTRACT_VERSION,
-        # 默认预算与币种所有者还没定（W4）：先不给默认值，页面让用户自己填
-        "budget": {"currency": "CNY", "default": None},
-        "packs": [
-            _view(p, "builtin") for p in listed_packs() if p.profile_id not in hidden
-        ]
-        + [_view(p, "knowbot") for p in mine if p.profile_id not in hidden],
-    }
-
-
-@router.get("/packs/{pack_id}")
-async def one_pack(
-    pack_id: str,
-    principal: Principal = Depends(get_web_current_user),
-    session: AsyncSession = Depends(get_db_session),
-) -> dict[str, Any]:
-    try:
-        pack = await viewable_expert(
-            workbench_store(session),
-            owner_actor_id=_actor(principal),
-            profile_id=pack_id,
-        )
-    except WorkbenchError as exc:
-        raise _http(exc) from exc
-    source = "knowbot" if pack_id.startswith("knowbot:") else "builtin"
-    return {"contract_version": CONTRACT_VERSION, "pack": _view(pack, source)}
-
-
-@router.delete("/packs/{pack_id}")
-async def remove_expert(
-    pack_id: str,
-    principal: Principal = Depends(get_web_current_user),
-    session: AsyncSession = Depends(get_db_session),
-) -> dict[str, Any]:
-    """只移除本人列表项；运行中/历史任务的快照与读取保持可用。再次请回即恢复。"""
-    store = workbench_store(session)
-    try:
-        await viewable_expert(
-            store, owner_actor_id=_actor(principal), profile_id=pack_id
-        )
-        async with store.transaction():
-            await store.hide_expert(
-                owner_actor_id=_actor(principal), profile_id=pack_id
-            )
-    except WorkbenchError as exc:
-        raise _http(exc) from exc
-    return {"contract_version": CONTRACT_VERSION}
-
-
-@router.get("/packs/{pack_id}/data-needs")
-async def data_needs(
-    pack_id: str,
-    principal: Principal = Depends(get_web_current_user),
-    session: AsyncSession = Depends(get_db_session),
-) -> dict[str, Any]:
-    """请这位专家用什么数据：分身回 `contract`（knowbot-manifest/v2）与作者挑选的数据的
-    份数 `bound`；要什么数据由委托第 0 步按问题提出、用户确认，请专家页上不用选
-    （decisions ⑭）。内置专家不用数据：`contract` 是空的。
-    """
-    try:
-        found = await delegation_service(session).data_needs(
-            owner_actor_id=_actor(principal), profile_id=pack_id
-        )
-    except WorkbenchError as exc:
-        raise _http(exc) from exc
-    return {"contract_version": CONTRACT_VERSION, **found}
-
-
-@router.post("/knowbots/pin")
-async def pin(
-    body: PinKnowbot,
-    principal: Principal = Depends(get_web_current_user),
-    session: AsyncSession = Depends(get_db_session),
-) -> dict[str, Any]:
-    """用户在 knowmart 选定、跳回来：按他的会话向 knowmart 核一次再钉住。
-
-    所有者只取自会话（Casdoor 用户 id），链接里带来的只有 `<分身>@<版本>`；伪造的、别人的都是 404。
-    """
-    try:
-        pack = await pin_knowbot(
-            workbench_store(session),
-            knowmart_summoner(),
-            owner_actor_id=_actor(principal),
-            owner_subject=principal.subject,
-            ref=body.knowbot,
-            dynamic_method_owners=dynamic_market_owners(),
-        )
-    except WorkbenchError as exc:
-        raise _http(exc) from exc
-    return {"contract_version": CONTRACT_VERSION, "pack": _view(pack, "knowbot")}
 
 
 @router.get("/tasks/{task_id}/steps")
@@ -260,37 +120,6 @@ async def task_step(
     except WorkbenchError as exc:
         raise _http(exc) from exc
     return {"contract_version": CONTRACT_VERSION, **view}
-
-
-@router.post("/projects/{project_id}/delegations", status_code=201)
-async def delegate(
-    project_id: str,
-    body: Delegate,
-    principal: Principal = Depends(get_web_current_user),
-    session: AsyncSession = Depends(get_db_session),
-    user_token: Callable[[], Awaitable[str]] = Depends(get_web_knowbase_token_provider),
-) -> dict[str, Any]:
-    """从专家入口请专家：新建一段工作对话并立刻交给专家。要么都成，要么什么都不留下。"""
-    question = body.question.strip()
-    try:
-        if not question:
-            raise WorkbenchError("the question is empty")
-        made = await delegation_service(session).from_expert_entry(
-            owner_actor_id=_actor(principal),
-            project_id=project_id,
-            profile_id=body.expert,
-            question=question,
-            budget_limit=body.budget_limit,
-            budget_currency=body.budget_currency,
-            idempotency_key=body.idempotency_key,
-            user_token=user_token,
-            expert_data=expert_data(),
-        )
-    except WorkbenchError as exc:
-        raise _http(exc) from exc
-    if made["created"]:
-        await publish_commands_wakeup()
-    return {"contract_version": CONTRACT_VERSION, **made}
 
 
 @router.get("/tasks/{task_id}/data")

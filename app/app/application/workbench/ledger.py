@@ -17,11 +17,8 @@ from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench import collaboration_runtime, commission_control
 from app.application.workbench.catalog import (
     SNAPSHOT_SOURCES,
-    PinnedPack,
     PinnedTestCatalog,
     pack_for_task,
-    pinned_pack,
-    require_dynamic_owner,
     retired_fixed_task,
 )
 from app.application.workbench.turn import TurnResult
@@ -30,11 +27,11 @@ from app.domain.workbench.errors import (
     BudgetExhausted,
     ConversationChangeRefused,
     DataChoiceInvalid,
-    DataRequired,
     EnvironmentOffline,
     IdempotencyConflict,
     InteractionRejected,
     KnowbotInvalid,
+    NoSuchExpert,
     ProjectDirectoryMissing,
     ProjectRequired,
     RootOutsideWhitelist,
@@ -170,14 +167,8 @@ def _turn_open(task: dict[str, Any], attempt_id: Any) -> dict[str, Any]:
 
 
 class Ledger:
-    def __init__(
-        self,
-        repo: WorkbenchStore,
-        *,
-        dynamic_method_owners: frozenset[str] = frozenset(),
-    ):
+    def __init__(self, repo: WorkbenchStore):
         self.repo = repo
-        self.dynamic_method_owners = dynamic_method_owners
 
     async def open_method_step(
         self, task_id: str, *, expected_version: int, planning_turn: int | None = None
@@ -225,8 +216,7 @@ class Ledger:
         tenant: str = "default",
         profile_version: str | None = None,
         expert_pack_version: str | None = None,
-        snapshot: PinnedPack
-        | PinnedTestCatalog
+        snapshot: PinnedTestCatalog
         | ConsumerPlan
         | PinnedFormalMethod
         | SourceTask
@@ -238,11 +228,7 @@ class Ledger:
     ) -> dict[str, Any]:
         """F-INTAKE-01/02、F-ADMIT-01、F-WHEEL-01：幂等建单、首事件、wheel=runtime，同一提交。
 
-        snapshot：调用方已经核好的专家包快照（跑分身测试时是草稿，SDD 0027 §3.4）。
-        pins：分身作者挑选的数据（expert_data.ExpertData 签好的），或测试用例的测试集，
-        同一提交钉进委托；内置专家不收数据。
-        resolution：分身（清单 v2，expert_data.ExpertData）的解析清单、授权 ref、确认与
-        需求单、等数据状态，同一提交记下；没有就不建（请专家页才建得出）。
+        调用方在交接前核定版本、试跑或正式来源，资料和授权证据随任务一同提交。
         """
         collaboration_runtime.reject_identity(req.client_context)
         collaboration_runtime.reject_identity(req.original_input)
@@ -258,13 +244,14 @@ class Ledger:
             )
             if prior is not None:
                 if isinstance(
-                    snapshot, (PinnedFormalMethod, SourceTask, ConsumerPlan)
+                    snapshot,
+                    (PinnedFormalMethod, SourceTask, ConsumerPlan, PinnedTestCatalog),
                 ) and (
                     prior.get("pack_digest") != snapshot.task_columns()["pack_digest"]
                     or prior.get("pack_source")
                     != snapshot.task_columns()["pack_source"]
                 ):
-                    raise IdempotencyConflict("Formal task snapshot changed")
+                    raise IdempotencyConflict("Task snapshot changed")
                 prior_input = prior.get("original_input") or {}
                 author_request = (
                     prior.get("pack_source") == "knowlab-test"
@@ -289,6 +276,8 @@ class Ledger:
                     "state": prior["state"],
                     "created": False,
                 }
+            if is_knowbot(req.profile_id):
+                raise NoSuchExpert("no such expert", profile_id=req.profile_id)
             session = await self.repo.get_session(
                 req.session_id, owner_actor_id=owner_actor_id, for_update=True
             )
@@ -336,64 +325,28 @@ class Ledger:
                 str(session["project_id"]), lane=lane_of(req.profile_id)
             )
             queued_behind = str(busy["id"]) if busy is not None else None
-            # 分身：按这个人钉住的那一版建委托，专家包快照与清单摘要写进委托（SDD 0027 P4）。
-            # 别人的、没钉过的分身在这里就是「没有这位专家」
-            pinned = snapshot or (
-                await pinned_pack(
-                    self.repo, owner_actor_id=owner_actor_id, profile_id=req.profile_id
-                )
-                if is_knowbot(req.profile_id)
-                else None
-            )
-            if isinstance(pinned, PinnedPack):
-                require_dynamic_owner(
-                    pinned,
-                    subject=await self.repo.subject_of_actor(owner_actor_id),
-                    allowed=self.dynamic_method_owners,
-                )
-            pinned_catalog = (
-                pinned.pack
-                if isinstance(pinned, PinnedTestCatalog)
-                else pinned.catalog
-                if isinstance(pinned, PinnedPack)
-                else None
-            )
             author_request = False
-            if pinned is not None and isinstance(
-                pinned_catalog, CapabilityMethodCatalog
+            if isinstance(snapshot, PinnedTestCatalog) and isinstance(
+                snapshot.pack, CapabilityMethodCatalog
             ):
-                if task_requirements is None and isinstance(pinned, PinnedTestCatalog):
-                    # New author tests already designate their draft. Preserve the
-                    # question without inventing a marketplace coverage proof.
+                question = str(req.original_input.get("text") or "")
+                if task_requirements is None:
                     task_requirements = from_manual(
-                        question=str(req.original_input.get("text") or ""),
-                        expert_digest=pinned.task_columns()["pack_digest"],
+                        question=question,
+                        expert_digest=snapshot.digest,
                         capabilities=tuple(
-                            c.id for c in pinned_catalog.public_capabilities
+                            c.id for c in snapshot.pack.public_capabilities
                         ),
                     )
                     author_request = True
-                if task_requirements is None and not isinstance(
-                    pinned, PinnedTestCatalog
-                ):
-                    raise DataChoiceInvalid(
-                        "a server-pinned task request is required before asking this expert"
-                    )
-                if task_requirements is not None:
-                    task_requirements.verify(
-                        question=str(req.original_input.get("text") or ""),
-                        expert_digest=pinned.task_columns()["pack_digest"],
-                    )
+                task_requirements.verify(
+                    question=question, expert_digest=snapshot.digest
+                )
             elif task_requirements is not None:
                 raise DataChoiceInvalid(
                     "capability requirements need a capability expert"
                 )
-            # 测试的委托（snapshot）钉的是这条用例的测试集（knowlab 核过）
-            if snapshot is None and pinned is not None:
-                # 分身：请专家时建好了空清单，要什么数据由第 0 步提（decisions ⑭）
-                if resolution is None:
-                    raise DataRequired("ask this expert from the page again")
-            elif snapshot is None and pins:
+            if snapshot is None and pins:
                 raise DataChoiceInvalid("this expert takes no data")
             task_id = str(uuid.uuid4())
             budget = Budget(currency=req.budget_currency, limit=req.budget_limit)
@@ -408,16 +361,16 @@ class Ledger:
                 "idempotency_key": req.idempotency_key,
                 "request_digest": digest,
                 "profile_id": req.profile_id,
-                "profile_version": pinned.version
-                if isinstance(pinned, (PinnedFormalMethod, SourceTask, ConsumerPlan))
-                else pinned.pack.version
-                if pinned
+                "profile_version": snapshot.version
+                if isinstance(snapshot, (PinnedFormalMethod, SourceTask, ConsumerPlan))
+                else snapshot.pack.version
+                if snapshot
                 else (
                     req.profile_version
                     or profile_version
                     or current_pack_version(req.profile_id)
                 ),
-                **(pinned.task_columns() if pinned else {}),
+                **(snapshot.task_columns() if snapshot else {}),
                 "expert_pack_version": expert_pack_version,
                 "original_input": {
                     "input": req.original_input,

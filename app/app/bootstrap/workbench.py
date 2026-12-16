@@ -19,7 +19,6 @@ from app.application.ports.workbench import (
     WorkbenchStores,
 )
 from app.application.workbench.agent_download import ReleaseStore
-from app.application.workbench.delegation import DelegationService
 from app.application.workbench.grant_release import GrantReleaser
 from app.application.workbench.incubations import (
     IncubationConductor,
@@ -63,7 +62,7 @@ def agent_release_store(settings) -> ReleaseStore:
 
 @lru_cache(maxsize=1)
 def knowmart_summoner() -> KnowmartSummonClient:
-    """向 knowmart 取分身清单（令牌缓存在里面，进程内共用）。"""
+    """通过已登记的市场服务关系查正式目录和孵化工具。"""
     return KnowmartSummonClient()
 
 
@@ -391,17 +390,6 @@ def _postgres_sessions() -> async_sessionmaker[AsyncSession]:
     from app.infrastructure.storage.postgres import get_postgres
 
     return get_postgres().session_factory
-
-
-def dynamic_market_owners() -> frozenset[str]:
-    return frozenset(get_settings().knowbot_dynamic_market_owners)
-
-
-def delegation_service(session: AsyncSession) -> DelegationService:
-    return DelegationService(
-        web_workbench_store(session),
-        dynamic_method_owners=dynamic_market_owners(),
-    )
 
 
 def test_run_service(session: AsyncSession) -> KnowbotTestService:

@@ -10,7 +10,6 @@ import re
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime
-from decimal import Decimal
 from typing import Annotated, Any, Literal
 
 import anyio
@@ -64,8 +63,6 @@ from app.bootstrap.workbench import (
     build_agent_service,
     build_provisioner,
     build_relay_admin,
-    delegation_service,
-    expert_data,
     knowbase_v2,
     reviewer_choices,
 )
@@ -79,7 +76,6 @@ from app.domain.workbench.errors import (
     StaleStateVersion,
     WorkbenchError,
 )
-from app.domain.workbench.models import HandoverRequest
 from app.domain.workbench.projects import approval_policy
 from app.domain.workbench.provider_url import (
     normalize_mcp_sources,
@@ -191,19 +187,6 @@ class Interrupt(Strict):
 class Pick(Strict):
     material_id: str = Field(min_length=1, max_length=64)
     version_no: int = Field(ge=1)
-
-
-class Handover(Strict):
-    idempotency_key: str = Field(min_length=8, max_length=128)
-    profile_id: str = Field(min_length=1, max_length=128)
-    profile_version: str | None = None
-    original_input: dict[str, Any]
-    attachments: list[str] = Field(default_factory=list)
-    # 上限可以不给：不给就没有上限。页面上实时显示花了多少，用户随时可以停
-    budget_limit: Decimal | None = Field(default=None, gt=0)
-    budget_currency: str = "CNY"
-    requested_deadline: str | None = None
-    client_context: dict[str, Any] = Field(default_factory=dict)
 
 
 class RespondInteraction(Strict):
@@ -1190,29 +1173,7 @@ async def stream_events(
     )
 
 
-# ---------------- handover / tasks ----------------
-@router.post("/sessions/{session_id}/handover", status_code=201)
-async def handover(
-    session_id: str,
-    body: Handover,
-    principal: Principal = Depends(get_web_current_user),
-    session: AsyncSession = Depends(get_db_session),
-    user_token: Callable[[], Awaitable[str]] = Depends(get_web_knowbase_token_provider),
-):
-    req = HandoverRequest(session_id=session_id, **body.model_dump())
-    try:
-        result = await delegation_service(session).handover(
-            req,
-            owner_actor_id=_actor(principal),
-            user_token=user_token,
-            expert_data=expert_data(),
-        )
-    except WorkbenchError as exc:
-        raise _http(exc) from exc
-    await publish_commands_wakeup()
-    return result
-
-
+# ---------------- tasks ----------------
 @router.get("/tasks")
 async def list_tasks(
     session_id: str | None = None,

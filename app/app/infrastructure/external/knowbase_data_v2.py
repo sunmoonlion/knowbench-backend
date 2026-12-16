@@ -86,26 +86,6 @@ class KnowbaseDataV2(KnowbaseClient):
             raise
         return info["name"], {(v["version_no"], v["sha256"]) for v in versions}
 
-    async def resolve(
-        self,
-        user_token: str,
-        *,
-        consumer: str,
-        needs: list[dict[str, Any]],
-        params: dict[str, Any],
-        task_ref: str | None = None,
-    ) -> dict[str, Any]:
-        payload: dict[str, Any] = {
-            "consumer": consumer,
-            "contract_version": "data-request/v1",
-            "needs": needs,
-            "params": params,
-        }
-        if task_ref is not None:
-            payload["task_ref"] = task_ref
-        _, body, _ = await self._send("POST", "/resolutions", user_token, json=payload)
-        return body
-
     async def resolution(
         self, user_token: str, resolution_id: str, revision: int | None = None
     ) -> dict[str, Any]:

@@ -71,7 +71,8 @@ def trial_manifest():
     )
     units = []
     for step in SMOKE.workflow:
-        contract = step.model_dump(mode="json")
+        # Trial authors supply method content. The host assigns duties on projection.
+        contract = step.model_dump(mode="json", exclude={"human_role", "ai_role"})
         for rule in contract["acceptance"]:
             if rule["kind"] == "required_keys":
                 rule["keys"] = list(contract["output_schema"])

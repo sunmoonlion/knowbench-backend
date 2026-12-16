@@ -5,25 +5,36 @@ from __future__ import annotations
 import uuid
 
 import pytest
+from internal_task_fixture import seed_task
 from sqlalchemy import text
 from test_workbench_ledger_db import db as db  # noqa: F401
 from test_workbench_project_routes import machine, project
 from test_workbench_routes import A, B
 from test_workbench_routes import make_client as make_client  # noqa: F401
 
+from app.domain.workbench.errors import (
+    EnvironmentOffline,
+    IdempotencyConflict,
+    NoSandbox,
+)
+from app.infrastructure.workbench.repository import WorkbenchRepository
+
 pytestmark = pytest.mark.usefixtures("builtin_packs_on_offer")
 
 QUESTION = "恒瑞医药 2023 到 2025 年的盈利能力怎么样？"
 
 
-def ask(key=None, **more):
-    return {
-        "idempotency_key": key or f"k-{uuid.uuid4().hex[:12]}",
-        "expert": "FIN_REVIEW",
-        "question": QUESTION,
-        "budget_limit": "2",
-        **more,
-    }
+async def setup_task(db, pid, key=None, **extra):
+    async with db() as s:
+        return await seed_task(
+            WorkbenchRepository(s),
+            owner_actor_id=A,
+            project_id=pid,
+            question=extra.pop("question", QUESTION),
+            idempotency_key=key or str(uuid.uuid4()),
+            budget_limit="2",
+            **extra,
+        )
 
 
 async def count(db, table):  # noqa: F811
@@ -36,12 +47,10 @@ async def ready(http):
     return env, (await project(http, env)).json()["id"]
 
 
-async def test_asking_an_expert_from_the_expert_entry(make_client, db):  # noqa: F811
+async def test_internal_task_has_readable_steps(make_client, db):  # noqa: F811
     async with make_client(A) as http:
         _, pid = await ready(http)
-        got = await http.post(f"/api/workbench/projects/{pid}/delegations", json=ask())
-        assert got.status_code == 201, got.text
-        made = got.json()
+        made = await setup_task(db, pid)
         assert made["created"] is True and made["state"] == "RECEIVED"
         assert made["project_id"] == pid
 
@@ -75,7 +84,7 @@ async def test_asking_an_expert_from_the_expert_entry(make_client, db):  # noqa:
         one = await http.get(f"/api/workbench/tasks/{made['task_id']}/steps/2")
         assert one.status_code == 200
         assert one.json()["step"]["attempts"] == []
-        assert "method" not in got.text + one.text
+        assert "method" not in one.text and "method" not in str(shown)
 
     async with db() as s:
         (command,) = (
@@ -90,17 +99,14 @@ async def test_asking_an_expert_from_the_expert_entry(make_client, db):  # noqa:
 async def test_the_same_request_sent_twice_makes_one_conversation(make_client, db):  # noqa: F811
     async with make_client(A) as http:
         _, pid = await ready(http)
-        body = ask("k-same-request-1")
-        first = await http.post(f"/api/workbench/projects/{pid}/delegations", json=body)
-        again = await http.post(f"/api/workbench/projects/{pid}/delegations", json=body)
-        assert first.status_code == again.status_code == 201
-        assert again.json() == first.json() | {"created": False}
-        other = await http.post(
-            f"/api/workbench/projects/{pid}/delegations",
-            json=body | {"question": "另一个问题"},
-        )
-        assert other.status_code == 409
-        assert other.json()["code"] == "idempotency_conflict"
+        key = "k-same-request-1"
+        first = await setup_task(db, pid, key)
+        again = await setup_task(db, pid, key, session_id=first["session_id"])
+        assert first["task_id"] == again["task_id"] and not again["created"]
+        with pytest.raises(IdempotencyConflict):
+            await setup_task(
+                db, pid, key, session_id=first["session_id"], question="另一个问题"
+            )
     assert await count(db, "workbench_sessions") == 1
     assert await count(db, "workbench_tasks") == 1
     assert await count(db, "workbench_commands") == 1
@@ -112,17 +118,11 @@ async def test_a_second_expert_in_the_same_project_queues_without_driving(
     """0017 专家团：同一项目一次一位。第二位建单、建对话，但不交方向盘、不排驾驶命令，等前一位到终态。"""
     async with make_client(A) as http:
         _, pid = await ready(http)
-        first = await http.post(
-            f"/api/workbench/projects/{pid}/delegations", json=ask()
-        )
-        assert first.status_code == 201
-        second = await http.post(
-            f"/api/workbench/projects/{pid}/delegations", json=ask("k-second-0001")
-        )
-        assert second.status_code == 201
-        assert second.json()["queued_behind"] == first.json()["task_id"]
+        first = await setup_task(db, pid)
+        second = await setup_task(db, pid)
+        assert second["queued_behind"] == first["task_id"]
         talk = (
-            await http.get(f"/api/workbench/sessions/{second.json()['session_id']}")
+            await http.get(f"/api/workbench/sessions/{second['session_id']}")
         ).json()["session"]
         assert talk["kind"] == "expert" and talk["wheel"] == "user"
     assert await count(db, "workbench_sessions") == 2
@@ -142,63 +142,29 @@ async def test_a_machine_that_is_offline(make_client, db):  # noqa: F811
                 {"e": env},
             )
             await s.commit()
-        got = await http.post(f"/api/workbench/projects/{pid}/delegations", json=ask())
-        assert got.status_code == 409
-        assert got.json()["code"] == "environment_offline"
+        with pytest.raises(EnvironmentOffline):
+            await setup_task(db, pid)
     assert await count(db, "workbench_sessions") == 0
     assert await count(db, "workbench_tasks") == 0
 
 
-async def test_what_is_refused(make_client, db):  # noqa: F811
+async def test_internal_task_requires_sandbox(make_client, db):
     async with make_client(A) as http:
         env = await machine(http, sandbox=False)
         pid = (await project(http, env)).json()["id"]
-        url = f"/api/workbench/projects/{pid}/delegations"
-        got = await http.post(url, json=ask())
-        assert (got.status_code, got.json()["code"]) == (409, "no_sandbox")
-
-    async with make_client(A) as http:
-        await http.seed_sandbox()
-        for body, status, code in (
-            (ask(expert="SMOKE"), 404, "no_such_expert"),  # 只给我们自己用的
-            (ask(expert="NOPE"), 404, "no_such_expert"),
-            (ask(question="   "), 400, "workbench_error"),
-        ):
-            got = await http.post(url, json=body)
-            assert (got.status_code, got.json()["code"]) == (status, code), body
-        for body in (
-            ask(budget_limit="0"),
-            ask(budget_currency="USD"),
-            ask(question=""),
-            # 页面伪造设置：一概不收
-            ask(thread_settings={"sandbox": "danger-full-access"}),
-            ask(project_root="/etc"),
-        ):
-            assert (await http.post(url, json=body)).status_code == 422, body
-        missing = f"/api/workbench/projects/{uuid.uuid4()}/delegations"
-        assert (await http.post(missing, json=ask())).status_code == 404
-
-        archived = (await project(http, env, "old")).json()["id"]
-        await http.patch(f"/api/workbench/projects/{archived}", json={"archived": True})
-        got = await http.post(
-            f"/api/workbench/projects/{archived}/delegations", json=ask()
-        )
-        assert (got.status_code, got.json()["code"]) == (409, "project_archived")
-    assert await count(db, "workbench_sessions") == 0
+        with pytest.raises(NoSandbox):
+            await setup_task(db, pid)
     assert await count(db, "workbench_tasks") == 0
+    assert await count(db, "workbench_sessions") == 0
 
 
 async def test_another_user_cannot_use_or_see_it(make_client, db):  # noqa: F811
     """AT-INV-15"""
     async with make_client(A) as http:
         _, pid = await ready(http)
-        made = (
-            await http.post(f"/api/workbench/projects/{pid}/delegations", json=ask())
-        ).json()
+        made = await setup_task(db, pid)
     async with make_client(B) as http:
         await machine(http)
-        got = await http.post(f"/api/workbench/projects/{pid}/delegations", json=ask())
-        assert got.status_code == 404
         for path in ("steps", "steps/1"):
             seen = await http.get(f"/api/workbench/tasks/{made['task_id']}/{path}")
             assert seen.status_code == 404
@@ -208,9 +174,7 @@ async def test_another_user_cannot_use_or_see_it(make_client, db):  # noqa: F811
 async def test_the_home_of_the_experts_and_the_to_do_list(make_client, db):  # noqa: F811
     async with make_client(A) as http:
         _, pid = await ready(http)
-        made = (
-            await http.post(f"/api/workbench/projects/{pid}/delegations", json=ask())
-        ).json()
+        made = await setup_task(db, pid)
         home = await http.get("/api/workbench/expert/overview")
         assert home.status_code == 200
         body = home.json()
