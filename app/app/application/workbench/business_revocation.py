@@ -64,7 +64,7 @@ def _status(task, action, ref, call, revoked):
         call["status"] == "pending_dispatch"
         and ref
         and not call.get("interaction_id")
-        and call["detail"].get("envelope_approval_ref") == ref
+        and call["detail"].get("business_approval_ref") == ref
     ):
         return call["status"]
     if ref in revoked:

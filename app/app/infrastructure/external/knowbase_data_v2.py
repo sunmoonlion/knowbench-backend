@@ -13,6 +13,7 @@ from typing import Any
 
 import httpx
 
+from app.application.errors.exceptions import ServiceUnavailableError
 from app.infrastructure.external.knowbase_client import KnowbaseClient, _segment
 
 BASE_V2 = "/api/internal/v2/user-data"
@@ -266,18 +267,18 @@ class KnowbaseDataV2(KnowbaseClient):
         )
         return body
 
+    async def _release(self, path: str) -> None:
+        status, _, _ = await self._send("POST", path, await self._service_token(READ))
+        if status != 204:
+            raise ServiceUnavailableError(
+                "No release receipt from KnowBase", code="knowbase_release_unconfirmed"
+            )
+
     async def release_run_grant(self, grant_id: str) -> None:
-        await self._send(
-            "POST",
-            f"/run-grants/{_segment(grant_id)}/release",
-            await self._service_token(READ),
-        )
+        await self._release(f"/run-grants/{_segment(grant_id)}/release")
 
     async def release_run(self, ref: str) -> None:
-        """委托、会话结束：这件事签过的全部交还。"""
-        await self._send(
-            "POST", f"/runs/{_segment(ref)}/release", await self._service_token(READ)
-        )
+        await self._release(f"/runs/{_segment(ref)}/release")
 
     # —— 服务：替用户写产出区（SDD 0043 第 2.6 节）——
 

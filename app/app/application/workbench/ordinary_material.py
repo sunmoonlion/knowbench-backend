@@ -4,9 +4,7 @@ from app.application.workbench.knowbase_method_read import TOOL
 from app.application.workbench.method_access import check_requirement
 from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.data_function import descriptor, registration
-from app.domain.workbench.formal_method_admission_generated import FormalMethodSource
 from app.domain.workbench.formal_method_generated import CallerValue, LiteralValue
-from app.domain.workbench.source_licenses import SourceIdentity
 
 
 def is_material_read(implementation):
@@ -105,28 +103,8 @@ async def read_source_and_quote(
     methods, owner, subject, leaf, values, *, root_ref=None, temporary=False
 ):
     impl = leaf.definition.procedure.implementation
-    identity = SourceIdentity(
-        kind=impl.kind,
-        source=impl.source,
-        entry=impl.entry,
-        digest=impl.digest,
-        version=impl.version,
-    )
-    source_owner, source_subject = await methods.registry.leaf_source_authority(
+    source_owner, _, source = await methods.registry.leaf_source_authority(
         owner, subject, root_ref, leaf.reference, impl, temporary=temporary
-    )
-    license = (
-        methods.source_licenses.executable(source_subject, identity, now=methods.now())
-        if source_subject
-        else None
-    )
-    if not license:
-        raise CapabilityError("Missing consumer execution license")
-    source = FormalMethodSource(
-        **identity.model_dump(),
-        asset_id=None,
-        asset_revision=None,
-        license_basis=license.basis,
     )
     asset = await methods.registry.execution_asset(source_owner, source)
     tool = registration(source, descriptor(asset["function"]))

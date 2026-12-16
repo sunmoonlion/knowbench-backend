@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 
+import pytest
 from sqlalchemy import text
 from test_workbench_ledger_db import OWNER, handover, seed
 from test_workbench_ledger_db import db as db
@@ -37,13 +38,18 @@ class Stores:
     async def runs_to_release(self, *, limit: int = 50) -> list[dict]:
         return list(self.pending)
 
-    async def mark_run_released(self, task_id: str, *, note=None) -> None:
-        self.marked.append(task_id)
-        if note:
-            self.notes[task_id] = note
+    async def claim_run_release(self, task_id, ref):
+        return 1
 
-    async def note_release_attempt(self, task_id: str) -> None:
-        self.attempts.append(task_id)
+    async def finish_run_release(self, task_id, ref, generation, outcome):
+        if outcome == "released":
+            self.marked.append(task_id)
+            return True
+        if outcome == "ref_invalid":
+            self.notes[task_id] = outcome
+        else:
+            self.attempts.append(task_id)
+        return False
 
 
 async def test_ended_tasks_hand_their_grants_back_and_failures_wait() -> None:
@@ -67,10 +73,8 @@ async def test_ended_tasks_hand_their_grants_back_and_failures_wait() -> None:
     )
     assert await GrantReleaser(stores, release).sweep() == 2  # type: ignore[arg-type]
     assert released == ["k:1", "k:2"]
-    # 只有明确的码（ref_invalid）记下放弃、不再占着；403、404、限流等照普通失败记次数、
-    # 往后排着重试（独立审 10-30 第三轮第 4 条）
-    assert stores.marked == ["t-k:1", "t-k:bad", "t-k:2"]
-    assert stores.notes == {"t-k:bad": "knowbase 不收，放弃交还：ref_invalid"}
+    assert stores.marked == ["t-k:1", "t-k:2"]
+    assert stores.notes == {"t-k:bad": "ref_invalid"}
     assert stores.attempts == ["t-k:down", "t-k:odd", "t-k:limited", "t-k:forbidden"]
 
 
@@ -86,7 +90,10 @@ async def test_the_release_loop_stops_when_asked() -> None:
     await asyncio.wait_for(running, 1)
 
 
-async def test_only_ended_delegations_give_their_grants_back(db) -> None:  # noqa: F811
+@pytest.mark.parametrize(
+    "reply", ["released", "ref_invalid", "unknown", "reclaimed", "changed"]
+)
+async def test_only_ended_delegations_give_their_grants_back(db, reply) -> None:
     _, _, sid = await seed(db, kind="expert")
     async with db() as s:
         task = (
@@ -119,19 +126,50 @@ async def test_only_ended_delegations_give_their_grants_back(db) -> None:  # noq
 
     async def release(ref: str) -> None:
         released.append(ref)
+        if reply == "ref_invalid":
+            raise KnowbaseRefused(422, "ref_invalid")
+        if reply == "unknown":
+            raise TimeoutError()
+        if len(released) == 1:
+            assert await releaser.sweep() == 0
+            if reply == "reclaimed":
+                async with db.begin() as s:
+                    await s.execute(
+                        text(
+                            "update workbench_task_resolution set checking_until=now()-interval '1 second' where task_id=:t"
+                        ),
+                        {"t": task},
+                    )
+                assert await releaser.sweep() == 1
+            elif reply == "changed":
+                async with db.begin() as s:
+                    await s.execute(
+                        text(
+                            "update workbench_task_resolution set grant_ref='changed' where task_id=:t"
+                        ),
+                        {"t": task},
+                    )
 
     releaser = GrantReleaser(workbench_stores(db), release)
-    # 委托还在跑：不交还；结束了：按 ref 交还一次（这件委托签过的全部，含多签了没钉上的）
     assert await releaser.sweep() == 0
     async with db() as s, s.begin():
         await s.execute(
             text("update workbench_tasks set state = 'CANCELLED' where id = :t"),
             {"t": task},
         )
-    assert await releaser.sweep() == 1
-    assert await releaser.sweep() == 0
-    assert released == ["knowbench:k-release-1"]
+    assert await releaser.sweep() == int(reply == "released")
+    if reply in ("ref_invalid", "released", "reclaimed"):
+        assert await releaser.sweep() == 0
+    assert released == ["knowbench:k-release-1"] * (2 if reply == "reclaimed" else 1)
+    done = reply in ("released", "reclaimed")
     async with db() as s:
+        row = await WorkbenchRepository(s).get_task_resolution(task)
+        assert bool(row["grants_released_at"]) == done
+        if reply in ("ref_invalid", "unknown"):
+            assert row["release_note"] == reply
+            assert bool(await WorkbenchRepository(s).runs_to_release()) == (
+                reply == "unknown"
+            )
         found = await s.execute(
             text(
                 "select grant_id, grant_released_at is not null as done"
@@ -139,7 +177,7 @@ async def test_only_ended_delegations_give_their_grants_back(db) -> None:  # noq
             ),
             {"t": task},
         )
-        assert {r.grant_id: r.done for r in found} == {"grant-1": True}
+        assert {r.grant_id: r.done for r in found} == {"grant-1": done}
 
 
 async def test_a_test_task_is_left_to_knowlab(db) -> None:  # noqa: F811

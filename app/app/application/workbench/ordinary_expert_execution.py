@@ -54,41 +54,22 @@ async def confirm_execution(
     temporary=False,
     approved_actions=(),
 ):
-    from uuid import UUID
-
     methods = {}
     slot_sources = {}
     nested = graph.depth > 2
     for node in graph.nodes:
         source_for_node = sources[node.path] if node.kind == "tool" else None
-        draft_source = source_for_node
-        cross_account_skill = False
-        if node.kind == "tool" and source_for_node is not None:
-            impl_source = node.definition.procedure.implementation.source
-            if source_for_node.source != impl_source and impl_source.startswith(
-                "skill:"
-            ):
-                cross_account_skill = True
-                draft_source = source_for_node.model_copy(
-                    update={
-                        "source": impl_source,
-                        "asset_id": UUID(impl_source.removeprefix("skill:")),
-                    }
-                )
         method = ConsumerMethod(
             reference=node.reference,
             draft=FormalMethodDraft(
                 definition=node.definition,
-                source=draft_source,
+                source=source_for_node,
                 allowed_callers=("host",),
             ),
         )
-        if cross_account_skill:
-            slot_sources[plan_slot(node.path, nested=nested)] = source_for_node
         if node.reference in methods:
             if node.kind == "tool" and (
-                methods[node.reference].draft.source != draft_source
-                or cross_account_skill
+                methods[node.reference].draft.source != source_for_node
             ):
                 slot_sources[plan_slot(node.path, nested=nested)] = source_for_node
             elif methods[node.reference] != method:
@@ -154,8 +135,8 @@ async def confirm_execution(
         payload=receipt,
     )
     source_id = task["original_input"]["input"].get("source_session")
-    if source_id and not task["original_input"]["input"].get("source_event"):
-        # Old matches predate the source receipt written during intake.
+    if source_id and task["original_input"]["input"].get("followup"):
+        # Only trusted duty and handoff continuations link here. Direct intake already linked its prompt.
         source = await repo.get_session(source_id, owner_actor_id=owner)
         if source["kind"] == "work" and str(source["project_id"]) == str(
             task["project_id"]
@@ -182,8 +163,6 @@ async def confirm_execution(
 
 
 def approval_receipt(plan):
-    if not plan.business_actions:
-        return {}
     return {
         "approved_actions": sorted(
             a.action_id for a in plan.business_actions.values() if a.approved
@@ -195,7 +174,7 @@ def replay(receipt, submission):
     if (
         receipt["revision"] != submission.revision
         or receipt["preview_digest"] != submission.preview_digest
-        or receipt.get("approved_actions", []) != list(submission.approved_actions)
+        or receipt.get("approved_actions") != list(submission.approved_actions)
     ):
         raise IdempotencyConflict(
             "This match already has a different confirmed execution"

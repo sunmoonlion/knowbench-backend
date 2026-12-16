@@ -88,11 +88,8 @@ async def local_tool_quote(
     methods = service.formal_registry.methods
     proc = node.definition.procedure
     impl = proc.implementation
-    source_owner, source_subject = await methods.registry.leaf_source_authority(
+    source_owner, source_subject, source = await methods.registry.leaf_source_authority(
         owner, subject, root_ref, node.reference, impl, temporary=temporary
-    )
-    source = await methods.registry.local_tool_source(
-        source_owner, source_subject, impl
     )
     fields = sorted(values.keys() | pending.keys())
     if source.is_instruction:
@@ -127,20 +124,8 @@ async def local_tool_quote(
             **({"family": route["family"]} if route.get("family") else {}),
             **({"credential_id": route["credential_id"]} if reviewer else {}),
         }
-    from uuid import UUID
-
-    reg_source = (
-        source.model_copy(
-            update={
-                "source": impl.source,
-                "asset_id": UUID(impl.source.removeprefix("skill:")),
-            }
-        )
-        if source.source != impl.source and impl.source.startswith("skill:")
-        else source
-    )
     draft = FormalMethodDraft(
-        definition=node.definition, source=reg_source, allowed_callers=("host",)
+        definition=node.definition, source=source, allowed_callers=("host",)
     )
     policy = methods.operations.formal_policy(script_registration(draft))
     requirements = node.definition.access_requirements

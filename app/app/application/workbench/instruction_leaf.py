@@ -59,7 +59,7 @@ async def leaf_input(svc, owner, task, attempt, snapshot, frozen, child, argumen
         raise CapabilityError(
             "A fixed instruction step needs an owned, licensed single-turn method"
         )
-    source_owner, source_subject = (
+    source_owner, source_subject, source = (
         await formal.registry.leaf_source_authority(
             owner,
             subject,
@@ -69,7 +69,7 @@ async def leaf_input(svc, owner, task, attempt, snapshot, frozen, child, argumen
             temporary=snapshot.temporary,
         )
         if isinstance(snapshot, ConsumerPlan)
-        else (owner, subject)
+        else (owner, subject, source)
     )
     asset, entry = await formal.instruction_source(source_owner, source_subject, source)
     active_step = expanded_plan(snapshot).leaf_nodes[int(task["current_step"])].step

@@ -263,6 +263,21 @@ def test_frontier_guard_skip_projection_lens_and_collect_pack_execution():
     assert [r.passed for r in v0_bad] == [False, False]
 
 
+def per_action(*slots):
+    from app.domain.workbench.match_requirements import digest
+
+    return {
+        slot: dict(
+            action_id=digest(["action", slot]),
+            scope_id=digest(["scope", slot]),
+            operation="send",
+            effect="write",
+            reason="per_action",
+        )
+        for slot in slots
+    }
+
+
 def test_envelope_authorization_eligibility_and_multi_account_slot_sources():
     root, _, _, deps = shape()
     leaf = next(iter(deps.values()))
@@ -321,7 +336,7 @@ def test_envelope_authorization_eligibility_and_multi_account_slot_sources():
             ),
         ),
         slot_sources={"second_b": src_b},
-        envelope_approved=True,
+        business_actions=per_action("first_a", "second_b"),
         policies={"first_a": "p1", "second_b": "p2"},
     )
     assert len(orchestration_plan(plan)) == 2
@@ -338,7 +353,18 @@ def test_envelope_authorization_eligibility_and_multi_account_slot_sources():
         operation={"effect": "read", "operation": "fetch"},
         intent={"execution_kind": "formal_mcp"},
     )
-    # The historical whole-plan flag cannot identify either approved action.
+    # Two steps using one rule still need separate decisions.
+    with pytest.raises(ValueError, match="extra_forbidden"):
+        ConsumerPlan.model_validate(
+            {**plan.model_dump(by_alias=True), "envelope_approved": True}
+        )
+    with pytest.raises(ValueError, match="decision"):
+        ConsumerPlan.model_validate(
+            {
+                **plan.model_dump(by_alias=True),
+                "business_actions": per_action("first_a"),
+            }
+        )
     assert matching_action(plan, read_ctx) is None
 
     # Write effect is NEVER auto-authorized by envelope!
@@ -352,10 +378,6 @@ def test_envelope_authorization_eligibility_and_multi_account_slot_sources():
         intent={"execution_kind": "formal_mcp"},
     )
     assert matching_action(plan, write_ctx) is None
-
-    # Unconfirmed envelope falls back to per-step Interaction!
-    unconfirmed = plan.model_copy(update={"envelope_approved": False})
-    assert matching_action(unconfirmed, read_ctx) is None
 
 
 @pytest.mark.asyncio
@@ -558,6 +580,7 @@ async def test_recursive_root_expert_enforces_root_v0_checks_and_exports(monkeyp
                 ),
             ),
         ),
+        business_actions=per_action(plan_slot(("sub", "only"), nested=True)),
         policies={plan_slot(("sub", "only"), nested=True): "p1"},
         scope_hours=1,
     )

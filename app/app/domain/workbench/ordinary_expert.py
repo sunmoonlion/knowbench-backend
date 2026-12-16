@@ -80,13 +80,7 @@ class ConsumerPlan(Strict):
     slot_sources: dict[str, FormalMethodSource] = Field(
         default_factory=dict, exclude_if=lambda value: not value
     )
-    business_actions: dict[str, BusinessAction] = Field(
-        default_factory=dict, exclude_if=lambda values: not values
-    )
-    # Historical snapshots retain their digest. This flag confers no authority.
-    envelope_approved: bool = Field(
-        default=False, strict=True, exclude_if=lambda value: not value
-    )
+    business_actions: dict[str, BusinessAction]
     scope_hours: int | None = Field(
         default=None, strict=True, gt=0, exclude_if=lambda value: value is None
     )
@@ -148,12 +142,9 @@ class ConsumerPlan(Strict):
             != {plan_slot(n.path, nested=graph.depth > 2) for n in graph.leaf_nodes}
         ):
             raise ValueError("Unsupported ordinary execution snapshot")
-        if self.business_actions and (
-            self.envelope_approved
-            or self.business_actions.keys() != self.policies.keys()
-            or len({a.action_id for a in self.business_actions.values()})
-            != len(self.business_actions)
-        ):
+        if self.business_actions.keys() != self.policies.keys() or len(
+            {a.action_id for a in self.business_actions.values()}
+        ) != len(self.business_actions):
             raise ValueError("Expected one decision for each confirmed operation")
         reads = set()
         for leaf in graph.leaf_nodes:

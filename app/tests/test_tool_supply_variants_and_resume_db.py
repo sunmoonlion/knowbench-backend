@@ -952,6 +952,15 @@ async def test_slot_source_policy_enforced_in_consumer_plan(db):
                     draft=eco.q01_frozen.draft,
                 ),
             ),
+            business_actions={
+                "raw_q01": dict(
+                    action_id="sha256:" + "1" * 64,
+                    scope_id="sha256:" + "2" * 64,
+                    operation="execute",
+                    effect="execute",
+                    reason="per_action",
+                )
+            },
             policies={"raw_q01": "sha256:" + "b" * 64},
         )
 
@@ -983,6 +992,15 @@ async def test_slot_source_policy_enforced_in_consumer_plan(db):
                     draft=eco.q01_frozen.draft,
                 ),
             ),
+            business_actions={
+                "raw_q01": dict(
+                    action_id="sha256:" + "1" * 64,
+                    scope_id="sha256:" + "2" * 64,
+                    operation="execute",
+                    effect="execute",
+                    reason="per_action",
+                )
+            },
             policies={"raw_q01": "sha256:" + "b" * 64},
         )
 

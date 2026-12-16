@@ -540,6 +540,16 @@ def _activity_row(row: Any) -> dict[str, Any]:
     return result
 
 
+_RELEASE_DUE = f"""
+    t.id = r.task_id and s.id = t.session_id and t.owner_actor_id=s.owner_actor_id
+    and r.resolution_id is not null and r.grant_ref is not null
+    and r.grants_released_at is null and r.release_note is distinct from 'ref_invalid'
+    and t.state in ('SUCCEEDED', 'REJECTED', 'FAILED', 'CANCELLED')
+    and r.status <> 'waiting' and (r.checking_until is null or r.checking_until <= now())
+    and not {_test_task("t")} and not {_test_session("s")}
+"""
+
+
 class WorkbenchRepository(
     ExpertContinuityRepositoryMixin,
     CapabilityRepositoryMixin,
@@ -2993,50 +3003,54 @@ class WorkbenchRepository(
         return [dict(m) for m in r.mappings().all()]
 
     async def runs_to_release(self, *, limit: int = 50) -> list[dict[str, Any]]:
-        """委托结束、还没交还授权的那几件：按这件委托的授权 ref 一次交还（knowbase
-        `release_run`），多签的也一起撤掉。测试的委托由 knowlab 撤，不在里面（它没有
-        knowbase 的清单）。"""
-        r = await self.session.execute(
-            text(
-                """select r.task_id, r.grant_ref from workbench_task_resolution r
-                   join workbench_tasks t on t.id = r.task_id
-                   where r.grants_released_at is null and r.resolution_id is not null
-                     and r.grant_ref is not null
-                     and coalesce(t.pack_source, '') <> 'knowlab-test'
-                     and t.state in ('SUCCEEDED', 'REJECTED', 'FAILED', 'CANCELLED')
-                     -- 还在等数据、或有人正领着查（可能正在续签）的先不交还，免得交还
-                     -- 之后又签出一条
-                     and r.status <> 'waiting'
-                     and (r.checking_until is null or r.checking_until <= now())
-                   -- 交还不成的往后排，别让卡住的几件总占着前面
-                   order by r.release_attempts, r.updated_at
-                   limit :n"""
-            ),
+        rows = await self.session.execute(
+            text(f"""select r.task_id, r.grant_ref
+                from workbench_task_resolution r, workbench_tasks t, workbench_sessions s
+                where {_RELEASE_DUE}
+                order by r.release_attempts, r.updated_at, r.task_id limit :n"""),
             {"n": limit},
         )
-        return [
-            {"task_id": str(m["task_id"]), "grant_ref": str(m["grant_ref"])}
-            for m in r.mappings().all()
-        ]
+        return [{"task_id": str(r.task_id), "grant_ref": r.grant_ref} for r in rows]
 
-    async def mark_run_released(self, task_id: str, *, note: str | None = None) -> None:
-        """交还了（或 knowbase 明说不收、放弃了：note 记为什么）。"""
-        await self.session.execute(
-            text(
-                """update workbench_task_resolution set grants_released_at = now(),
-                   release_note = :note
-                   where task_id = :t and grants_released_at is null"""
-            ),
-            {"t": task_id, "note": note[:200] if note else None},
+    async def claim_run_release(self, task_id: str, ref: str) -> int | None:
+        """Use the resolution lease so renewal and handback cannot own the same run."""
+        return await self.session.scalar(
+            text(f"""
+            update workbench_task_resolution r
+            set checking_until=now()+interval '2 minutes', release_note='pending',
+                release_attempts=release_attempts+1
+            from workbench_tasks t, workbench_sessions s
+            where r.task_id=:task and r.grant_ref=:ref and {_RELEASE_DUE}
+            returning r.release_attempts
+        """),
+            {"task": task_id, "ref": ref},
         )
-        await self.session.execute(
-            text(
-                """update workbench_task_data set grant_released_at = now()
-                   where task_id = :t and grant_id is not null
-                     and grant_released_at is null and grant_kind = 'delegation'"""
-            ),
-            {"t": task_id},
+
+    async def finish_run_release(
+        self, task_id: str, ref: str, generation: int, outcome: str
+    ) -> bool:
+        if outcome not in {"released", "unknown", "ref_invalid"}:
+            raise ValueError("Invalid release outcome")
+        saved = await self.session.scalar(
+            text("""
+            update workbench_task_resolution
+            set checking_until=null, release_note=nullif(:outcome,'released'),
+                grants_released_at=case when :outcome='released' then now() end
+            where task_id=:task and grant_ref=:ref and release_attempts=:generation
+              and release_note='pending' and grants_released_at is null
+            returning task_id"""),
+            {"outcome": outcome, "task": task_id, "ref": ref, "generation": generation},
         )
+        if not saved or outcome != "released":
+            return False
+        await self.session.execute(
+            text("""
+            update workbench_task_data set grant_released_at=now()
+            where task_id=:task and grant_id is not null and grant_released_at is null
+              and grant_kind='delegation'"""),
+            {"task": task_id},
+        )
+        return True
 
     async def mark_grant_released(self, grant_id: str) -> None:
         """一条授权交还了（取消测试时交还用例委托凭的测试授权）。"""
@@ -3046,16 +3060,6 @@ class WorkbenchRepository(
                    where grant_id = :g and grant_released_at is null"""
             ),
             {"g": grant_id},
-        )
-
-    async def note_release_attempt(self, task_id: str) -> None:
-        await self.session.execute(
-            text(
-                """update workbench_task_resolution
-                   set release_attempts = release_attempts + 1
-                   where task_id = :t"""
-            ),
-            {"t": task_id},
         )
 
     async def add_task_outputs(

@@ -81,7 +81,7 @@ def public_call(call: dict) -> dict:
         call = {**call, "detail": {**call["detail"], "result": None}}
     copy = deepcopy(call)
     copy["status"] = observed_status(call)
-    if copy["detail"].get("envelope_approval_ref"):
+    if copy["detail"].get("business_approval_ref"):
         copy["detail"]["approval_token"] = (
             ""  # No pending question for an already approved call.
         )
@@ -97,7 +97,7 @@ def public_call(call: dict) -> dict:
     ):
         copy.pop(key, None)
     for key in (
-        "envelope_approval_ref",
+        "business_approval_ref",
         "script_cleanup_pending",
         "read_offer_key",
         "read_offer_until",

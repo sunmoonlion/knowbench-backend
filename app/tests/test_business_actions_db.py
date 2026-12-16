@@ -172,9 +172,9 @@ async def test_early_then_dispatch(db, monkeypatch, revoke):
                 first["detail"].get("result"),
             )
             assert bool(first["interaction_id"]) == revoke
-            assert bool(first["detail"].get("envelope_approval_ref")) != revoke
+            assert bool(first["detail"].get("business_approval_ref")) != revoke
             if not revoke:
-                assert first["detail"]["envelope_approval_ref"] == chosen_id
+                assert first["detail"]["business_approval_ref"] == chosen_id
             assert sum(1 for c in tools if c["call_key"] == first["call_key"]) == 1
         original = await client.get(
             f"/api/workbench/sessions/{first['session_id']}/capability-calls?call_id={first['id']}"
@@ -182,7 +182,7 @@ async def test_early_then_dispatch(db, monkeypatch, revoke):
         assert original.status_code == 200, original.text
         (public,) = original.json()["calls"]
         assert public["status"] == "succeeded"
-        assert "envelope_approval_ref" not in public["detail"]
+        assert "business_approval_ref" not in public["detail"]
         if revoke:
             assert public["business_decision"]["reason"] == "revoked"
             assert public["business_decision"]["method_basis"] == {

@@ -21,7 +21,7 @@ async def check_formal_dispatch(svc, owner, call, intent, *, grants=None):
             "reference"
         ]:
             raise CapabilityError("Formal method qualification changed")
-    if call.get("interaction_id") or intent.get("envelope_approval_ref"):
+    if call.get("interaction_id") or intent.get("business_approval_ref"):
         from app.domain.workbench.formal_model import model_intent_digest
 
         identity = (
@@ -97,8 +97,8 @@ async def check_formal_dispatch(svc, owner, call, intent, *, grants=None):
     now = datetime.now(UTC)
     origin = call["id"] if host else call["parent_call_id"]
     grant_id = (
-        digest([origin, call["digest"], intent["envelope_approval_ref"]])
-        if intent.get("envelope_approval_ref")
+        digest([origin, call["digest"], intent["business_approval_ref"]])
+        if intent.get("business_approval_ref")
         else digest([origin, call["digest"]])
     )
     grant = next((g for g in current.grants if g.grant_id == grant_id), None)
@@ -174,14 +174,14 @@ async def check_formal_dispatch(svc, owner, call, intent, *, grants=None):
                 raise CapabilityError(
                     "Incubation tool authority changed before dispatch"
                 )
-        if intent.get("envelope_approval_ref"):
+        if intent.get("business_approval_ref"):
             from app.application.workbench.business_actions import dispatch_decision
             from app.domain.workbench.formal_execution import host_snapshot
 
             ref, _ = await dispatch_decision(repo, host_snapshot(task), context)
             if (
                 not ref
-                or ref != intent["envelope_approval_ref"]
+                or ref != intent["business_approval_ref"]
                 or call.get("interaction_id")
             ):
                 raise CapabilityError("No current decision for this operation")

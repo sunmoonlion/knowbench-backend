@@ -1,7 +1,5 @@
 """Resolve scene candidates from KnowBench registrations and intersect current grants."""
 
-from uuid import UUID
-
 from app.domain.workbench.capabilities import CapabilityError, require_open_protocol
 from app.domain.workbench.formal_method_admission_generated import (
     FormalMethodSource,
@@ -35,93 +33,6 @@ class SceneRegistry:
             entry=row["name"],
             license_basis="owner",
         )
-
-    async def local_tool_source(self, owner, subject, impl):
-        """Bind the frozen script or instruction to this consumer's exact licensed source."""
-        if impl.kind not in (
-            "registered_script",
-            "registered_instruction",
-            "skill_script",
-            "skill_instruction",
-        ):
-            raise CapabilityError("Expected a script or instruction source")
-        if impl.kind.startswith("registered_"):
-            source = FormalMethodSource(
-                **impl.model_dump(
-                    include={"kind", "source", "entry", "version", "digest"}
-                ),
-                asset_id=None,
-                asset_revision=None,
-                license_basis="owner",
-            )
-        else:
-            from app.domain.workbench.errors import NotFound
-
-            try:
-                asset = await self.repo.capability_asset(
-                    owner, str(UUID(impl.source.removeprefix("skill:"))), lock=True
-                )
-            except NotFound:
-                asset = None
-            if asset is not None:
-                if asset["kind"] != "skill":
-                    raise CapabilityError("This installed Skill is unavailable")
-                source = next(
-                    (
-                        s
-                        for s in self.methods._sources(
-                            asset, subject, now=self.methods.now()
-                        )
-                        if all(
-                            getattr(impl, k) == getattr(s, k)
-                            for k in ("kind", "source", "version", "entry", "digest")
-                        )
-                    ),
-                    None,
-                )
-                if source is None:
-                    raise CapabilityError("The selected Skill entry has changed")
-            else:
-                matches = []
-                now = self.methods.now()
-                for cand in await self.repo.capability_assets(owner):
-                    if cand["kind"] != "skill" or cand["status"] != "active":
-                        continue
-                    for s in self.methods._sources(cand, subject, now=now):
-                        if (
-                            s.license_basis != "pending"
-                            and (s.kind, s.version, s.digest, s.entry)
-                            == (impl.kind, impl.version, impl.digest, impl.entry)
-                            and s.source == "skill:" + str(s.asset_id)
-                        ):
-                            matches.append((cand["id"], s))
-                if len(matches) != 1:
-                    raise CapabilityError("This installed Skill is unavailable")
-                locked_asset = await self.repo.capability_asset(
-                    owner, str(matches[0][0]), lock=True
-                )
-                if (
-                    locked_asset["kind"] != "skill"
-                    or locked_asset["status"] != "active"
-                ):
-                    raise CapabilityError("This installed Skill is unavailable")
-                source = next(
-                    (
-                        s
-                        for s in self.methods._sources(
-                            locked_asset, subject, now=self.methods.now()
-                        )
-                        if s == matches[0][1]
-                    ),
-                    None,
-                )
-                if source is None:
-                    raise CapabilityError("The selected Skill entry has changed")
-        if source.license_basis == "pending" or not await self.methods._source(
-            owner, subject, source
-        ):
-            raise CapabilityError("Missing execution license for the selected source")
-        return source
 
     async def check_direct_source(self, owner, source):
         row = await self.repo.direct_revision(
@@ -283,8 +194,7 @@ class SceneRegistry:
         )
         experts_only = bool(query and query.stage == "expert")
         hide_variants = bool(
-            exclude_variants
-            or (query and query.stage in ("directory", "composition"))
+            exclude_variants or (query and query.stage in ("directory", "composition"))
         )
         attach_modes = bool(not locked and query and query.stage == "directory")
         async with self.repo.transaction(independent=not locked):
@@ -474,7 +384,10 @@ class SceneRegistry:
         frozen = FrozenFormalMethod.model_validate(row["document"])
         if frozen.reference != root_ref or frozen.visibility != "public":
             return None
-        return str(row["owner_actor_id"]), frozen
+        publisher = str(row["owner_actor_id"])
+        if await self.repo.subject_of_actor(publisher) != frozen.owner_subject:
+            raise CapabilityError("Published owner changed")
+        return publisher, frozen
 
     async def closure_definitions(
         self,
@@ -515,9 +428,8 @@ class SceneRegistry:
                 return {}
         publisher_actor, root_frozen = pub_info
         async with self.repo.transaction():
-            rows = await self.repo.publisher_closure_methods(
-                publisher_actor, requested
-            )
+            requested = await self._reachable(publisher_actor, root_frozen, requested)
+            rows = await self.repo.publisher_closure_methods(publisher_actor, requested)
             result = {}
             for row in rows:
                 frozen = FrozenFormalMethod.model_validate(row["document"])
@@ -540,54 +452,126 @@ class SceneRegistry:
                 result[frozen.reference] = frozen.draft.definition
             return result
 
+    async def _reachable(self, publisher, root, requested):
+        """Validation pins the immediate children of each subexpert, not a flattened graph."""
+        reached = {root.reference}
+        frontier = set(root.validation.dependencies)
+        for _ in range(16):
+            frontier -= reached
+            if not frontier or len(reached) + len(frontier) > 1001:
+                break
+            reached.update(frontier)
+            if requested <= reached:
+                break
+            rows = await self.repo.publisher_closure_methods(publisher, frontier)
+            frontier = set()
+            for row in rows:
+                child = FrozenFormalMethod.model_validate(row["document"])
+                if (
+                    child.owner_subject == root.owner_subject
+                    and "host" in child.draft.allowed_callers
+                ):
+                    frontier.update(child.validation.dependencies)
+        return requested & reached
+
     async def leaf_source_authority(
         self,
         owner: str,
         subject: str | None,
-        root_ref: MethodRef | None,
-        leaf_ref: MethodRef | None,
+        root_ref: MethodRef,
+        leaf_ref: MethodRef,
         impl_or_source,
         *,
         temporary: bool = False,
-    ) -> tuple[str, str | None]:
-        """Return (source_owner_actor, source_subject) for read-only leaf source lookup."""
+    ) -> tuple[str, str, FormalMethodSource]:
+        """Resolve one pinned provider. Account credentials always belong to the consumer."""
         from app.domain.workbench.errors import WorkbenchError
 
-        if (
-            temporary
-            or root_ref is None
-            or leaf_ref is None
-            or impl_or_source is None
-            or impl_or_source.kind
-            not in (
-                "registered_script",
-                "registered_instruction",
-                "service_function",
-            )
-        ):
-            return owner, subject
-        pub_info = await self.public_root_publisher(owner, root_ref)
-        if pub_info is None:
-            return owner, subject
-        publisher_actor, root_frozen = pub_info
-        if publisher_actor == owner:
-            return owner, subject
-        rows = await self.repo.publisher_closure_methods(publisher_actor, [leaf_ref])
-        if len(rows) != 1:
-            return owner, subject
-        leaf_frozen = FrozenFormalMethod.model_validate(rows[0]["document"])
-        if leaf_frozen.owner_subject != root_frozen.owner_subject:
-            return owner, subject
+        if not root_ref or not leaf_ref or impl_or_source is None:
+            raise CapabilityError("The approved implementation is missing")
+        current = await self.repo.subject_of_actor(owner)
+        if not current or (subject is not None and current != subject):
+            raise CapabilityError("The consumer identity is unavailable")
         try:
-            await self.methods.check_delivery_source(
-                publisher_actor,
-                leaf_frozen,
-                market=True,
-                internal_dependency=(leaf_ref != root_ref),
+            publisher = None
+            root = None
+            if not temporary:
+                publisher, root = await self._implementation_pin(owner, root_ref)
+                if not await self._reachable(publisher, root, set((leaf_ref,))):
+                    raise CapabilityError(
+                        "The approved plan does not include this method"
+                    )
+                if publisher != owner:
+                    await self.methods.check_delivery_source(
+                        publisher, root, market=True
+                    )
+            provider, leaf = await self._implementation_pin(
+                publisher or owner, leaf_ref
             )
-        except WorkbenchError:
-            return owner, subject
-        return publisher_actor, root_frozen.owner_subject
+            original = leaf.draft.source
+            if (
+                not original
+                or original.license_basis == "pending"
+                or any(
+                    getattr(original, k) != getattr(impl_or_source, k)
+                    for k in ("kind", "source", "version", "entry", "digest")
+                )
+            ):
+                raise CapabilityError("Frozen implementation changed")
+            if (
+                root
+                and publisher != owner
+                and (provider != publisher or root.owner_subject != leaf.owner_subject)
+            ):
+                raise CapabilityError("The approved provider changed")
+            if provider != owner:
+                await self.methods.check_delivery_source(
+                    provider,
+                    leaf,
+                    market=True,
+                    internal_dependency=bool(
+                        root
+                        and provider == publisher
+                        and publisher != owner
+                        and leaf_ref != root_ref
+                    ),
+                )
+            elif current != leaf.owner_subject:
+                raise CapabilityError("The approved owner changed")
+            if original.kind in ("mcp", "a2a"):
+                if not isinstance(
+                    impl_or_source, FormalMethodSource
+                ) or not await self.methods._source(owner, current, impl_or_source):
+                    raise CapabilityError("A licensed consumer account is required")
+                return owner, current, impl_or_source
+            if (
+                isinstance(impl_or_source, FormalMethodSource)
+                and original != impl_or_source
+            ):
+                raise CapabilityError("The approved binding changed")
+            if provider == owner and not await self.methods._source(
+                provider, leaf.owner_subject, original
+            ):
+                raise CapabilityError("The approved source is unavailable")
+            return provider, leaf.owner_subject, original
+        except (ValueError, WorkbenchError) as exc:
+            raise CapabilityError(
+                "The approved implementation or delivery rights cannot be verified"
+            ) from exc
+
+    async def _implementation_pin(self, owner, ref):
+        row = await self.repo.formal_method_by_pin(owner, ref, public=True)
+        if row is None:
+            raise CapabilityError("The exact method is unavailable")
+        frozen = FrozenFormalMethod.model_validate(row["document"])
+        provider = str(row["owner_actor_id"])
+        if (
+            frozen.reference != ref
+            or "host" not in frozen.draft.allowed_callers
+            or await self.repo.subject_of_actor(provider) != frozen.owner_subject
+        ):
+            raise CapabilityError("The provider or method reference changed")
+        return provider, frozen
 
     async def attach_tool_intake_modes(
         self, owner: str, subject: str | None, rows: list[dict], *, public: bool = True

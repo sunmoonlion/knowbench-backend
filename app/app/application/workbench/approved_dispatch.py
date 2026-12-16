@@ -45,7 +45,7 @@ def envelope(call):
     host = intent.get("formal_host") or {}
     return (
         not call.get("interaction_id")
-        and intent.get("envelope_approval_ref")
+        and intent.get("business_approval_ref")
         and intent.get("execution_kind")
         in ("formal_function", "formal_mcp", "formal_script", "formal_a2a")
         and host.get("task_id") == str(call.get("task_id"))

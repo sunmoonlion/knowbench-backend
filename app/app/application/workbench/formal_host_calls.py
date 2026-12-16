@@ -328,7 +328,7 @@ class FormalHostCalls:
                 raise CapabilityError(
                     "Model probe limits or permissions differ from its test"
                 )
-        source_owner, source_subject = (
+        source_owner, source_subject, source = (
             await self.capabilities.formal_sources.registry.leaf_source_authority(
                 owner,
                 subject,
@@ -338,7 +338,7 @@ class FormalHostCalls:
                 temporary=snapshot.temporary,
             )
             if isinstance(snapshot, ConsumerPlan) and frozen is not None
-            else (owner, subject)
+            else (owner, subject, source)
         )
         if not await self.capabilities.formal_sources._source(
             source_owner, source_subject, source
@@ -713,7 +713,7 @@ class FormalHostCalls:
             operation = context.operation
             quote = context.intent.get("script_quote")
             model_quote = context.intent.get("instruction_quote")
-            envelope_dispatch = None
+            approved_dispatch = None
             from app.application.workbench.business_actions import (
                 decision_basis,
                 dispatch_decision,
@@ -763,7 +763,7 @@ class FormalHostCalls:
                     await reserve(self.repo, owner, call_id, intent["script_quote"])
                 extra_refs: dict[str, Any] = {
                     "capability_call_id": call_id,
-                    "envelope_approval_ref": approval_ref,
+                    "business_approval_ref": approval_ref,
                 }
                 await self.repo.update_attempt(
                     attempt_id,
@@ -774,7 +774,7 @@ class FormalHostCalls:
                     "detail": intent,
                     "dispatch_revision": task["control_revision"],
                 }
-                envelope_dispatch = (call, context.asset, intent, context.knowbase_read)
+                approved_dispatch = (call, context.asset, intent, context.knowbase_read)
             else:
                 opened = await Ledger(self.repo).open_interaction(
                     task_id,
@@ -900,8 +900,8 @@ class FormalHostCalls:
                         ),
                     },
                 )
-        if envelope_dispatch is not None:
-            d_call, d_asset, d_intent, d_kb = envelope_dispatch
+        if approved_dispatch is not None:
+            d_call, d_asset, d_intent, d_kb = approved_dispatch
             return await self.capabilities._dispatch_call(
                 owner, d_call, d_asset, d_intent, d_kb
             )
@@ -1205,8 +1205,8 @@ class FormalHostCalls:
                 "context": host["snapshot_digest"],
                 **(
                     {
-                        "authority_source": "consumer_envelope",
-                        "envelope_approval_ref": approval_ref,
+                        "authority_source": "consumer_action",
+                        "business_approval_ref": approval_ref,
                     }
                     if approval_ref
                     else {"interaction_id": str(call["interaction_id"])}
@@ -1225,7 +1225,7 @@ class FormalHostCalls:
         )
         return {
             **call["detail"],
-            **({"envelope_approval_ref": approval_ref} if approval_ref else {}),
+            **({"business_approval_ref": approval_ref} if approval_ref else {}),
             "authorization": {
                 "call_id": str(authorization.call_id),
                 "revision": authorization.revision,

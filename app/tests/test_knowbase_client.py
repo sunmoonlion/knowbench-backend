@@ -67,7 +67,13 @@ async def test_user_calls_carry_the_user_token():
 
 
 async def test_service_calls_use_their_own_relation_and_cache_the_token():
-    kb, seen, oidc = client(lambda r: httpx.Response(200, json={"revision": 2}))
+    kb, seen, oidc = client(
+        lambda r: (
+            httpx.Response(204)
+            if r.url.path.endswith("/release")
+            else httpx.Response(200, json={"revision": 2})
+        )
+    )
     await kb.refresh("alice", "r1")
     await kb.release_run_grant("g/1")
     assert oidc.calls == ["knowbase:user-data-read"]
@@ -185,7 +191,15 @@ async def test_refusals_keep_knowbases_code_and_failures_are_unavailable():
     with pytest.raises(ServiceUnavailableError):
         await kb.resolution("user-tok", "r1")
     kb, _, _ = client(lambda r: httpx.Response(204))
-    await kb.release_run("knowbench:k1")  # 没有回包也算成了
+    await kb.release_run("knowbench:k1")
+
+
+@pytest.mark.parametrize("status", [200, 202, 302, 307])
+async def test_unconfirmed_release_does_not_close_a_grant(status):
+    kb, _, _ = client(lambda r: httpx.Response(status))
+    for invoke in [kb.release_run, kb.release_run_grant]:
+        with pytest.raises(ServiceUnavailableError):
+            await invoke("knowbench:k1")
 
 
 @pytest.mark.parametrize(
