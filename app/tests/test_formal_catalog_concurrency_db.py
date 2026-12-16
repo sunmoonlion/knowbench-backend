@@ -10,7 +10,6 @@ from test_formal_execution_db import approve, settle, setup, status
 from test_workbench_ledger_db import db as db  # noqa: F401
 from test_workbench_ledger_db import seed
 
-from app.application.workbench.formal_method_calls import FormalMethodCalls
 from app.application.workbench.formal_test_runs import FormalExecutions
 from app.domain.workbench.formal_method_admission_generated import FrozenFormalMethod
 from app.domain.workbench.formal_method_execution_generated import (
@@ -114,9 +113,17 @@ async def test_directory_reverse_source_order_cannot_deadlock_preparation(db):
     async def directory():
         await asyncio.wait_for(prepare_has_first.wait(), 5)
         async with db() as session:
-            return await FormalMethodCalls(
-                factory(DirectoryRepository(session))
-            ).catalog(OWNER, directory_session)
+            repo = DirectoryRepository(session)
+            svc = factory(repo)
+            from app.application.workbench.formal_method_catalog import (
+                FormalMethodCatalog,
+            )
+
+            catalog = FormalMethodCatalog(repo, svc.formal_sources, svc.operations)
+            items = await catalog.list_owned(
+                OWNER, caller="host", eligible={v.reference for v in versions}
+            )
+            return {"items": items}
 
     prepared, listed = await asyncio.wait_for(
         asyncio.gather(prepare(), directory()), 10

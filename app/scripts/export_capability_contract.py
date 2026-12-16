@@ -36,7 +36,6 @@ from app.domain.workbench.external_history import (  # noqa: E402
     ReceiptAction,
 )
 from app.domain.workbench.formal_method_calls import (  # noqa: E402
-    FormalMethodCallRequest,
     FormalMethodCatalogResponse,
     FormalMethodInvocation,
     FormalMethodInvocations,
@@ -88,7 +87,6 @@ models = (
     Selection,
     Call,
     Calls,
-    FormalMethodCallRequest,
     FormalMethodCatalogResponse,
     FormalMethodInvocation,
     FormalMethodInvocations,
@@ -255,11 +253,6 @@ examples["HostCall"] = Call.model_validate(host).model_dump(
 examples["Calls"] = Calls.model_validate({"calls": [call, host]}).model_dump(
     mode="json", exclude_unset=True
 )
-formal_call = {
-    **host,
-    "id": "77777777-7777-4777-8777-777777777777",
-    "detail": {**host["detail"], "execution_kind": "formal_method"},
-}
 reference = {
     "method_id": "88888888-8888-4888-8888-888888888888",
     "version": 1,
@@ -271,7 +264,6 @@ invocation = {
     "reference": reference,
     "title": "Validated private notice",
     "status": "awaiting_approval",
-    "call": formal_call,
     "outputs": None,
     "detail": "Awaiting the owner's exact approval; no operation has run.",
 }
@@ -322,14 +314,6 @@ formal_item = {
 }
 for model, value in [
     (
-        FormalMethodCallRequest,
-        {
-            "request_id": invocation["request_id"],
-            "reference": reference,
-            "values": {"to": "reader@example.test"},
-        },
-    ),
-    (
         FormalMethodCatalogResponse,
         {
             "items": [
@@ -343,15 +327,10 @@ for model, value in [
             ]
         },
     ),
-    (FormalMethodInvocation, invocation),
-    (FormalMethodInvocations, {"calls": [invocation]}),
 ]:
     examples[model.__name__] = model.model_validate(value).model_dump(
         mode="json", by_alias=True
     )
-examples["FormalCall"] = Call.model_validate(formal_call).model_dump(
-    mode="json", exclude_unset=True
-)
 probe_call = {
     **call,
     "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
@@ -440,20 +419,15 @@ examples["FormalModelSelection"] = Selection.model_validate(
 examples["FormalModelSelectionPut"] = SelectionPut.model_validate(
     {"revision": 1, "formal_methods": [reference]}
 ).model_dump(mode="json")
-model_invocation = {
-    **invocation,
-    "request_id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
-    "method_call_id": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
-    "call": model_call,
-}
-examples["FormalModelInvocation"] = FormalMethodInvocation.model_validate(
-    model_invocation
+invocation["call"] = model_call
+examples["FormalMethodInvocation"] = FormalMethodInvocation.model_validate(
+    invocation
 ).model_dump(mode="json")
 examples["FormalMethodInvocations"] = FormalMethodInvocations.model_validate(
-    {"calls": [invocation, model_invocation]}
+    {"calls": [invocation]}
 ).model_dump(mode="json")
 examples["Calls"] = Calls.model_validate(
-    {"calls": [call, host, formal_call, probe_call, model_call]}
+    {"calls": [call, host, probe_call, model_call]}
 ).model_dump(mode="json", exclude_unset=True)
 authority = ResourceDelegation.model_validate(
     {

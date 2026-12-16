@@ -16,7 +16,7 @@ from app.domain.workbench.states import TaskState
 async def check_formal_dispatch(svc, owner, call, intent, *, grants=None):
     repo = svc.repo
     host = intent.get("formal_host") or intent.get("formal_probe")
-    if intent.get("execution_kind") in ("formal_method", "formal_method_model"):
+    if intent.get("execution_kind") == "formal_method_model":
         if (grants or {}).get("qualified_reference") != intent["formal_method"][
             "reference"
         ]:

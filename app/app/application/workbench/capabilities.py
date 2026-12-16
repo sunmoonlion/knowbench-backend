@@ -1986,10 +1986,7 @@ class Capabilities:
                 peek["detail"].get("execution_kind", ""),
                 peek["detail"].get("tool", {}).get("name", ""),
             )
-        if peek["detail"].get("execution_kind") in (
-            "formal_method",
-            "formal_method_model",
-        ):
+        if peek["detail"].get("execution_kind") == "formal_method_model":
             from app.application.workbench.formal_method_calls import FormalMethodCalls
 
             return (await FormalMethodCalls(self).decide(owner, call_id, body))["call"]
@@ -2147,7 +2144,7 @@ class Capabilities:
 
     async def _dispatch_grants(self, owner, intent):
         # Remote eligibility probes never run while holding a session lock.
-        if intent.get("execution_kind") in ("formal_method", "formal_method_model"):
+        if intent.get("execution_kind") == "formal_method_model":
             reference = intent["formal_method"]["reference"]
             await self.require_formal_use(owner, reference)
             return {"qualified_reference": reference}
@@ -2220,7 +2217,6 @@ class Capabilities:
             "formal_a2a",
             "formal_script",
             "formal_probe",
-            "formal_method",
             "formal_method_model",
         ):
             from app.application.workbench.formal_dispatch_authority import (
@@ -2491,7 +2487,7 @@ class Capabilities:
                         intent["result"],
                     )
             await self.repo.update_call(owner, call_id, status, intent)
-            if intent.get("execution_kind") in ("formal_method", "formal_method_model"):
+            if intent.get("execution_kind") == "formal_method_model":
                 from app.application.workbench.formal_method_calls import (
                     FormalMethodCalls,
                 )

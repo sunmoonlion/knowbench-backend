@@ -8,7 +8,6 @@ compose another method or to retry an uncertain external action.
 import logging
 import secrets
 from datetime import UTC, datetime, timedelta
-from typing import Literal
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from app.application.workbench.call_policy import authorize_operation
@@ -47,16 +46,14 @@ class FormalMethodCalls:
             self.repo, capabilities.formal_sources, capabilities.operations
         )
 
-    async def catalog(
-        self, owner, session_id, *, caller: Literal["host", "model"] = "host"
-    ):
+    async def catalog(self, owner, session_id):
         async with self.repo.transaction():
             await self._session(owner, session_id, active=True, lock=False)
             references = await self.repo.formal_method_references(owner)
         eligible = await self.capabilities.eligible_formal_refs(owner, references)
         return {
             "items": await self._catalog.list_owned(
-                owner, caller=caller, eligible=eligible
+                owner, caller="model", eligible=eligible
             )
         }
 
@@ -75,12 +72,11 @@ class FormalMethodCalls:
             )
         return session
 
-    async def _intent(self, owner, request, root_id, *, eligible, model=None):
+    async def _intent(self, owner, request, root_id, *, eligible, model):
         if request.reference not in eligible:
             raise Forbidden("This method version is not listed for the owner")
-        caller = "model" if model else "host"
         resolved = await self._catalog.resolve_owned(
-            owner, request.reference, caller=caller
+            owner, request.reference, caller="model"
         )
         frozen, asset, registration, policy = (
             resolved.frozen,
@@ -88,7 +84,7 @@ class FormalMethodCalls:
             resolved.registration,
             resolved.policy,
         )
-        procedure = direct_procedure(frozen.draft, caller=caller)
+        procedure = direct_procedure(frozen.draft, caller="model")
         try:
             validate_values(procedure.inputs, request.values)
         except ValueError as exc:
@@ -119,8 +115,16 @@ class FormalMethodCalls:
             raise CapabilityError("Formal external operations require exact approval")
         tool = registration.descriptor()
         intent = {
-            "execution_kind": "formal_method",
+            "execution_kind": "formal_method_model",
+            "invocation": model["invocation"],
+            "runtime": model["runtime"],
+            "selection_revision": model["selection_revision"],
+            "reference": request.reference.model_dump(mode="json"),
+            "method_title": frozen.draft.definition.capability_declaration.title,
             "formal_method": {
+                "caller": "model",
+                "model_tool_key": model["tool_key"],
+                "scope_id": model["scope_id"],
                 "request_id": str(request.request_id),
                 "method_call_id": root_id,
                 "reference": frozen.reference.model_dump(mode="json"),
@@ -137,24 +141,7 @@ class FormalMethodCalls:
             "operation": decision.operation,
             "access": access,
         }
-        if model:
-            intent.update(
-                execution_kind="formal_method_model",
-                invocation=model["invocation"],
-                runtime=model["runtime"],
-                selection_revision=model["selection_revision"],
-                reference=request.reference.model_dump(mode="json"),
-                method_title=frozen.draft.definition.capability_declaration.title,
-            )
-            intent["formal_method"].update(
-                caller="model",
-                model_tool_key=model["tool_key"],
-                scope_id=model["scope_id"],
-            )
         return resolved, intent
-
-    async def request(self, owner, session_id, body):
-        return await self._request(owner, session_id, body)
 
     async def request_model(self, session_id, token, key, arguments, *, meta):
         from app.domain.workbench.formal_method_calls import FormalMethodCallRequest
@@ -250,20 +237,14 @@ class FormalMethodCalls:
         if actual.snapshot() != invocation:
             raise Forbidden("The retained method invocation changed")
 
-    async def _request(self, owner, session_id, body, *, model=None):
+    async def _request(self, owner, session_id, body, *, model):
         document = body.model_dump(mode="json", by_alias=True)
-        existing = await self.repo.call_by_key(
-            owner, session_id, _root_key(body.request_id)
-        )
-        eligible = (
-            await self.capabilities.eligible_formal_refs(owner, [document["reference"]])
-            if model or not existing
-            else set()
+        eligible = await self.capabilities.eligible_formal_refs(
+            owner, [document["reference"]]
         )
         async with self.repo.transaction():
             await self._session(owner, session_id)
-            if model:
-                await self._check_model(owner, session_id, body, model, eligible)
+            await self._check_model(owner, session_id, body, model, eligible)
             await self.repo.recover_calls(owner, session_id)
             root = await self.repo.call_by_key(
                 owner, session_id, _root_key(body.request_id)
@@ -272,7 +253,7 @@ class FormalMethodCalls:
                 if (
                     root["digest"] != digest(document)
                     or root["detail"].get("request") != document
-                    or (model is not None and root["detail"].get("model") != model)
+                    or root["detail"].get("model") != model
                 ):
                     raise IdempotencyConflict(
                         "This request identity already names different method inputs"
@@ -343,7 +324,7 @@ class FormalMethodCalls:
                         "frozen": frozen.model_dump(mode="json", by_alias=True),
                         "child_call_id": child_id,
                         "intent_digest": identity,
-                        **({"model": model} if model else {}),
+                        "model": model,
                     },
                 }
             )
@@ -391,6 +372,17 @@ class FormalMethodCalls:
         request = data["request"]
         host = child["detail"].get("formal_method") or {}
         model = data.get("model")
+        if not model or not all(
+            k in model
+            for k in (
+                "tool_key",
+                "scope_id",
+                "invocation",
+                "runtime",
+                "selection_revision",
+            )
+        ):
+            raise Forbidden("Formal method requires its original model turn")
         if (
             root["kind"] != "method"
             or root["origin"] != "method"
@@ -412,39 +404,24 @@ class FormalMethodCalls:
             or child["session_id"] != session_id
             or child["call_key"] != root["id"] + ":direct"
             or child["interaction_id"] != root["interaction_id"]
-            or child["detail"].get("execution_kind")
-            != ("formal_method_model" if model else "formal_method")
+            or child["detail"].get("execution_kind") != "formal_method_model"
             or host
             != {
                 "request_id": request["request_id"],
                 "method_call_id": root["id"],
                 "reference": request["reference"],
                 "frozen_digest": digest(data["frozen"]),
-                **(
-                    {
-                        "caller": "model",
-                        "model_tool_key": model["tool_key"],
-                        "scope_id": model["scope_id"],
-                    }
-                    if model
-                    else {}
-                ),
+                "caller": "model",
+                "model_tool_key": model["tool_key"],
+                "scope_id": model["scope_id"],
             }
-            or (
-                model is not None
-                and any(
-                    child["detail"].get(k) != model[k]
-                    for k in ("invocation", "runtime", "selection_revision")
-                )
+            or any(
+                child["detail"].get(k) != model[k]
+                for k in ("invocation", "runtime", "selection_revision")
             )
-            or (
-                model is not None
-                and (
-                    child["detail"].get("reference") != request["reference"]
-                    or child["detail"].get("method_title")
-                    != frozen.draft.definition.capability_declaration.title
-                )
-            )
+            or child["detail"].get("reference") != request["reference"]
+            or child["detail"].get("method_title")
+            != frozen.draft.definition.capability_declaration.title
             or child["detail"].get("arguments") != request["values"]
             or child["digest"] != data["intent_digest"]
             or model_intent_digest(child["detail"]) != child["digest"]
@@ -594,10 +571,9 @@ class FormalMethodCalls:
         async with self.repo.transaction():
             await self._session(owner, session_id)
             await self.repo.recover_calls(owner, session_id)
-            if peek["detail"].get("execution_kind") not in (
-                "formal_method",
-                "formal_method_model",
-            ) or not peek.get("parent_call_id"):
+            if peek["detail"].get(
+                "execution_kind"
+            ) != "formal_method_model" or not peek.get("parent_call_id"):
                 raise Forbidden("This is not a formal conversation action")
             request_id = peek["detail"].get("formal_method", {}).get("request_id")
             root = await self.repo.call_by_key(owner, session_id, _root_key(request_id))
@@ -621,9 +597,8 @@ class FormalMethodCalls:
                 request = FormalMethodCallRequest.model_validate(
                     root["detail"]["request"]
                 )
-                model = root["detail"].get("model")
-                if model:
-                    await self._check_model(owner, session_id, request, model, eligible)
+                model = root["detail"]["model"]
+                await self._check_model(owner, session_id, request, model, eligible)
                 resolved, current = await self._intent(
                     owner, request, root["id"], model=model, eligible=eligible
                 )

@@ -3,9 +3,9 @@
 import asyncio
 
 from call_receipt_support import scan
+from observed_method_support import observed_method as observed_method
 from sqlalchemy import text
 from test_capabilities_db import OWNER, approval, service
-from test_formal_method_calls_db import setup_registered
 from test_method_capabilities_db import setup_method
 from test_workbench_ledger_db import db as db
 from tool_invocation_support import request_call
@@ -76,12 +76,14 @@ async def test_task_poll_cannot_advance_owner_wait_but_worker_advances_once(db):
         assert not remote.calls
 
 
-async def test_formal_history_is_read_only_and_background_expires_the_original_pair(db):
-    factory, remote, sid, body, _, _ = await setup_registered(db)
+async def test_formal_history_is_read_only_and_background_expires_the_original_pair(
+    db, observed_method
+):
+    factory, remote, sid, body, _, _ = observed_method
     async with db() as s:
         repo = WorkbenchRepository(s)
         formal = FormalMethodCalls(factory(repo))
-        request = await formal.request(OWNER, sid, body)
+        request = await formal.status(OWNER, sid, body.request_id)
         await expire(s, request["call"]["interaction_id"])
         before = await evidence(s)
         for _ in range(2):
@@ -106,14 +108,14 @@ async def test_formal_history_is_read_only_and_background_expires_the_original_p
 
 
 async def test_late_approved_reply_settles_the_same_call_after_timeout_without_another_send(
-    db, monkeypatch
+    db, monkeypatch, observed_method
 ):
-    factory, remote, sid, body, _, _ = await setup_registered(db)
+    factory, remote, sid, body, _, _ = observed_method
     original = remote.call
     async with db() as s:
         repo = WorkbenchRepository(s)
         formal = FormalMethodCalls(factory(repo))
-        request = await formal.request(OWNER, sid, body)
+        request = await formal.status(OWNER, sid, body.request_id)
         child = request["call"]
 
         async def delayed(*args):
@@ -143,7 +145,7 @@ async def test_late_approved_reply_settles_the_same_call_after_timeout_without_a
         assert (
             await repo.call_by_key(OWNER, sid, "formal-session:" + str(body.request_id))
         )["status"] == "succeeded"
-        assert await formal.request(OWNER, sid, body) == result
+        assert await formal.status(OWNER, sid, body.request_id) == result
         assert len(remote.calls) == 1
 
 

@@ -1,23 +1,18 @@
 """Browser boundary for real admitted methods; only the remote MCP is synthetic."""
 
-import json
-from uuid import uuid4
 
-import pytest
 from formal_method_use_support import admitted
 from httpx import ASGITransport, AsyncClient
+from observed_method_support import observed_method as observed_method
 from test_auth_routes_security import FakeAuthService, session
 from test_capabilities_db import OWNER, approval
 from test_workbench_ledger_db import OTHER
 from test_workbench_ledger_db import db as db  # noqa: F401
 from test_workbench_routes import principal
 
-from app.application.workbench.formal_method_calls import FormalMethodCalls
 from app.bootstrap.api import create_app
 from app.domain.workbench.formal_method_calls import (
-    FormalMethodCallRequest,
     FormalMethodCatalogResponse,
-    FormalMethodInvocation,
     FormalMethodInvocations,
 )
 from app.infrastructure.workbench.repository import WorkbenchRepository
@@ -40,89 +35,51 @@ def application(db, factory):
     return app
 
 
-@pytest.mark.parametrize("kind", ["chat", "work"])
-async def test_browser_method_use_and_history_have_scoped_typed_results(db, kind):
-    frozen, _, remote, factory, sid = await admitted(db, kind=kind)
+async def test_session_lists_only_model_entries_and_reads_approved_result(
+    db, observed_method
+):
+    factory, remote, sid, body, frozen, _ = observed_method
     app = application(db, factory)
     base = f"/api/workbench/sessions/{sid}"
-    body = {
-        "request_id": str(uuid4()),
-        "reference": frozen.reference.model_dump(mode="json"),
-        "values": {"to": "test@example.test"},
-    }
+    path = base + "/formal-method-calls"
     async with AsyncClient(
         transport=ASGITransport(app), base_url="http://testserver"
     ) as http:
         catalog = await http.get(base + "/formal-methods")
-        assert catalog.status_code == 200
-        assert "no-store" in catalog.headers["cache-control"]
+        assert (
+            catalog.status_code == 200
+            and "no-store" in catalog.headers["cache-control"]
+        )
         parsed = FormalMethodCatalogResponse.model_validate(catalog.json())
         assert len(parsed.items) == 1 and parsed.items[0].available
         assert "expected-never-sent" not in catalog.text
-        requested = await http.post(base + "/formal-method-calls", json=body)
-        assert requested.status_code == 405
-        assert (await http.get(base + "/formal-method-calls")).json() == {"calls": []}
-        # Seed a pending call created by a previous release.
-        async with db() as sql:
-            repo = WorkbenchRepository(sql)
-            service = FormalMethodCalls(factory(repo))
-            prior = await service.request(
-                OWNER, sid, FormalMethodCallRequest.model_validate(body)
-            )
-        invocation = FormalMethodInvocation.model_validate(prior)
-        assert invocation.status == "awaiting_approval" and not remote.calls
-        path = base + "/formal-method-calls/" + body["request_id"]
-        restored = await http.get(path)
-        assert restored.status_code == 200
-        call = restored.json()["call"]
-        serialized = json.dumps(call)
-        assert all(
-            key not in serialized
-            for key in (
-                "frozen",
-                '"formal_method":',
-                "authorization",
-                "selection_revision",
-                "expected-never-sent",
-            )
+        assert (
+            await http.post(path, json=body.model_dump(mode="json"))
+        ).status_code == 405
+        assert (await http.get(path + "/" + str(body.request_id))).status_code == 404
+        page = await http.get(path)
+        [prior] = FormalMethodInvocations.model_validate(page.json()).calls
+        assert (
+            prior.status == "awaiting_approval"
+            and prior.reference == frozen.reference
+            and not remote.calls
         )
-        decision = await http.post(
-            f"/api/workbench/capability-calls/{call['id']}/decision",
-            json=approval(call).model_dump(),
-        )
+        call = page.json()["calls"][0]["call"]
+        assert not {"frozen", "formal_method", "authorization"} & call["detail"].keys()
+        assert "expected-never-sent" not in page.text
+        url = f"/api/workbench/capability-calls/{call['id']}/decision"
+        answer = approval(call).model_dump()
+        decision = await http.post(url, json=answer)
         assert decision.status_code == 200 and decision.json()["status"] == "succeeded"
-        result = await http.get(path)
-        assert result.status_code == 200, result.text
-        typed = FormalMethodInvocation.model_validate(result.json())
+        history = await http.get(path)
+        [typed] = FormalMethodInvocations.model_validate(history.json()).calls
         assert typed.outputs == {"receipt": "expected-never-sent"}
         assert typed.status == "succeeded" and len(remote.calls) == 1
-        assert (
-            await http.post(base + "/formal-method-calls", json=body)
-        ).status_code == 405
-        history = await http.get(base + "/formal-method-calls")
-        assert FormalMethodInvocations.model_validate(history.json()).calls == [typed]
         assert "no-store" in history.headers["cache-control"]
-        assert (
-            await http.get(
-                f"/api/workbench/sessions/{uuid4()}/formal-method-calls/{body['request_id']}"
-            )
-        ).status_code == 404
         app.dependency_overrides[auth.get_web_current_user] = lambda: principal(OTHER)
-        for suffix in (
-            "/formal-methods",
-            "/formal-method-calls",
-            "/formal-method-calls/" + body["request_id"],
-        ):
+        for suffix in ("/formal-methods", "/formal-method-calls"):
             assert (await http.get(base + suffix)).status_code == 404
-        assert (
-            await http.post(base + "/formal-method-calls", json=body)
-        ).status_code == 405
-        assert (
-            await http.post(
-                f"/api/workbench/capability-calls/{call['id']}/decision",
-                json=approval(call).model_dump(),
-            )
-        ).status_code == 404
+        assert (await http.post(url, json=answer)).status_code == 404
         assert len(remote.calls) == 1
 
 

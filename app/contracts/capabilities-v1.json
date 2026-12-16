@@ -5841,8 +5841,7 @@
           "execution_kind": {
             "enum": [
               "formal_mcp",
-              "formal_a2a",
-              "formal_method"
+              "formal_a2a"
             ],
             "title": "Execution Kind",
             "type": "string"
@@ -7761,8 +7760,7 @@
           "execution_kind": {
             "enum": [
               "formal_mcp",
-              "formal_a2a",
-              "formal_method"
+              "formal_a2a"
             ],
             "title": "Execution Kind",
             "type": "string"
@@ -8223,64 +8221,6 @@
       "calls"
     ],
     "title": "Calls",
-    "type": "object"
-  },
-  "FormalMethodCallRequest": {
-    "$defs": {
-      "JsonValue": {},
-      "MethodRef": {
-        "additionalProperties": false,
-        "properties": {
-          "method_id": {
-            "format": "uuid",
-            "title": "Method Id",
-            "type": "string"
-          },
-          "version": {
-            "minimum": 1,
-            "title": "Version",
-            "type": "integer"
-          },
-          "digest": {
-            "pattern": "^sha256:[a-f0-9]{64}$",
-            "title": "Digest",
-            "type": "string"
-          }
-        },
-        "required": [
-          "method_id",
-          "version",
-          "digest"
-        ],
-        "title": "MethodRef",
-        "type": "object"
-      }
-    },
-    "additionalProperties": false,
-    "properties": {
-      "request_id": {
-        "format": "uuid",
-        "title": "Request Id",
-        "type": "string"
-      },
-      "reference": {
-        "$ref": "#/$defs/MethodRef"
-      },
-      "values": {
-        "additionalProperties": {
-          "$ref": "#/$defs/JsonValue"
-        },
-        "maxProperties": 100,
-        "title": "Values",
-        "type": "object"
-      }
-    },
-    "required": [
-      "request_id",
-      "reference",
-      "values"
-    ],
-    "title": "FormalMethodCallRequest",
     "type": "object"
   },
   "FormalMethodCatalogResponse": {
@@ -10045,8 +9985,7 @@
           "execution_kind": {
             "enum": [
               "formal_mcp",
-              "formal_a2a",
-              "formal_method"
+              "formal_a2a"
             ],
             "title": "Execution Kind",
             "type": "string"
@@ -11938,8 +11877,7 @@
           "execution_kind": {
             "enum": [
               "formal_mcp",
-              "formal_a2a",
-              "formal_method"
+              "formal_a2a"
             ],
             "title": "Execution Kind",
             "type": "string"

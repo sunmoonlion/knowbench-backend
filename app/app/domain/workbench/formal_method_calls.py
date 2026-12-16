@@ -78,12 +78,11 @@ class FormalMethodInvocation(Strict):
 
     @model_validator(mode="after")
     def outcome(self):
-        if self.call.detail.execution_kind not in (
-            "formal_method",
-            "formal_method_model",
-        ):
-            raise ValueError("Formal invocation requires its own dispatch kind")
-        if self.call.detail.execution_kind == "formal_method_model" and (
+        if self.call.detail.execution_kind != "formal_method_model":
+            raise ValueError(
+                "Formal invocation requires an observed session model call"
+            )
+        if (
             self.call.detail.reference != self.reference
             or self.call.detail.method_title != self.title
         ):

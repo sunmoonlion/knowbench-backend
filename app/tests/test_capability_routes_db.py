@@ -34,7 +34,6 @@ from app.domain.workbench.external_history import (  # noqa: E402
     ReceiptAction,
 )
 from app.domain.workbench.formal_method_calls import (
-    FormalMethodCallRequest,
     FormalMethodCatalogResponse,
     FormalMethodInvocation,
     FormalMethodInvocations,
@@ -190,7 +189,6 @@ MODELS = (
     Selection,
     Call,
     Calls,
-    FormalMethodCallRequest,
     FormalMethodCatalogResponse,
     FormalMethodInvocation,
     FormalMethodInvocations,

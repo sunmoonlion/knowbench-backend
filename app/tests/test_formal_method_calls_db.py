@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
+from observed_method_support import observed_method as observed_method
 from sqlalchemy import text
 from test_capabilities_db import OWNER, approval
 from test_workbench_ledger_db import OTHER
@@ -13,7 +14,7 @@ from test_workbench_ledger_db import db as db  # noqa: F401
 from app.application.workbench.formal_method_calls import FormalMethodCalls
 from app.application.workbench.formal_methods import FormalMethods
 from app.domain.workbench.capabilities import CapabilityError
-from app.domain.workbench.errors import Forbidden, IdempotencyConflict, NotFound
+from app.domain.workbench.errors import Forbidden, NotFound
 from app.domain.workbench.formal_method_calls import (
     FormalMethodCallRequest,
     FormalMethodInvocation,
@@ -22,105 +23,31 @@ from app.domain.workbench.method_authorization import MethodAuthorization
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
 
-async def setup_registered(db, *, kind="chat"):
-    from formal_method_use_support import admitted
+def test_runtime_request_bounds_its_inputs():
+    import json
+    from pathlib import Path
 
-    frozen, asset, remote, factory, sid = await admitted(db, kind=kind)
-    body = FormalMethodCallRequest(
-        request_id=uuid4(),
-        reference=frozen.reference,
-        values={"to": "test@example.test"},
-    )
-    return factory, remote, sid, body, frozen, asset
+    sample = json.loads(
+        (
+            Path(__file__).parents[1] / "contracts" / "capabilities-v1.samples.json"
+        ).read_text()
+    )["FormalMethodInvocation"]
+    fields = {str(i): True for i in range(100)}
+    values = {"request_id": uuid4(), "reference": sample["reference"], "values": fields}
+    FormalMethodCallRequest.model_validate(values)
+    with pytest.raises(ValueError):
+        FormalMethodCallRequest.model_validate(
+            {**values, "values": {**fields, "extra": True}}
+        )
 
 
-@pytest.mark.parametrize("kind", ["chat", "work"])
-async def test_explicit_formal_use_has_real_root_and_exact_approval_without_task_or_turn(
-    db, kind
-):
-    factory, remote, sid, body, frozen, _ = await setup_registered(db, kind=kind)
+async def test_concurrent_replies_dispatch_only_one_observed_call(db, observed_method):
+    factory, remote, sid, body, _, _ = observed_method
     async with db() as s:
-        repo = WorkbenchRepository(s)
-        caps = factory(repo)
-        svc = FormalMethodCalls(caps)
-        catalog = await svc.catalog(OWNER, sid)
-        assert any(
-            item["reference"] == frozen.reference.model_dump(mode="json")
-            and item["available"]
-            for item in catalog["items"]
-        )
-        requested = await svc.request(OWNER, sid, body)
-        FormalMethodInvocation.model_validate(requested)
-        assert requested["status"] == "awaiting_approval" and not remote.calls
-        child = requested["call"]
-        assert child["detail"]["execution_kind"] == "formal_method"
-        assert (
-            not {"runtime", "selection_revision", "method", "formal_method"}
-            & child["detail"].keys()
-        )
-        root = await repo.call_by_key(
-            OWNER, sid, "formal-session:" + str(body.request_id)
-        )
-        raw_child = await repo.capability_call(OWNER, child["id"])
-        assert root["kind"] == "method" and raw_child["parent_call_id"] == root["id"]
-        assert root["parent_call_id"] is None
-        assert all(
-            row["task_id"] is None and row["attempt_id"] is None
-            for row in (root, raw_child)
-        )
-        interaction = await repo.get_interaction(child["interaction_id"])
-        assert interaction["task_id"] is None and interaction["attempt_id"] is None
-        assert await repo.method_authorization(OWNER, root["id"]) is None
-        result = await caps.decide(OWNER, child["id"], approval(child))
-        assert result["status"] == "succeeded"
-        final = await svc.status(OWNER, sid, body.request_id)
-        FormalMethodInvocation.model_validate(final)
-        assert final["status"] == "succeeded" and final["outputs"] == {
-            "receipt": "expected-never-sent"
-        }
-        auth = MethodAuthorization.model_validate(
-            await repo.method_authorization(OWNER, root["id"])
-        )
-        assert auth.method_id == str(frozen.reference.method_id)
-        assert (
-            not auth.grants[0].delegable
-            and str(auth.grants[0].recipient_call_id) == root["id"]
-        )
-        assert auth.grants[0].confirmation_context == child["digest"]
-        assert await svc.request(OWNER, sid, body) == final
-        assert await svc.decide(OWNER, child["id"], approval(child)) == final
-        assert await svc.list_calls(OWNER, sid) == [final]
-        assert len(remote.calls) == 1
-        session = await repo.get_session(sid)
-        assert (
-            session["wheel"] == "user"
-            and session["active_task_id"] is None
-            and session["thread_id"] is None
-        )
-        assert not await repo.list_attempts(str(root["id"]))
-        events = await repo.list_events(session_id=sid)
-        assert not any(
-            e["type"].startswith(("task/", "turn/", "thread/", "item/", "wheel/"))
-            for e in events
-        )
-
-
-async def test_concurrent_retries_create_one_approval_and_dispatch(db):
-    factory, remote, sid, body, _, _ = await setup_registered(db)
-
-    async def request():
-        async with db() as s:
-            return await FormalMethodCalls(factory(WorkbenchRepository(s))).request(
-                OWNER, sid, body
-            )
-
-    requests = await asyncio.gather(request(), request(), return_exceptions=True)
-    assert not [r for r in requests if isinstance(r, BaseException)], requests
-    one, two = requests
-    assert (
-        one["method_call_id"] == two["method_call_id"]
-        and one["call"]["id"] == two["call"]["id"]
-    )
+        formal = FormalMethodCalls(factory(WorkbenchRepository(s)))
+        one = await formal.status(OWNER, sid, body.request_id)
+        assert not hasattr(formal, "request")
+        assert one["call"]["detail"]["execution_kind"] == "formal_method_model"
 
     async def decide():
         async with db() as s:
@@ -138,36 +65,41 @@ async def test_concurrent_retries_create_one_approval_and_dispatch(db):
     assert len(remote.calls) == 1
 
 
-@pytest.mark.parametrize("field", ["values", "reference"])
-async def test_same_request_identity_cannot_change_work(db, field):
-    factory, remote, sid, body, _, _ = await setup_registered(db)
-    async with db() as s:
-        svc = FormalMethodCalls(factory(WorkbenchRepository(s)))
-        await svc.request(OWNER, sid, body)
-        changed = body.model_dump(mode="json")
-        if field == "values":
-            changed[field]["to"] = "different@example.test"
-        else:
-            changed[field]["version"] = 2
-        with pytest.raises(IdempotencyConflict):
-            await svc.request(
-                OWNER, sid, FormalMethodCallRequest.model_validate(changed)
+async def test_separate_observed_calls_with_identical_inputs_have_independent_approvals(
+    db,
+):
+    from formal_session_model_support import (
+        setup,
+        shutdown,
+        start_turn,
+        wait_call,
+        wait_completed,
+    )
+
+    _, factory, remote, sid, _, fake, runner = await setup(db)
+    fake.twice = True
+    try:
+        await start_turn(db, runner, sid)
+        first = await wait_call(db, sid)
+        async with db() as s:
+            service = FormalMethodCalls(factory(WorkbenchRepository(s)))
+            await service.decide(OWNER, first["id"], approval(first))
+            for _ in range(250):
+                records = await service.list_calls(OWNER, sid)
+                if len(records) == 2:
+                    break
+                await asyncio.sleep(0.02)
+            assert len(records) == 2 and len(remote.calls) == 1
+            [second] = [r["call"] for r in records if r["call"]["id"] != first["id"]]
+            assert (
+                second["status"] == "awaiting_approval"
+                and second["interaction_id"] != first["interaction_id"]
             )
-        assert not remote.calls
-
-
-async def test_identical_inputs_with_new_user_request_are_separate_actions(db):
-    factory, remote, sid, body, _, _ = await setup_registered(db)
-    async with db() as s:
-        svc = FormalMethodCalls(factory(WorkbenchRepository(s)))
-        first = await svc.request(OWNER, sid, body)
-        second = await svc.request(
-            OWNER, sid, body.model_copy(update={"request_id": uuid4()})
-        )
-        assert first["method_call_id"] != second["method_call_id"]
-        await svc.decide(OWNER, first["call"]["id"], approval(first["call"]))
-        await svc.decide(OWNER, second["call"]["id"], approval(second["call"]))
+            await service.decide(OWNER, second["id"], approval(second))
+        await wait_completed(db, sid)
         assert len(remote.calls) == 2
+    finally:
+        await shutdown(runner, fake)
 
 
 @pytest.mark.parametrize(
@@ -183,13 +115,13 @@ async def test_identical_inputs_with_new_user_request_are_separate_actions(db):
         "revoked",
     ],
 )
-async def test_approval_rechecks_exact_current_authority(db, change):
-    factory, remote, sid, body, _, asset = await setup_registered(db)
+async def test_approval_rechecks_exact_current_authority(db, change, observed_method):
+    factory, remote, sid, body, _, asset = observed_method
     async with db() as s:
         repo = WorkbenchRepository(s)
         caps = factory(repo)
         svc = FormalMethodCalls(caps)
-        requested = await svc.request(OWNER, sid, body)
+        requested = await svc.status(OWNER, sid, body.request_id)
         child = requested["call"]
         if change == "policy":
             from app.domain.workbench.tool_operations import OperationCatalog
@@ -253,17 +185,17 @@ async def test_approval_rechecks_exact_current_authority(db, change):
         ] == "pending"
 
 
-async def test_unknown_outcome_is_retained_without_replay(db):
-    factory, remote, sid, body, _, _ = await setup_registered(db)
+async def test_unknown_outcome_is_retained_without_replay(db, observed_method):
+    factory, remote, sid, body, _, _ = observed_method
     remote.fail = True
     async with db() as s:
         svc = FormalMethodCalls(factory(WorkbenchRepository(s)))
-        requested = await svc.request(OWNER, sid, body)
+        requested = await svc.status(OWNER, sid, body.request_id)
         result = await svc.decide(
             OWNER, requested["call"]["id"], approval(requested["call"])
         )
         assert result["status"] == "unknown" and result["outputs"] is None
-        assert await svc.request(OWNER, sid, body) == result
+        assert await svc.status(OWNER, sid, body.request_id) == result
         assert (
             await svc.decide(
                 OWNER, requested["call"]["id"], approval(requested["call"])
@@ -274,8 +206,10 @@ async def test_unknown_outcome_is_retained_without_replay(db):
 
 
 @pytest.mark.parametrize("returned", [{"unexpected": True}, {"receipt": "x" * 64000}])
-async def test_typed_failure_retains_raw_external_success(db, monkeypatch, returned):
-    factory, remote, sid, body, _, _ = await setup_registered(db)
+async def test_typed_failure_retains_raw_external_success(
+    db, monkeypatch, returned, observed_method
+):
+    factory, remote, sid, body, _, _ = observed_method
     original = remote.call
 
     async def invalid(*args):
@@ -285,7 +219,7 @@ async def test_typed_failure_retains_raw_external_success(db, monkeypatch, retur
     monkeypatch.setattr(remote, "call", invalid)
     async with db() as s:
         svc = FormalMethodCalls(factory(WorkbenchRepository(s)))
-        requested = await svc.request(OWNER, sid, body)
+        requested = await svc.status(OWNER, sid, body.request_id)
         result = await svc.decide(
             OWNER, requested["call"]["id"], approval(requested["call"])
         )
@@ -294,14 +228,12 @@ async def test_typed_failure_retains_raw_external_success(db, monkeypatch, retur
         assert result["outputs"] is None and "not rolled back" in result["detail"]
 
 
-async def test_owner_only_history_and_current_session_gate(db):
-    factory, remote, sid, body, _, _ = await setup_registered(db)
+async def test_owner_only_history_and_current_session_gate(db, observed_method):
+    factory, remote, sid, body, _, _ = observed_method
     async with db() as s:
         repo = WorkbenchRepository(s)
         svc = FormalMethodCalls(factory(repo))
-        requested = await svc.request(OWNER, sid, body)
-        with pytest.raises(NotFound):
-            await svc.request(OTHER, sid, body)
+        requested = await svc.status(OWNER, sid, body.request_id)
         with pytest.raises(NotFound):
             await svc.status(OTHER, sid, body.request_id)
         with pytest.raises(NotFound):
@@ -314,50 +246,36 @@ async def test_owner_only_history_and_current_session_gate(db):
         async with repo.transaction():
             await repo.archive_session(sid, archived=True)
         assert (await svc.status(OWNER, sid, body.request_id))["status"] == "declined"
-        assert (await svc.request(OWNER, sid, body))["status"] == "declined"
         with pytest.raises(CapabilityError):
-            await svc.request(
-                OWNER, sid, body.model_copy(update={"request_id": uuid4()})
-            )
+            await svc.catalog(OWNER, sid)
         assert not remote.calls
 
 
-async def test_restart_preserves_host_approval_but_its_own_expiry_blocks_dispatch(db):
-    factory, remote, sid, body, _, _ = await setup_registered(db)
+async def test_runner_restart_expires_pending_model_approval(db, observed_method):
+    factory, remote, sid, body, _, _ = observed_method
     async with db() as s:
         repo = WorkbenchRepository(s)
         svc = FormalMethodCalls(factory(repo))
-        requested = await svc.request(OWNER, sid, body)
+        requested = await svc.status(OWNER, sid, body.request_id)
         session = await repo.get_session(sid)
         async with repo.transaction():
-            assert not await repo.expire_pending_tool_approvals(
+            await repo.expire_pending_tool_approvals(
                 sandbox_id=str(session["sandbox_id"]), reason="model runner restarted"
             )
-        assert (await svc.status(OWNER, sid, body.request_id))[
-            "status"
-        ] == "awaiting_approval"
-        async with repo.transaction():
-            await s.execute(
-                text(
-                    "UPDATE workbench_interactions SET expires_at=now()-interval '1 minute' WHERE id=:id"
-                ),
-                {"id": requested["call"]["interaction_id"]},
-            )
-        expired = await svc.decide(
-            OWNER, requested["call"]["id"], approval(requested["call"])
-        )
-        assert expired["status"] == "expired" and not remote.calls
+        interaction = await repo.get_interaction(requested["call"]["interaction_id"])
+        assert interaction["status"] != "pending"
+        assert not remote.calls
 
 
 async def test_lost_committed_dispatch_recovers_unknown_without_authority_refresh(
-    db, monkeypatch
+    db, monkeypatch, observed_method
 ):
-    factory, remote, sid, body, _, asset = await setup_registered(db)
+    factory, remote, sid, body, _, asset = observed_method
     async with db() as s:
         repo = WorkbenchRepository(s)
         caps = factory(repo)
         svc = FormalMethodCalls(caps)
-        requested = await svc.request(OWNER, sid, body)
+        requested = await svc.status(OWNER, sid, body.request_id)
 
         async def lost(*args):
             raise RuntimeError("lost after committed dispatch")
@@ -380,40 +298,31 @@ async def test_lost_committed_dispatch_recovers_unknown_without_authority_refres
                 ),
                 {"id": asset["id"]},
             )
-        recovered = await FormalMethodCalls(factory(repo)).request(OWNER, sid, body)
+        from call_receipt_support import scan
+
+        await scan(db)
+        recovered = await FormalMethodCalls(factory(repo)).status(
+            OWNER, sid, body.request_id
+        )
         assert recovered["status"] == "unknown" and not remote.calls
 
 
-async def test_incubation_needs_no_listing_but_normal_use_requires_live_listing(
-    db, monkeypatch
+async def test_session_approval_needs_current_listing_at_decision_and_dispatch(
+    db, monkeypatch, observed_method
 ):
-    from formal_method_use_support import TestListings, admitted
+    from formal_method_use_support import TestListings
 
-    frozen, _, remote, factory, sid = await admitted(db, purge=False)
-    body = FormalMethodCallRequest(
-        request_id=uuid4(),
-        reference=frozen.reference,
-        values={"to": "test@example.test"},
-    )
+    factory, remote, sid, body, frozen, _ = observed_method
     async with db() as session:
         caps = factory(WorkbenchRepository(session))
-        review = await caps.formal_sources.self_review_outputs(
-            "author", frozen.reference
-        )
-        assert review["samples"] and review["samples"][0]["steps"][0]["artifact"]
         svc = FormalMethodCalls(caps)
         caps.formal_market = TestListings([])
         assert await svc.catalog(OWNER, sid) == {"items": []}
-        with pytest.raises(Forbidden):
-            await svc.request(OWNER, sid, body)
-        caps.formal_market = TestListings([frozen])
-        waiting = await svc.request(OWNER, sid, body)
+        waiting = await svc.status(OWNER, sid, body.request_id)
         child = waiting["call"]
-        caps.formal_market = TestListings([])
-        with pytest.raises(Forbidden):
+        with pytest.raises((CapabilityError, Forbidden)):
             await svc.decide(OWNER, child["id"], approval(child))
         assert not remote.calls
-
         caps.formal_market = TestListings([frozen])
         before_send = caps._check_before_send
 
@@ -446,14 +355,16 @@ async def test_self_review_samples_for_registered_versions_outlive_temporary_cas
         assert await service.self_review_outputs("author", frozen.reference) == before
 
 
-@pytest.mark.parametrize("action", ["catalog", "request", "approve"])
-async def test_remote_qualification_leaves_session_writable(db, monkeypatch, action):
-    factory, _, sid, body, _, _ = await setup_registered(db)
+@pytest.mark.parametrize("action", ["catalog", "approve"])
+async def test_remote_qualification_leaves_session_writable(
+    db, monkeypatch, action, observed_method
+):
+    factory, _, sid, body, _, _ = observed_method
     async with db() as session:
         caps = factory(WorkbenchRepository(session))
         calls = FormalMethodCalls(caps)
         if action == "approve":
-            staged = await calls.request(OWNER, sid, body)
+            staged = await calls.status(OWNER, sid, body.request_id)
             child = await caps.repo.capability_call(OWNER, staged["call"]["id"])
         qualified = caps.eligible_formal_refs
 
@@ -470,7 +381,5 @@ async def test_remote_qualification_leaves_session_writable(db, monkeypatch, act
         monkeypatch.setattr(caps, "eligible_formal_refs", checked)
         if action == "catalog":
             assert (await calls.catalog(OWNER, sid))["items"]
-        elif action == "request":
-            await calls.request(OWNER, sid, body)
         else:
             await calls.decide(OWNER, child["id"], approval(child))

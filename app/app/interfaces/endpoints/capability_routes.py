@@ -84,7 +84,6 @@ from app.domain.workbench.external_history import (
 )
 from app.domain.workbench.formal_method_calls import (
     FormalMethodCatalogResponse,
-    FormalMethodInvocation,
     FormalMethodInvocations,
 )
 from app.domain.workbench.formal_method_generated import MethodRef
@@ -445,13 +444,12 @@ async def inspect_registered_method(
 async def available_formal_methods(
     session_id: UUID,
     response: Response,
-    caller: Literal["host", "model"] = "host",
     user: Principal = Depends(get_web_current_user),
     svc=Depends(formal_service),
 ):
     response.headers["Cache-Control"] = "private, no-store"
     try:
-        return await svc.catalog(_actor(user), str(session_id), caller=caller)
+        return await svc.catalog(_actor(user), str(session_id))
     except WorkbenchError as exc:
         raise _http(exc) from exc
 
@@ -469,24 +467,6 @@ async def formal_method_call_history(
     response.headers["Cache-Control"] = "private, no-store"
     try:
         return {"calls": await svc.list_calls(_actor(user), str(session_id))}
-    except WorkbenchError as exc:
-        raise _http(exc) from exc
-
-
-@router.get(
-    "/workbench/sessions/{session_id}/formal-method-calls/{request_id}",
-    response_model=FormalMethodInvocation,
-)
-async def formal_method_call_status(
-    session_id: UUID,
-    request_id: UUID,
-    response: Response,
-    user: Principal = Depends(get_web_current_user),
-    svc=Depends(formal_service),
-):
-    response.headers["Cache-Control"] = "private, no-store"
-    try:
-        return await svc.status(_actor(user), str(session_id), str(request_id))
     except WorkbenchError as exc:
         raise _http(exc) from exc
 
