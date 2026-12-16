@@ -928,3 +928,42 @@ async def test_lost_after_external_send_does_not_reenter_dispatch_queue(
             "status"
         ] == "unknown"
         assert remote.calls == [("send", args)]
+
+
+@pytest.mark.parametrize(
+    "bad", ["missing_kind", "mixed_request", "native_option", "conflicting_option"]
+)
+async def test_an_unbound_business_prompt_cannot_issue_a_decision(db, bad):
+    from app.domain.workbench.errors import WorkbenchError
+    from app.domain.workbench.native_approval import visible_prompt
+
+    remote = Records()
+    sid, _, key, token = await setup(db, remote, READ)
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        svc = service(repo, remote, operations=(READ_POLICY,))
+        call = await prompt(svc, sid, token, key, {"id": "a"}, "scope")
+        update = {
+            "missing_kind": "prompt #- '{subject,approval_kind}'",
+            "mixed_request": "jsonb_set(prompt,'{subject,request_id}',to_jsonb('channel'::text))",
+            "native_option": """jsonb_set(prompt,'{options}','[{"id":"accept","label":"once"}]'::jsonb)""",
+            "conflicting_option": """jsonb_set(prompt,'{options}','[{"id":"decline","value":"accept","label":"once"}]'::jsonb)""",
+        }[bad]
+        async with repo.transaction():
+            await session.execute(
+                text(f"update workbench_interactions set prompt={update} where id=:id"),
+                {"id": call["interaction_id"]},
+            )
+        pending = await repo.get_interaction(call["interaction_id"])
+        assert not visible_prompt(pending)["options"]
+        original = await repo.capability_call(OWNER, call["id"])
+        if bad in ("missing_kind", "mixed_request"):
+            assert "business_decision" not in original
+        else:
+            assert original["business_decision"]["options"] == []
+        with pytest.raises(WorkbenchError):
+            await svc.decide(OWNER, call["id"], approval(call))
+        assert (await repo.get_interaction(call["interaction_id"]))[
+            "status"
+        ] == "pending"
+        assert not remote.calls

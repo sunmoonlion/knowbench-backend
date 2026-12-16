@@ -91,8 +91,6 @@ async def enqueue_answer(repo, it, session, response):
             "interaction_id": interaction_id,
             "subject_digest": it.get("subject_digest"),
             "native_binding": it["prompt"]["subject"].get("native_binding"),
-            "decision": response.get("decision")
-            or ("answer" if it["kind"] == "question" else "decline"),
             "response": response,
         },
     )

@@ -1903,13 +1903,30 @@ class Ledger:
                 # construct the internal timeout result, never the browser DTO.
                 timeout = response == {"decision": "cancel", "timeout": True}
                 decision = response.get("decision")
-                options = (it.get("prompt") or {}).get("options") or []
-                offered = any(
-                    decision == (option.get("id") or option.get("value"))
-                    for option in options
-                    if isinstance(option, dict)
+                from app.domain.workbench.native_approval import (
+                    approval_options,
+                    business_subject,
                 )
+
                 subject = (it.get("prompt") or {}).get("subject") or {}
+                business = business_subject(subject)
+                field = "value" if business else "id"
+                selected = (
+                    "accept_read_scope" if response.get("remember_read") else decision
+                )
+                offered = (
+                    (
+                        not response.get("remember_read")
+                        or (business and decision == "accept")
+                    )
+                    and (
+                        selected != "accept_read_scope"
+                        or bool(response.get("remember_read"))
+                    )
+                    and any(
+                        selected == option[field] for option in approval_options(it)
+                    )
+                )
                 if "task_permission_digest" in response and not (
                     decision == "accept"
                     and subject.get("approval_kind") == "codex"
@@ -1986,10 +2003,7 @@ class Ledger:
                             raise StaleStateVersion(
                                 "File proposal changed. Review the current request."
                             )
-                if not timeout and (
-                    decision in ("accept_task", "acceptForSession")
-                    or not (decision and offered)
-                ):
+                if not timeout and not offered:
                     raise InteractionRejected(
                         "decision not offered for this approval",
                         interaction_id=interaction_id,

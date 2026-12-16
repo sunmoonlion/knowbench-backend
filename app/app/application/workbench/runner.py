@@ -3772,7 +3772,8 @@ class Runner:
                     str(original["session_id"]) != session_id
                     or original["status"] != "consumed"
                     or original["responded_by"] != session["owner_actor_id"]
-                    or original["response"] != payload.get("response")
+                    or not isinstance(payload.get("response"), dict)
+                    or original["response"] != payload["response"]
                     or subject.get("request_id") != payload.get("request_id")
                     or subject.get("native_binding") != binding
                     or original["subject_digest"] != payload.get("subject_digest")
@@ -3825,10 +3826,7 @@ class Runner:
             )
             return
         if kind == "approval.respond":
-            response = payload.get("response")
-            if not isinstance(response, dict):
-                response = {"decision": payload.get("decision")}
-            ok = link.resolve_approval(payload["request_id"], response)
+            ok = link.resolve_approval(payload["request_id"], payload["response"])
             if not ok:
                 raise RuntimeError(
                     "no pending approval for this request (runner restarted or already answered)"

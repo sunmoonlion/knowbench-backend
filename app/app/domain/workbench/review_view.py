@@ -53,7 +53,6 @@ def consequence(
     if kind == "tool_approval":
         return {
             "accept": "只允许这一次。你机器上的白名单仍然有效，白名单之外的写入照样会被拒",
-            "acceptForSession": "这段对话里同样的动作不再问你。白名单之外的写入照样会被拒",
             "decline": "不执行这一条。这一轮继续，它会接着做不依赖它的部分；之后同一步里再要做什么都会先问你",
             "cancel": "整轮停下。专家停在这一步等你决定：带着你的要求重做，还是停止",
         }.get(option, "")
@@ -112,7 +111,7 @@ def review_view(
     summary: bool = False,
 ) -> dict[str, Any]:
     """step 是步骤视图里的那一步（带每一次的验收结果）；工具审批没有委托，也就没有步骤。"""
-    from app.domain.workbench.native_approval import visible_prompt
+    from app.domain.workbench.native_approval import business_subject, visible_prompt
 
     prompt = visible_prompt(interaction)
     kind = str(interaction["kind"])
@@ -185,10 +184,8 @@ def review_view(
         "expires_at": expires,
         "created_at": interaction.get("created_at"),
     }
-    if (
-        subject.get("capability_call_id")
-        and subject.get("approval_kind", "business") == "business"
-    ):
+    business = kind == "tool_approval" and business_subject(subject)
+    if business:
         where["about"] = "业务审批"
         view["why"] = prompt.get("question")
     if subject.get("approval_kind") == "codex":
@@ -205,11 +202,7 @@ def review_view(
         choice = str(option.get("id") or option.get("value"))
         if subject.get("registry_action") == "permissions" and choice == "accept":
             return "仅允许本轮使用列明的权限。"
-        if (
-            subject.get("capability_call_id")
-            and subject.get("approval_kind", "business") == "business"
-            and not subject.get("request_id")
-        ):
+        if business:
             if choice == "decline":
                 if (subject.get("method_basis") or {}).get(
                     "decline_impact"
@@ -240,13 +233,7 @@ def review_view(
         "evidence": list(prompt.get("evidence") or []),
     }
     view["subject"] = {
-        **(
-            {"connector_call_id": subject["capability_call_id"]}
-            if subject.get("capability_call_id")
-            and subject.get("approval_kind", "business") == "business"
-            and not subject.get("request_id")
-            else {}
-        ),
+        **({"connector_call_id": subject["capability_call_id"]} if business else {}),
         "digest": interaction.get("subject_digest"),
         "target_state_version": interaction.get("target_state_version"),
         "command": subject.get("command"),
@@ -307,9 +294,7 @@ def review_view(
         else None,
     }
     if decided:
-        if subject.get("capability_call_id") and (
-            interaction.get("response") or {}
-        ).get("remember_read"):
+        if business and (interaction.get("response") or {}).get("remember_read"):
             view["decision"]["chosen"] = "accept_read_scope"
         chosen = view["decision"]["chosen"]
         view["decision"]["label"] = next(

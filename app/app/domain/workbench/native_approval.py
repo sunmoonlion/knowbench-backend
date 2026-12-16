@@ -256,21 +256,46 @@ def task_scope(session, task, attempt, env, summary, step) -> dict | None:
     return {**fields, "digest": digest(fields)}
 
 
-def visible_prompt(interaction: dict) -> dict:
-    """Keep legacy evidence visible without turning an old button into a grant."""
+def business_subject(subject: dict) -> bool:
+    return (
+        subject.get("approval_kind") == "business"
+        and _text(subject.get("capability_call_id"))
+        and subject.get("request_id") is None
+        and subject.get("native_binding") is None
+    )
+
+
+def approval_options(interaction: dict) -> list[dict]:
+    """Expose only choices that the original issuer can execute."""
     prompt = interaction.get("prompt") or {}
     subject = prompt.get("subject") or {}
-    if (
-        interaction.get("kind") != "tool_approval"
-        or interaction.get("status") != "pending"
-        or subject.get("capability_call_id")
+    if not interaction.get("subject_digest"):
+        return []
+    if business_subject(subject):
+        field, other, allowed = (
+            "value",
+            "id",
+            ("accept", "accept_read_scope", "decline"),
+        )
+    elif (
+        subject.get("approval_kind") == "codex"
+        and subject.get("capability_call_id") is None
+        and _text(subject.get("request_id"))
+        and _text(subject.get("native_binding"))
+        and interaction["subject_digest"] == digest(prompt)
     ):
+        field, other, allowed = "id", "value", tuple(_LABELS)
+    else:
+        return []
+    return [
+        item
+        for item in prompt.get("options") or ()
+        if isinstance(item, dict) and other not in item and item.get(field) in allowed
+    ]
+
+
+def visible_prompt(interaction: dict) -> dict:
+    prompt = interaction.get("prompt") or {}
+    if interaction.get("kind") != "tool_approval":
         return prompt
-    if (
-        not subject.get("request_id")
-        or not subject.get("native_binding")
-        or subject.get("approval_kind") != "codex"
-        or interaction.get("subject_digest") != digest(prompt)
-    ):
-        return {**prompt, "options": []}
-    return prompt
+    return {**prompt, "options": approval_options(interaction)}

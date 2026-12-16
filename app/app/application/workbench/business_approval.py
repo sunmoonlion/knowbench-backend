@@ -3,6 +3,7 @@
 from app.application.ports.workbench import WorkbenchStore
 from app.domain.workbench.capabilities import ActionDecision, CapabilityError
 from app.domain.workbench.errors import Forbidden, InteractionRejected
+from app.domain.workbench.native_approval import approval_options, business_subject
 from app.domain.workbench.tokens import token_hash
 
 
@@ -23,9 +24,7 @@ async def business_response(
     if (
         it["kind"] != "tool_approval"
         or it["audience"] != "owner"
-        or subject.get("approval_kind", "business") != "business"
-        or subject.get("request_id") is not None
-        or subject.get("native_binding") is not None
+        or not business_subject(subject)
         or subject.get("capability_call_id") != str(call["id"])
         or any(
             str(it.get(key)) != str(call.get(key))
@@ -45,11 +44,7 @@ async def business_response(
         not accepted or not call["detail"].get("read_offer_key")
     ):
         raise CapabilityError("This action only accepts an exact once-only decision")
-    offered = {
-        option.get("value") or option.get("id")
-        for option in prompt.get("options") or []
-        if isinstance(option, dict)
-    }
+    offered = {option["value"] for option in approval_options(it)}
     if selected not in offered:
         raise InteractionRejected("This decision was not offered")
     if it["status"] == "cancelled":

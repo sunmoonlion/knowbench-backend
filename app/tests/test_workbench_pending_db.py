@@ -142,9 +142,7 @@ async def test_same_task_keeps_both_actions_separate(db):
 
 
 @pytest.mark.parametrize("options", [[], [{"value": "decline", "label": "拒绝"}]])
-async def test_historical_wait_keeps_original_step_and_never_invents_options(
-    db, options
-):
+async def test_unbound_wait_keeps_original_step_and_rejects_any_reply(db, options):
     _, _, sid = await seed(db, kind="expert")
     async with db() as s:
         repo = WorkbenchRepository(s, browser_view=True)
@@ -185,16 +183,16 @@ async def test_historical_wait_keeps_original_step_and_never_invents_options(
         assert full["attempt_id"] == attempt["attempt_id"]
         (entry,) = (await desk.waiting_page(owner_actor_id=OWNER))["interactions"]
         assert entry["where"] == full["where"]
-        if options:
+        assert full["pending"]["options"] == []
+        with pytest.raises(InteractionRejected):
             await ledger.respond_interaction(
                 iid,
                 token=opened["token"],
                 response={"decision": "decline"},
                 owner_actor_id=OWNER,
             )
-            assert (await desk.review(iid, owner_actor_id=OWNER))["decision"][
-                "chosen"
-            ] == "decline"
+        assert (await repo.get_interaction(iid))["status"] == "pending"
+        assert (await repo.get_task(tid))["state_version"] == before["state_version"]
 
 
 async def test_mixed_conversation_does_not_disclose_lab_managed_wait(db):

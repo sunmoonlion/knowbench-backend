@@ -147,7 +147,7 @@ async def test_two_questions_in_one_turn_can_be_decided_in_either_order(db, orde
         assert sum(kind == "task.drive" for kind, _ in commands) == 1
         answers = [p for k, p in commands if k == "approval.respond"]
         assert len(answers) == 2
-        assert {p["request_id"]: p["decision"] for p in answers} == {
+        assert {p["request_id"]: p["response"]["decision"] for p in answers} == {
             first: "decline",
             last: "accept",
         }
@@ -359,3 +359,48 @@ async def test_native_two_answer_ids_return_original_and_queue_one_reply(
             )
             == 1
         )
+
+
+@pytest.mark.parametrize(
+    "bad", ["accept_task", "acceptForSession", "accept_read_scope", "invented"]
+)
+async def test_native_approval_rejects_extra_decisions_even_with_an_exact_digest(
+    db, bad
+):
+    from app.domain.workbench.errors import InteractionRejected
+    from app.domain.workbench.native_approval import digest, visible_prompt
+
+    _, tid, aid = await start(db)
+    prompt = prompt_for("a")
+    prompt.options.extend(
+        [{"id": bad, "label": "other"}, {"value": "cancel", "label": "other"}]
+    )
+    fingerprint = digest(prompt.model_dump())
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        ledger = Ledger(repo)
+        opened = await ledger.open_interaction(
+            tid,
+            kind="tool_approval",
+            attempt_id=aid,
+            waiting_reason=WaitingReason.APPROVAL,
+            subject_digest=fingerprint,
+            prompt=prompt,
+        )
+        iid = opened["interaction_id"]
+        item = await repo.get_interaction(iid)
+        assert [o["id"] for o in visible_prompt(item)["options"]] == [
+            "accept",
+            "decline",
+        ]
+        for choice in (bad, "cancel"):
+            with pytest.raises(InteractionRejected):
+                await ledger.respond_interaction(
+                    iid,
+                    token=opened["token"],
+                    owner_actor_id=OWNER,
+                    subject_digest=fingerprint,
+                    target_state_version=item["target_state_version"],
+                    response={"decision": choice},
+                )
+        assert (await repo.get_interaction(iid))["status"] == "pending"

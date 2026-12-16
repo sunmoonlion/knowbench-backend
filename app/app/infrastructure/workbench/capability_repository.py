@@ -30,7 +30,7 @@ DECISION_VIEW = """
          and c.status='awaiting_approval'
          then (select coalesce(jsonb_agg(opt->>'value'),'[]'::jsonb)
             from jsonb_array_elements(i.prompt->'options') opt
-            where opt->>'value' in ('accept','accept_read_scope','decline'))
+            where not jsonb_exists(opt,'id') and opt->>'value' in ('accept','accept_read_scope','decline'))
          else '[]'::jsonb end,
      'choice',case when i.status='consumed' and i.responded_by=c.owner_actor_id
             then case when i.response->>'decision'='accept' and i.response->>'remember_read'='true'
@@ -42,7 +42,7 @@ DECISION_VIEW = """
      and i.session_id=c.session_id and i.task_id is not distinct from c.task_id
      and i.attempt_id is not distinct from c.attempt_id and i.subject_digest=c.digest
      and i.prompt->'subject'->>'capability_call_id'=c.id::text
-     and coalesce(i.prompt->'subject'->>'approval_kind','business')='business'
+     and i.prompt->'subject'->>'approval_kind'='business'
      and i.prompt->'subject'->>'native_binding' is null and i.prompt->'subject'->>'request_id' is null
  ) AS business_decision
 """
