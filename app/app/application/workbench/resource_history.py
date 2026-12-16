@@ -172,17 +172,13 @@ def _decision(row):
     return "none"
 
 
-async def detail(repo, owner, record_id):
-    from app.domain.workbench.formal_method_generated import MethodRef
+async def current_authority(repo, owner, row):
+    """Read a single operation's current local evidence without preparing work."""
     from app.domain.workbench.method_authorization import (
         MethodAuthorization,
         check_delegation,
     )
 
-    row = await repo.usage_evidence(owner, record_id)
-    d = row["d"]
-    operation = d.get("operation") or {}
-    authorization = d.get("authorization") or {}
     current = _current(row)
     if current == "recorded" and row["auth_now"]:
         try:
@@ -199,6 +195,17 @@ async def detail(repo, owner, record_id):
                 active = parent
         except (ValueError, WorkbenchError):
             current = "changed"
+    return current
+
+
+async def detail(repo, owner, record_id):
+    from app.domain.workbench.formal_method_generated import MethodRef
+
+    row = await repo.usage_evidence(owner, record_id)
+    d = row["d"]
+    operation = d.get("operation") or {}
+    authorization = d.get("authorization") or {}
+    current = await current_authority(repo, owner, row)
     args = d.get("arguments")
     result = d.get("result")
     authority = (

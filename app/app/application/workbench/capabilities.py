@@ -2495,6 +2495,8 @@ class Capabilities:
                 await FormalMethodCalls(self).record_outcome(owner, call)
             await self.repo.append_event(
                 session_id=call["session_id"],
+                task_id=call.get("task_id"),
+                attempt_id=call.get("attempt_id"),
                 kind="tool",
                 event_type="capability/action_completed",
                 payload={"call_id": call_id, "status": status},
@@ -2535,6 +2537,8 @@ class Capabilities:
                 )
                 await self.repo.append_event(
                     session_id=call["session_id"],
+                    task_id=call.get("task_id"),
+                    attempt_id=call.get("attempt_id"),
                     kind="tool",
                     event_type="capability/action_completed",
                     payload={"call_id": call_id, "status": "failed"},
@@ -2642,6 +2646,8 @@ class Capabilities:
             )
             await self.repo.append_event(
                 session_id=call["session_id"],
+                task_id=call.get("task_id"),
+                attempt_id=call.get("attempt_id"),
                 kind="tool",
                 event_type="capability/action_completed",
                 payload={"call_id": call_id, "status": status},

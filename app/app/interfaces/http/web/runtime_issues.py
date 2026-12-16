@@ -12,16 +12,13 @@ from app.application.dto.runtime_issue import (
     OriginalReport,
     Progress,
     Reply,
-    Report,
     ReportList,
-    Reports,
     Snapshot,
 )
 from app.application.errors.exceptions import ForbiddenError
 from app.domain.security import Principal
 from app.infrastructure.storage.postgres import get_db_session
 from app.infrastructure.workbench import issue_evidence
-from app.infrastructure.workbench.runtime_issues import legacy_receipt, reports
 from app.interfaces.endpoints.workbench_routes import require_workbench_enabled
 from app.interfaces.http.middleware.auth import get_web_current_user
 
@@ -37,21 +34,6 @@ def _owner(user: Principal, response: Response) -> UUID:
     if user.surface != "web" or not user.actor_id:
         raise ForbiddenError()
     return user.actor_id
-
-
-@router.get("/tasks/{task_id}/issues")
-async def task_issues(
-    task_id: UUID, user: Owner, db: DB, response: Response
-) -> Reports:
-    return await reports(db, _owner(user, response), task_id)
-
-
-@router.post("/tasks/{task_id}/issues")
-async def report_task_issue(
-    task_id: UUID, user: Owner, db: DB, response: Response, body: Report
-) -> Acknowledgement:
-    """Recover a previously recorded operation from the retired expert dialog."""
-    return await legacy_receipt(db, _owner(user, response), task_id, body)
 
 
 @router.get("/issues")

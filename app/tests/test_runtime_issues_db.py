@@ -8,9 +8,10 @@ import pytest
 from sqlalchemy import text
 from test_workbench_ledger_db import OWNER, Ledger, WorkbenchRepository, handover, seed
 from test_workbench_ledger_db import db as db
+from test_workbench_routes import make_client as make_client
 
 from app.application.dto.relationship import ConflictReceipt
-from app.application.dto.runtime_issue import Claim, Handover, OriginalReport, Report
+from app.application.dto.runtime_issue import Claim, Handover, OriginalReport
 from app.application.errors.exceptions import AppException
 from app.domain.security import Principal
 from app.infrastructure.workbench import issue_evidence as evidence
@@ -207,42 +208,38 @@ async def test_queue_filters_before_paging_expiry_and_changed_identity(db, monke
     assert (await page()).items[0].revision == 5
 
 
-async def test_retired_expert_report_is_receipt_only(db, monkeypatch):
+async def test_only_original_report_and_its_submission_receipt_are_routed(
+    db, monkeypatch, make_client
+):
     _, _, task, _ = await setup(db, monkeypatch)
-    owner = UUID(OWNER)
-    original = Report(operation_id=uuid4(), task_revision=0, category="progress")
-    key = uuid4()
-    async with db.begin() as s:
-        await s.execute(
-            text("""
-            INSERT INTO runtime_issue(id,owner_id,task_id,task_revision,category,attempt_id,step_index,observed_state,observed_at)
-            SELECT :id,:owner,id,state_version,'progress',active_attempt_id,current_step,state,updated_at
-            FROM workbench_tasks WHERE id=:task AND owner_actor_id=:owner
-        """),
-            dict(id=key, owner=owner, task=task),
+    op = str(uuid4())
+    current = "/api/workbench/issues"
+    retired = f"/api/workbench/tasks/{task}/issues"
+    body = {"operation_id": op, "category": "progress", "task_revision": 0}
+    async with make_client(OWNER) as client:
+        assert (await client.get(retired)).status_code == 404
+        assert (await client.post(retired, json=body)).status_code == 404
+        path = f"{current}?task_id={task}"
+        preview = await client.get(path)
+        assert preview.status_code == 200
+        assert preview.json()["items"] == []
+        reply = await client.post(
+            path,
+            json=dict(
+                operation_id=op,
+                category="progress",
+                snapshot=preview.json()["snapshot"],
+            ),
         )
-        await s.execute(
-            text("""
-            INSERT INTO runtime_issue_source(source,actor_id,operation_id,issue_id)
-            VALUES('workbench',:owner,:op,:issue)
-        """),
-            dict(owner=owner, op=original.operation_id, issue=key),
+        assert reply.status_code == 200
+        assert (await client.post(retired, json=body)).status_code == 404
+        receipt = await client.get(f"{current}/submissions/{op}")
+        assert receipt.status_code == 200 and receipt.json() == reply.json()
+        assert (await client.get(path)).json()["items"] == [reply.json()]
+    async with db() as session:
+        assert (
+            await session.scalar(text("SELECT count(*) FROM runtime_issue_source")) == 1
         )
-
-    async def replay(body):
-        return await call(db, issues.legacy_receipt, owner, task, body)
-
-    assert (await replay(original)).issue_id == key
-    assert (await call(db, issues.reports, owner, task)).items == [
-        await replay(original)
-    ]
-    for change in (
-        dict(category="receipt"),
-        dict(operation_id=uuid4()),
-        dict(task_revision=1),
-    ):
-        with pytest.raises(AppException):
-            await replay(original.model_copy(update=change))
-    async with db() as s:
-        assert await s.scalar(text("SELECT count(*) FROM runtime_issue_source")) == 1
-        assert await s.scalar(text("SELECT count(*) FROM runtime_issue_event")) == 0
+        assert (
+            await session.scalar(text("SELECT count(*) FROM runtime_issue_event")) == 1
+        )

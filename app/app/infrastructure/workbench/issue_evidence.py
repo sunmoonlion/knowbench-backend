@@ -33,6 +33,7 @@ from app.application.workbench.session_service import SessionService
 from app.domain.security import Principal
 from app.domain.workbench.errors import NotFound, StaleStateVersion
 from app.infrastructure.workbench import runtime_issues as issues
+from app.infrastructure.workbench.issue_approvals import approval_statuses
 from app.infrastructure.workbench.repository import WorkbenchRepository, _test_session
 
 
@@ -248,7 +249,7 @@ async def _snapshot(
         raise ValidationError()
     if (task is None) == (request is None) or (event and not task):
         raise ValidationError()
-    facts = {}
+    facts: dict = {}
     session = None
     row = None
     if task:
@@ -329,6 +330,14 @@ async def _snapshot(
     if observed_execution is not None:
         record, duty = observed_execution
         execution = _execution_summary(record, duty, selected)
+        reported_attempt = selected.attempt_id if selected else facts.get("attempt_id")
+        if execution and task and reported_attempt:
+            approvals, approval_scope = await approval_statuses(
+                db, owner, task, reported_attempt
+            )
+            if approvals:
+                execution.approvals = approvals
+                facts["approval_scope"] = approval_scope
         # Consent covers only the presence of usage, never the amount.
         if request and session and record.reported_tokens is not None:
             facts.update(usage="reported", usage_basis="execution")
@@ -431,6 +440,8 @@ async def original_report(
         if body.snapshot != snap.snapshot:
             raise ConcurrencyConflictError(code="source_changed")
         summary = None
+        if not body.include_execution:
+            facts.pop("approval_scope", None)
         if body.include_execution:
             if snap.execution is None:
                 raise ConcurrencyConflictError(code="source_changed")
@@ -472,7 +483,10 @@ async def original_report(
         if (
             row.id != new
             and body.include_execution
-            and row.facts.get("execution") != summary
+            and (
+                row.facts.get("execution") != summary
+                or row.facts.get("approval_scope") != facts.get("approval_scope")
+            )
         ):
             # A duplicate report cannot expand an existing assignment's evidence.
             raise ConcurrencyConflictError(code="source_changed")

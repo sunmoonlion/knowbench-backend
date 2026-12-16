@@ -28,8 +28,6 @@ from app.application.dto.runtime_issue import (
     Overview,
     Page,
     Queue,
-    Report,
-    Reports,
 )
 from app.application.errors.exceptions import (
     ConcurrencyConflictError,
@@ -44,6 +42,7 @@ from app.domain.workbench.ai_roles import RoleUnavailable
 from app.domain.workbench.errors import StaleStateVersion
 from app.domain.workbench.states import TASK_TERMINAL
 from app.infrastructure.external.relationship import verify_relationship
+from app.infrastructure.workbench.issue_approvals import check_reported_approvals
 from app.infrastructure.workbench.repository import (
     WorkbenchRepository,
     _test_session,
@@ -106,20 +105,6 @@ async def _task(db, owner, task):
     )
 
 
-async def reports(db: AsyncSession, owner: UUID, task: UUID) -> Reports:
-    current = await _task(db, owner, task)
-    rows = await db.execute(
-        text("""
-        SELECT * FROM runtime_issue WHERE owner_id=:owner AND task_id=:task
-        ORDER BY received_at DESC,id
-    """),
-        dict(owner=owner, task=task),
-    )
-    return Reports(
-        task_revision=current.state_version, items=[_ack(r) for r in rows.mappings()]
-    )
-
-
 async def _event(
     db,
     issue,
@@ -170,40 +155,6 @@ async def _serialize(db, actor, op):
         text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"),
         {"key": f"runtime-issue/{actor}/{op}"},
     )
-
-
-async def legacy_receipt(
-    db: AsyncSession, owner: UUID, task: UUID, request: Report
-) -> Acknowledgement:
-    async with db.begin():
-        # Retired expert clients may only recover an existing D02 receipt.
-        await _task(db, owner, task)
-        replay = (
-            (
-                await db.execute(
-                    text("""
-            SELECT i.*,e.request_digest FROM runtime_issue_source e JOIN runtime_issue i ON e.issue_id=i.id
-            WHERE e.source='workbench' AND e.actor_id=:owner AND e.operation_id=:op
-        """),
-                    dict(owner=owner, op=request.operation_id),
-                )
-            )
-            .mappings()
-            .first()
-        )
-        if replay:
-            if replay.request_digest or (
-                replay.task_id,
-                replay.task_revision,
-                replay.category,
-            ) != (
-                task,
-                request.task_revision,
-                request.category,
-            ):
-                raise ConcurrencyConflictError(code="report_conflict")
-            return _ack(replay)
-        raise ConcurrencyConflictError(code="report_preview_required")
 
 
 def _summary(row) -> Overview:
@@ -640,10 +591,16 @@ async def inspect_issue(
             if action == "inspect" and assignment is None
             else None
         )
+        approval_check = (
+            await check_reported_approvals(db, row)
+            if action == "inspect" and assignment is None
+            else None
+        )
         _runtime(staff)
         if row.assigned_until <= datetime.now(UTC):
             raise NotFoundError()
         return Inspection(
+            approval_check=approval_check,
             continuation=continuation,
             source_session=row.source_session,
             turn_request_id=row.turn_request_id,

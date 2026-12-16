@@ -17,22 +17,11 @@ Reason = Literal["shift", "expertise", "availability"]
 Queue = Literal["available", "mine"]
 
 
-class Report(Strict):
-    operation_id: UUID
-    task_revision: int = Field(strict=True, ge=0)
-    category: Category
-
-
 class Acknowledgement(Strict):
     issue_id: UUID
     category: Category
     claimed: bool
     received_at: datetime
-
-
-class Reports(Strict):
-    task_revision: int
-    items: list[Acknowledgement]
 
 
 class Overview(Strict):
@@ -145,9 +134,48 @@ class ReportedFile(Strict):
     versions: Literal["created", "deleted", "changed", "unverified"]
 
 
+ApprovalDecision = Literal[
+    "pending", "approved", "declined", "expired", "cancelled", "unverified"
+]
+
+
+class ApprovalStatus(Strict):
+    """Status only. Never return the task inputs, remote targets or decision token."""
+
+    kind: Literal["business", "codex", "unverified"]
+    requested_at: datetime
+    decision: ApprovalDecision
+    decided_at: datetime | None
+    started_at: datetime | None
+    sent_at: datetime | None
+    result: Literal[
+        "unverified",
+        "waiting",
+        "unsent",
+        "in_flight",
+        "completed",
+        "failed",
+        "declined",
+        "unknown",
+    ]
+    received_at: datetime | None
+    access: Literal[
+        "unverified", "recorded", "expired", "changed", "withdrawn", "ended", "paused"
+    ]
+    withdrawn_at: datetime | None
+
+
+class ApprovalCheck(Strict):
+    checked_at: datetime
+    items: list[ApprovalStatus]
+
+
 class ExecutionSummary(Strict):
     """A fixed, non-identifying projection reviewed by the reporter."""
 
+    approvals: list[ApprovalStatus] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
     selected: ReportedAttempt | None = None
     file: ReportedFile | None = Field(
         default=None, exclude_if=lambda value: value is None
@@ -308,6 +336,9 @@ class ContinuationCheck(Strict):
 
 
 class Inspection(Strict):
+    approval_check: ApprovalCheck | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     continuation: ContinuationCheck | None = None
     execution: ExecutionSummary | None = None
     summary: Overview

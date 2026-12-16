@@ -2108,6 +2108,10 @@
           "waiting": {
             "title": "Waiting",
             "type": "boolean"
+          },
+          "fixed": {
+            "title": "Fixed",
+            "type": "boolean"
           }
         },
         "required": [
@@ -2119,7 +2123,8 @@
           "skills",
           "paths",
           "deadline",
-          "waiting"
+          "waiting",
+          "fixed"
         ],
         "title": "ResourceRequest",
         "type": "object"
