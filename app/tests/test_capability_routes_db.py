@@ -39,6 +39,11 @@ from app.domain.workbench.formal_method_calls import (
     FormalMethodInvocation,
     FormalMethodInvocations,
 )
+from app.domain.workbench.read_approvals import (
+    ReadApproval,
+    ReadWithdrawal,
+    ReadWithdrawalReceipt,
+)
 from app.domain.workbench.resource_permissions import (
     ResourceDecision,
     ResourcePage,
@@ -174,6 +179,9 @@ MODELS = (
     AssetAction,
     SelectionPut,
     ActionDecision,
+    ReadApproval,
+    ReadWithdrawal,
+    ReadWithdrawalReceipt,
     ResourcePage,
     ResourceDecision,
     ResourceReceipt,

@@ -190,17 +190,70 @@ class CallRepositoryMixin:
         value = result.scalar_one_or_none()
         return str(value) if value else None
 
-    async def revoke_call_read_scope(self, owner, session_id, key, resources):
-        await self.session.execute(
-            text("""UPDATE workbench_calls SET read_revoked_at=now()
-            WHERE owner_actor_id=:o AND session_id=:s AND read_scope_key=:key AND read_revoked_at IS NULL AND detail->'operation'->'resources' = cast(:resources as jsonb)"""),
-            {
-                "o": owner,
-                "s": session_id,
-                "key": key,
-                "resources": json.dumps(resources),
-            },
-        )
+    async def read_approval_impact(self, owner, grant):
+        # The decision is independent of this informational count. Failed statistics
+        # must not roll back or prevent the owner from stopping this exact grant.
+        from sqlalchemy.exc import SQLAlchemyError
+
+        try:
+            async with self.session.begin_nested():
+                result = await self.session.execute(
+                    text("""
+                    WITH scope AS (
+                        SELECT id, status,read_scope_key,read_revoked_at,read_scope_until,
+                            detail->'operation'->'resources' AS resources,
+                            (id=:grant OR coalesce(detail->>'read_approval_id','')=cast(:grant AS uuid)::text) AS linked
+                        FROM workbench_calls WHERE owner_actor_id=:o AND session_id=:s AND origin='managed'
+                    )
+                    SELECT count(*) filter(where linked AND status='succeeded') AS succeeded,
+                        count(*) filter(where linked AND status='pending_dispatch') AS pending,
+                        count(*) filter(where linked AND status='dispatching') AS in_flight,
+                        count(*) filter(where linked AND status='unknown') AS unknown,
+                        count(*) filter(where linked AND status IN ('not_dispatched','failed')) AS failed,
+                        count(*) filter(where not linked AND status='succeeded' AND read_scope_key=:key
+                            AND read_revoked_at IS NULL AND read_scope_until>statement_timestamp()
+                            AND resources @> cast(:resources as jsonb)) AS independent
+                    FROM scope"""),
+                    {
+                        "o": owner,
+                        "s": grant["session_id"],
+                        "grant": grant["id"],
+                        "key": grant["read_scope_key"],
+                        "resources": json.dumps(
+                            grant["detail"]["operation"]["resources"]
+                        ),
+                    },
+                )
+                return dict(result.mappings().one())
+        except SQLAlchemyError:
+            return None
+
+    async def withdraw_read_approval(self, owner, grant, operation_id):
+        from sqlalchemy.exc import IntegrityError
+
+        from app.domain.workbench.errors import IdempotencyConflict
+
+        try:
+            return bool(
+                await self.session.scalar(
+                    text("""UPDATE workbench_calls
+                SET read_revoked_at=clock_timestamp(),read_withdrawal_id=:op
+                WHERE owner_actor_id=:o AND session_id=:s AND id=:grant AND interaction_id=:iid
+                AND origin='managed' AND read_scope_key=:key AND read_scope_until=:deadline
+                AND read_revoked_at IS NULL AND read_scope_until>clock_timestamp() RETURNING id"""),
+                    {
+                        "o": owner,
+                        "s": grant["session_id"],
+                        "grant": grant["id"],
+                        "op": operation_id,
+                        "iid": grant["interaction_id"],
+                        "key": grant["read_scope_key"],
+                        "deadline": grant["read_scope_until"],
+                    },
+                )
+            )
+        except IntegrityError as exc:
+            raise IdempotencyConflict("Withdrawal number already used") from exc
 
     async def update_method_call_state(self, task_id, state):
         # Projection of the authoritative Task; no independent method state machine.

@@ -4,6 +4,7 @@ import asyncio
 import base64
 import hashlib
 from copy import deepcopy
+from uuid import uuid4
 
 import pytest
 from resource_support import decide_current
@@ -22,16 +23,38 @@ from test_workbench_ledger_db import db as db
 from test_workbench_ledger_db import seed
 from tool_invocation_support import request_call
 
+from app.application.workbench.read_approvals import (
+    read_approval,
+    read_withdrawal,
+    withdraw_read,
+)
 from app.domain.workbench.capabilities import (
     AssetAction,
     CapabilityError,
     SelectionPut,
     tool_key,
 )
-from app.domain.workbench.errors import Forbidden, NotFound
+from app.domain.workbench.errors import (
+    Forbidden,
+    IdempotencyConflict,
+    NotFound,
+    StaleStateVersion,
+)
+from app.domain.workbench.read_approvals import ReadWithdrawal
 from app.domain.workbench.tool_operations import McpOperation, ResourceBinding
 from app.domain.workbench.tool_registry import ToolRegistration
 from app.infrastructure.workbench.repository import WorkbenchRepository
+
+
+async def stop_read(svc, owner, grant):
+    preview = await read_approval(svc.repo, owner, grant)
+    return await withdraw_read(
+        svc,
+        owner,
+        grant,
+        ReadWithdrawal(operation_id=uuid4(), revision=preview.revision),
+    )
+
 
 READ = {
     "name": "read_record",
@@ -182,9 +205,10 @@ async def test_reuse_is_per_exact_arguments_owner_and_selection_and_is_revocable
             svc, sid, token, key, {"id": "report", "view": "full"}, "different-outbound"
         )
         with pytest.raises(NotFound):
-            await svc.revoke_read_approval(OTHER, first["id"])
-        revoked = await svc.revoke_read_approval(OWNER, first["id"])
-        assert revoked["detail"]["approval"]["revoked"]
+            await stop_read(svc, OTHER, first["id"])
+        revoked = await stop_read(svc, OWNER, first["id"])
+        assert str(revoked.approval_id) == first["id"]
+        assert (await read_approval(svc.repo, OWNER, first["id"])).receipt == revoked
         await prompt(svc, sid, token, key, args, "after-revocation")
         assert len(remote.calls) == 2
 
@@ -262,9 +286,13 @@ async def test_revocation_during_adapter_handshake_prevents_read(db):
 
         async def revoke():
             async with db() as other:
-                await service(
-                    WorkbenchRepository(other), remote, operations=(READ_POLICY,)
-                ).revoke_read_approval(OWNER, first["id"])
+                await stop_read(
+                    service(
+                        WorkbenchRepository(other), remote, operations=(READ_POLICY,)
+                    ),
+                    OWNER,
+                    first["id"],
+                )
 
         remote.before_dispatch = revoke
         result = await request_call(
@@ -540,7 +568,7 @@ async def test_set_scope_covers_subsets_without_combining_approvals_and_filters_
             and "hidden" not in str(bad)
             and "external-record" not in str(bad)
         )
-        await svc.revoke_read_approval(OWNER, initial["id"])
+        await stop_read(svc, OWNER, initial["id"])
         await prompt(svc, sid, token, key, args(["c"]), "revoked-subset")
         remote.wrong_result = False
         assert (
@@ -670,12 +698,40 @@ async def test_http_approval_and_revoke_use_authenticated_owner_receipt(
             f"/api/workbench/sessions/{sid}/capability-calls", params={"call_id": sid}
         )
         assert missing.json() == {"calls": []}
-        revoked = await http.post(path + "/revoke-read", json={})
+        assert (await http.post(path + "/revoke-read", json={})).status_code in (
+            404,
+            405,
+        )
+        url = "/api/workbench/read-approvals/" + pending["id"]
+        preview = await http.get(url)
+        assert preview.status_code == 200 and preview.json()["impact"]["succeeded"] == 1
+        assert (
+            "read_offer_key" not in preview.text
+            and "approval_token" not in preview.text
+        )
+        target = url + "/withdrawals"
+        assert (await http.post(target, json={})).status_code == 422
+        from uuid import uuid4
+
+        cmd = {"operation_id": str(uuid4()), "revision": preview.json()["revision"]}
+        assert (
+            await http.post(target, json=cmd | {"revision": "0" * 64})
+        ).status_code == 409
+        revoked = await http.post(target, json=cmd)
         assert (
             revoked.status_code == 200
-            and revoked.json()["detail"]["approval"]["revoked"]
+            and revoked.json()["approval_id"] == pending["id"]
         )
-        assert "read_offer_key" not in revoked.text
+        assert (await http.post(target, json=cmd)).json() == revoked.json()
+        assert (
+            await http.get(target + "/" + cmd["operation_id"])
+        ).json() == revoked.json()
+        assert (await http.get(url)).json()["state"] == "withdrawn"
+        assert (
+            await http.post(target, json=cmd | {"operation_id": str(uuid4())})
+        ).status_code == 409
+        assert (await http.get(target + "/" + str(uuid4()))).status_code == 404
+        assert len(remote.calls) == 1
 
 
 @pytest.mark.parametrize("reason", ["unreviewed", "missing-purpose"])
@@ -966,3 +1022,107 @@ async def test_an_unbound_business_prompt_cannot_issue_a_decision(db, bad):
             "status"
         ] == "pending"
         assert not remote.calls
+
+
+async def test_independent_same_scope_grants_cannot_revoke_each_other(db):
+    remote = Records()
+    sid, _, key, token = await setup(db, remote, READ)
+    args = {"id": "report", "view": "summary"}
+    async with db() as s:
+        svc = service(WorkbenchRepository(s), remote, operations=(READ_POLICY,))
+        a, b = [
+            await prompt(svc, sid, token, key, args, n) for n in ("previous", "next")
+        ]
+        for call in (a, b):
+            await svc.decide(
+                OWNER,
+                call["id"],
+                approval(call).model_copy(update={"remember_read": True}),
+            )
+        before = await read_approval(svc.repo, OWNER, a["id"])
+        assert before.impact.independent == 1 and before.impact.succeeded == 1
+        cmd = ReadWithdrawal(operation_id=uuid4(), revision=before.revision)
+        with pytest.raises(StaleStateVersion):
+            await withdraw_read(svc, OWNER, b["id"], cmd)
+        receipt = await withdraw_read(svc, OWNER, a["id"], cmd)
+        assert receipt == await read_withdrawal(
+            svc.repo, OWNER, a["id"], cmd.operation_id
+        )
+        with pytest.raises(NotFound):
+            await read_withdrawal(svc.repo, OTHER, a["id"], cmd.operation_id)
+        with pytest.raises(IdempotencyConflict):
+            await withdraw_read(
+                svc,
+                OWNER,
+                b["id"],
+                cmd.model_copy(
+                    update={
+                        "revision": (
+                            await read_approval(svc.repo, OWNER, b["id"])
+                        ).revision
+                    }
+                ),
+            )
+        other = await svc.repo.capability_call(OWNER, b["id"])
+        assert other["read_scope_key"] and not other["read_revoked_at"]
+        last = await request_call(svc, sid, token, key, args, call_id="another")
+        assert last["status"] == "succeeded" and len(remote.calls) == 3
+        assert (await svc.repo.capability_call(OWNER, last["call_id"]))["detail"][
+            "read_approval_id"
+        ] == b["id"]
+
+
+async def test_concurrent_withdrawal_survives_missing_impact_and_preserves_ledger(
+    db, monkeypatch
+):
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy.exc import DBAPIError
+    from test_calls_db import migration
+
+    module = migration("20261216_0099_read_withdrawals.py")
+
+    def apply(sync, operation):
+        with Operations.context(MigrationContext.configure(sync)):
+            operation()
+
+    remote = Records()
+    sid, _, key, token = await setup(db, remote, READ)
+    args = {"id": "report", "view": "summary"}
+    async with db() as s:
+        conn = await s.connection()
+        await conn.run_sync(apply, module.downgrade)
+        await conn.run_sync(apply, module.upgrade)
+        await s.commit()
+        svc = service(WorkbenchRepository(s), remote, operations=(READ_POLICY,))
+        a = await prompt(svc, sid, token, key, args, "first")
+        await svc.decide(
+            OWNER, a["id"], approval(a).model_copy(update={"remember_read": True})
+        )
+
+        async def missing(*_):
+            return None
+
+        monkeypatch.setattr(svc.repo, "read_approval_impact", missing)
+        before = await read_approval(svc.repo, OWNER, a["id"])
+        assert before.impact is None
+        cmd = ReadWithdrawal(operation_id=uuid4(), revision=before.revision)
+
+    async def stop():
+        async with db() as s:
+            return await withdraw_read(
+                service(WorkbenchRepository(s), remote, operations=(READ_POLICY,)),
+                OWNER,
+                a["id"],
+                cmd,
+            )
+
+    first, second = await asyncio.gather(stop(), stop())
+    assert first == second and len(remote.calls) == 1
+    async with db() as s:
+        with pytest.raises(DBAPIError, match="Keep read withdrawal receipts"):
+            await (await s.connection()).run_sync(apply, module.downgrade)
+        await s.rollback()
+        assert first == await read_withdrawal(
+            WorkbenchRepository(s), OWNER, a["id"], cmd.operation_id
+        )

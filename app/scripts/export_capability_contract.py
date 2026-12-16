@@ -41,6 +41,11 @@ from app.domain.workbench.formal_method_calls import (  # noqa: E402
     FormalMethodInvocation,
     FormalMethodInvocations,
 )
+from app.domain.workbench.read_approvals import (  # noqa: E402
+    ReadApproval,
+    ReadWithdrawal,
+    ReadWithdrawalReceipt,
+)
 from app.domain.workbench.resource_delegation import ResourceDelegation  # noqa: E402
 from app.domain.workbench.resource_permissions import (  # noqa: E402
     ResourceDecision,
@@ -72,6 +77,9 @@ models = (
     AssetAction,
     SelectionPut,
     ActionDecision,
+    ReadApproval,
+    ReadWithdrawal,
+    ReadWithdrawalReceipt,
     ResourcePage,
     ResourceDecision,
     ResourceReceipt,
@@ -499,6 +507,9 @@ delegation_selection = {
 }
 examples["ResourceDelegationSelection"] = Selection.model_validate(
     delegation_selection
+).model_dump(mode="json")
+examples["ReadWithdrawal"] = ReadWithdrawal.model_validate(
+    {"operation_id": CID, "revision": "c" * 64}
 ).model_dump(mode="json")
 examples["ResourceDecision"] = ResourceDecision.model_validate(
     {

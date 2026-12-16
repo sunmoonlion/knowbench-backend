@@ -36,6 +36,11 @@ from app.application.workbench.gateway_helpers import (
     check_output,
     descriptor,
 )
+from app.application.workbench.read_approvals import (
+    read_approval,
+    read_withdrawal,
+    withdraw_read,
+)
 from app.application.workbench.resource_permissions import (
     decide_resource,
     resource_page,
@@ -84,6 +89,11 @@ from app.domain.workbench.formal_method_calls import (
 from app.domain.workbench.formal_method_generated import MethodRef
 from app.domain.workbench.method_search import DirectoryBrowse, PlanningQuery
 from app.domain.workbench.native_registry import NATIVE_ACTIONS
+from app.domain.workbench.read_approvals import (
+    ReadApproval,
+    ReadWithdrawal,
+    ReadWithdrawalReceipt,
+)
 from app.domain.workbench.registry_sources import (
     RegisteredSource,
     SourceDraft,
@@ -933,16 +943,50 @@ async def revoke_knowbase_read(
         ) from exc
 
 
-@router.post(
-    "/workbench/capability-calls/{call_id}/revoke-read",
-    response_model=Call,
-    response_model_exclude_unset=True,
-)
-async def revoke_read_scope(
-    call_id: UUID, user: Principal = Depends(get_web_current_user), svc=Depends(service)
+# The same approval card is opened from the original action or the owner's
+# permission list. Reopening a receipt never invokes an adapter.
+@router.get("/workbench/read-approvals/{approval_id}", response_model=ReadApproval)
+async def show_read_approval(
+    approval_id: UUID,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
 ):
     try:
-        return await svc.revoke_read_approval(_actor(user), str(call_id))
+        return await read_approval(svc.repo, _actor(user), str(approval_id))
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.post(
+    "/workbench/read-approvals/{approval_id}/withdrawals",
+    response_model=ReadWithdrawalReceipt,
+)
+async def stop_approved_reads(
+    approval_id: UUID,
+    body: ReadWithdrawal,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    try:
+        return await withdraw_read(svc, _actor(user), str(approval_id), body)
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.get(
+    "/workbench/read-approvals/{approval_id}/withdrawals/{operation_id}",
+    response_model=ReadWithdrawalReceipt,
+)
+async def find_read_withdrawal(
+    approval_id: UUID,
+    operation_id: UUID,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    try:
+        return await read_withdrawal(
+            svc.repo, _actor(user), str(approval_id), operation_id
+        )
     except WorkbenchError as exc:
         raise _http(exc) from exc
 

@@ -1618,6 +1618,10 @@
       }
     ]
   },
+  "ReadWithdrawal": {
+    "operation_id": "44444444-4444-4444-8444-444444444444",
+    "revision": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  },
   "ResourceDecision": {
     "operation_id": "44444444-4444-4444-8444-444444444444",
     "request_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",

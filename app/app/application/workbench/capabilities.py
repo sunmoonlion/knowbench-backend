@@ -1914,21 +1914,6 @@ class Capabilities:
             )
         return iid, approval_token
 
-    async def revoke_read_approval(self, owner, call_id):
-        peek = await self.repo.capability_call(owner, call_id)
-        async with self.repo.transaction():
-            await self._locked_call_session(owner, peek)
-            call = await self.repo.capability_call(owner, call_id, lock=True)
-            if not call.get("read_scope_key"):
-                raise CapabilityError("This call has no reusable read approval")
-            await self.repo.revoke_call_read_scope(
-                owner,
-                call["session_id"],
-                call["read_scope_key"],
-                call["detail"]["operation"]["resources"],
-            )
-            return public_call(await self.repo.capability_call(owner, call_id))
-
     async def calls(self, owner, session_id, call_id=None):
         await self.repo.get_session(session_id, owner_actor_id=owner)
         return [

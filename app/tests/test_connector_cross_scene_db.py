@@ -226,7 +226,9 @@ async def test_same_connection_across_chat_work_and_expert(db, connector):
             receipt = await repo.capability_call(OWNER, reused["call_id"])
             assert receipt["detail"]["read_approval_id"] == original_id
             if scene == "chat":
-                await svc.revoke_read_approval(OWNER, original_id)
+                from test_connector_approval_scopes_db import stop_read
+
+                await stop_read(svc, OWNER, original_id)
             else:
                 async with repo.transaction():
                     await session.execute(

@@ -1161,6 +1161,253 @@
     "title": "ActionDecision",
     "type": "object"
   },
+  "ReadApproval": {
+    "$defs": {
+      "ApprovalResource": {
+        "additionalProperties": false,
+        "properties": {
+          "resource_kind": {
+            "title": "Resource Kind",
+            "type": "string"
+          },
+          "resource_role": {
+            "title": "Resource Role",
+            "type": "string"
+          },
+          "values": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Values",
+            "type": "array"
+          }
+        },
+        "required": [
+          "resource_kind",
+          "resource_role",
+          "values"
+        ],
+        "title": "ApprovalResource",
+        "type": "object"
+      },
+      "ReadImpact": {
+        "additionalProperties": false,
+        "properties": {
+          "succeeded": {
+            "title": "Succeeded",
+            "type": "integer"
+          },
+          "pending": {
+            "title": "Pending",
+            "type": "integer"
+          },
+          "in_flight": {
+            "title": "In Flight",
+            "type": "integer"
+          },
+          "unknown": {
+            "title": "Unknown",
+            "type": "integer"
+          },
+          "failed": {
+            "title": "Failed",
+            "type": "integer"
+          },
+          "independent": {
+            "title": "Independent",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "succeeded",
+          "pending",
+          "in_flight",
+          "unknown",
+          "failed",
+          "independent"
+        ],
+        "title": "ReadImpact",
+        "type": "object"
+      },
+      "ReadWithdrawalReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "operation_id": {
+            "format": "uuid",
+            "title": "Operation Id",
+            "type": "string"
+          },
+          "revision": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Revision",
+            "type": "string"
+          },
+          "approval_id": {
+            "format": "uuid",
+            "title": "Approval Id",
+            "type": "string"
+          },
+          "withdrawn_at": {
+            "format": "date-time",
+            "title": "Withdrawn At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation_id",
+          "revision",
+          "approval_id",
+          "withdrawn_at"
+        ],
+        "title": "ReadWithdrawalReceipt",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "approval_id": {
+        "format": "uuid",
+        "title": "Approval Id",
+        "type": "string"
+      },
+      "session_id": {
+        "format": "uuid",
+        "title": "Session Id",
+        "type": "string"
+      },
+      "task_id": {
+        "anyOf": [
+          {
+            "format": "uuid",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Task Id"
+      },
+      "revision": {
+        "pattern": "^[a-f0-9]{64}$",
+        "title": "Revision",
+        "type": "string"
+      },
+      "expires_at": {
+        "format": "date-time",
+        "title": "Expires At",
+        "type": "string"
+      },
+      "state": {
+        "enum": [
+          "approved",
+          "expired",
+          "withdrawn",
+          "unconfirmed"
+        ],
+        "title": "State",
+        "type": "string"
+      },
+      "operation": {
+        "title": "Operation",
+        "type": "string"
+      },
+      "resources": {
+        "items": {
+          "$ref": "#/$defs/ApprovalResource"
+        },
+        "title": "Resources",
+        "type": "array"
+      },
+      "impact": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ReadImpact"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "receipt": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ReadWithdrawalReceipt"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "approval_id",
+      "session_id",
+      "task_id",
+      "revision",
+      "expires_at",
+      "state",
+      "operation",
+      "resources",
+      "impact",
+      "receipt"
+    ],
+    "title": "ReadApproval",
+    "type": "object"
+  },
+  "ReadWithdrawal": {
+    "additionalProperties": false,
+    "properties": {
+      "operation_id": {
+        "format": "uuid",
+        "title": "Operation Id",
+        "type": "string"
+      },
+      "revision": {
+        "pattern": "^[a-f0-9]{64}$",
+        "title": "Revision",
+        "type": "string"
+      }
+    },
+    "required": [
+      "operation_id",
+      "revision"
+    ],
+    "title": "ReadWithdrawal",
+    "type": "object"
+  },
+  "ReadWithdrawalReceipt": {
+    "additionalProperties": false,
+    "properties": {
+      "operation_id": {
+        "format": "uuid",
+        "title": "Operation Id",
+        "type": "string"
+      },
+      "revision": {
+        "pattern": "^[a-f0-9]{64}$",
+        "title": "Revision",
+        "type": "string"
+      },
+      "approval_id": {
+        "format": "uuid",
+        "title": "Approval Id",
+        "type": "string"
+      },
+      "withdrawn_at": {
+        "format": "date-time",
+        "title": "Withdrawn At",
+        "type": "string"
+      }
+    },
+    "required": [
+      "operation_id",
+      "revision",
+      "approval_id",
+      "withdrawn_at"
+    ],
+    "title": "ReadWithdrawalReceipt",
+    "type": "object"
+  },
   "ResourcePage": {
     "$defs": {
       "AccessRequirement": {

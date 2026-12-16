@@ -92,6 +92,7 @@ def public_call(call: dict) -> dict:
         "read_scope_key",
         "read_scope_until",
         "read_revoked_at",
+        "read_withdrawal_id",
         "origin_read_revoked_at",
     ):
         copy.pop(key, None)

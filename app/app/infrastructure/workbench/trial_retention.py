@@ -37,7 +37,7 @@ UPDATE workbench_test_cases tc SET retained_receipt=jsonb_build_object(
     'calls',ARRAY(SELECT jsonb_strip_nulls(to_jsonb(x)) FROM (
         SELECT c.id,c.kind,c.origin,c.task_id,c.attempt_id,c.parent_call_id,c.interaction_id,
             c.source_asset_id,c.connection_id,c.registration_id,c.registration_digest,
-            c.digest,c.status,c.created_at,c.updated_at,c.read_scope_until,c.read_revoked_at,
+            c.digest,c.status,c.created_at,c.updated_at,c.read_scope_until,c.read_revoked_at,c.read_withdrawal_id,
             c.detail->>'execution_kind' AS execution_kind,c.detail->>'revision' AS revision,
             c.detail#>>'{tool,name}' AS entry,c.detail->>'read_approval_id' AS read_approval_id,
             c.detail#>>'{operation,effect}' AS effect,
