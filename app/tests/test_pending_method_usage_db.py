@@ -216,7 +216,7 @@ async def test_revocation_cancel_and_unattended_close_preserve_unknown_usage(
         )["attempt_id"]
         await led.attempt_transition(second, AttemptState.RUNNING)
         if cancel:
-            await led.request_cancel(task, owner_actor_id=OWNER)
+            await led.request_cancel(task, control="runtime", owner_actor_id=OWNER)
         else:
             current = await repo.get_task(task)
             await led.settle_unattended(
@@ -280,7 +280,7 @@ async def test_only_explicit_not_started_evidence_releases_an_unbound_hold(db):
                 meta={"permission_revocation": {"context": "step"}},
             )
         )["attempt_id"]
-        await led.request_cancel(task, owner_actor_id=OWNER)
+        await led.request_cancel(task, control="runtime", owner_actor_id=OWNER)
         with pytest.raises(IdempotencyConflict):
             await led.record_late_cost(
                 task, attempt_id=second, consumed=Decimal("0"), tokens={}, turn_id=None
@@ -384,7 +384,7 @@ async def test_charge_after_cancellation_preserves_the_reported_finish_time(db):
     async with db() as session:
         repo = WorkbenchRepository(session)
         ledger = Ledger(repo)
-        await ledger.request_cancel(task, owner_actor_id=OWNER)
+        await ledger.request_cancel(task, control="runtime", owner_actor_id=OWNER)
         desk = ExpertDesk(repo)
         first = (await desk.steps(task, owner_actor_id=OWNER))["task"]
         await ledger.record_late_cost(

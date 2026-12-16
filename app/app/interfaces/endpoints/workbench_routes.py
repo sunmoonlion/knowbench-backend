@@ -37,7 +37,11 @@ from app.application.workbench.agent_service import (
     AgentServiceUnconfigured,
     validate_path,
 )
-from app.application.workbench.commission_control import CancelRequest
+from app.application.workbench.commission_control import (
+    CancelRequest,
+    ScheduleRequest,
+    change_schedule,
+)
 from app.application.workbench.execution_evidence import (
     ExecutionEvidence,
     execution_evidence,
@@ -45,7 +49,6 @@ from app.application.workbench.execution_evidence import (
 from app.application.workbench.expert_data import ensure_data_session
 from app.application.workbench.file_versions import FileVersions, read_file_versions
 from app.application.workbench.interactions import answer_interaction
-from app.application.workbench.interactions import cancel_task as stop_task
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.native_grants import native_permissions
 from app.application.workbench.project_service import ProjectService
@@ -1280,28 +1283,27 @@ async def revoke_native_permissions(
         raise _http(exc) from exc
 
 
-class LegacyCancel(BaseModel):
-    """Queued tasks in the work view historically send an empty object."""
-
-    model_config = ConfigDict(extra="forbid")
-
-
-@router.post("/tasks/{task_id}/cancel", status_code=202)
-async def cancel_task(
-    task_id: str,
-    body: CancelRequest | LegacyCancel | None = None,
+@router.post(
+    "/tasks/{task_id}/control",
+    responses={202: {"description": "Cancellation accepted"}},
+)
+async def control_task(
+    task_id: uuid.UUID,
+    body: ScheduleRequest | CancelRequest,
+    response: Response,
     principal: Principal = Depends(get_web_current_user),
     session: AsyncSession = Depends(get_db_session),
 ):
+    """The original commission and queue screens submit the same owner decision."""
     repo = workbench_store(session)
     try:
-        result = await stop_task(
-            repo,
-            task_id,
-            owner_actor_id=_actor(principal),
-            control=body if isinstance(body, CancelRequest) else None,
-            legacy=True,
-        )
+        if isinstance(body, CancelRequest):
+            result = await Ledger(repo).request_cancel(
+                str(task_id), owner_actor_id=_actor(principal), control=body
+            )
+            response.status_code = 202
+        else:
+            result = await change_schedule(repo, str(task_id), _actor(principal), body)
     except WorkbenchError as exc:
         raise _http(exc) from exc
     await publish_commands_wakeup()

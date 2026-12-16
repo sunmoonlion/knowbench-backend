@@ -78,7 +78,9 @@ async def test_binding_and_cancelled_late_cost_once(db):
         assert attempt["turn_ids"] == []
         task = await repo.get_task(tid)
         led = Ledger(repo)
-        await led.request_cancel(tid, owner_actor_id=str(task["owner_actor_id"]))
+        await led.request_cancel(
+            tid, control="runtime", owner_actor_id=str(task["owner_actor_id"])
+        )
         before = Decimal((await repo.get_task(tid))["budget"]["used"])
         for _ in range(2):
             await led.record_late_cost(

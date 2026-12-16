@@ -1257,7 +1257,10 @@ async def test_reconcile_queues_one_drive_for_a_queued_task_however_many_rounds(
 async def test_reconcile_lets_the_next_task_in_when_the_one_ahead_ended_without_letting_it(
     db,
 ):
-    """前一位到了终态，放行那一刻没做成（例如旧版本的取消停在半路）：下一轮对账放行排队的那一件。"""
+    """对账放行排队任务后，原排队页的确认不能取消已经开始的任务。"""
+    from app.application.workbench.commission_control import CancelRequest, snapshot
+    from app.domain.workbench.errors import StaleStateVersion
+
     fake = FakeAppServer()
     await fake.start()
     try:
@@ -1279,6 +1282,12 @@ async def test_reconcile_lets_the_next_task_in_when_the_one_ahead_ended_without_
             repo = WorkbenchRepository(s)
             queued = await repo.get_task(behind)
             assert queued["original_input"]["client_context"]["queued_behind"] == ahead
+            stop = CancelRequest(
+                operation_id=uuid.uuid4(),
+                action="cancel",
+                revision=queued["control_revision"],
+                snapshot=snapshot(queued),
+            )
             # 前一位直接落到终态，没走放行
             await s.execute(
                 text("update workbench_tasks set state = 'CANCELLED' where id = :t"),
@@ -1289,6 +1298,14 @@ async def test_reconcile_lets_the_next_task_in_when_the_one_ahead_ended_without_
         async with db() as s:
             repo = WorkbenchRepository(s)
             dequeued = await repo.list_task_events(behind, types=("task/dequeued",))
+            with pytest.raises(StaleStateVersion):
+                await Ledger(repo).request_cancel(
+                    behind, owner_actor_id=OWNER, control=stop
+                )
+            current = await repo.get_task(behind)
+            assert current["state"] != "CANCELLED"
+            assert current["control_revision"] == stop.revision
+            assert snapshot(current) != stop.snapshot
         assert len(dequeued) == 1
         await _close(runner)
     finally:
@@ -1307,7 +1324,9 @@ async def test_cancelling_a_running_task_settles_it_now_and_books_the_late_cost(
         task_id, attempt_id = await _task(db, sid, "cancel-0001", attempt=True)
         async with db() as s:
             led = Ledger(WorkbenchRepository(s))
-            done = await led.request_cancel(task_id, owner_actor_id=OWNER)
+            done = await led.request_cancel(
+                task_id, control="runtime", owner_actor_id=OWNER
+            )
             assert done["state"] == "CANCELLED" and done["interrupt"] is True
             repo = WorkbenchRepository(s)
             attempt = await repo.get_attempt(attempt_id)
@@ -1444,7 +1463,9 @@ async def test_cancelling_a_queued_task_does_not_let_the_next_run_beside_the_run
         b, _ = await _task(db, await _second_session(db, sid), "q-b", to=())
         c, _ = await _task(db, await _second_session(db, sid), "q-c", to=())
         async with db() as s:
-            await Ledger(WorkbenchRepository(s)).request_cancel(b, owner_actor_id=OWNER)
+            await Ledger(WorkbenchRepository(s)).request_cancel(
+                b, control="runtime", owner_actor_id=OWNER
+            )
         await runner._reconcile()
         async with db() as s:
             repo = WorkbenchRepository(s)
@@ -1467,7 +1488,9 @@ async def test_a_cancelled_turn_holds_the_project_until_it_ends(db):
         a, attempt = await _task(db, sid, "hold-a", attempt=True)
         b, _ = await _task(db, await _second_session(db, sid), "hold-b", to=())
         async with db() as s:
-            await Ledger(WorkbenchRepository(s)).request_cancel(a, owner_actor_id=OWNER)
+            await Ledger(WorkbenchRepository(s)).request_cancel(
+                a, control="runtime", owner_actor_id=OWNER
+            )
         await runner._reconcile()
         assert await _dequeued(db, b) == 0  # 那一轮还没确认结束
         async with db() as s:
@@ -1491,7 +1514,9 @@ async def test_the_same_late_cost_is_booked_once(db):
         runner, sb, sid, _ = await _started(db, fake, kind="expert")
         a, attempt = await _task(db, sid, "dup-a", attempt=True)
         async with db() as s:
-            await Ledger(WorkbenchRepository(s)).request_cancel(a, owner_actor_id=OWNER)
+            await Ledger(WorkbenchRepository(s)).request_cancel(
+                a, control="runtime", owner_actor_id=OWNER
+            )
         for _ in range(2):  # 重复回报、结算后重试
             async with db() as s:
                 await Ledger(WorkbenchRepository(s)).record_late_cost(
@@ -2411,11 +2436,10 @@ async def test_cancelling_while_the_step_waits_for_approval_stops_the_turn_now(d
             return len(await _pending(db, sid, "tool_approval")) == 1
 
         assert await wait_for(opened)
-        from app.application.workbench.interactions import cancel_task
 
         async with db() as s:
-            result = await cancel_task(
-                WorkbenchRepository(s), task_id, owner_actor_id=OWNER
+            result = await Ledger(WorkbenchRepository(s)).request_cancel(
+                task_id, control="runtime", owner_actor_id=OWNER
             )
             assert (
                 result["state"] == TaskState.CANCELLED and result["interrupt"] is True

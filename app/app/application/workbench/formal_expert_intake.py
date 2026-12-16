@@ -35,7 +35,7 @@ async def cancel_planner(repo, owner, task_id):
         child = await repo.get_task(planning["planning_task"], owner_actor_id=owner)
         if child["state"] not in ("FAILED", "SUCCEEDED", "REJECTED", "CANCELLED"):
             await Ledger(repo).request_cancel(
-                planning["planning_task"], owner_actor_id=owner
+                planning["planning_task"], control="runtime", owner_actor_id=owner
             )
 
 

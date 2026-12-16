@@ -285,6 +285,8 @@ class InstructionRequests:
                 or str(task["active_attempt_id"]) != attempt_id
             ):
                 raise CapabilityError("Instruction attempt is not active")
+            if task.get("paused_at"):
+                raise CapabilityError("The owner paused this instruction")
             attempt = await self.repo.get_attempt(attempt_id, for_update=True)
             refs = dict(attempt["refs"])
             if refs.get("instruction_request"):

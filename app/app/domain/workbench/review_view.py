@@ -147,6 +147,7 @@ def review_view(
         if task is None
         else {
             "id": str(task["id"]),
+            "state": task.get("state"),
             "question": question,
             "expert": (pack.name or pack.title) if pack else "",
         },

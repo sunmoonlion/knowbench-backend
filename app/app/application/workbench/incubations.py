@@ -29,7 +29,6 @@ from pydantic import ValidationError
 from app.application.ports.workbench import WorkbenchStore, WorkbenchStores
 from app.application.workbench.agent_service import AgentRefused, AgentService
 from app.application.workbench.deliverable_check import join_path
-from app.application.workbench.interactions import cancel_task
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.session_service import SessionService
 from app.application.workbench.test_folders import FolderRefused
@@ -179,9 +178,9 @@ class IncubationService:
                 spent=spent,
             )
             if task is not None and TaskState(task["state"]) not in TASK_TERMINAL:
-                await cancel_task(
-                    self.repo,
+                await Ledger(self.repo).request_cancel(
                     str(task["id"]),
+                    control="runtime",
                     owner_actor_id=str(task["owner_actor_id"]),
                 )
         log.info("incubation cancelled id=%s", incubation_id)
@@ -629,8 +628,10 @@ class IncubationConductor:
         error: str | None = None,
     ) -> None:
         """停下在跑的委托并收尾（超预算、超时、停下等人）。"""
-        await cancel_task(
-            repo, str(task["id"]), owner_actor_id=str(task["owner_actor_id"])
+        await Ledger(repo).request_cancel(
+            str(task["id"]),
+            control="runtime",
+            owner_actor_id=str(task["owner_actor_id"]),
         )
         await self._finish(repo, row, status=status, error=error, spent=_used(task))
 

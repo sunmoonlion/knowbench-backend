@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
+from commission_client import cancel_commission
 from sqlalchemy import text
 from test_formal_expert_intake_db import Registry
 from test_workbench_ledger_db import db as db  # noqa: F401
@@ -166,9 +167,7 @@ async def test_replaying_a_queued_or_cancelled_round_never_restarts_it(make_clie
         assert (await http.post(url, json=queued_body)).json() == queued.json()
         assert await counts(db) == before
         tid = queued.json()["task_id"]
-        assert (
-            await http.post(f"/api/workbench/tasks/{tid}/cancel")
-        ).status_code == 202
+        assert (await cancel_commission(http, tid)).status_code == 202
         before = await counts(db)
         # 查回旧请求不要求电脑重新在线，不借重试重新建一笔付费请求。
         async with db() as session:

@@ -16,7 +16,6 @@ from app.application.workbench.formal_partial_delivery import (
     partial_case_delivery,
     verified_case_delivery,
 )
-from app.application.workbench.interactions import cancel_task
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.session_service import SessionService
 from app.domain.workbench.capabilities import CapabilityError, require_open_protocol
@@ -481,8 +480,8 @@ class FormalExecutions:
             if run["status"] in ACTIVE:
                 for row in await self.repo.list_test_cases(run_id):
                     if row.get("task_id"):
-                        await cancel_task(
-                            self.repo, str(row["task_id"]), owner_actor_id=owner
+                        await Ledger(self.repo).request_cancel(
+                            str(row["task_id"]), control="runtime", owner_actor_id=owner
                         )
                 await self.finish(
                     run,
@@ -614,8 +613,8 @@ class FormalExecutions:
                 if row.get("task_id"):
                     task = await self.repo.get_task(str(row["task_id"]))
                     if forced and task["state"] not in TASK_TERMINAL:
-                        await cancel_task(
-                            self.repo, str(task["id"]), owner_actor_id=owner
+                        await Ledger(self.repo).request_cancel(
+                            str(task["id"]), control="runtime", owner_actor_id=owner
                         )
                     await self.record_case(run, request, case, n, row)
                     row = next(

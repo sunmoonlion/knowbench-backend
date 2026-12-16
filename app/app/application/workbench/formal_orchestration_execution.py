@@ -310,10 +310,16 @@ class FormalOrchestrationExecution:
                                 else "failed",
                             )
                     return task["state"]
+                from app.application.workbench.commission_control import held
+
+                if held(task):
+                    return task["state"]
                 if task.get("cancel_requested_at"):
                     return (
                         await led.request_cancel(
-                            task_id, owner_actor_id=str(task["owner_actor_id"])
+                            task_id,
+                            control="runtime",
+                            owner_actor_id=str(task["owner_actor_id"]),
                         )
                     )["state"]
                 if (

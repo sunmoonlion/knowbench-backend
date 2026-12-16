@@ -20,6 +20,7 @@ from unittest.mock import patch
 
 import httpx
 import pytest
+from commission_client import cancel_body
 from preview_agent_download import preview_download
 from preview_recorder import Recorder
 from preview_replay import HANG, Plan, ReplayAppServer
@@ -613,7 +614,8 @@ async def build_full(world: World) -> None:
     await rec.call(
         http,
         "POST",
-        f"/api/workbench/tasks/{world.tasks['stopped']}/cancel",
+        f"/api/workbench/tasks/{world.tasks['stopped']}/control",
+        json_body=await cancel_body(http, world.tasks["stopped"]),
         expect=202,
     )
     await world.reach("stopped", "CANCELLED")
@@ -648,7 +650,8 @@ async def build_full(world: World) -> None:
     await rec.call(
         http,
         "POST",
-        f"/api/workbench/tasks/{world.tasks['cancelled']}/cancel",
+        f"/api/workbench/tasks/{world.tasks['cancelled']}/control",
+        json_body=await cancel_body(http, world.tasks["cancelled"]),
         expect=202,
     )
     await world.reach("cancelled", "CANCELLED")

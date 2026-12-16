@@ -82,10 +82,13 @@ class InstructionRunner:
         )
 
     async def start(self, task_id):
+        from app.application.workbench.commission_control import held
+
         async with self.stores() as repo, repo.transaction():
             task = await repo.get_task(task_id, for_update=True)
             if (
-                task["state"] in TASK_TERMINAL
+                held(task)
+                or task["state"] in TASK_TERMINAL
                 or task["state"] == TaskState.WAITING
                 or (
                     (task.get("original_input") or {})
@@ -96,7 +99,9 @@ class InstructionRunner:
                 return None
             owner = str(task["owner_actor_id"])
             if task.get("cancel_requested_at"):
-                await Ledger(repo).request_cancel(task_id, owner_actor_id=owner)
+                await Ledger(repo).request_cancel(
+                    task_id, control="runtime", owner_actor_id=owner
+                )
                 return None
             if task["state"] == TaskState.RECEIVED:
                 await Ledger(repo).transition(task_id, TaskState.VALIDATING)
@@ -271,7 +276,9 @@ class InstructionRunner:
                 raise CapabilityError("Comparison requires its own worker and thread")
             binding = {"worker": worker, "thread": thread}
             if turn is None:
-                if refs.get("instruction_thread"):
+                from app.application.workbench.commission_control import held
+
+                if held(task) or refs.get("instruction_thread"):
                     return False
                 refs = {**refs, "instruction_thread": binding}
             else:

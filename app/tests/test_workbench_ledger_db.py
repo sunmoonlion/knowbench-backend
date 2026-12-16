@@ -197,7 +197,9 @@ async def test_other_user_cannot_touch_session_or_task(db):
         with pytest.raises(NotFound):
             await led.task_view(r["task_id"], owner_actor_id=OTHER)
         with pytest.raises(NotFound):
-            await led.request_cancel(r["task_id"], owner_actor_id=OTHER)
+            await led.request_cancel(
+                r["task_id"], control="runtime", owner_actor_id=OTHER
+            )
 
 
 async def test_project_root_must_be_inside_environment_roots(db):
@@ -497,7 +499,9 @@ async def test_cancel_vs_complete_only_one_terminal_wins(db):
         async with db() as s3:
             try:
                 led3 = Ledger(WorkbenchRepository(s3))
-                r = await led3.request_cancel(t, owner_actor_id=OWNER)
+                r = await led3.request_cancel(
+                    t, control="runtime", owner_actor_id=OWNER
+                )
                 # 取消直接收成终态，不等编排落实（0034 §三.1）
                 return "cancelled" if r["state"] == TaskState.CANCELLED else "noop"
             except Exception:

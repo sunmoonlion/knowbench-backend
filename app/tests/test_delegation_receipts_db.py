@@ -69,7 +69,7 @@ async def test_nested_parent_closure_and_late_receipt(db, cancel):
             await asyncio.wait_for(started.wait(), 10)
             async with db() as session:
                 await Ledger(WorkbenchRepository(session)).request_cancel(
-                    tid, owner_actor_id=ctx.owner
+                    tid, control="runtime", owner_actor_id=ctx.owner
                 )
             before = await view()
             group = next(p for p in before if p["can_close"])

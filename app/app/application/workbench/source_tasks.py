@@ -225,7 +225,9 @@ async def drive_script(svc, task_id):
             return
         owner = str(task["owner_actor_id"])
         if task.get("cancel_requested_at"):
-            await ledger.request_cancel(task_id, owner_actor_id=owner)
+            await ledger.request_cancel(
+                task_id, control="runtime", owner_actor_id=owner
+            )
             return
         if task.get("active_attempt_id"):
             attempt = await repo.get_attempt(

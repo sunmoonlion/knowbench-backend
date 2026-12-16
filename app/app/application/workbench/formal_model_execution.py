@@ -29,6 +29,11 @@ class FormalModelExecution:
         self.stores, self.driver, self.capabilities = stores, driver, capabilities
 
     async def drive(self, task_id):
+        from app.application.workbench.commission_control import (
+            ScheduleChanged,
+            dispatch_attempts,
+        )
+
         async with self.stores() as repo, repo.transaction():
             task = await repo.get_task(task_id, for_update=True)
             if task["state"] in TASK_TERMINAL:
@@ -37,7 +42,9 @@ class FormalModelExecution:
             if task.get("cancel_requested_at"):
                 return (
                     await led.request_cancel(
-                        task_id, owner_actor_id=str(task["owner_actor_id"])
+                        task_id,
+                        control="runtime",
+                        owner_actor_id=str(task["owner_actor_id"]),
                     )
                 )["state"]
             if (
@@ -62,7 +69,9 @@ class FormalModelExecution:
             if task["state"] == TaskState.VALIDATING:
                 await led.transition(task_id, TaskState.QUEUED)
                 task = await repo.get_task(task_id)
-            if task.get("active_attempt_id") or await repo.list_attempts(task_id):
+            if task.get("active_attempt_id") or dispatch_attempts(
+                await repo.list_attempts(task_id)
+            ):
                 # The durable claim precedes turn/start; neither timeout nor a
                 # missing returned turn id permits another model request.
                 return task["state"]
@@ -116,6 +125,8 @@ class FormalModelExecution:
             result = await self.driver.run_turn(
                 thread_id, text, timeout=request.execution.timeout_seconds
             )
+        except ScheduleChanged:
+            raise
         except Exception as exc:
             result = TurnResult(
                 None, None, {}, error=type(exc).__name__, platform_failure=True

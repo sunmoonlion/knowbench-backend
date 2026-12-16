@@ -201,7 +201,7 @@ async def test_instruction_uses_registered_text_and_revocation_blocks_claim(
                     OWNER, req.source_id, req.version, req.digest
                 )
         else:
-            await ledger.request_cancel(tid, owner_actor_id=OWNER)
+            await ledger.request_cancel(tid, control="runtime", owner_actor_id=OWNER)
         with pytest.raises(NotFound if withdraw_source else CapabilityError):
             await model.claim(
                 OWNER,
@@ -293,7 +293,7 @@ async def test_web_approval_and_changed_authority_between_prepare_and_input(db):
         async def cancel_before_input(owner, run, payload):
             async with db() as session:
                 await Ledger(WorkbenchRepository(session)).request_cancel(
-                    tid, owner_actor_id=owner
+                    tid, control="runtime", owner_actor_id=owner
                 )
 
         executor.prepare = cancel_before_input
@@ -448,7 +448,7 @@ async def test_stop_outage_after_prepare_preserves_request_until_metered(db):
         executor.receipts[run] = {"state": "running"}
         async with db() as other:
             await Ledger(WorkbenchRepository(other)).request_cancel(
-                tid, owner_actor_id=owner
+                tid, control="runtime", owner_actor_id=owner
             )
 
     async def stop(owner, run):

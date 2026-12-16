@@ -519,7 +519,7 @@ async def test_cancel_after_revocation_preserves_late_unknown_usage(db, not_star
             ),
         )
         view = await execution_for_task(repo, await repo.get_task(tid))
-        await Ledger(repo).request_cancel(tid, owner_actor_id=OWNER)
+        await Ledger(repo).request_cancel(tid, control="runtime", owner_actor_id=OWNER)
         assert (await repo.get_attempt(opened["attempt_id"]))["refs"]["usage_pending"]
         used = Decimal((await repo.get_task(tid))["budget"]["used"])
     result = TurnResult(

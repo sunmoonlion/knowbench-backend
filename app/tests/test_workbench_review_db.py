@@ -55,6 +55,7 @@ async def test_the_five_parts_of_a_review(db):
             "created_at",
         }
         assert waiting["where"]["task"]["expert"] == "财报体检"
+        assert waiting["where"]["task"]["state"] == "WAITING"
         assert waiting["where"]["task"]["id"] == task_id
         assert waiting["where"]["step"] == {"index": 3, "title": "勾稽"}
         assert waiting["where"]["about"] == "验收没有通过"

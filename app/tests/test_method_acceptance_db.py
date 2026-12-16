@@ -48,7 +48,7 @@ async def test_covers_cannot_validate_cancelled_attempt(db):
     opened = await open_step(db, tid)
     async with db() as session:
         repo = WorkbenchRepository(session)
-        await Ledger(repo).request_cancel(tid, owner_actor_id=OWNER)
+        await Ledger(repo).request_cancel(tid, control="runtime", owner_actor_id=OWNER)
         rules = opened["step"].acceptance
         with pytest.raises(MethodPlanInvalid, match="no active method"):
             await judge_numbers(

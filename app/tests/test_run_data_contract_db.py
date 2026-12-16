@@ -47,6 +47,11 @@ def record(payload):
     )
     # This opaque review token includes the random resolution identity. Record a
     # digest of the normalized fixture after checking the live token below.
+    control = result["steps"]["control"]
+    control["snapshot"] = (
+        "sha256:"
+        + hashlib.sha256(result["steps"]["task"]["task_id"].encode()).hexdigest()
+    )
     data = result["data"]
     data.pop("view_digest")
     data["view_digest"] = hashlib.sha256(
@@ -74,6 +79,11 @@ async def test_actual_http_response_matches_nonempty_data_contract(
         assert steps.status_code == data.status_code == 200
         payload = steps.json()
         assert payload["task"]["state"] == "WAITING"
+        control = payload["control"]
+        assert re.fullmatch(r"sha256:[a-f0-9]{64}", control["snapshot"])
+        assert (await http.get(f"/api/workbench/tasks/{task}/steps")).json()[
+            "control"
+        ] == control
         assert payload["task"]["chosen_data"]
         assert {d["source"] for d in payload["task"]["chosen_data"]} == {"knowbase"}
         url = f"/api/workbench/tasks/{task}/data"

@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 
 import pytest
+from commission_client import cancel_commission
 from preview_replay import HANG, Plan, ReplayAppServer
 from preview_samples import HENGRUI, fin_review_tools
 from sqlalchemy import text
@@ -309,7 +310,7 @@ async def test_stopping_the_expert_in_the_middle_of_a_step(make_client, db):  # 
         assert sheet["budget"]["spent"] == "0.15"
         assert d.fake.interrupted == []
 
-        stop = await d.http.post(f"/api/workbench/tasks/{task_id}/cancel")
+        stop = await cancel_commission(d.http, task_id)
         assert stop.status_code == 202 and stop.json()["cancel_requested"] is True
         assert await d.state(task_id, "CANCELLED")
 

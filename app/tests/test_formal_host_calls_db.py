@@ -333,7 +333,9 @@ async def test_host_approval_rechecks_source_policy_and_exact_live_work(db, chan
                         },
                     )
                 elif change == "cancel":
-                    await Ledger(repo).request_cancel(task, owner_actor_id=OWNER)
+                    await Ledger(repo).request_cancel(
+                        task, control="runtime", owner_actor_id=OWNER
+                    )
                 elif change == "stored_arguments":
                     raw = await repo.capability_call(OWNER, call["id"])
                     raw["detail"]["arguments"] = {"to": "other@example.test"}
@@ -594,7 +596,9 @@ async def test_model_watchdog_and_cancel_do_not_invent_host_turn_holds(db):
             is None
         )
         assert (await repo.get_task(task))["state"] == TaskState.WAITING
-        cancelled = await Ledger(repo).request_cancel(task, owner_actor_id=OWNER)
+        cancelled = await Ledger(repo).request_cancel(
+            task, control="runtime", owner_actor_id=OWNER
+        )
         assert cancelled["state"] == TaskState.CANCELLED and not cancelled["interrupt"]
         current = await repo.get_task(task)
         assert not current["original_input"].get("client_context", {}).get("turn_open")

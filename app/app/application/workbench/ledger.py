@@ -11,7 +11,7 @@ import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench import collaboration_runtime, commission_control
@@ -804,7 +804,13 @@ class Ledger:
             return {"task_id": task_id, "state": target, "state_version": new_version}
 
     async def environment_wait(
-        self, task_id: str, *, session_id: str, environment_id: str, lock: bool = False
+        self,
+        task_id: str,
+        *,
+        session_id: str,
+        environment_id: str,
+        control_revision: int,
+        lock: bool = False,
     ) -> tuple[dict[str, Any], dict[str, Any]] | None:
         """核对原任务、原会话及原目录。探测不持锁，恢复与心跳都先锁设备再锁任务。"""
         session = await self.repo.get_session(session_id)
@@ -829,6 +835,8 @@ class Ledger:
             or task.get("project_root") != session.get("project_root")
             or task["state"] != TaskState.WAITING
             or task.get("waiting_reason") != WaitingReason.ENVIRONMENT
+            or task["paused_at"] is not None
+            or task["control_revision"] != control_revision
             or task.get("cancel_requested_at") is not None
             or task.get("active_attempt_id") is not None
             or task.get("active_interaction_id") is not None
@@ -846,12 +854,21 @@ class Ledger:
         return task, session
 
     async def resume_environment(
-        self, task_id: str, *, session_id: str, environment_id: str
+        self,
+        task_id: str,
+        *,
+        session_id: str,
+        environment_id: str,
+        control_revision: int,
     ) -> bool:
         """runner 已核对执行环境 ready。恢复与排队同一事务，重复/取消竞争只生效一次。"""
         async with self.repo.transaction():
             waiting = await self.environment_wait(
-                task_id, session_id=session_id, environment_id=environment_id, lock=True
+                task_id,
+                session_id=session_id,
+                environment_id=environment_id,
+                control_revision=control_revision,
+                lock=True,
             )
             if waiting is None:
                 return False
@@ -892,6 +909,8 @@ class Ledger:
                 expected_version=int(task["state_version"]),
                 reason={"data": "ready"},
             )
+            if task.get("paused_at"):
+                return True
             await self.repo.enqueue_command(
                 session_id=str(task["session_id"]),
                 sandbox_id=str(session["sandbox_id"]),
@@ -924,8 +943,7 @@ class Ledger:
         *,
         owner_actor_id: str,
         retired_reason: str | None = None,
-        control: commission_control.CancelRequest | None = None,
-        legacy: bool = False,
+        control: commission_control.CancelRequest | Literal["runtime"],
     ) -> dict[str, Any]:
         """取消意图先持久化（AT-13），同一事务里直接收成「已取消」，不等推它的程序来落实（0034 §三.1）。
 
@@ -942,9 +960,20 @@ class Ledger:
                 task_id, owner_actor_id=owner_actor_id, for_update=True
             )
             history = await commission_control.decisions(self.repo, task)
-            if legacy and history and TaskState(task["state"]) not in TASK_TERMINAL:
-                raise StaleStateVersion("Refresh the original task before cancellation")
-            request, replay = commission_control.cancellation(task, history, control)
+            # Trial expiry and withdrawal are authorized by the running business.
+            # The owner endpoint always supplies its original signed-off snapshot.
+            runtime = control == "runtime"
+            body = (
+                commission_control.CancelRequest(
+                    operation_id=uuid.uuid4(),
+                    snapshot=commission_control.snapshot(task),
+                    revision=task["control_revision"],
+                    action="cancel",
+                )
+                if control == "runtime"
+                else control
+            )
+            request, replay = commission_control.bind_request(task, history, body)
             if replay is not None:
                 return replay
             attempt = (
@@ -955,6 +984,8 @@ class Ledger:
                 else None
             )
             if TaskState(task["state"]) in TASK_TERMINAL:
+                if not runtime:
+                    raise StaleStateVersion("This commission has already ended")
                 return {
                     "task_id": task_id,
                     "state": task["state"],
@@ -1049,6 +1080,7 @@ class Ledger:
                 live=live,
                 closed=closed,
                 reason=retired_reason,
+                runtime=runtime,
             )
 
     async def end_turn_waits(
@@ -1367,6 +1399,8 @@ class Ledger:
     ) -> dict[str, Any]:
         async with self.repo.transaction():
             task = await self.repo.get_task(task_id, for_update=True)
+            if commission_control.held(task):
+                raise commission_control.ScheduleChanged()
             if legacy_match(task["profile_id"], task.get("profile_version")):
                 raise LegacyMatchRetired()
             if retired_fixed_task(task):
@@ -1962,16 +1996,23 @@ class Ledger:
                     )
             remaining = []
             if task is not None:
+                if task.get("paused_at") and (
+                    not commission_control.clarification(it)
+                    or response.get("decision") not in (None, "answer")
+                ):
+                    raise InteractionRejected(
+                        "Resume the commission before making this decision"
+                    )
                 waits = await self.repo.task_waits(str(task["id"]))
                 current = any(str(w["id"]) == interaction_id for w in waits)
-                legacy = (
+                sole_wait = (
                     len(waits) == 1
                     and str(task["active_interaction_id"]) == interaction_id
                 )
                 if (
                     not current
                     or task["state"] != TaskState.WAITING
-                    or (not legacy and not _same_turn_waits(task, waits))
+                    or (not sole_wait and not _same_turn_waits(task, waits))
                 ):
                     raise InteractionRejected(
                         "interaction does not belong to the task's current wait",

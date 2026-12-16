@@ -199,7 +199,7 @@ async def test_lost_response_and_cancellation_keep_budget_until_late_bill(db):
         ledger = Ledger(svc.repo)
         with pytest.raises(IdempotencyConflict):
             await ledger.attempt_transition(attempt, AttemptState.COMPLETED)
-        await ledger.request_cancel(task, owner_actor_id=OWNER)
+        await ledger.request_cancel(task, control="runtime", owner_actor_id=OWNER)
         row = await svc.repo.get_attempt(attempt)
         assert row["status"] == AttemptState.CANCELLED
         assert Decimal(row["refs"]["usage_pending"]["reserved"]) == Decimal("0.050000")
@@ -319,7 +319,9 @@ async def test_budget_route_account_source_and_output_rechecked_before_claim(db)
         assert (
             "instruction_request" not in (await svc.repo.get_attempt(attempt))["refs"]
         )
-        await Ledger(svc.repo).request_cancel(task, owner_actor_id=OWNER)
+        await Ledger(svc.repo).request_cancel(
+            task, control="runtime", owner_actor_id=OWNER
+        )
         budget = (await svc.repo.get_task(task))["budget"]
         assert Decimal(budget["reserved"]) == Decimal(budget["used"]) == 0
 

@@ -219,7 +219,7 @@ async def test_users_tasks_and_requested_identities_are_isolated(db):
         b, _ = await assignment_for(repo, other)
         assert a.definition_id == b.definition_id
         assert a.work_id != b.work_id and a.participant_id != b.participant_id
-        await ledger.request_cancel(first, owner_actor_id=OWNER)
+        await ledger.request_cancel(first, control="runtime", owner_actor_id=OWNER)
         assert (await repo.get_task(other))["state"] == "RECEIVED"
         fresh = (
             await ledger.handover(

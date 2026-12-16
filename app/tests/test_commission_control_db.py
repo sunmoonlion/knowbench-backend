@@ -48,24 +48,38 @@ async def running(db, *, bound):
                 kind="task.drive",
                 payload={"task_id": task_id},
             )
-            await repo.enqueue_command(
-                session_id=sid,
-                sandbox_id=sb,
-                kind="task.drive",
-                payload={"task_id": str(uuid4())},
-            )
         task = await repo.get_task(task_id)
+        shown = await control.view(repo, task, [])
+        assert not shown["paused"]
         request = control.CancelRequest(
-            operation_id=uuid4(), action="cancel", **await control.view(repo, task, [])
+            operation_id=uuid4(),
+            action="cancel",
+            revision=shown["revision"],
+            snapshot=shown["snapshot"],
         )
         return task_id, sid, attempt, request
 
 
 async def test_cancel_rollback_race_and_late_receipt(db, monkeypatch):
     task_id, sid, attempt, body = await running(db, bound=True)
+    _, other_sandbox, other_session = await seed(
+        db, kind="expert", root="/home/u/research/independent"
+    )
     async with db() as s:
         repo = WorkbenchRepository(s)
         led = Ledger(repo)
+        other_task = (
+            await led.handover(
+                handover(other_session, key="independent"), owner_actor_id=OWNER
+            )
+        )["task_id"]
+        async with repo.transaction():
+            await repo.enqueue_command(
+                session_id=other_session,
+                sandbox_id=other_sandbox,
+                kind="task.drive",
+                payload={"task_id": other_task},
+            )
         with pytest.raises(NotFound):
             await led.request_cancel(task_id, owner_actor_id=OTHER, control=body)
         with pytest.raises(StaleStateVersion):
@@ -217,7 +231,9 @@ async def test_no_native_identity_does_not_interrupt_the_current_thread(db):
     task_id, _, _, _ = await running(db, bound=False)
     async with db() as s:
         repo = WorkbenchRepository(s)
-        result = await Ledger(repo).request_cancel(task_id, owner_actor_id=OWNER)
+        result = await Ledger(repo).request_cancel(
+            task_id, control="runtime", owner_actor_id=OWNER
+        )
         assert result["state"] == "CANCELLED"
         task = await repo.get_task(task_id)
         assert not await s.scalar(
@@ -259,12 +275,27 @@ async def test_cancel_managed_call_before_dispatch(db, monkeypatch, stage):
 
         original = await read()
         assert original["revision"] == 0
-        request = {**original, "action": "cancel", "operation_id": str(uuid4())}
+        request = {
+            "revision": original["revision"],
+            "snapshot": original["snapshot"],
+            "action": "cancel",
+            "operation_id": str(uuid4()),
+        }
         if stage == "queued":
             assert (
-                await client.post(base + "/cancel", json={"action": "cancel"})
-            ).status_code == 422
-            request = {}
+                await client.post(base + "/cancel", json=request)
+            ).status_code == 404
+            for invalid in (
+                None,
+                {},
+                {"action": "cancel"},
+                "runtime",
+                {**request, "legacy": True},
+            ):
+                assert (
+                    await client.post(base + "/control", json=invalid)
+                ).status_code == 422
+            assert await read() == original
         else:
             await drive(runner)
             async with db() as s:
@@ -288,12 +319,13 @@ async def test_cancel_managed_call_before_dispatch(db, monkeypatch, stage):
                         accepted.status_code == 200
                         and accepted.json()["status"] == "pending_dispatch"
                     )
-        result = await client.post(base + "/cancel", json=request)
+        result = await client.post(base + "/control", json=request)
         assert result.status_code == 202, result.text[:120]
-        if request:
-            assert (
-                await client.post(base + "/cancel", json=request)
-            ).json() == result.json()
+        assert (
+            await client.post(base + "/control", json=request)
+        ).json() == result.json()
+        expired = {**request, "operation_id": str(uuid4()), "revision": 1}
+        assert (await client.post(base + "/control", json=expired)).status_code == 409
         if stage == "asking":
             stale = await client.post(
                 f"/api/workbench/capability-calls/{first['id']}/decision",

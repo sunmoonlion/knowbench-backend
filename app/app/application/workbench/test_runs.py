@@ -59,7 +59,7 @@ from app.application.workbench.expert_data import (
     pending_requests,
 )
 from app.application.workbench.expert_desk import ExpertDesk
-from app.application.workbench.interactions import answer_interaction, cancel_task
+from app.application.workbench.interactions import answer_interaction
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.session_service import SessionService
 from app.application.workbench.test_folders import (
@@ -267,7 +267,9 @@ async def _stop_case_task(
     if TaskState(task["state"]) not in TASK_TERMINAL and not task.get(
         "cancel_requested_at"
     ):
-        await cancel_task(repo, task_id, owner_actor_id=str(task["owner_actor_id"]))
+        await Ledger(repo).request_cancel(
+            task_id, control="runtime", owner_actor_id=str(task["owner_actor_id"])
+        )
     if release_grant is None:
         return
     grants = {
@@ -1168,7 +1170,9 @@ class KnowbotTestConductor:
                     "the expert judged the question out of its scope: "
                     f"{subject.get('reason') or '(no reason given)'}"
                 )
-            await cancel_task(repo, str(task["id"]), owner_actor_id=account.actor_id)
+            await Ledger(repo).request_cancel(
+                str(task["id"]), control="runtime", owner_actor_id=account.actor_id
+            )
             await self._record(
                 repo,
                 run,
@@ -1224,7 +1228,9 @@ class KnowbotTestConductor:
                 )
             return
         if (now - row["waiting_since"]).total_seconds() > run["max_wait_seconds"]:
-            await cancel_task(repo, str(task["id"]), owner_actor_id=account.actor_id)
+            await Ledger(repo).request_cancel(
+                str(task["id"]), control="runtime", owner_actor_id=account.actor_id
+            )
             await self._stop_waiting(repo, run, row, now)
             await self._record(
                 repo,
@@ -1590,8 +1596,10 @@ class KnowbotTestConductor:
             if row.get("task_id"):
                 task = await repo.get_task(str(row["task_id"]))
                 if TaskState(task["state"]) not in TASK_TERMINAL:
-                    await cancel_task(
-                        repo, str(task["id"]), owner_actor_id=account.actor_id
+                    await Ledger(repo).request_cancel(
+                        str(task["id"]),
+                        control="runtime",
+                        owner_actor_id=account.actor_id,
                     )
                 # 超时的也留下做到哪、交回了什么：排查第 1 稿那种全超时最要这个（SDD 0037）
                 view = await ExpertDesk(repo).steps(

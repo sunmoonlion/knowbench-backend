@@ -12,7 +12,7 @@ from test_workbench_task_runtime_db import close
 
 from app.application.workbench.formal_model_execution import FormalModelExecution
 from app.application.workbench.formal_test_runs import FormalExecutions
-from app.application.workbench.interactions import cancel_task
+from app.application.workbench.ledger import Ledger
 from app.domain.workbench.capability_contract import Call
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
@@ -99,7 +99,9 @@ async def test_cancel_then_actual_completion_settles_fee_and_releases_old_turn(d
         await asyncio.wait_for(fake.action_returned.wait(), 5)
         async with db() as session:
             repo = WorkbenchRepository(session)
-            await cancel_task(repo, task_id, owner_actor_id=OWNER)
+            await Ledger(repo).request_cancel(
+                task_id, control="runtime", owner_actor_id=OWNER
+            )
             task = await repo.get_task(task_id)
             attempt = (await repo.list_attempts(task_id))[0]
             assert attempt["refs"]["usage_pending"]

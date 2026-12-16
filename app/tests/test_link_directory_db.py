@@ -208,7 +208,11 @@ async def test_link_checks_the_device_even_before_machine_sync(
             detail = (await http.get(f"{projects}/{pid}")).json()["project"]
             assert detail["environment_id"] == env and detail["online"]
             [probe] = await commands(db, "task.reconnect")
-            assert probe["payload"] == {"task_id": task, "environment_id": env}
+            assert probe["payload"] == {
+                "task_id": task,
+                "environment_id": env,
+                "control_revision": 0,
+            }
             assert str(probe["session_id"]) == expert_id
             assert not await commands(db, "task.drive")
         assert relay.stats["service_paired"] == 4 and relay.stats["paired"] == 0

@@ -19,6 +19,7 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
+from commission_client import cancel_commission
 from httpx import ASGITransport, AsyncClient
 from knowbot_fixtures import KNOWBOT, FakeSummoner
 from sqlalchemy import text
@@ -410,7 +411,9 @@ async def test_proposal_return_preserves_new_detail_and_respects_cancellation(
                     task_id, detail={**current["detail"], "prematch": {"new": "keep"}}
                 )
                 if cancelled:
-                    await Ledger(repo).request_cancel(task_id, owner_actor_id=A)
+                    await Ledger(repo).request_cancel(
+                        task_id, control="runtime", owner_actor_id=A
+                    )
         return fresh
 
     monkeypatch.setattr(kb, "add_needs", concurrent)
@@ -890,7 +893,7 @@ async def test_a_cancelled_task_withdraws_its_demand(
         await reviewed_post(
             http, f"/api/workbench/tasks/{task_id}/data-requests/confirm", json={}
         )
-        cancelled = await http.post(f"/api/workbench/tasks/{task_id}/cancel")
+        cancelled = await cancel_commission(http, task_id)
         assert cancelled.status_code in (200, 202), cancelled.text
     waiter = DataWaiter(
         workbench_stores(db),

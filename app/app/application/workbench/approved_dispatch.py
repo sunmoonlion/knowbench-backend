@@ -12,7 +12,48 @@ from app.domain.workbench.errors import WorkbenchError
 from app.domain.workbench.skill_execution import execution_input, public_call
 
 
-async def check_control(repo, owner, call):
+class DispatchHeld(CapabilityError):
+    """The original commission no longer permits a new dispatch."""
+
+
+class DeferredBeforeSend(Exception):
+    """Only the live adapter can prove its first business send has not begun."""
+
+
+async def defer_unsent(svc, owner, call, intent):
+    repo = svc.repo
+    async with repo.transaction(independent=True):
+        await svc._locked_call_session(owner, call)
+        current = await repo.capability_call(owner, call["id"], lock=True)
+        if (
+            current["status"] == "dispatching"
+            and current["detail"] == intent
+            and current["digest"] == call["digest"]
+            and not intent.get("result")
+            and (current.get("interaction_id") or envelope(current))
+        ):
+            task = await repo.get_task(str(current["task_id"]), owner_actor_id=owner)
+            if not task["cancel_requested_at"] and str(
+                task["active_attempt_id"]
+            ) == str(current["attempt_id"]):
+                await record_dispatch(repo, owner, current, "pending_dispatch")
+        return public_call(await repo.capability_call(owner, call["id"]))
+
+
+def envelope(call):
+    intent = call["detail"]
+    host = intent.get("formal_host") or {}
+    return (
+        not call.get("interaction_id")
+        and intent.get("envelope_approval_ref")
+        and intent.get("execution_kind")
+        in ("formal_function", "formal_mcp", "formal_script", "formal_a2a")
+        and host.get("task_id") == str(call.get("task_id"))
+        and host.get("attempt_id") == str(call.get("attempt_id"))
+    )
+
+
+async def check_control(repo, owner, call, *, revision=None):
     if not call.get("task_id"):
         return
     from app.application.workbench.collaboration_runtime import assignment_for
@@ -24,6 +65,10 @@ async def check_control(repo, owner, call):
         call.get("attempt_id")
     ):
         raise CapabilityError("The step is no longer active")
+    from app.application.workbench.commission_control import held
+
+    if held(task) or revision is not None and task["control_revision"] != revision:
+        raise DispatchHeld("The task schedule changed before dispatch")
     _, paused = await assignment_for(repo, str(task["id"]))
     if paused:
         raise CapabilityError("The step has been paused")
@@ -35,12 +80,17 @@ async def _verify(svc, owner, call, grants):
     kind = intent.get("execution_kind", "")
     if (
         call["kind"] != "tool"
-        or not call.get("interaction_id")
-        or approval.get("status") != "consumed"
-        or approval.get("choice") not in ("accept", "accept_read_scope")
-        or not approval.get("answer_id")
-        or not approval.get("expires_at")
-        or datetime.fromisoformat(approval["expires_at"]) <= datetime.now(UTC)
+        or (
+            not envelope(call)
+            and (
+                not call.get("interaction_id")
+                or approval.get("status") != "consumed"
+                or approval.get("choice") not in ("accept", "accept_read_scope")
+                or not approval.get("answer_id")
+                or not approval.get("expires_at")
+                or datetime.fromisoformat(approval["expires_at"]) <= datetime.now(UTC)
+            )
+        )
         or intent.get("result") is not None
         or kind in ("registry_script", "formal_instruction")
     ):
@@ -89,6 +139,13 @@ async def dispatch(svc, owner, call_id):
     async with repo.transaction(independent=True):
         await svc._locked_call_session(owner, peek)
         call = await repo.capability_call(owner, call_id, lock=True)
+        if call.get("task_id"):
+            from app.application.workbench.commission_control import held
+
+            task = await repo.get_task(str(call["task_id"]), owner_actor_id=owner)
+            if held(task):
+                return public_call(call)
+            call["dispatch_revision"] = task["control_revision"]
         if call["status"] != "pending_dispatch":
             return public_call(call)
         try:

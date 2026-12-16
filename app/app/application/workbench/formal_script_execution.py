@@ -18,8 +18,10 @@ from app.domain.workbench.skill_execution import method_script_input
 async def dispatch(svc, owner, call, intent, asset):
     repo = svc.repo
     host = intent["formal_host"]
+    from app.application.workbench.approved_dispatch import DeferredBeforeSend
+
     try:
-        await svc._check_before_send(owner, call, intent)
+        await svc._initial_send(owner, call, intent)
         async with repo.transaction():
             task = await repo.get_task(host["task_id"], owner_actor_id=owner)
             snapshot = host_snapshot(task)
@@ -69,6 +71,8 @@ async def dispatch(svc, owner, call, intent, asset):
                     resources,
                     bound_source=bound_source,
                 )
+    except DeferredBeforeSend:
+        raise
     except Exception:
         await settle(
             repo,

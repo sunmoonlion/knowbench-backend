@@ -193,7 +193,9 @@ async def _answer(db, sid: str, sb: str, tid: str, response: dict[str, Any]) -> 
 
 async def _cancel(db, tid: str) -> None:
     async with db() as s:
-        await Ledger(WorkbenchRepository(s)).request_cancel(tid, owner_actor_id=OWNER)
+        await Ledger(WorkbenchRepository(s)).request_cancel(
+            tid, control="runtime", owner_actor_id=OWNER
+        )
 
 
 def _fresh_runner(db):

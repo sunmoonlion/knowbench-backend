@@ -166,6 +166,7 @@ class MethodToolGuard:
             session["wheel"] != Wheel.runtime
             or task["state"] != TaskState.RUNNING
             or task.get("cancel_requested_at")
+            or task.get("paused_at")
             or task.get("active_interaction_id")
             or not task.get("active_attempt_id")
         ):
@@ -189,6 +190,7 @@ class MethodToolGuard:
             or str(source_attempt["id"]) != str(attempt["id"])
             or task["state"] != TaskState.RUNNING
             or task.get("cancel_requested_at")
+            or task.get("paused_at")
             or task.get("active_interaction_id")
             or (attempt.get("refs") or {}).get("runtime_turn_id") != turn_id
             or attempt["status"] not in (AttemptState.CREATED, AttemptState.RUNNING)

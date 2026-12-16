@@ -156,7 +156,9 @@ async def test_later_subtree_failure_preserves_completed_prefix_and_never_replay
                 task = await repo.get_task(tid)
                 attempt = await repo.get_attempt(str(task["active_attempt_id"]))
                 parent_id = attempt["refs"]["parent_method_call_id"]
-                await Ledger(repo).request_cancel(tid, owner_actor_id=ctx.owner)
+                await Ledger(repo).request_cancel(
+                    tid, control="runtime", owner_actor_id=ctx.owner
+                )
                 parent = next(
                     c
                     for c in await repo.list_task_calls(ctx.owner, tid)

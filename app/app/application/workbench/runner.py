@@ -1334,6 +1334,15 @@ class SandboxLink:
         # the requested model for estimates until Codex confirms the actual one.
         if plan.settings.get("model"):
             self.models[thread_id] = plan.settings["model"]
+        if expected_attempt:
+            from app.application.workbench.commission_control import (
+                ScheduleChanged,
+                admit_turn,
+            )
+
+            async with self.runner.stores() as repo:
+                if not await admit_turn(repo, expected_attempt, thread_id):
+                    raise ScheduleChanged()
         # Register on the reply frame itself: the same socket can already have
         # queued the final text, usage and completion while the caller is asleep.
         try:
@@ -1888,6 +1897,7 @@ class SandboxLink:
                 current["active_attempt_id"] != task["active_attempt_id"]
                 or not current["active_attempt_id"]
                 or current.get("cancel_requested_at")
+                or (lock and current.get("paused_at"))
                 or current["state"] not in ("RUNNING", "QUEUED", "WAITING")
                 or current.get("waiting_reason") not in (None, "INPUT", "APPROVAL")
                 or any(
@@ -3628,7 +3638,10 @@ class Runner:
             try:
                 async with self.stores() as repo, repo.transaction():
                     try:
-                        await repo.require_dispatch(cmd, begin=True)
+                        # Replies stay ready until the exact live question and its
+                        # owner control can be checked together in handle().
+                        if cmd["kind"] != "approval.respond":
+                            await repo.require_dispatch(cmd, begin=True)
                     except StaleStateVersion:
                         if cmd["kind"] not in ("turn.start", "session.start_thread"):
                             raise
@@ -3712,10 +3725,16 @@ class Runner:
                 ):
                     return
                 if kind in ("task.drive", "task.reconnect") and (
+                    task.get("paused_at")
+                    or task["control_revision"] != payload.get("control_revision")
+                ):
+                    return
+                if kind in ("task.drive", "task.reconnect") and (
                     reason := retirement_code(task)
                 ):
                     await Ledger(repo).request_cancel(
                         str(task["id"]),
+                        control="runtime",
                         owner_actor_id=str(session["owner_actor_id"]),
                         retired_reason=reason,
                     )
@@ -3758,6 +3777,8 @@ class Runner:
                     raise RuntimeError(
                         "Original request is no longer waiting on this channel"
                     )
+                if await link.session_for_thread(pending[0], repo) != session_id:
+                    raise RuntimeError("Approval belongs to another session")
                 original = await repo.get_interaction(payload["interaction_id"])
                 subject = original["prompt"]["subject"]
                 if (
@@ -3779,11 +3800,30 @@ class Runner:
                     )
                 ):
                     raise RuntimeError("Original answer could not be verified")
-                if (
-                    pending
-                    and await link.session_for_thread(pending[0], repo) != session_id
-                ):
-                    raise RuntimeError("Approval belongs to another session")
+                async with repo.transaction():
+                    if original["task_id"]:
+                        current = await repo.get_task(
+                            str(original["task_id"]),
+                            owner_actor_id=str(session["owner_actor_id"]),
+                            for_update=True,
+                        )
+                        if (
+                            current.get("paused_at")
+                            or current.get("cancel_requested_at")
+                            or current["control_revision"]
+                            != payload.get("control_revision")
+                            or current.get("active_attempt_id")
+                            != original["attempt_id"]
+                            or current["state"] not in ("RUNNING", "QUEUED", "WAITING")
+                        ):
+                            raise StaleStateVersion(
+                                "The original reply is no longer dispatchable"
+                            )
+                    if original.get("expires_at") and original[
+                        "expires_at"
+                    ] <= datetime.now(UTC):
+                        raise StaleStateVersion("The original request has expired")
+                    await repo.require_dispatch(cmd, begin=True)
         if kind == "task.reconnect":
             await self._reconnect_task(payload, session, link)
             return
@@ -4147,7 +4187,10 @@ class Runner:
             return
         async with self.stores() as repo:
             waiting = await Ledger(repo).environment_wait(
-                task_id, session_id=str(session["id"]), environment_id=environment_id
+                task_id,
+                session_id=str(session["id"]),
+                environment_id=environment_id,
+                control_revision=payload["control_revision"],
             )
             if waiting is None:
                 return
@@ -4171,7 +4214,10 @@ class Runner:
             return
         async with self.stores() as repo:
             resumed = await Ledger(repo).resume_environment(
-                task_id, session_id=str(session["id"]), environment_id=environment_id
+                task_id,
+                session_id=str(session["id"]),
+                environment_id=environment_id,
+                control_revision=payload["control_revision"],
             )
         if resumed:
             log.info("execution environment recovered task=%s", task_id)

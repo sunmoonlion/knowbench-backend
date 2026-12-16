@@ -476,7 +476,7 @@ async def main() -> int:
             except WheelHeldByOther:
                 refused = True
             verdict("runtime 持方向盘时用户 turn 被拒", refused)
-            r = await led.request_cancel(t, owner_actor_id=OWNER)
+            r = await led.request_cancel(t, control="runtime", owner_actor_id=OWNER)
             verdict(
                 "取消后 Task CANCELLED、方向盘交回",
                 r["state"] == "CANCELLED"
@@ -602,9 +602,10 @@ async def main() -> int:
         pressed = time.time()
         async with factory() as s:
             repo = WorkbenchRepository(s)
-            from app.application.workbench.interactions import cancel_task
 
-            asked = await cancel_task(repo, t_stop, owner_actor_id=OWNER)
+            asked = await Ledger(repo).request_cancel(
+                t_stop, control="runtime", owner_actor_id=OWNER
+            )
         state = None
         deadline = time.time() + 90
         while time.time() < deadline and state != "CANCELLED":

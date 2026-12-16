@@ -25,6 +25,7 @@ from app.application.workbench.catalog import (
     pack_for_task,
     retirement_code,
 )
+from app.application.workbench.commission_control import dispatch_attempts
 from app.application.workbench.deliverable_check import DeliverableCheck, harden
 from app.application.workbench.execution_plan import (
     accepted_results,
@@ -146,6 +147,7 @@ class TaskRuntime:
             if reason := retirement_code(formal_task):
                 stopped = await Ledger(repo).request_cancel(
                     task_id,
+                    control="runtime",
                     owner_actor_id=str(formal_task["owner_actor_id"]),
                     retired_reason=reason,
                 )
@@ -240,7 +242,13 @@ class TaskRuntime:
                                 "state_version"
                             ],
                         )
+        from app.application.workbench.commission_control import held
+
         while True:
+            async with self.stores() as repo:
+                current = await repo.get_task(task_id)
+                if held(current):
+                    return current["state"]
             state = await self._step_once(task_id)
             if state != TaskState.QUEUED:
                 return state
@@ -328,7 +336,7 @@ class TaskRuntime:
                     str(task["owner_actor_id"]), str(task["session_id"])
                 ):
                     return TaskState.WAITING
-            attempts = await repo.list_attempts(task_id)
+            attempts = dispatch_attempts(await repo.list_attempts(task_id))
             question = task["original_input"].get("input", {})
             planner = None
             if htn.active(task):
@@ -729,7 +737,9 @@ class TaskRuntime:
                     planner = htn.HierarchicalPlanner(
                         task, await repo.latest_task_payload(task_id, htn.EVENT)
                     )
-                    planner.turns = len(await repo.list_attempts(task_id)) - 1
+                    planner.turns = (
+                        len(dispatch_attempts(await repo.list_attempts(task_id))) - 1
+                    )
                     final = planner.advance(verdict.parsed, require_choice_check=True)
                     if final is None:
                         planning = planner.snapshot()
@@ -749,7 +759,9 @@ class TaskRuntime:
                         "planning: " + detail[:REWORK_FAILURE_CHARS]
                     )
             if htn.active(task) and not verdict.ok and not result.timed_out:
-                attempts_used = len(await repo.list_attempts(task_id))
+                attempts_used = len(
+                    dispatch_attempts(await repo.list_attempts(task_id))
+                )
                 current_planner = htn.HierarchicalPlanner(
                     task, await repo.latest_task_payload(task_id, htn.EVENT)
                 )
@@ -1991,7 +2003,7 @@ class TaskRuntime:
                 return task["state"]
             if view.planned:
                 await accepted_results(repo, task, view)
-            attempts = await repo.list_attempts(task_id)
+            attempts = dispatch_attempts(await repo.list_attempts(task_id))
             handback = {
                 "did": [f"{a['step_id']}: {a['status']}" for a in attempts],
                 "verified": [

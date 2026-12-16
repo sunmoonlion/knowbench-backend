@@ -6,6 +6,7 @@ import asyncio
 import uuid
 
 import pytest
+from commission_client import cancel_commission
 from sqlalchemy import text
 from test_workbench_ledger_db import db as db  # noqa: F401
 from test_workbench_routes import A, B
@@ -366,9 +367,7 @@ async def test_the_two_rules_over_http(make_client, db):  # noqa: F811
         )
         assert busy.status_code == 409 and busy.json()["code"] == "project_busy"
 
-        cancelled = await http.post(
-            f"/api/workbench/tasks/{first.json()['task_id']}/cancel"
-        )
+        cancelled = await cancel_commission(http, first.json()["task_id"])
         assert cancelled.status_code in (200, 202)
         # 排队的第二位自动开始：它那段对话的方向盘到了专家手里；聊天照常
         assert (await say(working)).json()["code"] == "project_held_by_expert"
@@ -408,7 +407,7 @@ async def test_legacy_link_does_not_follow_a_same_name_replacement(
         )
         assert start.status_code == 201
         task = start.json()["task_id"]
-        assert (await http.post(f"/api/workbench/tasks/{task}/cancel")).status_code in (
+        assert (await cancel_commission(http, task)).status_code in (
             200,
             202,
         )

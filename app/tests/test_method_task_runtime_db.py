@@ -237,7 +237,7 @@ async def test_cancel_during_remote_validation_is_not_blocked_and_accepts_no_res
             async with db() as session:
                 await asyncio.wait_for(
                     Ledger(WorkbenchRepository(session)).request_cancel(
-                        tid, owner_actor_id=OWNER
+                        tid, control="runtime", owner_actor_id=OWNER
                     ),
                     timeout=3,
                 )
@@ -346,7 +346,7 @@ async def test_old_completed_reply_cannot_release_a_later_cancelled_turn_hold(db
     later = await open_step(db, tid)
     async with db() as session:
         await Ledger(WorkbenchRepository(session)).request_cancel(
-            tid, owner_actor_id=OWNER
+            tid, control="runtime", owner_actor_id=OWNER
         )
     step = view.pack.step(0)
     assert (
@@ -507,7 +507,7 @@ async def test_cancel_during_final_file_hashing_prevents_handback_and_delivery(d
             async with db() as session:
                 await asyncio.wait_for(
                     Ledger(WorkbenchRepository(session)).request_cancel(
-                        tid, owner_actor_id=OWNER
+                        tid, control="runtime", owner_actor_id=OWNER
                     ),
                     timeout=3,
                 )
@@ -650,8 +650,12 @@ async def test_method_outputs_keep_declared_scalar_types_and_procurement_languag
     shape = {"rows": [{"id": "string"}]}
     assert judge('{"rows":[{"id":"123"}]}', rules, output_shape=shape).ok
     assert not judge('{"rows":[{"id":123}]}', rules, output_shape=shape).ok
-    assert judge('{"amount":"0.00000000000000000001"}', rules, output_shape={"amount": "number"}).ok
-    for invalid in ('true', '"NaN"', '"absent"'):
-        assert not judge('{"amount":' + invalid + '}', rules, output_shape={"amount": "number"}).ok
+    assert judge(
+        '{"amount":"0.00000000000000000001"}', rules, output_shape={"amount": "number"}
+    ).ok
+    for invalid in ("true", '"NaN"', '"absent"'):
+        assert not judge(
+            '{"amount":' + invalid + "}", rules, output_shape={"amount": "number"}
+        ).ok
     assert judge('{"summary":"会议用纸采购目标价为每包二十元。"}', rules).ok
     assert not judge('{"summary":"该股目标价为二十元。"}', rules).ok

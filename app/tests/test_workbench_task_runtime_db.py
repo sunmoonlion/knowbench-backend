@@ -438,7 +438,7 @@ async def test_cancel_between_steps(db):
         runner, sid, sb, t = await seed(db, fake)
         async with db() as s:
             await Ledger(WorkbenchRepository(s)).request_cancel(
-                t, owner_actor_id=OWNER
+                t, control="runtime", owner_actor_id=OWNER
             )  # RECEIVED：直接收敛
         await drive(runner)
         async with db() as s:

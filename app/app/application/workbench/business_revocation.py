@@ -60,7 +60,12 @@ def _receipt(owner, task_id, body):
 
 
 def _status(task, action, ref, call, revoked):
-    if call:
+    if call and not (
+        call["status"] == "pending_dispatch"
+        and ref
+        and not call.get("interaction_id")
+        and call["detail"].get("envelope_approval_ref") == ref
+    ):
         return call["status"]
     if ref in revoked:
         return "revoked"

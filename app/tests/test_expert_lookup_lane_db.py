@@ -98,7 +98,9 @@ async def test_lookup_runs_beside_analysis_but_each_lane_remains_serial(db, wait
         with pytest.raises(ProjectBusy):
             await SessionService(repo).archive(find["session_id"], owner_actor_id=OWNER)
         # Cancelling lookup only advances lookup, never the blocked execution.
-        await led.request_cancel(find["task_id"], owner_actor_id=OWNER)
+        await led.request_cancel(
+            find["task_id"], control="runtime", owner_actor_id=OWNER
+        )
         after = await repo.get_task(next_find["task_id"])
         assert not after["original_input"]["client_context"].get("queued_behind")
         assert (await repo.get_task(work["task_id"]))["state"] == (

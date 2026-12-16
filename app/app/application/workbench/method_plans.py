@@ -59,7 +59,9 @@ async def _ready(
 
 
 def _rounds(attempts: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [a for a in attempts if a.get("step_id") == PLAN_STEP]
+    from app.application.workbench.commission_control import dispatch_attempts
+
+    return [a for a in dispatch_attempts(attempts) if a.get("step_id") == PLAN_STEP]
 
 
 async def open_plan(

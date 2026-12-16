@@ -2232,6 +2232,20 @@ class Capabilities:
             host["task_id"], owner=owner
         )
 
+    async def _initial_send(self, owner, call, intent):
+        from app.application.workbench.approved_dispatch import (
+            DeferredBeforeSend,
+            DispatchHeld,
+            envelope,
+        )
+
+        try:
+            await self._check_before_send(owner, call, intent)
+        except DispatchHeld as exc:
+            if call.get("interaction_id") or envelope(call):
+                raise DeferredBeforeSend() from exc
+            raise
+
     async def _check_before_send(self, owner, call, intent, *, grants=None):
         if grants is None:
             grants = await self._dispatch_grants(owner, intent)
@@ -2247,7 +2261,9 @@ class Capabilities:
                 raise CapabilityError("The dispatch receipt changed")
             from app.application.workbench.approved_dispatch import check_control
 
-            await check_control(self.repo, owner, current)
+            await check_control(
+                self.repo, owner, current, revision=call.get("dispatch_revision")
+            )
             await self._verified_adapter(owner, current, intent, grants=grants)
 
     async def _verified_adapter(self, owner, current, intent, *, grants):
@@ -2312,7 +2328,7 @@ class Capabilities:
         )
 
         call_id = call["id"]
-        await self._check_before_send(owner, call, intent)
+        await self._initial_send(owner, call, intent)
         try:
             inputs = await resolve_inputs(
                 self.repo, owner, call, self.script_material_source
@@ -2382,10 +2398,22 @@ class Capabilities:
             require_open_protocol("a2a")
         call_id = call["id"]
         # Receipt is committed before outbound I/O. No automatic retry after a crash.
+        from app.application.workbench.approved_dispatch import (
+            DeferredBeforeSend,
+            defer_unsent,
+        )
+
         try:
+            checked = False
 
             async def before_send():
-                await self._check_before_send(owner, call, intent)
+                nonlocal checked
+                if checked:
+                    raise CapabilityOutcomeUnknown(
+                        "This adapter already attempted dispatch"
+                    )
+                checked = True
+                await self._initial_send(owner, call, intent)
 
             if intent.get("execution_kind") == "formal_script":
                 from app.application.workbench.formal_script_execution import dispatch
@@ -2478,6 +2506,8 @@ class Capabilities:
                 result = scoped_result(intent.get("operation", {}), result)
                 status = "failed" if result.get("isError") else "succeeded"
                 intent["result"] = result
+        except DeferredBeforeSend:
+            return await defer_unsent(self, owner, call, intent)
         except CapabilityOutcomeUnknown as exc:
             status = "unknown"
             intent["result"] = {"message": exc.message}

@@ -327,7 +327,21 @@ _DEVICE_AVAILABLE = """
     ))
 """
 _DISPATCHABLE = f"""({_EXECUTABLE})
-    AND (c.kind NOT IN ('turn.start','session.start_thread') OR {_DEVICE_AVAILABLE})"""
+    AND (c.kind NOT IN ('turn.start','session.start_thread') OR {_DEVICE_AVAILABLE})
+    AND (c.kind NOT IN ('task.drive','task.reconnect','approval.respond')
+      OR EXISTS (
+        SELECT FROM workbench_tasks controlled
+        WHERE controlled.session_id=c.session_id AND controlled.owner_actor_id=s.owner_actor_id
+          AND controlled.id::text=c.payload->>'task_id'
+          AND c.payload->'control_revision'=to_jsonb(controlled.control_revision)
+          AND controlled.paused_at IS NULL AND controlled.cancel_requested_at IS NULL
+          AND (c.kind<>'approval.respond' OR EXISTS (
+              SELECT FROM workbench_interactions reply
+              WHERE reply.id::text=c.payload->>'interaction_id'
+                AND reply.task_id=controlled.id AND reply.session_id=c.session_id)))
+      OR (c.kind='approval.respond' AND NOT jsonb_exists(c.payload,'task_id') AND EXISTS (
+          SELECT FROM workbench_interactions reply WHERE reply.id::text=c.payload->>'interaction_id'
+            AND reply.session_id=c.session_id AND reply.task_id IS NULL)))"""
 
 
 # Re-read the exact native thread only for an unresolved *sent* claim.
@@ -419,6 +433,11 @@ def _owner_wait(alias: str, browser: bool) -> str:
     )"""
 
 
+# Readable at its original step even when it cannot currently be answered.
+_ACTIONABLE = """(i.kind='question' OR (i.kind='input' AND coalesce(i.prompt->'options','[]'::jsonb)='[]'::jsonb) OR NOT EXISTS (
+    SELECT FROM workbench_tasks paused WHERE paused.id=i.task_id AND paused.paused_at IS NOT NULL))"""
+
+
 def _task_projection(browser: bool) -> str:
     if not browser:
         return "t.*"
@@ -429,7 +448,7 @@ def _task_projection(browser: bool) -> str:
         where i.task_id=t.id and i.session_id=t.session_id and i.status='pending'
           and (i.expires_at is null or i.expires_at>statement_timestamp())
           and {_owner_wait("i", True)}
-        order by i.expires_at nulls last, i.created_at, i.id limit 1
+        order by (not {_ACTIONABLE}), i.expires_at nulls last, i.created_at, i.id limit 1
     ) end as visible_interaction_id"""
 
 
@@ -1956,7 +1975,7 @@ class WorkbenchRepository(
               array(select i.id::text from workbench_interactions i
                  where i.task_id=t.id and i.session_id=s.id
                    and i.status='pending' and (i.expires_at is null or i.expires_at>statement_timestamp())
-                   and {_owner_wait("i", True)}
+                   and {_owner_wait("i", True)} and {_ACTIONABLE}
                  order by i.expires_at nulls last,i.created_at,i.id) as pending_ids
             from workbench_tasks t
             join workbench_sessions s on s.id=t.session_id and s.owner_actor_id=t.owner_actor_id
@@ -2026,7 +2045,7 @@ class WorkbenchRepository(
         """这个项目里排在后面还没开始的专家委托，最早的那一件（0017：同一项目一次一位）。"""
         r = await self.session.execute(
             text(
-                """select * from workbench_tasks where project_id = :p and state = 'RECEIVED'
+                """select * from workbench_tasks where project_id = :p and state = 'RECEIVED' and paused_at is null
                    and (profile_id = :lookup_profile) = :lookup
                    and coalesce(original_input->'client_context'->>'queued_behind', '') <> ''
                    order by created_at limit 1 for update skip locked"""
@@ -2053,7 +2072,7 @@ class WorkbenchRepository(
                      and t.project_root = s.project_root and s.kind = any(:hands_on)
                      and {_DEVICE_AVAILABLE}
                      and s.wheel = 'runtime' and t.state = 'WAITING'
-                     and t.waiting_reason = 'ENVIRONMENT' and t.cancel_requested_at is null
+                     and t.waiting_reason = 'ENVIRONMENT' and t.cancel_requested_at is null and t.paused_at is null
                      and t.active_attempt_id is null and t.active_interaction_id is null
                    order by t.id for update of t"""
             ),
@@ -2316,6 +2335,8 @@ class WorkbenchRepository(
     ) -> dict[str, Any]:
         """One snapshot for the cursor, badges and exact set of distinct waits."""
         conditions = ["s.owner_actor_id=:owner", _owner_wait("i", self.browser_view)]
+        if self.browser_view and status == "pending":
+            conditions.append(_ACTIONABLE)
         params: dict[str, Any] = {"owner": owner_actor_id, "after": after, "n": limit}
         if status:
             conditions.append("i.status=:status")
@@ -4678,7 +4699,25 @@ class WorkbenchRepository(
         )
         return state or "check"
 
-    async def cancel_task_commands(self, session_id: str, task_id: str) -> int:
+    async def change_task_control(
+        self, task_id: str, *, revision: int, paused: bool
+    ) -> None:
+        # A pause must not invalidate an outstanding clarification by advancing
+        # task.state_version. Its own version is checked at claim and send.
+        current = await self.session.scalar(
+            text("""
+           UPDATE workbench_tasks SET control_revision=control_revision+1,
+             paused_at=CASE WHEN :pause THEN clock_timestamp() END
+           WHERE id=:tid AND control_revision=:rev RETURNING control_revision
+        """),
+            {"tid": task_id, "rev": revision, "pause": paused},
+        )
+        if current is None:
+            raise StaleStateVersion("The commission control changed")
+
+    async def cancel_task_commands(
+        self, session_id: str, task_id: str
+    ) -> list[str | None]:
         # Workers holding a ready command must still pass require_dispatch.
         rows = await self.session.execute(
             text("""
@@ -4691,11 +4730,11 @@ class WorkbenchRepository(
                     SELECT 1 FROM workbench_interactions i
                     WHERE i.session_id=c.session_id AND i.task_id::text=:task
                       AND i.id::text=c.payload->>'interaction_id')))
-            RETURNING c.id
+            RETURNING CASE WHEN c.kind='approval.respond' THEN c.payload->>'interaction_id' END
         """),
             {"sid": session_id, "task": task_id},
         )
-        return len(rows.all())
+        return list(rows.scalars())
 
     async def cancel_before_dispatch(
         self, session_id: str, command: str, request_id: str
@@ -4764,6 +4803,35 @@ class WorkbenchRepository(
                 rules=await self.collaboration_rules(str(owner)),
             ).bind(await self.get_prefs(str(owner)))
             payload = {**payload, "agent_dispatch": assigned.record()}
+        if kind in ("task.drive", "task.reconnect", "approval.respond"):
+            control = await self.session.execute(
+                text("""
+                SELECT t.id,t.control_revision FROM workbench_tasks t
+                WHERE t.session_id=:s AND t.owner_actor_id=:o AND
+                  ((:reply AND EXISTS(SELECT FROM workbench_interactions i WHERE i.task_id=t.id
+                    AND i.session_id=t.session_id AND i.id::text=:iid))
+                  OR (NOT :reply AND t.id::text=:tid))
+                FOR UPDATE OF t
+            """),
+                {
+                    "s": session_id,
+                    "o": owner,
+                    "reply": kind == "approval.respond",
+                    "iid": str(payload.get("interaction_id")),
+                    "tid": str(payload.get("task_id")),
+                },
+            )
+            existing = control.first()
+            if not existing and (kind != "approval.respond" or "task_id" in payload):
+                raise StaleStateVersion(
+                    "Command requires its original session and task"
+                )
+            if existing:
+                payload = {
+                    **payload,
+                    "task_id": str(existing.id),
+                    "control_revision": existing.control_revision,
+                }
         payload = collaboration_runtime.runtime.prepare_command(target, kind, payload)
         await self.session.execute(
             text(
@@ -5048,7 +5116,7 @@ class WorkbenchRepository(
                    where s.sandbox_id::text = any(:sbs)
                      and s.agent_target=any(:targets) and t.owner_actor_id=s.owner_actor_id
                      and {_SESSION_ROUTE}
-                     and (t.state in ('VALIDATING', 'QUEUED', 'RUNNING')
+                     and t.paused_at is null and (t.state in ('VALIDATING', 'QUEUED', 'RUNNING')
                           or (t.state = 'RECEIVED'
                               and coalesce(t.original_input->'client_context'->>'queued_behind', '') = '')
                           or (t.state = 'WAITING' and (
@@ -5080,7 +5148,7 @@ class WorkbenchRepository(
         r = await self.session.execute(
             text(
                 f"""select distinct q.project_id from workbench_tasks q
-                   where q.project_id is not null and q.state = 'RECEIVED'
+                   where q.project_id is not null and q.state = 'RECEIVED' and q.paused_at is null
                      and coalesce(q.original_input->'client_context'->>'queued_behind', '') <> ''
                      and not exists (
                        select 1 from workbench_tasks a where a.project_id = q.project_id

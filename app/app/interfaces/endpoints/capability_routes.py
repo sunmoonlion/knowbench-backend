@@ -836,7 +836,7 @@ async def approve_knowbase_read(
     from app.infrastructure.external.knowbase_client import KnowbaseRefused
 
     try:
-        request = await pending_read(svc, _actor(user), call_id)
+        request = await pending_read(svc, _actor(user), call_id, for_consent=True)
         if request["subject_digest"] != body.subject_digest:
             raise Forbidden("Consent does not match the displayed method read")
         expiry = body.expires_at

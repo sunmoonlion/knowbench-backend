@@ -170,7 +170,7 @@ async def test_bound_control_claim_and_late_receipt(db, make_client, monkeypatch
         ).status_code == 409
         async with host() as svc:
             await Ledger(svc.repo).request_cancel(
-                str(identity.task), owner_actor_id=OWNER
+                str(identity.task), control="runtime", owner_actor_id=OWNER
             )
         settings.workbench_instruction_routes = ()
         bill = {
@@ -583,7 +583,7 @@ async def test_durable_usage_after_lost_ack_and_gateway_restart(
         )
         async with host() as svc:
             await Ledger(svc.repo).request_cancel(
-                str(identity.task), owner_actor_id=OWNER
+                str(identity.task), control="runtime", owner_actor_id=OWNER
             )
         payload = {
             "turn_id": "t",

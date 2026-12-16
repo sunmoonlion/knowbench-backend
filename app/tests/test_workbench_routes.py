@@ -6,6 +6,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from commission_client import cancel_commission
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 from test_workbench_ledger_db import db as db  # noqa: F401
@@ -271,7 +272,7 @@ async def test_session_turn_handover_and_events(make_client, db):  # noqa: F811
         assert r.status_code == 409 and r.json()["code"] == "wheel_held_by_other"
         r = await http.get(f"/api/workbench/tasks/{task_id}")
         assert r.status_code == 200 and r.json()["task"]["state"] == "RECEIVED"
-        r = await http.post(f"/api/workbench/tasks/{task_id}/cancel")
+        r = await cancel_commission(http, task_id)
         assert r.status_code == 202 and r.json()["state"] == "CANCELLED"
         r = await http.get(f"/api/workbench/sessions/{sid}")
         assert r.json()["session"]["wheel"] == "user"

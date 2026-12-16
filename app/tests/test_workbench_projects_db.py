@@ -548,7 +548,9 @@ async def test_one_expert_per_project_at_a_time(db):
                 made["id"], owner_actor_id=OWNER, archived=True
             )
         # 前一位到终态：排队的那一位自动开始，不用再请
-        await led.request_cancel(task["task_id"], owner_actor_id=OWNER)
+        await led.request_cancel(
+            task["task_id"], control="runtime", owner_actor_id=OWNER
+        )
         started = await repo.get_session(second["session_id"])
         assert started["wheel"] == "runtime"
         assert str(started["active_task_id"]) == queued["task_id"]
@@ -635,7 +637,9 @@ async def test_while_the_expert_works_others_may_chat_but_not_work(db):
         change = WorkConversion(repo, FakeAgent({"type": "dir"}))
         with pytest.raises(ProjectHeldByExpert):  # 聊天这时也不能转成工作
             await change.preview(chatting["session_id"], OWNER, made["id"])
-        await Ledger(repo).request_cancel(task["task_id"], owner_actor_id=OWNER)
+        await Ledger(repo).request_cancel(
+            task["task_id"], control="runtime", owner_actor_id=OWNER
+        )
         await say(working)
         review = await change.preview(chatting["session_id"], OWNER, made["id"])
         await change.confirm(chatting["session_id"], OWNER, review)
@@ -1162,7 +1166,9 @@ async def test_turn_waits_for_new_project_owner_before_dispatch(db, claimed):
                 request_id="hold-turn",
                 operation_id=str(uuid.uuid4()),
             )
-        await Ledger(repo).request_cancel(task["task_id"], owner_actor_id=OWNER)
+        await Ledger(repo).request_cancel(
+            task["task_id"], control="runtime", owner_actor_id=OWNER
+        )
         current = await service.lookup_turn(OWNER, "hold-turn")
         assert current["status"] == "accepted" and "blocking_session" not in current
         async with repo.transaction():

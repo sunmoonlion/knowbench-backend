@@ -86,6 +86,7 @@ async def test_heartbeat_probe_deduplicates_concurrent_pending_and_claimed(db):
     assert sum(counts) == 1
     probes = await commands(db, "task.reconnect")
     assert len(probes) == 1 and probes[0]["payload"] == {
+        "control_revision": 0,
         "task_id": task,
         "environment_id": env,
     }
@@ -109,7 +110,7 @@ async def test_machine_online_does_not_resume_human_or_budget_wait(db, reason):
     assert await queue(db, env) == 0
     async with db() as s:
         assert not await Ledger(WorkbenchRepository(s)).resume_environment(
-            task, session_id=sid, environment_id=env
+            task, session_id=sid, environment_id=env, control_revision=0
         )
     assert await commands(db, "task.drive") == []
 
@@ -120,7 +121,7 @@ async def test_resume_once_preserves_step_failed_attempt_and_enqueues_atomically
     async def resume():
         async with db() as s:
             return await Ledger(WorkbenchRepository(s)).resume_environment(
-                task, session_id=sid, environment_id=env
+                task, session_id=sid, environment_id=env, control_revision=0
             )
 
     assert sum(await asyncio.gather(*(resume() for _ in range(6)))) == 1
@@ -147,13 +148,13 @@ async def test_cancel_races_resume_without_reviving_task(db):
     async def resume():
         async with db() as s:
             return await Ledger(WorkbenchRepository(s)).resume_environment(
-                task, session_id=sid, environment_id=env
+                task, session_id=sid, environment_id=env, control_revision=0
             )
 
     async def cancel():
         async with db() as s:
             return await Ledger(WorkbenchRepository(s)).request_cancel(
-                task, owner_actor_id=OWNER
+                task, control="runtime", owner_actor_id=OWNER
             )
 
     await asyncio.gather(resume(), cancel())
@@ -173,7 +174,7 @@ async def test_enqueue_failure_rolls_back_task_state_and_event(db):
         repo.enqueue_command = AsyncMock(side_effect=RuntimeError("queue unavailable"))
         with pytest.raises(RuntimeError, match="queue unavailable"):
             await Ledger(repo).resume_environment(
-                task, session_id=sid, environment_id=env
+                task, session_id=sid, environment_id=env, control_revision=0
             )
     async with db() as s:
         repo = WorkbenchRepository(s)
@@ -196,7 +197,7 @@ async def test_probe_timeout_keeps_waiting_without_model_command(db):
     async with db() as s:
         session = await WorkbenchRepository(s).get_session(sid)
     await runner._reconnect_task(
-        {"task_id": task, "environment_id": env}, session, link
+        {"task_id": task, "environment_id": env, "control_revision": 0}, session, link
     )
     async with db() as s:
         assert (await WorkbenchRepository(s).get_task(task))["state"] == "WAITING"
@@ -239,7 +240,7 @@ async def test_offline_or_cancelled_probe_does_not_contact_execution_server(db):
         async with repo.transaction():
             await repo.set_environment_status(env, "offline")
     await runner._reconnect_task(
-        {"task_id": task, "environment_id": env}, session, link
+        {"task_id": task, "environment_id": env, "control_revision": 0}, session, link
     )
     link.ensure_connected.assert_not_called()
 
@@ -285,7 +286,11 @@ async def test_only_original_device_can_queue_reconnect(db, other):
     await sync.sync_once()
     probes = await commands(db, "task.reconnect")
     assert len(probes) == 1 and str(probes[0]["session_id"]) == sid
-    assert probes[0]["payload"] == {"task_id": task, "environment_id": env}
+    assert probes[0]["payload"] == {
+        "task_id": task,
+        "environment_id": env,
+        "control_revision": 0,
+    }
     assert await commands(db, "task.drive") == []
 
 
@@ -299,7 +304,7 @@ async def test_unidentified_online_record_does_not_restore_the_task(db):
         await session.commit()
         repo = WorkbenchRepository(session)
         assert not await Ledger(repo).resume_environment(
-            task, session_id=sid, environment_id=env
+            task, session_id=sid, environment_id=env, control_revision=0
         )
         assert (await repo.get_task(task))["state"] == "WAITING"
     assert await commands(db, "task.drive") == []
@@ -369,7 +374,7 @@ async def test_recovery_waits_for_original_directory(db, point):
     elif point == "resume":
         async with db() as s:
             assert not await Ledger(WorkbenchRepository(s)).resume_environment(
-                task, session_id=sid, environment_id=env
+                task, session_id=sid, environment_id=env, control_revision=0
             )
     else:
         runner = build_runner(db, publisher=RedisPublisher(None, "test"), runner_id="r")
@@ -385,7 +390,9 @@ async def test_recovery_waits_for_original_directory(db, point):
 
         client.request.side_effect = respond
         await runner._reconnect_task(
-            {"task_id": task, "environment_id": env}, session, link
+            {"task_id": task, "environment_id": env, "control_revision": 0},
+            session,
+            link,
         )
         if point == "before_probe":
             link.ensure_connected.assert_not_called()
@@ -401,9 +408,15 @@ async def test_recovery_waits_for_original_directory(db, point):
     assert await queue(db, env) == 0
     async with db() as s:
         ledger = Ledger(WorkbenchRepository(s))
-        assert await ledger.resume_environment(task, session_id=sid, environment_id=env)
+        assert await ledger.resume_environment(
+            task, session_id=sid, environment_id=env, control_revision=0
+        )
         assert not await ledger.resume_environment(
-            task, session_id=sid, environment_id=env
+            task, session_id=sid, environment_id=env, control_revision=0
         )
     [command] = await commands(db, "task.drive")
-    assert command["payload"] == {"task_id": task, "resumed": True}
+    assert command["payload"] == {
+        "task_id": task,
+        "resumed": True,
+        "control_revision": 0,
+    }

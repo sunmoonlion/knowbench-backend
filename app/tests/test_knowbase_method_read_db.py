@@ -606,3 +606,48 @@ async def test_model_read_requires_exact_owner_consent(db, reader_peer, mode):
     ctx, remote, sandbox = await read_candidate(db, reader_peer)
     await run_model_read(db, ctx, sandbox, reader_peer[1], mode)
     assert remote.calls == []
+
+
+async def test_paused_read_stays_visible_but_cannot_issue_a_grant(db, reader_peer):
+    from fastapi import HTTPException
+    from test_commission_pause_db import apply, request
+
+    from app.application.errors.exceptions import AppException
+
+    ctx, remote, _ = await read_candidate(db, reader_peer)
+    await accept_request(db, ctx)
+    pending = await advance(db, ctx)
+    action = pending["actions"][0]
+    cid = UUID(action["call_id"])
+    async with db() as s:
+        initial = await pending_read(ctx.factory(WorkbenchRepository(s)), OWNER, cid)
+    tid = initial["read"]["task_id"]
+    await apply(db, tid, await request(db, tid, "pause"))
+    async with db() as s:
+        svc = ctx.factory(WorkbenchRepository(s))
+        assert await pending_read(svc, OWNER, cid) == initial
+
+        async def no_token():
+            pytest.fail(
+                "A paused read must stop before asking for a KnowBase credential"
+            )
+
+        with pytest.raises((AppException, HTTPException)) as error:
+            await approve_knowbase_read(
+                cid,
+                pinned_approval(action["subject_digest"]),
+                SimpleNamespace(actor_id=OWNER),
+                no_token,
+                svc,
+            )
+        assert error.value.status_code in (403, 409, 422)
+    assert not reader_peer[1].consent and not remote.calls
+    await apply(db, tid, await request(db, tid, "resume"))
+    async with db() as s:
+        assert (
+            await pending_read(
+                ctx.factory(WorkbenchRepository(s)), OWNER, cid, for_consent=True
+            )
+            == initial
+        )
+    assert not reader_peer[1].consent

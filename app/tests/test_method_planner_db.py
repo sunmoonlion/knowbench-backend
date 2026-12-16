@@ -161,7 +161,7 @@ async def test_cancel_during_planning_accounts_late_cost_once_and_never_accepts(
     async def cancel():
         async with db() as session:
             await Ledger(WorkbenchRepository(session)).request_cancel(
-                tid, owner_actor_id=OWNER
+                tid, control="runtime", owner_actor_id=OWNER
             )
 
     driver = Driver(callback=cancel)

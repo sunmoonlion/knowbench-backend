@@ -288,7 +288,7 @@ class CollaborationRuntime:
     ) -> str:
         async with stores() as repo, repo.transaction():
             task = await repo.get_task(task_id, for_update=True)
-            if task["state"] in TASK_TERMINAL:
+            if task["state"] in TASK_TERMINAL or task.get("paused_at"):
                 return task["state"]
             prior, paused = await assignment_for(repo, task_id)
             session = await repo.get_session(
@@ -316,7 +316,19 @@ class CollaborationRuntime:
                 await record(repo, task, "agent/assigned", agent.assignment)
         # Never hold a lock over model, tool or remote I/O.
         _trace("dispatch_task", agent.assignment, task_id)
-        return await agent.drive(task_id, runtime)
+        from app.application.workbench.commission_control import (
+            ScheduleChanged,
+            driver_revision,
+        )
+
+        handle = driver_revision.set((task_id, task["control_revision"]))
+        try:
+            return await agent.drive(task_id, runtime)
+        except ScheduleChanged:
+            async with stores() as repo:
+                return (await repo.get_task(task_id))["state"]
+        finally:
+            driver_revision.reset(handle)
 
     async def attempt_assignment(
         self,

@@ -8,7 +8,7 @@ from test_formal_model_execution_db import drive_to_approval
 from test_workbench_ledger_db import db as db  # noqa: F401
 from test_workbench_task_runtime_db import close
 
-from app.application.workbench.interactions import cancel_task
+from app.application.workbench.ledger import Ledger
 from app.domain.workbench.formal_model import PROBE_SERVER, PROBE_TOOL
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
@@ -74,7 +74,9 @@ async def test_cancelling_owner_approval_keeps_live_turn_until_actual_completion
         async with db() as session:
             repo = WorkbenchRepository(session)
             assert (await repo.get_task(task_id))["state"] == "WAITING"
-            await cancel_task(repo, task_id, owner_actor_id=OWNER)
+            await Ledger(repo).request_cancel(
+                task_id, control="runtime", owner_actor_id=OWNER
+            )
             task = await repo.get_task(task_id)
             assert task["original_input"]["client_context"]["turn_open"]
             assert (await repo.list_attempts(task_id))[0]["refs"]["usage_pending"]

@@ -160,7 +160,9 @@ async def test_cancel_revokes_bound_turn_and_cannot_rebind_old_attempt(db):
     meta = await observed(db, ctx, "read_input", args)
     async with db() as session:
         repo = WorkbenchRepository(session)
-        await Ledger(repo).request_cancel(ctx[0], owner_actor_id=OWNER)
+        await Ledger(repo).request_cancel(
+            ctx[0], control="runtime", owner_actor_id=OWNER
+        )
         assert not await bind_turn(repo, (ctx[0], ctx[4]), ctx[3], "new-turn")
     with pytest.raises(RecordsRefused):
         await check(db, ctx, "read_input", args, meta)
@@ -477,7 +479,7 @@ async def test_cancelled_unbound_turn_cannot_claim_to_be_a_user_chat(db):
     meta = await observed(db, ctx, "lookup", {}, bind=False)
     async with db() as session:
         await Ledger(WorkbenchRepository(session)).request_cancel(
-            ctx[0], owner_actor_id=OWNER
+            ctx[0], control="runtime", owner_actor_id=OWNER
         )
     with pytest.raises(RecordsRefused, match="not an accepted user turn"):
         await check(db, ctx, "lookup", {}, meta)

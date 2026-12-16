@@ -86,7 +86,7 @@ def verify_material(content, binding):
         ) from exc
 
 
-async def pending_read(svc, owner, call_id):
+async def pending_read(svc, owner, call_id, *, for_consent=False):
     from app.application.workbench.formal_host_calls import FormalHostCalls
 
     async with svc.repo.transaction(independent=True):
@@ -102,6 +102,10 @@ async def pending_read(svc, owner, call_id):
         task = await svc.repo.get_task(
             str(call["task_id"]), owner_actor_id=owner, for_update=True
         )
+        if for_consent and (task.get("paused_at") or task.get("cancel_requested_at")):
+            raise CapabilityError(
+                "The original commission is not accepting a new read consent"
+            )
         call = await svc.repo.capability_call(owner, str(call_id), lock=True)
         if call["status"] != "awaiting_approval" or not svc.data_function:
             raise CapabilityError("This call has no pending KnowBase material read")

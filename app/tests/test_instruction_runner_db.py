@@ -265,13 +265,15 @@ async def stack(db, *, setup_case=setup, result=None, **kwargs):
 
 
 async def drive(s):
+    async with s.host() as svc:
+        revision = (await svc.repo.get_task(s.task))["control_revision"]
     await s.runner.handle(
         {
             "kind": "task.drive",
             "session_id": s.session,
             "sandbox_id": s.sandbox,
             "agent_target": "knowbench.default",
-            "payload": {"task_id": s.task},
+            "payload": {"task_id": s.task, "control_revision": revision},
         }
     )
     await s.runner.driving[s.task]
@@ -365,7 +367,9 @@ async def test_interrupted_dispatch_is_never_reopened_and_unknown_bill_retains_u
     await s.runner._settle({"id": s.task})
     assert not s.turns and s.units.bindings[-1]["turn"] == "turn-first"
     async with s.host() as svc:
-        await Ledger(svc.repo).request_cancel(s.task, owner_actor_id=OWNER)
+        await Ledger(svc.repo).request_cancel(
+            s.task, control="runtime", owner_actor_id=OWNER
+        )
     s.driver.routes = ()  # New model work is disabled while the old bill is outstanding.
     await s.driver.reconcile([s.sandbox])
     assert ("POST", s.units.uid + "/stop") in s.units.ops
@@ -417,7 +421,9 @@ async def test_lost_prepare_reply_recovers_without_second_allocation(
     assert s.units.ops == [("POST", "prepare")]
     if cancelled:
         async with s.host() as svc:
-            await Ledger(svc.repo).request_cancel(s.task, owner_actor_id=OWNER)
+            await Ledger(svc.repo).request_cancel(
+                s.task, control="runtime", owner_actor_id=OWNER
+            )
         # No ticket was delivered. The host only looks up the reserved Pod to stop it.
         await s.driver.reconcile([s.sandbox])
         assert s.units.deleted and not s.turns

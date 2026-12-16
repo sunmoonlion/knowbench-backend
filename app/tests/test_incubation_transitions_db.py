@@ -46,7 +46,7 @@ async def test_replayed_cancel_finishes_task_cleanup(db, computer, monkeypatch):
         raise OSError("temporary interruption")
 
     with monkeypatch.context() as changes:
-        changes.setattr(incubations, "cancel_task", unavailable)
+        changes.setattr(incubations.Ledger, "request_cancel", unavailable)
         with pytest.raises(OSError):
             await cancel(db)
     assert (await cancel(db))["status"] == "cancelled"

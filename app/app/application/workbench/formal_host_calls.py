@@ -665,6 +665,15 @@ class FormalHostCalls:
 
                     validate_host_call(task, attempt, existing)
                 return public_call(existing)
+            from app.application.workbench.commission_control import (
+                ScheduleChanged,
+                held,
+            )
+
+            if held(task):
+                if model is None:
+                    raise ScheduleChanged()
+                raise CapabilityError("The owner paused this execution")
             context = await self.context(
                 owner, task_id, attempt_id, caller=caller, grants=grants
             )
@@ -760,6 +769,11 @@ class FormalHostCalls:
                     attempt_id,
                     refs={**(context.attempt.get("refs") or {}), **extra_refs},
                 )
+                call = {
+                    **call,
+                    "detail": intent,
+                    "dispatch_revision": task["control_revision"],
+                }
                 envelope_dispatch = (call, context.asset, intent, context.knowbase_read)
             else:
                 opened = await Ledger(self.repo).open_interaction(

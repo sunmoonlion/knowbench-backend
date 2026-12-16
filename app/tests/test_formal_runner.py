@@ -23,7 +23,14 @@ def runner_for(task):
                     "agent_target": "knowbench.default",
                 }
             ),
-            get_task=AsyncMock(return_value=task),
+            get_task=AsyncMock(
+                return_value={
+                    "state": "QUEUED",
+                    "control_revision": 1,
+                    "paused_at": None,
+                    **task,
+                }
+            ),
         )
 
     runner = Runner(
@@ -51,7 +58,7 @@ async def test_host_command_branches_before_model_link(identity, command, monkey
     await runner.handle(
         {
             "kind": command,
-            "payload": {"task_id": "task"},
+            "payload": {"task_id": "task", "control_revision": 1},
             "session_id": "session",
             "agent_target": "knowbench.default",
             "sandbox_id": "sandbox",
@@ -88,7 +95,7 @@ async def test_invalid_host_snapshot_never_falls_back_to_model_crash_handler(
     await runner.handle(
         {
             "kind": "task.drive",
-            "payload": {"task_id": "task"},
+            "payload": {"task_id": "task", "control_revision": 1},
             "session_id": "session",
             "agent_target": "knowbench.default",
             "sandbox_id": "sandbox",

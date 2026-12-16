@@ -1,17 +1,16 @@
 """Real task locks/transactions; synthetic inputs, no model or network calls."""
 
 import asyncio
-import importlib.util
 import json
 from decimal import Decimal
-from pathlib import Path
 
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
+from alembic.script import ScriptDirectory
 from method_plan_fixtures import catalog, proposal
 from sqlalchemy import text
-from test_workbench_ledger_db import OWNER, handover, seed
+from test_workbench_ledger_db import OWNER, ROOT, handover, seed
 from test_workbench_ledger_db import db as db
 
 from app.application.workbench.ledger import Ledger
@@ -474,15 +473,19 @@ async def test_later_attempt_supersedes_unaccepted_reply(db):
 
 
 async def test_migration_rolls_back_empty_pointer_and_refuses_losing_history(db):
-    path = Path(__file__).parents[1] / "alembic/versions/20261102_0035_method_plans.py"
-    spec = importlib.util.spec_from_file_location("plan_migration", path)
-    assert spec and spec.loader
-    migration = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(migration)
+    scripts = ScriptDirectory(str(ROOT / "alembic"))
+    migration = scripts.get_revision("20261102_0035").module
+    # 0092 observes accepted_plan_version.
+    native = scripts.get_revision("20261216_0092").module
 
     def change(connection, direction):
         with Operations.context(MigrationContext.configure(connection)):
-            getattr(migration, direction)()
+            if direction == "downgrade":
+                native.downgrade()
+                migration.downgrade()
+            else:
+                migration.upgrade()
+                native.upgrade()
 
     async with db() as session:
         async with session.begin():

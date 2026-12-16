@@ -1,6 +1,18 @@
 {
   "steps": {
     "contract_version": 2,
+    "file_origins": [],
+    "control": {
+      "snapshot": "sha256:ae99acbc9e606ca0905be8724cccd1ddd3dfa9d1e4f508bd0085861c52dd593a",
+      "revision": 0,
+      "paused": false,
+      "queued_behind": null,
+      "held_interactions": [],
+      "active_calls": [],
+      "native_turn": null,
+      "fees_pending": false,
+      "invalid_answers": []
+    },
     "task": {
       "task_id": "63ab2ea1-6dfd-51e6-b288-617b0e638ff8",
       "session_id": "a1bd1fc0-1dfb-549d-b1ec-1a9d8f0b7f01",

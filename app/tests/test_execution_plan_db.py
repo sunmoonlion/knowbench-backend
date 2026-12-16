@@ -366,7 +366,9 @@ async def test_cancel_cannot_miss_a_step_opened_after_its_initial_read(db, monke
                 )
 
             monkeypatch.setattr(repo, "get_task", get_task)
-            return await Ledger(repo).request_cancel(tid, owner_actor_id=OWNER)
+            return await Ledger(repo).request_cancel(
+                tid, control="runtime", owner_actor_id=OWNER
+            )
 
     async def dispatch():
         await asyncio.wait_for(observed.wait(), timeout=5)

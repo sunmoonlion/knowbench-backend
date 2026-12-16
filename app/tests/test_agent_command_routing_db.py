@@ -83,7 +83,9 @@ async def test_same_sandbox_routes_turns_to_their_own_session_and_agent(
                     session_id=sid, types=("turn/accepted",)
                 )
                 assert receipt["payload"]["agent_dispatch"]["definition_id"] == target
-        link.pending_threads["foreign-question"] = (other_thread, None)
+        link.pending_threads["foreign-question"] = (other_thread, "foreign-turn")
+        link.pending_bindings["foreign-question"] = "foreign-binding"
+        link.active_turns[other_thread] = "foreign-turn"
         with pytest.raises(RuntimeError, match="another session"):
             await runner.handle(
                 {
@@ -92,7 +94,11 @@ async def test_same_sandbox_routes_turns_to_their_own_session_and_agent(
                     "agent_target": DEFAULT,
                     "kind": "approval.respond",
                     "lease_generation": link.generation,
-                    "payload": {"request_id": "foreign-question"},
+                    "payload": {
+                        "request_id": "foreign-question",
+                        "interaction_id": str(uuid4()),
+                        "native_binding": "foreign-binding",
+                    },
                 }
             )
     finally:
@@ -216,11 +222,15 @@ async def test_routing_upgrade_binds_existing_sessions_and_requires_explicit_new
     _, _, sid = await seed(db)
     scripts = ScriptDirectory(str(ROOT / "alembic"))
     revision = scripts.get_revision("20261213_0074").module
+    native = scripts.get_revision("20261216_0092").module
 
     def cycle(connection):
+        # Native grants observe agent_target and must be restored with it.
         with Operations.context(MigrationContext.configure(connection)):
+            native.downgrade()
             revision.downgrade()
             revision.upgrade()
+            native.upgrade()
 
     async with db() as s:
         repo = WorkbenchRepository(s)

@@ -10,7 +10,6 @@ from __future__ import annotations
 from typing import Any
 
 from app.application.ports.workbench import WorkbenchStore
-from app.application.workbench.commission_control import CancelRequest
 from app.application.workbench.ledger import Ledger
 
 
@@ -45,6 +44,26 @@ async def answer_interaction(
                 "answer_id": response["answer_id"],
                 "decision": response["decision"],
             }
+        task = await repo.get_task(str(it["task_id"])) if it["task_id"] else None
+        if task and task.get("paused_at"):
+            if it["kind"] == "question" and (it["prompt"].get("subject") or {}).get(
+                "request_id"
+            ):
+                await repo.append_event(
+                    session_id=str(it["session_id"]),
+                    task_id=str(it["task_id"]),
+                    kind="task",
+                    event_type="task/answer_held",
+                    payload={
+                        "revision": task["control_revision"],
+                        "interaction_id": interaction_id,
+                    },
+                )
+            return {
+                **result,
+                "paused": True,
+                "control_revision": task["control_revision"],
+            }
         if it["task_id"] is not None and result.get("state") == "QUEUED":
             session = await repo.get_session(str(it["session_id"]))
             await repo.enqueue_command(
@@ -56,34 +75,24 @@ async def answer_interaction(
         request_id = ((it.get("prompt") or {}).get("subject") or {}).get("request_id")
         if it["kind"] in ("tool_approval", "question") and request_id:
             session = await repo.get_session(str(it["session_id"]))
-            await repo.enqueue_command(
-                session_id=str(it["session_id"]),
-                sandbox_id=str(session["sandbox_id"]),
-                kind="approval.respond",
-                payload={
-                    "request_id": request_id,
-                    "interaction_id": interaction_id,
-                    "subject_digest": it.get("subject_digest"),
-                    "native_binding": it["prompt"]["subject"].get("native_binding"),
-                    "decision": response.get("decision")
-                    or ("answer" if it["kind"] == "question" else "decline"),
-                    "response": response,
-                },
-            )
+            await enqueue_answer(repo, it, session, response)
     return result
 
 
-async def cancel_task(
-    repo: WorkbenchStore,
-    task_id: str,
-    *,
-    owner_actor_id: str,
-    control: CancelRequest | None = None,
-    legacy: bool = False,
-) -> dict[str, Any]:
-    return await Ledger(repo).request_cancel(
-        task_id,
-        owner_actor_id=owner_actor_id,
-        control=control,
-        legacy=legacy and control is None,
+async def enqueue_answer(repo, it, session, response):
+    interaction_id = str(it["id"])
+    request_id = it["prompt"]["subject"]["request_id"]
+    return await repo.enqueue_command(
+        session_id=str(it["session_id"]),
+        sandbox_id=str(session["sandbox_id"]),
+        kind="approval.respond",
+        payload={
+            "request_id": request_id,
+            "interaction_id": interaction_id,
+            "subject_digest": it.get("subject_digest"),
+            "native_binding": it["prompt"]["subject"].get("native_binding"),
+            "decision": response.get("decision")
+            or ("answer" if it["kind"] == "question" else "decline"),
+            "response": response,
+        },
     )
