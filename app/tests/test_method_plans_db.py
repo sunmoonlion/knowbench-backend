@@ -477,15 +477,18 @@ async def test_migration_rolls_back_empty_pointer_and_refuses_losing_history(db)
     migration = scripts.get_revision("20261102_0035").module
     # 0092 observes accepted_plan_version.
     native = scripts.get_revision("20261216_0092").module
+    retire = scripts.get_revision("20261216_0095").module
 
     def change(connection, direction):
         with Operations.context(MigrationContext.configure(connection)):
             if direction == "downgrade":
+                retire.downgrade()
                 native.downgrade()
                 migration.downgrade()
             else:
                 migration.upgrade()
                 native.upgrade()
+                retire.upgrade()
 
     async with db() as session:
         async with session.begin():

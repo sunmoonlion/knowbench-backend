@@ -84,7 +84,7 @@ async def test_asking_an_expert_from_the_expert_entry(make_client, db):  # noqa:
             )
         ).all()
     assert command[0] == "task.drive"
-    assert command[1] == {"task_id": made["task_id"]}
+    assert command[1] == {"task_id": made["task_id"], "control_revision": 0}
 
 
 async def test_the_same_request_sent_twice_makes_one_conversation(make_client, db):  # noqa: F811

@@ -241,7 +241,7 @@ def _session_view(row: Any) -> dict[str, Any]:
     # Keep the original record for history. Membership grants no file scope.
     result = dict(row)
     if result["kind"] == "chat":
-        result.update(environment_id=None, project_root=None, thread_settings={})
+        result.update(environment_id=None, project_root=None)
     return result
 
 
@@ -1073,9 +1073,8 @@ class WorkbenchRepository(
         environment_id: str | None,
         sandbox_id: str,
         project_root: str | None,
-        thread_settings: dict,
         agent_target: str,
-        kind: str = "work",
+        kind: str,
         project_id: str | None = None,
         title: str | None = None,
         origin: str | None = None,
@@ -1083,9 +1082,9 @@ class WorkbenchRepository(
         sid = str(uuid.uuid4())
         await self.session.execute(
             text("""insert into workbench_sessions
-                        (id, owner_actor_id, environment_id, sandbox_id, project_root, thread_settings,
+                        (id, owner_actor_id, environment_id, sandbox_id, project_root,
                          kind, project_id, title, origin, agent_target)
-                    values (:id, :owner, :env, :sb, :root, cast(:ts as jsonb), :kind, :project, :title,
+                    values (:id, :owner, :env, :sb, :root, :kind, :project, :title,
                             :origin, :agent_target)"""),
             {
                 "id": sid,
@@ -1093,7 +1092,6 @@ class WorkbenchRepository(
                 "env": environment_id,
                 "sb": sandbox_id,
                 "root": project_root,
-                "ts": _j(thread_settings),
                 "agent_target": agent_target,
                 "kind": kind,
                 "project": project_id,
@@ -1159,7 +1157,7 @@ class WorkbenchRepository(
         changed = await self.session.scalar(
             text("""
             update workbench_sessions set kind='work',project_id=:project,environment_id=:env,project_root=:root,
-                thread_settings='{}'::jsonb,state_version=state_version+1,last_active_at=now()
+                state_version=state_version+1,last_active_at=now()
             where id=:sid and kind='chat' and state_version=:revision
                 and (project_id is null or project_id=:project) and active_task_id is null
                 and wheel='user' and archived_at is null

@@ -85,7 +85,6 @@ async def seed_bound_session(
     sandbox_id: str,
     project_root: str,
     kind: str = "work",
-    thread_settings: dict | None = None,
 ) -> dict[str, Any]:
     """仅为测试创建有目录的会话，明示工作或专家类型。"""
     async with repo.transaction():
@@ -102,8 +101,6 @@ async def seed_bound_session(
             sandbox_id=sandbox_id,
             project_root=project_root,
             agent_target=collaboration_runtime.runtime.select().definition_id,
-            thread_settings=thread_settings
-            or {"approvalPolicy": "on-request", "sandbox": "workspace-write"},
             kind=kind,
             project_id=str(project["id"]),
         )

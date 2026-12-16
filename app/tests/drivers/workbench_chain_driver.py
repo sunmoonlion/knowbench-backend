@@ -175,10 +175,6 @@ async def main() -> int:
                     environment_id=env,
                     sandbox_id=sb,
                     project_root=root,
-                    thread_settings={
-                        "approvalPolicy": "on-request",
-                        "sandbox": "workspace-write",
-                    },
                 )
             )["session_id"]
             async with repo.transaction():

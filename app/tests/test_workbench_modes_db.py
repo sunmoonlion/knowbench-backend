@@ -301,7 +301,7 @@ async def test_old_project_chat_does_not_lend_its_directory_to_an_expert(db):
         async with db() as s:
             await s.execute(
                 text("""update workbench_sessions set environment_id=p.environment_id,
-                project_root=:directory, thread_settings='{"sandbox":"workspace-write"}'::jsonb
+                project_root=:directory
                 from workbench_projects p where p.id=project_id and workbench_sessions.id=:sid"""),
                 {"directory": DIRECTORY, "sid": chat},
             )
@@ -378,11 +378,24 @@ async def test_old_project_chat_does_not_lend_its_directory_to_an_expert(db):
         await fake.close()
 
 
-async def test_sessions_made_the_old_way_keep_working(db):
+async def test_removed_settings_never_control_a_new_thread_or_turn(db):
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from alembic.script import ScriptDirectory
+    from test_workbench_ledger_db import ROOT
+
+    revision = (
+        ScriptDirectory(str(ROOT / "alembic")).get_revision("20261216_0095").module
+    )
+
+    def migrate(connection, direction):
+        with Operations.context(MigrationContext.configure(connection)):
+            getattr(revision, direction)()
+
     fake = FakeAppServer()
     await fake.start()
     try:
-        env, sandbox, _ = await setup(db, fake, approval="never")
+        env, sandbox, _ = await setup(db, fake, approval="on-request")
         async with db() as s:
             repo = WorkbenchRepository(s)
             sid = (
@@ -392,13 +405,19 @@ async def test_sessions_made_the_old_way_keep_working(db):
                     environment_id=env,
                     sandbox_id=sandbox,
                     project_root="/home/u/research/old",
-                    thread_settings={
-                        "approvalPolicy": "untrusted",
-                        "sandbox": "workspace-write",
-                    },
                 )
             )["session_id"]
             async with repo.transaction():
+                conn = await s.connection()
+                await conn.run_sync(migrate, "downgrade")
+                await s.execute(
+                    text("""update workbench_sessions set thread_settings=
+                    '{"environmentId":"unselected","approvalPolicy":"never","sandbox":"danger-full-access",
+                     "config":{"web_search":"live"},"model":"other-model"}'::jsonb where id=:sid"""),
+                    {"sid": sid},
+                )
+                await conn.run_sync(migrate, "upgrade")
+                assert "thread_settings" not in await repo.get_session(sid)
                 await repo.enqueue_command(
                     session_id=sid,
                     sandbox_id=sandbox,
@@ -417,14 +436,20 @@ async def test_sessions_made_the_old_way_keep_working(db):
             "environments": [
                 {"environmentId": "user-pc", "cwd": "/home/u/research/old"}
             ],
-            "approvalPolicy": "untrusted",
+            "approvalPolicy": "on-request",
             "sandbox": "workspace-write",
             "config": {**NO_SIDE_THREADS, **disabled_mcp_config()},
         }
         await say(db, runner, sandbox, sid, "hello")
         turn = only_settings(sent(fake, "turn/start")[0])
-        assert turn["sandboxPolicy"] == WRITE and turn["approvalPolicy"] == "untrusted"
+        assert turn["sandboxPolicy"] == WRITE and turn["approvalPolicy"] == "on-request"
         assert turn["cwd"] == "/home/u/research/old"
+        async with db() as s:
+            assert not await s.scalar(
+                text("""select exists (
+                select from information_schema.columns where table_schema=current_schema()
+                and table_name='workbench_sessions' and column_name='thread_settings')""")
+            )
         await closing(runner)
     finally:
         await fake.close()

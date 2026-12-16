@@ -991,7 +991,7 @@ async def test_work_review_must_match_after_the_computer_responds(db):
             assert await session.scalar(text(f"select count(*) from {table}")) == 0
 
 
-async def test_concurrent_work_confirmation_freezes_explicit_selection_and_clears_old_settings(
+async def test_concurrent_work_confirmation_freezes_only_the_explicit_selection(
     db,
 ):
     env, _ = await machine(db)
@@ -1000,13 +1000,6 @@ async def test_concurrent_work_confirmation_freezes_explicit_selection_and_clear
     sid = (await start(db, "chat"))["session_id"]
     async with db() as session:
         repo = WorkbenchRepository(session)
-        async with repo.transaction():
-            await session.execute(
-                text(
-                    """update workbench_sessions set thread_settings=jsonb_build_object('cwd','/legacy') where id=:s"""
-                ),
-                {"s": sid},
-            )
         review = await WorkConversion(repo, FakeAgent({"type": "dir"})).preview(
             sid, OWNER, target
         )
@@ -1026,7 +1019,7 @@ async def test_concurrent_work_confirmation_freezes_explicit_selection_and_clear
     )
     assert (
         first["kind"] == "work"
-        and first["thread_settings"] == {}
+        and "thread_settings" not in first
         and str(first["project_id"]) == target
     )
     async with db() as session:

@@ -98,7 +98,6 @@ from app.domain.workbench.projects import (
     link_online,
     mode_note,
     mode_of,
-    orchestrator_cwd,
     thread_settings,
     turn_settings,
 )
@@ -447,13 +446,7 @@ class SandboxLink:
             raise RuntimeError("stage tool subscription could not be released")
         # Resume serializes the transition on this thread. Do not poll the
         # loaded-thread cache: with MCP it can retain IDs after unsubscribe.
-        async with self.runner.stores() as repo:
-            session = await repo.get_session_by_thread(thread_id)
-        config = {
-            **((session or {}).get("thread_settings") or {}).get("config", {}),
-            **THREAD_CONFIG,
-        }
-        config.update(self.capability_config.get(thread_id, {}))
+        config = {**THREAD_CONFIG, **self.capability_config.get(thread_id, {})}
         if supplied_directory:
             # Matching and sketching consume the host's authorized snapshot.
             # The legacy discovery server accepts a different task contract.
@@ -1945,7 +1938,6 @@ class SandboxLink:
                     "environment_id",
                     "project_id",
                     "project_root",
-                    "thread_settings",
                 )
             )
         ):
@@ -2101,9 +2093,7 @@ class SandboxLink:
                 method,
                 params,
                 root=session.get("project_root"),
-                environment=(session.get("thread_settings") or {}).get(
-                    "environmentId", self.runner.environment_key
-                ),
+                environment=self.runner.environment_key,
                 changes=changes,
             )
             summary["approval_kind"] = "codex"
@@ -2288,10 +2278,7 @@ class SandboxLink:
             or self.active_turns.get(thread) != params["turnId"]
             or not env_id
             or not inside(params.get("cwd"), session.get("project_root"))
-            or params.get("environmentId")
-            != (session.get("thread_settings") or {}).get(
-                "environmentId", self.runner.environment_key
-            )
+            or params.get("environmentId") != self.runner.environment_key
         ):
             return None
         try:
@@ -4142,17 +4129,14 @@ class Runner:
             if session.get("environment_id") is not None:
                 env = await repo.get_environment(str(session["environment_id"]))
                 online = link_online(env)
-        legacy = dict(session.get("thread_settings") or {})
         directory = session.get("project_root")
         facts: dict[str, Any] = {
             "directory": directory,
-            "environment_key": (
-                legacy.get("environmentId", self.environment_key) if directory else None
-            ),
+            "environment_key": self.environment_key if directory else None,
             "environment_online": online,
             "scene": scene,
         }
-        kind = session.get("kind") or "work"
+        kind = session["kind"]
         async with self.stores() as repo:
             remembered = memory_note(
                 await repo.list_memories(
@@ -4167,7 +4151,7 @@ class Runner:
         return TurnPlan(
             settings=turn_settings(
                 kind,
-                approval=legacy.get("approvalPolicy") or prefs.get("approval_policy"),
+                approval=prefs.get("approval_policy"),
                 test_round=test_round,
                 **facts,
             ),
@@ -4195,9 +4179,7 @@ class Runner:
             if waiting is None:
                 return
             _, session = waiting
-        env_key = (session.get("thread_settings") or {}).get(
-            "environmentId", self.environment_key
-        )
+        env_key = self.environment_key
         try:
             client = await link.ensure_connected()
             # environment/knowfeed 会按 Codex 的恢复机制连接，不执行用户命令、不调模型。
@@ -4335,8 +4317,6 @@ class Runner:
         *,
         replaced: str | None = None,
     ) -> None:
-        settings = dict(session.get("thread_settings") or {})
-        env_key = settings.pop("environmentId", self.environment_key)
         async with self.stores() as repo:
             task = (
                 await repo.get_task(str(session["active_task_id"]))
@@ -4361,23 +4341,15 @@ class Runner:
                 approval="never",
                 model=DEFAULT_MODEL.model,
             )
-        elif settings:  # 旧入口建的会话：沿用它记下的设置
-            top = orchestrator_cwd(session["project_root"])
-            params = {
-                **({"cwd": top} if top else {}),
-                "environments": [
-                    {"environmentId": env_key, "cwd": session["project_root"]}
-                ],
-                **settings,
-            }
-            params.setdefault("config", dict(THREAD_CONFIG))
         else:
             async with self.stores() as repo:
                 prefs = await repo.get_prefs(str(session["owner_actor_id"]))
             params = thread_settings(
-                session.get("kind") or "work",
+                session["kind"],
                 directory=session.get("project_root"),
-                environment_key=env_key if session.get("project_root") else None,
+                environment_key=self.environment_key
+                if session.get("project_root")
+                else None,
                 approval=prefs.get("approval_policy"),
                 model=DEFAULT_MODEL.model,
             )
@@ -4410,9 +4382,7 @@ class Runner:
             raise RuntimeError("Thread belongs to another session")
         payload: dict[str, Any] = {
             "thread_id": thread_id,
-            "environment": env_key
-            if session.get("project_root") and not lookup
-            else None,
+            "environment": self.environment_key if params["environments"] else None,
             "model": link.reported_model(result),
         }
         if replaced:

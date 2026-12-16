@@ -223,14 +223,17 @@ async def test_routing_upgrade_binds_existing_sessions_and_requires_explicit_new
     scripts = ScriptDirectory(str(ROOT / "alembic"))
     revision = scripts.get_revision("20261213_0074").module
     native = scripts.get_revision("20261216_0092").module
+    retire = scripts.get_revision("20261216_0095").module
 
     def cycle(connection):
         # Native grants observe agent_target and must be restored with it.
         with Operations.context(MigrationContext.configure(connection)):
+            retire.downgrade()
             native.downgrade()
             revision.downgrade()
             revision.upgrade()
             native.upgrade()
+            retire.upgrade()
 
     async with db() as s:
         repo = WorkbenchRepository(s)

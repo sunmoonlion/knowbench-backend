@@ -116,7 +116,6 @@ class SessionService:
                 agent_target=collaboration_runtime.runtime.select(
                     target=agent_target
                 ).definition_id,
-                thread_settings={},
                 kind=chosen.value,
                 project_id=str(project["id"]) if project else None,
                 title=clean_title(title),

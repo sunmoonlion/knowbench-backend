@@ -373,7 +373,7 @@ async def test_prefs_flow_into_new_sessions(make_client):
     view = (await http.get(f"/api/workbench/sessions/{sid}")).json()
     # New sessions use the runner's live preference lookup. They must not
     # inherit a legacy set of settings supplied by the browser.
-    assert view["session"]["thread_settings"] == {}
+    assert "thread_settings" not in view["session"]
     prefs = (await http.get("/api/workbench/prefs")).json()
     assert (prefs["approval_policy"], prefs["model"]) == ("never", "kimi-k3")
     forged = await http.post(
