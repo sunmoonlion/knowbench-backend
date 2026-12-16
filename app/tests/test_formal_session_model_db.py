@@ -48,6 +48,21 @@ async def test_model_method_uses_user_turn_exact_approval_and_typed_result(
             parsed = FormalMethodInvocations.model_validate(history.json())
             assert parsed.calls[0].reference == frozen.reference
             assert parsed.calls[0].call.detail.execution_kind == "formal_method_model"
+            base = "/api/workbench/method-skill-center/"
+            query = await http.post(
+                base + "grants/search", json={"view": "all", "basis": "formal"}
+            )
+            assert query.status_code == 200 and "expected-never-sent" not in query.text
+            if decision == "accept":
+                [receipt] = query.json()["items"]
+                assert receipt["session_id"] == sid and not receipt["task_id"]
+                assert receipt["paths"][0]["state"] == "ended"
+                records = await http.post(
+                    base + "usage/search", json={"approval_id": receipt["grant_id"]}
+                )
+                assert [r["record_id"] for r in records.json()["items"]] == [call["id"]]
+            else:
+                assert not query.json()["items"]
         events = await wait_completed(db, sid)
         assert (
             len(fake.turn_inputs) == 1

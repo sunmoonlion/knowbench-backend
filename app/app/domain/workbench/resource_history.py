@@ -6,6 +6,8 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
+from app.domain.workbench.capability_contract import ConnectorApproval
+
 
 class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -38,6 +40,7 @@ class UsageFilters(Strict):
     record_id: UUID | None = None
     task_id: UUID | None = None
     approval_id: UUID | None = None
+    decision_id: UUID | None = None
     since: AwareDatetime | None = None
     until: AwareDatetime | None = None
     visibility: Literal["shown", "hidden", "all"] = "shown"
@@ -100,6 +103,8 @@ class UsagePage(Strict):
 
 
 class UsageDetail(UsageItem):
+    approval: ConnectorApproval | None
+    read_withdrawn: bool
     project_id: UUID | None
     environment_id: UUID | None
     control: str | None
@@ -112,6 +117,7 @@ class UsageDetail(UsageItem):
     evidence: str | None
     reference: dict | None
     approval_id: UUID | None
+    decision_id: UUID | None
     authorization_id: UUID | None
     authorization_revision: int | None
     authority: str

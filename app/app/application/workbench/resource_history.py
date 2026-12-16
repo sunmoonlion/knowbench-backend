@@ -108,6 +108,14 @@ def _current(row):
             return "withdrawn"
         if row["valid_until"] <= row["checked_at"]:
             return "expired"
+    decision = (d.get("method") or {}).get("decision_id")
+    if decision:
+        if not row["decision_revision"] or not row["path_expiry"]:
+            return "unknown"
+        if decision != str(row["latest_id"]):
+            return "withdrawn" if row["latest_action"] == "withdraw" else "changed"
+        if datetime.fromisoformat(row["path_expiry"]) <= row["checked_at"]:
+            return "expired"
     if row["authority_key"]:
         grant = row["auth_now"]
         if not grant:
@@ -197,7 +205,7 @@ async def detail(repo, owner, record_id):
         "read"
         if row["read_key"]
         else "method"
-        if row["authority_key"]
+        if row["authority_key"] or (d.get("method") or {}).get("decision_id")
         else "selection"
         if d.get("selection_revision")
         else "version"
@@ -238,8 +246,29 @@ async def detail(repo, owner, record_id):
             if row["installed_id"] or row["origin"] == "platform"
             else None
         )
+    from app.domain.workbench.call_approval import approval_preview
+    from app.domain.workbench.capability_contract import ConnectorApproval
+
+    preview = None
+    if (
+        row["origin"] == "managed"
+        and row["installed_id"]
+        and row["asset_state"] == "active"
+        and row["asset_revision"] == d.get("revision")
+    ):
+        raw = approval_preview(
+            {
+                "detail": d,
+                "read_scope_key": row["read_scope_until"],
+                "origin_read_revoked_at": row["revoked"],
+            }
+        )
+        if raw:
+            preview = ConnectorApproval.model_validate(raw)
     return UsageDetail(
         **_item(row),
+        approval=preview,
+        read_withdrawn=bool(row["revoked"]),
         project_id=row["project_id"],
         environment_id=row["environment_id"],
         control=row["task_state"],
@@ -252,10 +281,10 @@ async def detail(repo, owner, record_id):
         evidence=evidence,
         reference=ref,
         approval_id=row["read_id"],
+        decision_id=(d.get("method") or {}).get("decision_id"),
         authorization_id=row["auth_id"],
-        authorization_revision=authorization.get(
-            "revision", d.get("selection_revision")
-        ),
+        authorization_revision=row["decision_revision"]
+        or authorization.get("revision", d.get("selection_revision")),
         authority=authority,
         decision=_decision(row),
         current=current,

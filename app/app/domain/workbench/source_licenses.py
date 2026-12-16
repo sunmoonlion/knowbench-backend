@@ -113,6 +113,10 @@ class SourceLicenseCatalog:
             ids.add(record.record_id)
             self._records[key] = record
 
+    def issued_to(self, subject: str) -> tuple[SourceLicense, ...]:
+        """Include inactive decisions for their named subject only."""
+        return tuple(r for r in self._records.values() if r.subject == subject)
+
     def executable(
         self, subject: str, source: SourceIdentity, *, now: datetime
     ) -> SourceLicense | None:

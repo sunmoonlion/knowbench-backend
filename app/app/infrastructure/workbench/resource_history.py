@@ -117,6 +117,9 @@ def _conditions(filters, args):
             "(method_id=:method OR d#>>'{formal_host,parent_method_id}'=:method)"
         )
         args["method"] = str(filters.method_id)
+    if filters.decision_id:
+        terms.append("d#>>'{method,decision_id}'=:decision")
+        args["decision"] = str(filters.decision_id)
     if filters.approval_id:
         terms.append(
             "(read_key=:approval OR authority_key=:approval OR interaction_id::text=:approval)"
@@ -196,11 +199,23 @@ class ResourceHistoryRepository:
             SELECT z.*,fee.amount,fee.cost_receipts,auth.call_id AS auth_id,
                    auth.revision AS auth_rev,auth.document AS auth_now,orig.id AS read_id,
                    orig.read_scope_until AS valid_until,orig.read_revoked_at AS revoked,
+                   decision.revision AS decision_revision,
+                   latest.operation_id AS latest_id, latest.receipt->>'action' AS latest_action,
+                   decision.receipt->'deadlines'->>(z.d#>>'{{method,context}}') AS path_expiry,
                    sel.revision AS selection_now,sel.runtime->>'scope_id' AS current_scope,
                    sel.runtime->>'status' AS scope_state,
                    statement_timestamp() AS checked_at
             FROM identified z
             {_COST}
+            LEFT JOIN workbench_task_resource_decisions decision ON decision.actor_id=:owner
+               AND decision.task_id=z.task_id AND decision.operation_id::text=z.d#>>'{{method,decision_id}}'
+               AND decision.bindings ? (z.d#>>'{{method,context}}')
+            LEFT JOIN LATERAL (
+                SELECT recent.operation_id,recent.receipt FROM workbench_task_resource_decisions recent
+                WHERE recent.actor_id=:owner AND recent.task_id=decision.task_id
+                   AND recent.bindings ? (z.d#>>'{{method,context}}')
+                ORDER BY recent.revision DESC LIMIT 1
+            ) latest ON TRUE
             LEFT JOIN workbench_method_authorizations auth ON auth.owner_actor_id=:owner
                AND auth.session_id=z.session_id AND auth.call_id::text=z.authority_key
             LEFT JOIN workbench_calls orig ON orig.id::text=z.read_key AND orig.owner_actor_id=:owner AND orig.session_id=z.session_id

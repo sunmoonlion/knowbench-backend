@@ -110,15 +110,22 @@ def _bindings(service, scope, assets, choice):
     skills = [a for a in assets if a["id"] in choice.skills]
     if any(missing_skill_dependencies(a, assets, choice.tools) for a in skills):
         raise CapabilityError("Skill prerequisites are unavailable")
-    access = {
-        key: declared_access(scope, service.operation(*by_tool[key]))
-        for key in choice.tools
-    }
+    policies = {key: service.operation(*by_tool[key]) for key in choice.tools}
+    access = {key: declared_access(scope, policy) for key, policy in policies.items()}
     return {
         **choice.model_dump(mode="json"),
         "skill_mode": "explicit",
         "purpose": "",
         "access": access,
+        "operations": {
+            key: {
+                "asset_id": tools[key]["id"],
+                "entry": policy.operation,
+                "effect": policy.effect,
+                "verified_zero": policy.formal_execution_cost is not None,
+            }
+            for key, policy in policies.items()
+        },
         "bindings": {a["id"]: a["revision"] for a in [*tools.values(), *skills]},
     }, tools
 
@@ -451,6 +458,19 @@ async def decide_resource(service, owner, task_id, body: ResourceDecision):
                     resource_delegations=service.resource_delegations,
                 )
                 expiry = min(expiry, deadline) if expiry else deadline
+            if body.action in ("grant", "reconsider"):
+                entry["decision_id"] = str(body.operation_id)
+                entry["resources"] = {
+                    asset["id"]: {
+                        "name": asset["name"],
+                        "account": asset["detail"].get("account_label"),
+                        "version": str(
+                            asset["detail"].get("version", asset["revision"])
+                        ),
+                    }
+                    for asset in assets
+                    if asset["id"] in entry["bindings"]
+                }
             bindings[k] = {**entry, "action": body.action}
         affected = {k: paths[k].title for k in body.contexts}
         granted = body.action in ("grant", "reconsider")

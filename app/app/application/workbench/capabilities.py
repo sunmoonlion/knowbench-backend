@@ -1130,6 +1130,7 @@ class Capabilities:
                     )
                     authorized = paths.get(scope["context"], {})
                     method_binding = {
+                        "decision_id": authorized["decision_id"],
                         "context": scope["context"],
                         "task_id": str(scope["task"]["id"]),
                         "attempt_id": str(scope["attempt"]["id"]),
@@ -1508,6 +1509,7 @@ class Capabilities:
                 payload={
                     "invocation": invocation.snapshot(),
                     "registered_source": revision.model_dump(exclude={"contract"}),
+                    "method": binding or None,
                     "arguments_digest": digest(arguments),
                     "selection_revision": runtime["selection_revision"],
                     "revision": asset["revision"],

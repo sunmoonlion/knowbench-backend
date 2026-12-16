@@ -23,7 +23,7 @@ from fastapi.responses import (
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.application.workbench import resource_history
+from app.application.workbench import resource_grants, resource_history
 from app.application.workbench.artifact_read_authority import (
     ArtifactConsent,
     ArtifactRestriction,
@@ -105,6 +105,7 @@ from app.domain.workbench.registry_views import (
     InstalledRegistration,
     RegistryInventory,
 )
+from app.domain.workbench.resource_grants import GrantFilters, Grants
 from app.domain.workbench.resource_history import (
     UsageDetail,
     UsageFilters,
@@ -318,6 +319,21 @@ async def planning_declaration(
         return await svc.formal_sources.registry.planning_declaration(
             _actor(user), body
         )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.post("/workbench/method-skill-center/grants/search", response_model=Grants)
+async def personal_grants(
+    response: Response,
+    body: GrantFilters,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    """The center and its usage detail look up the original qualification or decision."""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await resource_grants.search(svc, _actor(user), user.subject, body)
     except WorkbenchError as exc:
         raise _http(exc) from exc
 

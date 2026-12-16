@@ -80,7 +80,17 @@ async def formal_grants(repo, owner, task, calls, last, now, closed):
             deadline=grant.expires_at,
             waiting=False,
         )
-        yield group, {"formal": current, "action": call["id"]}
+        yield (
+            group,
+            {
+                "formal": current,
+                "action": call["id"],
+                "original": original,
+                "issued_at": record["created_at"],
+                "asset_id": call.get("source_asset_id"),
+                "effect": (call["detail"].get("operation") or {}).get("effect"),
+            },
+        )
 
 
 async def withdraw_formal(repo, owner, task, scope, context):

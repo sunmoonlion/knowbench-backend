@@ -67,6 +67,7 @@ from app.infrastructure.workbench.expert_continuity import (
 from app.infrastructure.workbench.formal_method_repository import (
     FormalMethodRepositoryMixin,
 )
+from app.infrastructure.workbench.resource_grants import ResourceGrantsRepository
 from app.infrastructure.workbench.resource_history import ResourceHistoryRepository
 
 # Recover only the historical planner/confirmation race: a confirmed supply
@@ -553,6 +554,7 @@ _RELEASE_DUE = f"""
 
 class WorkbenchRepository(
     ResourceHistoryRepository,
+    ResourceGrantsRepository,
     ExpertContinuityRepositoryMixin,
     CapabilityRepositoryMixin,
     CallRepositoryMixin,
