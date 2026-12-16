@@ -478,9 +478,6 @@ class SessionService:
                 if existing["archived_at"]:
                     raise NotFound("Turn request not available")
                 return existing, {**self._turn_receipt(original), "_replay": True}
-            prior_sessions = await self.repo.legacy_turn_sessions(owner, request_id)
-            if prior_sessions and prior_sessions != [session_id]:
-                raise IdempotencyConflict("Verify the original turn before continuing")
             if session_id is None:
                 assert first_kind is not None
                 made = await self.start(
@@ -490,19 +487,6 @@ class SessionService:
             session = await self.repo.get_session(
                 session_id, owner_actor_id=owner, for_update=True
             )
-            if prior_sessions:
-                prior = await self.repo.user_turn_receipt(session_id, request_id)
-                if not prior or prior["text"] != text:
-                    raise IdempotencyConflict(
-                        "Verify the original turn before continuing"
-                    )
-                return session, {
-                    "request_id": request_id,
-                    "cursor": prior["cursor"],
-                    "command_id": prior["command_id"],
-                    "status": "verification_required",
-                    "_replay": True,
-                }
             if (
                 expected_revision is not None
                 and expected_revision != session["state_version"]
@@ -536,19 +520,25 @@ class SessionService:
                 .bind(await self.repo.get_prefs(owner))
                 .record()
             )
+            payload = {
+                "text": text,
+                "request_id": request_id,
+                "by": "user",
+                "agent_dispatch": assignment,
+            }
             command = await self.repo.enqueue_command(
                 session_id=session_id,
                 sandbox_id=str(session["sandbox_id"]),
                 kind="turn.start",
-                payload={
-                    "text": text,
-                    "request_id": request_id,
-                    "by": "user",
-                    "agent_dispatch": assignment,
-                },
+                payload=payload,
             )
-            event = await self._record_user_turn(
-                session_id, text, request_id, command_id=command, assignment=assignment
+            await self.repo.touch_session(session_id)
+            await self.repo.set_session_title_if_empty(session_id, default_title(text))
+            event = await self.repo.append_event(
+                session_id=session_id,
+                kind="turn",
+                event_type="turn/requested",
+                payload={**payload, "command_id": command},
             )
             record = {
                 "owner": owner,
@@ -564,38 +554,6 @@ class SessionService:
             }
             await self.repo.record_turn_request(record)
             return session, self._turn_receipt(record)
-
-    async def record_user_turn_requested(
-        self, session_id: str, *, owner_actor_id: str, text: str, request_id: str
-    ) -> dict[str, Any]:
-        """把用户的 turn 请求记成事件（runner 消费 Outbox 里的这条去发 turn/start）。"""
-        async with self.repo.transaction():
-            await self.assert_user_may_drive(session_id, owner_actor_id=owner_actor_id)
-            return await self._record_user_turn(session_id, text, request_id)
-
-    async def _record_user_turn(
-        self,
-        session_id: str,
-        text: str,
-        request_id: str,
-        *,
-        command_id: str | None = None,
-        assignment: dict | None = None,
-    ) -> dict:
-        await self.repo.touch_session(session_id)
-        await self.repo.set_session_title_if_empty(session_id, default_title(text))
-        return await self.repo.append_event(
-            session_id=session_id,
-            kind="turn",
-            event_type="turn/requested",
-            payload={
-                "request_id": request_id,
-                "text": text,
-                "by": "user",
-                **({"command_id": command_id} if command_id else {}),
-                **({"agent_dispatch": assignment} if assignment else {}),
-            },
-        )
 
     async def usage(
         self, session_id: str, *, owner_actor_id: str, prices: PriceList

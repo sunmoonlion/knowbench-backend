@@ -589,16 +589,7 @@ async def test_start_thread_and_user_turn_project_events(db):
         # 用户发 turn
         async with db() as s:
             repo = WorkbenchRepository(s)
-            await SessionService(repo).record_user_turn_requested(
-                sid, owner_actor_id=OWNER, text="hello", request_id="req-1"
-            )
-            async with repo.transaction():
-                await repo.enqueue_command(
-                    session_id=sid,
-                    sandbox_id=sb,
-                    kind="turn.start",
-                    payload={"text": "hello", "request_id": "req-1", "by": "user"},
-                )
+            await SessionService(repo).accept_user_turn(sid, OWNER, "hello", "req-1")
         assert await runner.run_once() == 1
 
         async def turn_done():
@@ -656,17 +647,9 @@ async def test_user_wheel_approval_becomes_interaction_and_decision_returns(
         await runner.run_once()
         async with db() as s:
             repo = WorkbenchRepository(s)
-            async with repo.transaction():
-                await repo.enqueue_command(
-                    session_id=sid,
-                    sandbox_id=sb,
-                    kind="turn.start",
-                    payload={
-                        "text": request_text,
-                        "request_id": "req-2",
-                        "by": "user",
-                    },
-                )
+            await SessionService(repo).accept_user_turn(
+                sid, OWNER, request_text, "req-2"
+            )
         await runner.run_once()
 
         async def opened():
@@ -751,6 +734,7 @@ async def test_turn_refused_when_task_runtime_holds_wheel(db):
         await runner.run_once()
         async with db() as s:
             repo = WorkbenchRepository(s)
+            await SessionService(repo).accept_user_turn(sid, OWNER, "sneaky", "req-3")
             await Ledger(repo).handover(
                 HandoverRequest(
                     idempotency_key="k-0000-0009",
@@ -761,13 +745,6 @@ async def test_turn_refused_when_task_runtime_holds_wheel(db):
                 ),
                 owner_actor_id=OWNER,
             )
-            async with repo.transaction():
-                await repo.enqueue_command(
-                    session_id=sid,
-                    sandbox_id=sb,
-                    kind="turn.start",
-                    payload={"text": "sneaky", "request_id": "req-3", "by": "user"},
-                )
         await runner.run_once()
         async with db() as s:
             repo = WorkbenchRepository(s)
@@ -836,17 +813,9 @@ async def test_lease_takeover_expires_pending_approvals_and_requeues_drives(db):
         assert await r1.run_once() == 1
         async with db() as s:
             repo = WorkbenchRepository(s)
-            async with repo.transaction():
-                await repo.enqueue_command(
-                    session_id=sid,
-                    sandbox_id=sb,
-                    kind="turn.start",
-                    payload={
-                        "text": "please NEED_APPROVAL now",
-                        "request_id": "req-x",
-                        "by": "user",
-                    },
-                )
+            await SessionService(repo).accept_user_turn(
+                sid, OWNER, "please NEED_APPROVAL now", "req-x"
+            )
         await r1.run_once()
 
         async def opened():
@@ -1189,17 +1158,9 @@ async def test_reconnecting_to_the_sandbox_expires_the_approvals_of_the_old_conn
         runner, sb, sid, _ = await _started(db, fake)
         async with db() as s:
             repo = WorkbenchRepository(s)
-            async with repo.transaction():
-                await repo.enqueue_command(
-                    session_id=sid,
-                    sandbox_id=sb,
-                    kind="turn.start",
-                    payload={
-                        "text": "please NEED_APPROVAL now",
-                        "request_id": "r-x",
-                        "by": "user",
-                    },
-                )
+            await SessionService(repo).accept_user_turn(
+                sid, OWNER, "please NEED_APPROVAL now", "r-x"
+            )
         await runner.run_once()
 
         async def pending():
@@ -1800,20 +1761,9 @@ async def test_unbound_mcp_form_cannot_choose_business_values(db):
         assert await runner.run_once() == 1
         async with db() as s:
             repo = WorkbenchRepository(s)
-            await SessionService(repo).record_user_turn_requested(
-                sid, owner_actor_id=OWNER, text="NEED_ELICITATION", request_id="req-e"
+            await SessionService(repo).accept_user_turn(
+                sid, OWNER, "NEED_ELICITATION", "req-e"
             )
-            async with repo.transaction():
-                await repo.enqueue_command(
-                    session_id=sid,
-                    sandbox_id=sb,
-                    kind="turn.start",
-                    payload={
-                        "text": "NEED_ELICITATION",
-                        "request_id": "req-e",
-                        "by": "user",
-                    },
-                )
         assert await runner.run_once() == 1
 
         async def turn_done():
@@ -1864,16 +1814,9 @@ async def test_reconnect_reads_the_current_sandbox_token(db):
                     ),
                     {"r": "inline:cap-token-after-reprovision", "id": sb},
                 )
-                await repo.enqueue_command(
-                    session_id=sid,
-                    sandbox_id=sb,
-                    kind="turn.start",
-                    payload={
-                        "text": "hello again",
-                        "request_id": "req-2",
-                        "by": "user",
-                    },
-                )
+            await SessionService(repo).accept_user_turn(
+                sid, OWNER, "hello again", "req-2"
+            )
         await runner.run_once()
         assert fake.auth_headers[-1] == "Bearer cap-token-after-reprovision"
         assert await turn_completed(db, sid)
@@ -1900,13 +1843,7 @@ async def _reconnect_after_sandbox_restart(db, fake, *, wipe: bool):
     fake.wipe() if wipe else fake.restart()
     async with db() as s:
         repo = WorkbenchRepository(s)
-        async with repo.transaction():
-            await repo.enqueue_command(
-                session_id=sid,
-                sandbox_id=sb,
-                kind="turn.start",
-                payload={"text": "hello again", "request_id": "req-2", "by": "user"},
-            )
+        await SessionService(repo).accept_user_turn(sid, OWNER, "hello again", "req-2")
     await runner.run_once()
     assert await turn_completed(db, sid)
     return runner, sb, sid, old_thread
@@ -2490,17 +2427,9 @@ async def test_codex_question_becomes_a_card_and_the_answer_goes_back(db):
         await runner.run_once()
         async with db() as s:
             repo = WorkbenchRepository(s)
-            async with repo.transaction():
-                await repo.enqueue_command(
-                    session_id=sid,
-                    sandbox_id=sb,
-                    kind="turn.start",
-                    payload={
-                        "text": "NEED_QUESTION please",
-                        "request_id": "req-q",
-                        "by": "user",
-                    },
-                )
+            await SessionService(repo).accept_user_turn(
+                sid, OWNER, "NEED_QUESTION please", "req-q"
+            )
         await _pump(runner, 3)
 
         async def opened():

@@ -613,7 +613,6 @@ async def test_bound_turn_claims_retain_requeues_and_refuse_late_results(
 ):
     monkeypatch.setattr(desk, "_CLAIMS_PER_PAGE", 1)
     staff, other, key, first, _, _ = await start(db, monkeypatch, "accepted")
-    assert first.continuation.claims.since_submission
     assert not first.continuation.claims.items
     command = first.facts["command_id"]
     runner = "private-runner"
@@ -722,17 +721,9 @@ async def test_bound_turn_claims_retain_requeues_and_refuse_late_results(
     assert updated.continuation.claims == final.continuation.claims
 
 
-async def test_history_does_not_infer_old_claims_or_cross_request_proof(
-    db, monkeypatch
-):
+async def test_history_rejects_cross_request_proof(db, monkeypatch):
     staff, _, key, first, _, _ = await start(db, monkeypatch, "accepted")
-    async with db.begin() as s:
-        await s.execute(text("UPDATE workbench_turn_requests SET tracks_claims=false"))
-    legacy = await call(db, desk.inspect_issue, staff, key)
-    assert (
-        not legacy.continuation.claims.since_submission
-        and not legacy.continuation.claims.items
-    )
+    assert not first.continuation.claims.items
     async with db() as s:
         repo = WorkbenchRepository(s)
         async with repo.transaction():

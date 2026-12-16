@@ -25,7 +25,7 @@ from app.infrastructure.workbench.repository import WorkbenchRepository
 async def test_same_model_invocation_is_not_redispatched_and_method_output_is_typed(
     db, outcome
 ):
-    _, factory, remote, sid, sandbox, fake, runner = await setup(db)
+    _, factory, remote, sid, _, fake, runner = await setup(db)
     fake.twice, fake.repeat_identity = True, True
     if outcome == "unknown":
         remote.fail = True
@@ -38,7 +38,7 @@ async def test_same_model_invocation_is_not_redispatched_and_method_output_is_ty
 
         remote.call = wrong_output
     try:
-        await start_turn(db, runner, sid, sandbox)
+        await start_turn(db, runner, sid)
         call = await wait_call(db, sid)
         assert call, fake.failures
         async with AsyncClient(
@@ -77,7 +77,7 @@ async def test_same_model_invocation_is_not_redispatched_and_method_output_is_ty
 async def test_model_approval_rechecks_live_context_and_authority(db, change):
     frozen, factory, remote, sid, sandbox, fake, runner = await setup(db)
     try:
-        await start_turn(db, runner, sid, sandbox)
+        await start_turn(db, runner, sid)
         call = await wait_call(db, sid)
         assert call, fake.failures
         async with db() as session:
@@ -130,9 +130,9 @@ async def test_model_approval_rechecks_live_context_and_authority(db, change):
 
 
 async def test_gateway_rejects_unobserved_identity_and_changed_arguments(db):
-    _, _, remote, sid, sandbox, fake, runner = await setup(db)
+    _, _, remote, sid, _, fake, runner = await setup(db)
     try:
-        await start_turn(db, runner, sid, sandbox)
+        await start_turn(db, runner, sid)
         call = await wait_call(db, sid)
         assert call, fake.failures
         invocation = call["detail"]["invocation"]

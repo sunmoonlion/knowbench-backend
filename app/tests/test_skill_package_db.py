@@ -291,20 +291,9 @@ async def test_runner_reuses_mcp_subscription_and_refreshes_turn_scope(db):
                     await service(repo).action(
                         OWNER, skill["id"], AssetAction(revision=1, action="disable")
                     )
-                await SessionService(repo).record_user_turn_requested(
-                    sid, owner_actor_id=OWNER, text="hello", request_id=request_id
+                await SessionService(repo).accept_user_turn(
+                    sid, OWNER, "hello", request_id
                 )
-                async with repo.transaction():
-                    await repo.enqueue_command(
-                        session_id=sid,
-                        sandbox_id=sandbox,
-                        kind="turn.start",
-                        payload={
-                            "text": "hello",
-                            "request_id": request_id,
-                            "by": "user",
-                        },
-                    )
             assert await runner.run_once() == 1
             scope = runner.links[sandbox].capability_scopes[thread]
 

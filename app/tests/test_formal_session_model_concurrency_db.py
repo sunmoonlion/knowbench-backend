@@ -49,12 +49,12 @@ async def test_session_state_lock_allows_event_foreign_key_and_cursor_progress(d
 async def test_deselect_waits_for_approval_then_blocks_a_dispatch_still_negotiating(
     db, monkeypatch
 ):
-    _, factory, remote, sid, sandbox, fake, runner = await setup(db)
+    _, factory, remote, sid, _, fake, runner = await setup(db)
     entered, release, saving = asyncio.Event(), asyncio.Event(), asyncio.Event()
     saved = asyncio.Event()
     tasks = []
     try:
-        await start_turn(db, runner, sid, sandbox)
+        await start_turn(db, runner, sid)
         call = await wait_call(db, sid)
         assert call, fake.failures
         async with db() as session:
@@ -105,10 +105,14 @@ async def test_deselect_waits_for_approval_then_blocks_a_dispatch_still_negotiat
             release.set()
             response, _ = await asyncio.wait_for(asyncio.gather(approve, save), 10)
             assert response.status_code == 200, response.text
-        assert response.json()["status"] == "failed"
+        assert response.json()["status"] == "not_dispatched"
         assert not remote.calls
         async with db() as session:
-            selected = await factory(WorkbenchRepository(session)).selection(OWNER, sid)
+            repo = WorkbenchRepository(session)
+            current = await repo.capability_call(OWNER, call["id"])
+            assert current["status"] == "not_dispatched"
+            assert current["business_decision"]["choice"] == "accept"
+            selected = await factory(repo).selection(OWNER, sid)
             assert selected["formal_methods"] == []
     finally:
         release.set()
@@ -124,7 +128,7 @@ async def test_result_rechecks_token_after_waiting_for_conversation(db):
     entered, release = asyncio.Event(), asyncio.Event()
     task = None
     try:
-        await start_turn(db, runner, sid, sandbox)
+        await start_turn(db, runner, sid)
         call = await wait_call(db, sid)
         assert call, fake.failures
         config = fake.thread_configs[call["detail"]["invocation"]["thread_id"]][

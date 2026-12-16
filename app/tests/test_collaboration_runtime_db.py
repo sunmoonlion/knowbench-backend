@@ -131,7 +131,7 @@ async def test_no_default_no_intake_or_hidden_queue(db, monkeypatch):
             )
         with pytest.raises(AgentUnavailable):
             await Ledger(repo).handover(handover(sid), owner_actor_id=OWNER)
-        assert await repo.user_turn_receipt(sid, "test-request") is None
+        assert await repo.accepted_request(OWNER, "test-request") is None
         assert (await repo.get_session(sid))["wheel"] == "user"
         assert await repo.list_tasks(owner_actor_id=OWNER) == []
 

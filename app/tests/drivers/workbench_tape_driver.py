@@ -110,7 +110,7 @@ def start_taping() -> None:
     SandboxLink.on_server_request = on_server_request  # type: ignore[method-assign]
 
 
-async def decline_pending(factory, runner, sandbox, sid) -> int:
+async def decline_pending(factory, runner, sid) -> int:
     """有等着批准的就拒绝，好让这一轮结束。磁带里已经录下了请求。"""
     answered = 0
     async with factory() as s:
@@ -171,23 +171,14 @@ def store_recording(out: Path, body: str, conversations: dict) -> bool:
     return True
 
 
-async def say(factory, runner, sandbox, sid, prompt, *, timeout=300) -> dict[str, Any]:  # noqa: ASYNC109
+async def say(factory, runner, sid, prompt, *, timeout=300) -> dict[str, Any]:  # noqa: ASYNC109
     seen = await events_of(factory, sid)
     mark = int(seen[-1]["cursor"]) if seen else 0
     start = len(tape)
     request_id = uuid.uuid4().hex
     async with factory() as s:
         repo = WorkbenchRepository(s)
-        await SessionService(repo).record_user_turn_requested(
-            sid, owner_actor_id=OWNER, text=prompt, request_id=request_id
-        )
-        async with repo.transaction():
-            await repo.enqueue_command(
-                session_id=sid,
-                sandbox_id=sandbox,
-                kind="turn.start",
-                payload={"text": prompt, "request_id": request_id, "by": "user"},
-            )
+        await SessionService(repo).accept_user_turn(sid, OWNER, prompt, request_id)
     deadline = time.time() + timeout
     outcome = None
     declined = 0
@@ -196,7 +187,7 @@ async def say(factory, runner, sandbox, sid, prompt, *, timeout=300) -> dict[str
         fresh = await events_of(factory, sid, mark)
         outcome = turn_outcome(fresh)
         if outcome is None:
-            declined += await decline_pending(factory, runner, sandbox, sid)
+            declined += await decline_pending(factory, runner, sid)
     await pump(runner, 1)  # 用量的通知可能晚于这一轮结束
     messages = tape[start:]
     kinds = [
@@ -323,7 +314,7 @@ async def main() -> int:
                 await pump(runner, 2)
                 turns = []
                 for prompt in spec["prompts"]:
-                    turns.append(await say(factory, runner, sandbox, sid, prompt))
+                    turns.append(await say(factory, runner, sid, prompt))
                 recorded[name] = {
                     "kind": spec["kind"],
                     "in_project": spec["in_project"],

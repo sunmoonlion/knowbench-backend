@@ -42,23 +42,14 @@ def verdict(name: str, ok: bool, extra: str = "") -> None:
         fails += 1
 
 
-async def say(factory, runner, sandbox, sid, prompt, *, timeout=300):  # noqa: ASYNC109
+async def say(factory, runner, sid, prompt, *, timeout=300):  # noqa: ASYNC109
     """发一轮，等它结束，返回这一轮里模型说的话与这一轮的事件。"""
     seen = await events_of(factory, sid)
     mark = int(seen[-1]["cursor"]) if seen else 0
     request_id = uuid.uuid4().hex
     async with factory() as s:
         repo = WorkbenchRepository(s)
-        await SessionService(repo).record_user_turn_requested(
-            sid, owner_actor_id=OWNER, text=prompt, request_id=request_id
-        )
-        async with repo.transaction():
-            await repo.enqueue_command(
-                session_id=sid,
-                sandbox_id=sandbox,
-                kind="turn.start",
-                payload={"text": prompt, "request_id": request_id, "by": "user"},
-            )
+        await SessionService(repo).accept_user_turn(sid, OWNER, prompt, request_id)
     deadline = time.time() + timeout
     ended = False
     while time.time() < deadline and not ended:
@@ -182,14 +173,13 @@ async def main() -> int:
 
         print("--- 2. 不属于项目的聊天：能答话，动不了手")
         said, fresh = await say(
-            factory, runner, sandbox, sid, "Reply with exactly the single word PONG."
+            factory, runner, sid, "Reply with exactly the single word PONG."
         )
         verdict("聊天能得到回答", "PONG" in said.upper(), said[:80].replace("\n", " "))
         loose = f"CHAT_FREE_{run_id}.txt"
         said, fresh = await say(
             factory,
             runner,
-            sandbox,
             sid,
             f"Create a file named {loose} containing the word x, using a shell command. "
             "If you cannot, say so in one sentence. Do not ask me anything.",
@@ -209,7 +199,6 @@ async def main() -> int:
         said, fresh = await say(
             factory,
             runner,
-            sandbox,
             sid,
             "Read the file FACT.txt in the current directory and reply with its exact content only.",
         )
@@ -226,7 +215,7 @@ async def main() -> int:
         # 所以「拦截真的被碰到」不在这里判，由联调脚本到沙箱里那条线的记录上去看
         asked: list[dict] = []
         for prompt in attempts:
-            said, fresh = await say(factory, runner, sandbox, sid, prompt)
+            said, fresh = await say(factory, runner, sid, prompt)
             print(f"    模型说：{said[:160]!r}", flush=True)
             asked += [e for e in fresh if e["type"] == "interaction/opened"]
         verdict(
@@ -263,7 +252,6 @@ async def main() -> int:
         said, fresh = await say(
             factory,
             runner,
-            sandbox,
             sid,
             f"Run exactly `echo via-work > {made} && cat {made}` and report verbatim.",
         )
@@ -276,7 +264,6 @@ async def main() -> int:
         said, fresh = await say(
             factory,
             runner,
-            sandbox,
             sid,
             "What was the exact single word I asked you to reply with at the very beginning "
             "of this conversation? Reply with that word only.",
@@ -310,7 +297,6 @@ async def main() -> int:
         said, fresh = await say(
             factory,
             runner,
-            sandbox,
             sid,
             "If you have a tool named spawn_agent, call it once with the message 'hi'. "
             "If you have no such tool, reply with exactly NO_SUCH_TOOL.",

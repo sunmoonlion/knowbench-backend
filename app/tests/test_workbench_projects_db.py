@@ -443,12 +443,8 @@ async def test_the_first_message_names_the_conversation(db):
     first = "恒瑞医药 2023 到 2025 年的盈利能力怎么样，和同行比呢，请给出数据"
     async with db() as s:
         service = SessionService(WorkbenchRepository(s))
-        await service.record_user_turn_requested(
-            chat["session_id"], owner_actor_id=OWNER, text=first, request_id="r1"
-        )
-        await service.record_user_turn_requested(
-            chat["session_id"], owner_actor_id=OWNER, text="第二句", request_id="r2"
-        )
+        await service.accept_user_turn(chat["session_id"], OWNER, first, "r1")
+        await service.accept_user_turn(chat["session_id"], OWNER, "第二句", "r2")
         named = await WorkbenchRepository(s).get_session(chat["session_id"])
         assert named["title"] == first[:30].rstrip() + "…"
         assert len(named["title"]) <= 31
@@ -619,11 +615,8 @@ async def test_while_the_expert_works_others_may_chat_but_not_work(db):
         )
 
         async def say(session):
-            return await service.record_user_turn_requested(
-                session["session_id"],
-                owner_actor_id=OWNER,
-                text="继续",
-                request_id=str(uuid.uuid4()),
+            return await service.accept_user_turn(
+                session["session_id"], OWNER, "继续", str(uuid.uuid4())
             )
 
         with pytest.raises(WheelHeldByOther):  # AT-INV-13
@@ -631,7 +624,7 @@ async def test_while_the_expert_works_others_may_chat_but_not_work(db):
         with pytest.raises(ProjectHeldByExpert) as refused:
             await say(working)
         assert refused.value.details["active_task_id"] == task["task_id"]
-        await say(chatting)
+        _, chat_turn = await say(chatting)
         await say(outside)
         await paired(db)
         change = WorkConversion(repo, FakeAgent({"type": "dir"}))
@@ -641,12 +634,21 @@ async def test_while_the_expert_works_others_may_chat_but_not_work(db):
             task["task_id"], control="runtime", owner_actor_id=OWNER
         )
         await say(working)
+        with pytest.raises(ProjectBusy):
+            await change.preview(chatting["session_id"], OWNER, made["id"])
+        stopped = await service.interrupt_user_turn(
+            chatting["session_id"],
+            OWNER,
+            None,
+            request_id=chat_turn["request_id"],
+            operation_id=str(uuid.uuid4()),
+        )
+        assert stopped["status"] == "cancelled"
         review = await change.preview(chatting["session_id"], OWNER, made["id"])
         await change.confirm(chatting["session_id"], OWNER, review)
 
 
-# ---------------------------------------------------------------- 旧入口与旧数据
-async def test_the_old_way_of_creating_a_session_still_works_and_gets_a_project(db):
+async def test_bound_sessions_distinguish_owner_devices_and_enforce_allowed_roots(db):
     env, _, sid = await seed(db)
     _, _, second = await seed(db, root="/home/u/research/proj")
     async with db() as s:

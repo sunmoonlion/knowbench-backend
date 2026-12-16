@@ -65,27 +65,13 @@ async def setup(db, *, kind="chat", selected=True):
     return frozen, factory, remote, sid, sandbox, fake, runner
 
 
-async def start_turn(db, runner, sid, sandbox):
+async def start_turn(db, runner, sid):
     async with db() as session:
         repo = WorkbenchRepository(session)
         request_id = "user-model-" + uuid4().hex
-        await SessionService(repo).record_user_turn_requested(
-            sid,
-            owner_actor_id=OWNER,
-            text="Use the selected method",
-            request_id=request_id,
+        await SessionService(repo).accept_user_turn(
+            sid, OWNER, "Use the selected method", request_id
         )
-        async with repo.transaction():
-            await repo.enqueue_command(
-                session_id=sid,
-                sandbox_id=sandbox,
-                kind="turn.start",
-                payload={
-                    "text": "Use the selected method",
-                    "request_id": request_id,
-                    "by": "user",
-                },
-            )
     await runner.run_once()
 
 

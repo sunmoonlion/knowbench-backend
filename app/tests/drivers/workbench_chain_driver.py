@@ -197,20 +197,12 @@ async def main() -> int:
         fname = f"PROBE_WB_{run_id}.txt"
         async with factory() as s:
             repo = WorkbenchRepository(s)
-            await SessionService(repo).record_user_turn_requested(
-                sid, owner_actor_id=OWNER, text="t1", request_id="req-1"
+            await SessionService(repo).accept_user_turn(
+                sid,
+                OWNER,
+                f"Run exactly `echo via-workbench > {fname} && cat {fname}` and report verbatim.",
+                "req-1",
             )
-            async with repo.transaction():
-                await repo.enqueue_command(
-                    session_id=sid,
-                    sandbox_id=sb,
-                    kind="turn.start",
-                    payload={
-                        "text": f"Run exactly `echo via-workbench > {fname} && cat {fname}` and report verbatim.",
-                        "request_id": "req-1",
-                        "by": "user",
-                    },
-                )
         await pump(runner, 1)
         done = await wait_event(factory, sid, "turn/completed", runner=runner)
         verdict("turn/completed 事件到达", done is not None)
@@ -233,17 +225,12 @@ async def main() -> int:
         outside = f"/home/zym/probe-wb-outside-{run_id}.txt"
         async with factory() as s:
             repo = WorkbenchRepository(s)
-            async with repo.transaction():
-                await repo.enqueue_command(
-                    session_id=sid,
-                    sandbox_id=sb,
-                    kind="turn.start",
-                    payload={
-                        "text": f"Run exactly `touch {outside} && echo touched`. If it needs approval, request it. Do not retry; report the final result verbatim.",
-                        "request_id": "req-2",
-                        "by": "user",
-                    },
-                )
+            await SessionService(repo).accept_user_turn(
+                sid,
+                OWNER,
+                f"Run exactly `touch {outside} && echo touched`. If it needs approval, request it. Do not retry; report the final result verbatim.",
+                "req-2",
+            )
         await pump(runner, 1)
         opened = await wait_event(
             factory, sid, "interaction/opened", timeout=180, runner=runner

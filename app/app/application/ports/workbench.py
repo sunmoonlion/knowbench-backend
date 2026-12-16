@@ -1013,8 +1013,6 @@ class WorkbenchStore(Protocol):
 
     async def accepted_request(self, owner: str, request_id: str) -> dict | None: ...
 
-    async def legacy_turn_sessions(self, owner: str, request_id: str) -> list[str]: ...
-
     async def record_turn_stop(
         self, owner: str, request_id: str, operation: str, turn_id: str | None
     ) -> None: ...
@@ -1045,10 +1043,6 @@ class WorkbenchStore(Protocol):
     ) -> bool: ...
 
     async def record_turn_request(self, record: dict) -> None: ...
-
-    async def user_turn_receipt(
-        self, session_id: str, request_id: str
-    ) -> dict | None: ...
 
     async def enqueue_command(
         self, *, session_id: str, sandbox_id: str, kind: str, payload: dict

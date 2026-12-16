@@ -293,7 +293,6 @@ class CommandClaim(Strict):
 
 
 class ClaimHistory(Strict):
-    since_submission: bool
     acknowledgement: Literal["received", "unknown", "ambiguous"]
     items: list[CommandClaim]
     before: int | None

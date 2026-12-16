@@ -100,7 +100,7 @@ async def test_failed_acceptance_does_not_strand_a_session_or_dispatch(
         assert await service.lookup_turn(OWNER, request) == receipt
 
 
-async def test_old_event_without_dispatch_reference_is_never_requeued(db):
+async def test_only_the_accepted_request_can_bind_a_retry(db):
     from uuid import uuid4
 
     from app.application.workbench.session_service import SessionService
@@ -111,17 +111,113 @@ async def test_old_event_without_dispatch_reference_is_never_requeued(db):
     async with db() as session:
         repo = WorkbenchRepository(session)
         svc = SessionService(repo)
-        original = await svc.record_user_turn_requested(
-            sid, owner_actor_id=OWNER, text="legacy", request_id=request
-        )
-        _, receipt = await svc.accept_user_turn(sid, OWNER, "legacy", request)
-        assert (
-            receipt["command_id"] is None
-            and receipt["status"] == "verification_required"
-        )
-        assert receipt["cursor"] == original["cursor"]
+        _, original = await svc.accept_user_turn(sid, OWNER, "same", request)
+        _, replay = await svc.accept_user_turn(sid, OWNER, "same", request)
+        assert replay == {**original, "_replay": True}
         with pytest.raises(IdempotencyConflict):
-            await svc.accept_user_turn(
-                None, OWNER, "legacy", request, first_kind="chat"
+            await svc.accept_user_turn(None, OWNER, "same", request, first_kind="chat")
+        with pytest.raises(IdempotencyConflict):
+            await svc.accept_user_turn(sid, OWNER, "different", request)
+        assert (
+            await session.scalar(text("select count(*) from workbench_commands")) == 1
+        )
+        [event] = await repo.list_record_events(
+            session_id=sid, types=("turn/requested",)
+        )
+        assert event["cursor"] == original["cursor"]
+        assert event["payload"]["command_id"] == original["command_id"]
+        assert event["payload"]["agent_dispatch"]
+
+
+@pytest.mark.parametrize("change", ["unbound", "wrong_sender", "different_text"])
+async def test_an_unbound_turn_never_gets_dispatched(db, change):
+    from app.application.workbench.session_service import SessionService
+
+    _, _, sid = await seed(db)
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        _, receipt = await SessionService(repo).accept_user_turn(
+            sid, OWNER, "hello", "req"
+        )
+        async with repo.transaction():
+            if change == "unbound":
+                await session.execute(
+                    text("delete from workbench_turn_requests where command_id=:id"),
+                    {"id": receipt["command_id"]},
+                )
+            else:
+                field, value = (
+                    ("by", "worker")
+                    if change == "wrong_sender"
+                    else ("text", "another")
+                )
+                await session.execute(
+                    text("""update workbench_session_events set payload=payload ||
+                    jsonb_build_object(cast(:field as text),cast(:value as text))
+                    where session_id=:sid and cursor=:cursor"""),
+                    dict(field=field, value=value, sid=sid, cursor=receipt["cursor"]),
+                )
+            await repo.acquire_leases(runner_id="worker", ttl_seconds=60)
+            assert not await repo.claim_commands(claimed_by="worker")
+            assert not await session.scalar(
+                text("select count(*) from workbench_turn_claims")
             )
-        assert not await session.scalar(text("select count(*) from workbench_commands"))
+            assert not await session.scalar(
+                text(
+                    "select count(*) from workbench_commands where dispatched_at is not null"
+                )
+            )
+
+
+async def test_receipt_migration_preserves_the_original_request_and_claim(db):
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from alembic.script import ScriptDirectory
+    from test_workbench_ledger_db import ROOT
+
+    from app.application.workbench.session_service import SessionService
+
+    migration = (
+        ScriptDirectory(str(ROOT / "alembic")).get_revision("20261216_0096").module
+    )
+
+    def migrate(connection, direction):
+        with Operations.context(MigrationContext.configure(connection)):
+            getattr(migration, direction)()
+
+    _, _, sid = await seed(db)
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        svc = SessionService(repo)
+        _, original = await svc.accept_user_turn(sid, OWNER, "hello", "before")
+        async with repo.transaction():
+            await repo.acquire_leases(runner_id="worker", ttl_seconds=60)
+            [cmd] = await repo.claim_commands(claimed_by="worker")
+            assert str(cmd["id"]) == original["command_id"]
+            conn = await s.connection()
+            for direction, expected in (("downgrade", 4), ("upgrade", 0)):
+                await conn.run_sync(migrate, direction)
+                assert (
+                    await s.scalar(
+                        text("""select count(*) from pg_indexes where schemaname=current_schema()
+                    and indexname in ('ix_workbench_turn_command','ix_user_turn_command_history',
+                    'ix_workbench_turn_request','ix_turn_request_history')""")
+                    )
+                    == expected
+                )
+                assert await s.scalar(
+                    text("""select count(*) from information_schema.columns where table_schema=current_schema()
+                    and table_name='workbench_turn_requests' and column_name='tracks_claims'""")
+                ) == int(expected > 0)
+            await repo.require_dispatch(cmd, begin=True)
+            assert (
+                await s.scalar(
+                    text(
+                        "select count(*) from workbench_turn_claims where dispatch_started_at is not null"
+                    )
+                )
+                == 1
+            )
+        _, replay = await svc.accept_user_turn(sid, OWNER, "hello", "before")
+        assert replay == {**original, "_replay": True}
+        assert await s.scalar(text("select count(*) from workbench_commands")) == 1

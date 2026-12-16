@@ -89,20 +89,11 @@ async def open_conversation(db, sandbox, kind, project_id=None):
     return sid
 
 
-async def say(db, runner, sandbox, sid, text, *, blocked=False):
+async def say(db, runner, sid, text, *, blocked=False):
     request_id = uuid.uuid4().hex
     async with db() as s:
         repo = WorkbenchRepository(s)
-        await SessionService(repo).record_user_turn_requested(
-            sid, owner_actor_id=OWNER, text=text, request_id=request_id
-        )
-        async with repo.transaction():
-            await repo.enqueue_command(
-                session_id=sid,
-                sandbox_id=sandbox,
-                kind="turn.start",
-                payload={"text": text, "request_id": request_id, "by": "user"},
-            )
+        await SessionService(repo).accept_user_turn(sid, OWNER, text, request_id)
     assert await runner.run_once() == 1
     if blocked:
         return
@@ -161,7 +152,7 @@ async def test_a_chat_outside_any_project_is_read_only_and_has_no_machine(db):
             "modelProvider": "kimi",
             "allowProviderModelFallback": False,
         }
-        await say(db, runner, sandbox, sid, "毛利率是什么")
+        await say(db, runner, sid, "毛利率是什么")
         turn = sent(fake, "turn/start")[0]
         assert only_settings(turn) == {
             "environments": [],
@@ -188,13 +179,13 @@ async def test_one_thread_goes_from_chat_to_project_to_work(db):
         )
         sid = await open_conversation(db, sandbox, "chat")
         assert await runner.run_once() == 1
-        await say(db, runner, sandbox, sid, "先聊一句")
+        await say(db, runner, sid, "先聊一句")
 
         async with db() as s:
             await SessionService(WorkbenchRepository(s)).attach_project(
                 sid, owner_actor_id=OWNER, project_id=project_id
             )
-        await say(db, runner, sandbox, sid, "看看项目里有什么")
+        await say(db, runner, sid, "看看项目里有什么")
 
         async with db() as s:
             from test_workbench_projects_db import FakeAgent, paired
@@ -203,7 +194,7 @@ async def test_one_thread_goes_from_chat_to_project_to_work(db):
             change = WorkConversion(WorkbenchRepository(s), FakeAgent({"type": "dir"}))
             review = await change.preview(sid, OWNER, project_id)
             await change.confirm(sid, OWNER, review)
-        await say(db, runner, sandbox, sid, "把结论写进 notes.md")
+        await say(db, runner, sid, "把结论写进 notes.md")
 
         turns = sent(fake, "turn/start")
         assert [only_settings(t) for t in turns] == [
@@ -276,7 +267,7 @@ async def test_work_starts_writable_with_the_users_approval_policy(db):
             "modelProvider": "kimi",
             "allowProviderModelFallback": False,
         }
-        await say(db, runner, sandbox, sid, "整理年报要点")
+        await say(db, runner, sid, "整理年报要点")
         assert only_settings(sent(fake, "turn/start")[0]) == {
             "environments": ENVIRONMENT,
             "cwd": DIRECTORY,
@@ -308,7 +299,7 @@ async def test_old_project_chat_does_not_lend_its_directory_to_an_expert(db):
             await s.commit()
         assert await runner.run_once() == 1
         assert sent(fake, "thread/start")[0]["environments"] == []
-        await say(db, runner, sandbox, chat, "恒瑞医药的毛利率")
+        await say(db, runner, chat, "恒瑞医药的毛利率")
         async with db() as s:
             repo = WorkbenchRepository(s)
             with pytest.raises(ConversationChangeRefused):
@@ -440,7 +431,7 @@ async def test_removed_settings_never_control_a_new_thread_or_turn(db):
             "sandbox": "workspace-write",
             "config": {**NO_SIDE_THREADS, **disabled_mcp_config()},
         }
-        await say(db, runner, sandbox, sid, "hello")
+        await say(db, runner, sid, "hello")
         turn = only_settings(sent(fake, "turn/start")[0])
         assert turn["sandboxPolicy"] == WRITE and turn["approvalPolicy"] == "on-request"
         assert turn["cwd"] == "/home/u/research/old"
@@ -466,7 +457,7 @@ async def test_the_same_mode_is_announced_once(db):
         sid = await open_conversation(db, sandbox, "work", project_id)
         assert await runner.run_once() == 1
         for text in ("第一句", "第二句", "第三句"):
-            await say(db, runner, sandbox, sid, text)
+            await say(db, runner, sid, text)
         assert len(sent(fake, "turn/start")) == 3
         assert len(sent(fake, "thread/inject_items")) == 1
         await closing(runner)
@@ -486,7 +477,7 @@ async def test_unavailable_duty_stops_before_the_model_turn(db):
         )
         sid = await open_conversation(db, sandbox, "chat", project_id)
         assert await runner.run_once() == 1
-        await say(db, runner, sandbox, sid, "看看项目里有什么", blocked=True)
+        await say(db, runner, sid, "看看项目里有什么", blocked=True)
         assert not sent(fake, "turn/start")
         assert len(sent(fake, "thread/inject_items")) == 1
         async with db() as s:
@@ -515,7 +506,7 @@ async def test_a_resumed_thread_keeps_side_threads_off(db):
         assert client is not None
         await client.close()
         fake.restart()
-        await say(db, runner, sandbox, sid, "接着做")
+        await say(db, runner, sid, "接着做")
         resumed = sent(fake, "thread/resume")
         assert resumed
         assert all(

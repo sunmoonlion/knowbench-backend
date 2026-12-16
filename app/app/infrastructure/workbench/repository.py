@@ -128,9 +128,8 @@ _READY_HOST = (
     "(host.status='ready' OR (NOT host.provisioned AND host.status='registered'))"
 )
 
-# c is a command, s its owning session. A reserved identity cannot borrow a
-# default route, even from old payloads inserted before API validation. For
-# mapped requests the original assignment must still equal the queued one.
+# A user turn is executable only with the exact request and event accepted
+# alongside this command. Do not infer ownership from the text or request id.
 _COMMAND_ROUTE = (
     _SESSION_ROUTE
     + f"""
@@ -148,19 +147,17 @@ _COMMAND_ROUTE = (
               AND (ack.payload->>'command_id'=c.id::text
                    OR ack.payload->>'request_id'=c.payload->>'request_id')
         )))
-        AND NOT EXISTS (
+        AND EXISTS (
             SELECT 1 FROM workbench_turn_requests req
-            LEFT JOIN workbench_session_events original ON original.session_id=req.session_id
+            JOIN workbench_session_events original ON original.session_id=req.session_id
                 AND original.cursor=req.cursor AND original.event_type='turn/requested'
-            WHERE req.command_id=c.id AND (
-                req.owner_actor_id IS DISTINCT FROM s.owner_actor_id
-                OR req.session_id IS DISTINCT FROM c.session_id
-                OR req.request_id IS DISTINCT FROM c.payload->>'request_id'
-                OR original.payload->>'command_id' IS DISTINCT FROM c.id::text
-                OR original.payload->>'request_id' IS DISTINCT FROM req.request_id
-                OR original.payload->'agent_dispatch' IS DISTINCT FROM c.payload->'agent_dispatch'
-                OR original.payload->>'text' IS DISTINCT FROM c.payload->>'text'
-            )
+            WHERE req.command_id=c.id AND req.owner_actor_id=s.owner_actor_id
+                AND req.session_id=c.session_id AND req.request_id=c.payload->>'request_id'
+                AND original.payload->>'command_id'=c.id::text
+                AND original.payload->>'request_id'=req.request_id
+                AND original.payload->>'by'='user' AND c.payload->>'by'='user'
+                AND original.payload->'agent_dispatch'=c.payload->'agent_dispatch'
+                AND original.payload->>'text'=c.payload->>'text'
         )
     ))
 """
@@ -369,7 +366,7 @@ _LOOKUP_BOUND = f"""
     h.outcome='check' AND h.native_binding IS NOT NULL AND h.recovered_at IS NULL
     AND c.status='failed' AND c.kind='turn.start' AND c.dispatch_state='check'
     AND c.capability_scope IS NULL AND h.request_id=c.payload->>'request_id'
-    AND r.tracks_claims AND NOT EXISTS (
+    AND NOT EXISTS (
         SELECT 1 FROM workbench_interactions i WHERE i.session_id=s.id AND i.status='pending'
     )
     AND b.status IN ('registered','ready') AND b.codex_version=:native_version
@@ -4611,25 +4608,6 @@ class WorkbenchRepository(
         row = result.mappings().first()
         return dict(row) if row else None
 
-    async def legacy_turn_sessions(self, owner: str, request_id: str) -> list[str]:
-        # Pre-migration entries may have only an event or only a command.
-        # Even an ambiguous match prevents a fresh dispatch.
-        result = await self.session.execute(
-            text("""
-            SELECT s.id FROM workbench_sessions s
-            WHERE s.owner_actor_id=:owner AND (
-              EXISTS(SELECT 1 FROM workbench_session_events e
-               WHERE e.session_id=s.id AND e.event_type IN ('turn/requested','turn/accepted')
-               AND coalesce(e.payload->>'by','user')='user' AND e.payload->>'request_id'=:request)
-              OR EXISTS(SELECT 1 FROM workbench_commands c
-               WHERE c.session_id=s.id AND c.kind='turn.start'
-               AND coalesce(c.payload->>'by','user')='user' AND c.payload->>'request_id'=:request))
-            LIMIT 2
-        """),
-            {"owner": owner, "request": request_id},
-        )
-        return [str(i) for i in result.scalars()]
-
     async def record_turn_stop(
         self, owner: str, request_id: str, operation: str, turn_id: str | None
     ) -> None:
@@ -4759,25 +4737,6 @@ class WorkbenchRepository(
             record,
         )
 
-    async def user_turn_receipt(self, session_id: str, request_id: str) -> dict | None:
-        result = await self.session.execute(
-            text("""
-            SELECT e.cursor, e.payload->>'text' AS text,
-                   coalesce(e.payload->>'command_id', (
-                       SELECT c.id::text FROM workbench_commands c WHERE c.session_id=e.session_id
-                         AND c.kind='turn.start' AND c.payload->>'request_id'=:request_id
-                         AND c.payload->>'text'=e.payload->>'text'
-                       ORDER BY c.created_at, c.id LIMIT 1
-                   )) AS command_id
-            FROM workbench_session_events e WHERE e.session_id=:session AND e.event_type='turn/requested'
-                AND coalesce(e.payload->>'by','user')='user' AND e.payload->>'request_id'=:request_id
-            ORDER BY e.cursor LIMIT 1
-        """),
-            {"session": session_id, "request_id": request_id},
-        )
-        row = result.mappings().first()
-        return dict(row) if row is not None else None
-
     async def enqueue_command(
         self, *, session_id: str, sandbox_id: str, kind: str, payload: dict
     ) -> str:
@@ -4794,13 +4753,6 @@ class WorkbenchRepository(
             raise StaleStateVersion("Command has no matching session and sandbox")
         target, owner = row
         collaboration_runtime.reject_identity(payload)
-        if kind == "turn.start" and "agent_dispatch" not in payload:
-            assigned = collaboration_runtime.runtime.admit_conversation(
-                target,
-                ai_role=INTERACTOR,
-                rules=await self.collaboration_rules(str(owner)),
-            ).bind(await self.get_prefs(str(owner)))
-            payload = {**payload, "agent_dispatch": assigned.record()}
         if kind in ("task.drive", "task.reconnect", "approval.respond"):
             control = await self.session.execute(
                 text("""

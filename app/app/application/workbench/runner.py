@@ -3849,9 +3849,9 @@ class Runner:
         if kind == "turn.start":
             assert agent is not None
             session = await self._ensure_session_thread(link, client, session)
-            if session["wheel"] != payload.get("by", "user"):
+            if session["wheel"] != payload["by"]:
                 raise RuntimeError(
-                    f"wheel is held by {session['wheel']}; turn by {payload.get('by', 'user')} refused"
+                    f"wheel is held by {session['wheel']}; turn by {payload['by']} refused"
                 )
             plan = await self.turn_plan(
                 session=session, scene=ExecutionScene.CONVERSATION
@@ -3881,13 +3881,15 @@ class Runner:
                 row = await repo.accepted_request(
                     str(current["owner_actor_id"]), payload["request_id"]
                 )
-                if row and (
-                    str(row["command_id"]) != cmd["id"]
+                if (
+                    not row
+                    or str(row["session_id"]) != str(session_id)
+                    or str(row["command_id"]) != cmd["id"]
                     or row["session_revision"] != current["state_version"]
                     or row["ack_count"]
                 ):
                     raise StaleStateVersion("Start already acknowledged or replaced")
-                if row and row["operation_id"]:
+                if row["operation_id"]:
                     await SessionService(repo).bind_user_interrupt(current, row)
                     await repo.withdraw_prepared_start(cmd)
                     await repo.append_event(
@@ -3901,9 +3903,7 @@ class Runner:
                     )
                     return
                 if (
-                    row
-                    and row.get("tracks_claims")
-                    and not prepared_scope
+                    not prepared_scope
                     and not capability_inputs
                     and session["kind"] in ("chat", "work")
                     and link.sandbox.get("codex_version") == CODEX_VERSION

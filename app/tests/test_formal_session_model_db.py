@@ -25,9 +25,9 @@ from app.infrastructure.workbench.repository import WorkbenchRepository
 async def test_model_method_uses_user_turn_exact_approval_and_typed_result(
     db, kind, decision
 ):
-    frozen, factory, remote, sid, sandbox, fake, runner = await setup(db, kind=kind)
+    frozen, factory, remote, sid, _, fake, runner = await setup(db, kind=kind)
     try:
-        await start_turn(db, runner, sid, sandbox)
+        await start_turn(db, runner, sid)
         call = await wait_call(db, sid)
         assert call is not None, fake.failures
         assert call["detail"]["execution_kind"] == "formal_method_model"

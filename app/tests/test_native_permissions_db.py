@@ -18,6 +18,7 @@ from test_workbench_runner_db import (
     wait_for,
 )
 
+from app.application.workbench.session_service import SessionService
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
 
@@ -264,17 +265,9 @@ async def test_changed_file_before_decision_not_consumed(db):
     try:
         async with db() as s:
             repo = WorkbenchRepository(s)
-            async with repo.transaction():
-                await repo.enqueue_command(
-                    session_id=sid,
-                    sandbox_id=sb,
-                    kind="turn.start",
-                    payload={
-                        "text": "NEED_FILE_APPROVAL",
-                        "request_id": str(uuid4()),
-                        "by": "user",
-                    },
-                )
+            await SessionService(repo).accept_user_turn(
+                sid, OWNER, "NEED_FILE_APPROVAL", str(uuid4())
+            )
         await _pump(runner)
         [it] = await _pending(db, sid, "tool_approval")
         proposal = it["prompt"]["subject"]

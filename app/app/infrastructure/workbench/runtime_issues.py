@@ -473,7 +473,6 @@ async def _claim_history(
         for r in rows[:_CLAIMS_PER_PAGE]
     ]
     return ClaimHistory(
-        since_submission=receipt["tracks_claims"],
         acknowledgement="received"
         if receipt["ack_count"] == 1 and receipt["turn_id"]
         else "ambiguous"
