@@ -37,6 +37,7 @@ from app.domain.workbench.errors import (
     KnowbotInvalid,
     ProjectDirectoryMissing,
     ProjectRequired,
+    RootOutsideWhitelist,
     StaleStateVersion,
     WheelHeldByOther,
 )
@@ -54,7 +55,11 @@ from app.domain.workbench.method_plan import AnyMethodPlan
 from app.domain.workbench.models import Budget, HandoverRequest, InteractionPrompt
 from app.domain.workbench.ordinary_expert import ORDINARY_SOURCE, ConsumerPlan
 from app.domain.workbench.packs import current_pack_version
-from app.domain.workbench.projects import link_online
+from app.domain.workbench.projects import (
+    link_online,
+    matches_project_directory,
+    workspace_allowed,
+)
 from app.domain.workbench.scheduling import ProjectLane, lane_of
 from app.domain.workbench.source_tasks import PACK_SOURCE, SourceTask
 from app.domain.workbench.states import (
@@ -289,27 +294,30 @@ class Ledger:
                 )
             if session["environment_id"] is None:
                 raise ProjectDirectoryMissing("choose a working directory first")
-            environment = await self.repo.get_environment(
-                str(session["environment_id"]), owner_actor_id=owner_actor_id
-            )
-            if not link_online(environment):
-                raise EnvironmentOffline(
-                    "the machine of this project is offline; the expert works on it",
-                    environment_id=str(session["environment_id"]),
-                )
             # 项目内分析串行；只读目录查找用独立队列，同队列后到者等待。
             project = await self.repo.get_project(
                 str(session["project_id"]),
                 owner_actor_id=owner_actor_id,
                 for_update=True,
             )
-            if (
-                project.get("archived_at")
-                or project["environment_id"] != session["environment_id"]
+            if project.get("archived_at") or not matches_project_directory(
+                session, project
             ):
                 raise ConversationChangeRefused(
                     "restore and verify the original expert project"
                 )
+            environment = await self.repo.get_environment(
+                str(session["environment_id"]),
+                owner_actor_id=owner_actor_id,
+                for_update=True,
+            )
+            if not link_online(environment):
+                raise EnvironmentOffline(
+                    "the machine of this project is offline; the expert works on it",
+                    environment_id=str(session["environment_id"]),
+                )
+            if not workspace_allowed(environment, project["workspace_root"]):
+                raise RootOutsideWhitelist("verify the original workspace")
             busy = await self.repo.active_task_of_project(
                 str(session["project_id"]), lane=lane_of(req.profile_id)
             )
@@ -781,33 +789,59 @@ class Ledger:
                 )
             return {"task_id": task_id, "state": target, "state_version": new_version}
 
+    async def environment_wait(
+        self, task_id: str, *, session_id: str, environment_id: str, lock: bool = False
+    ) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        """核对原任务、原会话及原目录。探测不持锁，恢复与心跳都先锁设备再锁任务。"""
+        session = await self.repo.get_session(session_id)
+        if (
+            str(session.get("environment_id")) != environment_id
+            or str(session.get("active_task_id")) != task_id
+            or session["wheel"] != Wheel.runtime
+            or not session.get("project_id")
+        ):
+            return None
+        owner = str(session["owner_actor_id"])
+        environment = await self.repo.get_environment(
+            environment_id, owner_actor_id=owner, for_update=lock
+        )
+        if not link_online(environment):
+            return None
+        task = await self.repo.get_task(task_id, owner_actor_id=owner, for_update=lock)
+        if (
+            str(task["session_id"]) != session_id
+            or str(task.get("environment_id")) != environment_id
+            or task.get("project_id") != session["project_id"]
+            or task.get("project_root") != session.get("project_root")
+            or task["state"] != TaskState.WAITING
+            or task.get("waiting_reason") != WaitingReason.ENVIRONMENT
+            or task.get("cancel_requested_at") is not None
+            or task.get("active_attempt_id") is not None
+            or task.get("active_interaction_id") is not None
+        ):
+            return None
+        project = await self.repo.get_project(
+            str(session["project_id"]), owner_actor_id=owner
+        )
+        if (
+            project.get("archived_at")
+            or not matches_project_directory(session, project)
+            or not workspace_allowed(environment, project["workspace_root"])
+        ):
+            return None
+        return task, session
+
     async def resume_environment(
         self, task_id: str, *, session_id: str, environment_id: str
     ) -> bool:
         """runner 已核对执行环境 ready。恢复与排队同一事务，重复/取消竞争只生效一次。"""
         async with self.repo.transaction():
-            task = await self.repo.get_task(task_id, for_update=True)
-            if (
-                str(task["session_id"]) != session_id
-                or task["state"] != TaskState.WAITING
-                or task.get("waiting_reason") != WaitingReason.ENVIRONMENT
-                or task.get("cancel_requested_at") is not None
-                or task.get("active_attempt_id") is not None
-                or task.get("active_interaction_id") is not None
-            ):
-                return False
-            session = await self.repo.get_session(session_id)
-            if (
-                str(session.get("environment_id")) != environment_id
-                or str(session.get("active_task_id")) != task_id
-                or session["wheel"] != Wheel.runtime
-            ):
-                return False
-            environment = await self.repo.get_environment(
-                environment_id, owner_actor_id=str(session["owner_actor_id"])
+            waiting = await self.environment_wait(
+                task_id, session_id=session_id, environment_id=environment_id, lock=True
             )
-            if not link_online(environment):
+            if waiting is None:
                 return False
+            task, session = waiting
             await self.transition(
                 task_id,
                 TaskState.QUEUED,

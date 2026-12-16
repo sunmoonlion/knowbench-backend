@@ -29,6 +29,7 @@ from app.domain.workbench.projects import (
     link_online,
     project_dir,
     split_under_roots,
+    workspace_allowed,
 )
 
 
@@ -110,7 +111,11 @@ class ProjectService:
         )
         # 机器被移除（账 179）后项目还挂着它：字段不能缺，缺了前端整份清单校验不过
         row["environment_name"] = env["name"] if env is not None else "已移除的机器"
-        row["online"] = env is not None and link_online(env)
+        row["online"] = (
+            env is not None
+            and link_online(env)
+            and workspace_allowed(env, project["workspace_root"])
+        )
         return row
 
     async def create_named(
@@ -150,7 +155,7 @@ class ProjectService:
         )
         if env["status"] == "removed":
             raise NotFound("environment unavailable")
-        if workspace_root not in (env.get("roots") or []):
+        if not workspace_allowed(env, workspace_root):
             raise RootOutsideWhitelist("choose a directory under an authorized root")
         assigned = await self.repo.assigned_environment(owner_actor_id)
         identity = await self.repo.get_relay_identity(owner_actor_id)

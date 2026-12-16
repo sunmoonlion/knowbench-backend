@@ -14,6 +14,7 @@ from test_workbench_ledger_db import OWNER
 from test_workbench_ledger_db import db as db
 from test_workbench_project_routes import finish_thread_setup
 from test_workbench_projects_db import machine, paired
+from test_workbench_reconnect_db import commands, environment_wait
 from test_workbench_routes import make_client as make_client
 from websockets.asyncio.server import serve
 
@@ -59,13 +60,13 @@ async def test_link_checks_the_device_even_before_machine_sync(
                 disconnected.set()
 
     @asynccontextmanager
-    async def online(device, requests=1):
+    async def online(device, requests=1, workspace=root):
         disconnected.clear()
         proc = await asyncio.create_subprocess_exec(
             "node",
             str(base.with_name("directory_link.mjs")),
             agent,
-            str(root),
+            str(workspace),
             url,
             device,
             env={
@@ -180,4 +181,34 @@ async def test_link_checks_the_device_even_before_machine_sync(
             await sync.sync_once()
             detail = (await http.get(f"{projects}/{pid}")).json()["project"]
             assert detail["environment_id"] == env and detail["online"]
+            expert = await http.post(
+                sessions, json={"kind": "expert", "project_id": pid}
+            )
+            expert_id = expert.json()["session_id"]
+            await finish_thread_setup(db, expert_id)
+            task, _ = await environment_wait(db, env, expert_id)
+
+        # Same installation with only a different root, then the original root.
+        sibling = tmp_path / "workspace-other"
+        await asyncio.to_thread(sibling.mkdir)
+        async with online(chosen, requests=0, workspace=sibling):
+            await sync.sync_once()
+            detail = (await http.get(f"{projects}/{pid}")).json()["project"]
+            assert detail["environment_id"] == env and not detail["online"]
+            assert not await commands(db, "task.reconnect")
+            for kind in ("work", "expert"):
+                blocked = await http.post(
+                    sessions, json={"kind": kind, "project_id": pid}
+                )
+                assert blocked.status_code == 400
+                assert blocked.json()["code"] == "root_outside_whitelist"
+        async with online(chosen, requests=0):
+            for _ in range(2):
+                await sync.sync_once()
+            detail = (await http.get(f"{projects}/{pid}")).json()["project"]
+            assert detail["environment_id"] == env and detail["online"]
+            [probe] = await commands(db, "task.reconnect")
+            assert probe["payload"] == {"task_id": task, "environment_id": env}
+            assert str(probe["session_id"]) == expert_id
+            assert not await commands(db, "task.drive")
         assert relay.stats["service_paired"] == 4 and relay.stats["paired"] == 0

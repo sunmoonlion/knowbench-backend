@@ -3705,20 +3705,12 @@ class Runner:
         if payload.get("environment_id") != environment_id:
             return
         async with self.stores() as repo:
-            task = await repo.get_task(
-                task_id, owner_actor_id=str(session["owner_actor_id"])
+            waiting = await Ledger(repo).environment_wait(
+                task_id, session_id=str(session["id"]), environment_id=environment_id
             )
-            environment = await repo.get_environment(environment_id)
-            if (
-                str(task["session_id"]) != str(session["id"])
-                or task["state"] != TaskState.WAITING
-                or task.get("waiting_reason") != WaitingReason.ENVIRONMENT
-                or task.get("cancel_requested_at") is not None
-                or task.get("active_attempt_id") is not None
-                or task.get("active_interaction_id") is not None
-                or not link_online(environment)
-            ):
+            if waiting is None:
                 return
+            _, session = waiting
         env_key = (session.get("thread_settings") or {}).get(
             "environmentId", self.environment_key
         )

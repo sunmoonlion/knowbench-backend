@@ -64,6 +64,19 @@ def link_online(environment: dict[str, Any]) -> bool:
     )
 
 
+def workspace_allowed(environment: dict[str, Any], root: str | None) -> bool:
+    roots = environment.get("roots")
+    return bool(root) and isinstance(roots, list) and root in roots
+
+
+def matches_project_directory(session: dict[str, Any], project: dict[str, Any]) -> bool:
+    root = project.get("workspace_root")
+    return bool(root) and (
+        str(session.get("environment_id")) == str(project.get("environment_id"))
+        and session.get("project_root") == project_dir(root, project.get("path") or "")
+    )
+
+
 def is_windows_root(root: str) -> bool:
     return bool(_WINDOWS_ROOT.match(root))
 

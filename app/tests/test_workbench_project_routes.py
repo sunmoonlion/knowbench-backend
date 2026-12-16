@@ -1083,3 +1083,28 @@ async def test_claimed_thread_and_first_turn_wait_for_device_before_any_network(
     finally:
         await _close(runner)
         await fake.close()
+
+
+async def test_project_online_tracks_the_original_directory_not_just_the_device(
+    make_client, db
+):
+    async with make_client(A) as http:
+        env = await machine(http)
+        made = (await project(http, env)).json()
+        root = made["workspace_root"]
+        for path, available in [(root + "-other", False), (root, True)]:
+            async with db() as s:
+                await s.execute(
+                    text(
+                        "update workbench_environments set roots=jsonb_build_array(cast(:path as text)) where id=:env"
+                    ),
+                    {"env": env, "path": path},
+                )
+                await s.commit()
+            url = "/api/workbench/projects"
+            detail = (await http.get(f"{url}/{made['id']}")).json()["project"]
+            assert detail["online"] is available
+            [row] = (await http.get(url)).json()["projects"]
+            assert row["online"] is available
+            [space] = (await http.get("/api/workbench/workspaces")).json()["workspaces"]
+            assert space["online"] and space["root"] == path

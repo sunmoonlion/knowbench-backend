@@ -30,7 +30,9 @@ from app.domain.workbench.projects import (
     clean_title,
     default_title,
     link_online,
+    matches_project_directory,
     project_dir,
+    workspace_allowed,
 )
 from app.domain.workbench.states import Wheel
 
@@ -60,11 +62,7 @@ class SessionService:
         if project["environment_id"] is None or not project["workspace_root"]:
             raise ProjectDirectoryMissing("choose a working directory first")
         env_id = str(project["environment_id"])
-        if session is not None and (
-            str(session["environment_id"]) != env_id
-            or session["project_root"]
-            != project_dir(project["workspace_root"], project["path"])
-        ):
+        if session is not None and not matches_project_directory(session, project):
             raise ConversationChangeRefused("verify the original working directory")
         environment = await self.repo.get_environment(
             env_id, owner_actor_id=owner, for_update=True
@@ -73,7 +71,7 @@ class SessionService:
             raise EnvironmentOffline(
                 "reconnect the selected computer", environment_id=env_id
             )
-        if project["workspace_root"] not in (environment.get("roots") or []):
+        if not workspace_allowed(environment, project["workspace_root"]):
             raise RootOutsideWhitelist("verify the original workspace")
         return project
 

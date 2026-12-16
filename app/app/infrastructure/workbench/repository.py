@@ -1998,16 +1998,23 @@ class WorkbenchRepository(
     ) -> int:
         rows = await self.session.execute(
             text(
-                """select t.id, t.session_id, s.sandbox_id
+                f"""select t.id, t.session_id, s.sandbox_id
                    from workbench_tasks t join workbench_sessions s on s.id = t.session_id
                    where s.environment_id = :env and s.owner_actor_id = :owner
                      and t.owner_actor_id = :owner and s.active_task_id = t.id
+                     and t.environment_id = s.environment_id and t.project_id = s.project_id
+                     and t.project_root = s.project_root and s.kind = any(:hands_on)
+                     and {_DEVICE_AVAILABLE}
                      and s.wheel = 'runtime' and t.state = 'WAITING'
                      and t.waiting_reason = 'ENVIRONMENT' and t.cancel_requested_at is null
                      and t.active_attempt_id is null and t.active_interaction_id is null
                    order by t.id for update of t"""
             ),
-            {"env": environment_id, "owner": owner_actor_id},
+            {
+                "env": environment_id,
+                "owner": owner_actor_id,
+                "hands_on": list(HANDS_ON),
+            },
         )
         queued = 0
         for row in rows.mappings().all():

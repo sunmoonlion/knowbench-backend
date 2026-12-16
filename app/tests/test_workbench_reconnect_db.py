@@ -26,6 +26,11 @@ from app.infrastructure.workbench.repository import (
 
 async def waiting(factory, reason=WaitingReason.ENVIRONMENT, *, device_id=None):
     env, sb, sid = await seed(factory, kind="expert", device_id=device_id)
+    task, attempt = await environment_wait(factory, env, sid, reason)
+    return env, sb, sid, task, attempt
+
+
+async def environment_wait(factory, env, sid, reason=WaitingReason.ENVIRONMENT):
     async with factory() as s:
         repo = WorkbenchRepository(s)
         led = Ledger(repo)
@@ -50,7 +55,7 @@ async def waiting(factory, reason=WaitingReason.ENVIRONMENT, *, device_id=None):
         )
         async with repo.transaction():
             await repo.set_environment_status(env, "online")
-    return env, sb, sid, task, attempt
+    return task, attempt
 
 
 async def queue(factory, env, owner=OWNER):
@@ -298,3 +303,107 @@ async def test_unidentified_online_record_does_not_restore_the_task(db):
         )
         assert (await repo.get_task(task))["state"] == "WAITING"
     assert await commands(db, "task.drive") == []
+
+
+async def set_roots(db, env, *, restore=False):
+    async with db() as session:
+        await session.execute(
+            text(
+                "update workbench_environments set roots=jsonb_build_array(cast(:r as text)) where id=:env"
+            ),
+            {
+                "r": "/home/u/research" if restore else "/home/u/research-other",
+                "env": env,
+            },
+        )
+        await session.commit()
+
+
+async def test_original_directory_is_required_before_expert_handover(db):
+    from app.domain.workbench.errors import RootOutsideWhitelist
+
+    env, _, sid = await seed(db, kind="expert")
+    await set_roots(db, env)
+    async with db() as session:
+        ledger = Ledger(WorkbenchRepository(session))
+        with pytest.raises(RootOutsideWhitelist):
+            await ledger.handover(handover(sid), owner_actor_id=OWNER)
+        for table in (
+            "workbench_tasks",
+            "workbench_commands",
+            "workbench_budget_ledger",
+        ):
+            assert not await session.scalar(text(f"select count(*) from {table}"))
+    await set_roots(db, env, restore=True)
+    async with db() as session:
+        fresh = await Ledger(WorkbenchRepository(session)).handover(
+            handover(sid), owner_actor_id=OWNER
+        )
+    assert fresh["created"] is True
+    await set_roots(db, env)
+    async with db() as session:
+        replay = await Ledger(WorkbenchRepository(session)).handover(
+            handover(sid), owner_actor_id=OWNER
+        )
+    assert not replay["created"] and fresh["task_id"] == replay["task_id"]
+
+
+@pytest.mark.parametrize(
+    "point", ["heartbeat", "before_probe", "during_probe", "resume"]
+)
+async def test_recovery_waits_for_original_directory(db, point):
+    env, _, sid, task, attempt = await waiting(db, device_id=DEV_A)
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        session = await repo.get_session(sid)
+        before = await repo.get_task(task)
+    if point != "during_probe":
+        await set_roots(db, env)
+    if point == "heartbeat":
+        await identity(db, OWNER, "u-owner")
+        connected = agent("laptop", ["/home/u/research-other"])
+        connected["machine"].update(device_id=DEV_A)
+        sync = MachineSync(SqlWorkbenchStores(db), Relay({"u-owner": connected}))
+        await sync.sync_once()
+        assert not await commands(db, "task.reconnect")
+    elif point == "resume":
+        async with db() as s:
+            assert not await Ledger(WorkbenchRepository(s)).resume_environment(
+                task, session_id=sid, environment_id=env
+            )
+    else:
+        runner = build_runner(db, publisher=RedisPublisher(None, "test"), runner_id="r")
+        link = AsyncMock()
+        client = link.ensure_connected.return_value
+
+        async def respond(method, *_args, **_kwargs):
+            if method == "environment/info":
+                return {}
+            assert method == "environment/status"
+            await set_roots(db, env)
+            return {"status": "ready"}
+
+        client.request.side_effect = respond
+        await runner._reconnect_task(
+            {"task_id": task, "environment_id": env}, session, link
+        )
+        if point == "before_probe":
+            link.ensure_connected.assert_not_called()
+        else:
+            assert client.request.await_count == 2
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        assert await repo.get_task(task) == before
+        assert (await repo.get_attempt(attempt))["status"] == "FAILED"
+    assert not await commands(db, "task.drive")
+    await set_roots(db, env, restore=True)
+    assert await queue(db, env) == 1
+    assert await queue(db, env) == 0
+    async with db() as s:
+        ledger = Ledger(WorkbenchRepository(s))
+        assert await ledger.resume_environment(task, session_id=sid, environment_id=env)
+        assert not await ledger.resume_environment(
+            task, session_id=sid, environment_id=env
+        )
+    [command] = await commands(db, "task.drive")
+    assert command["payload"] == {"task_id": task, "resumed": True}
