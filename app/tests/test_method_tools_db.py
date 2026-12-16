@@ -381,7 +381,8 @@ async def test_native_approval_uses_the_frozen_active_method_and_turn(db, phase)
     replies = []
 
     class Connection:
-        async def respond(self, request, result):
+        async def respond(self, request, result, *, before_reply):
+            await before_reply()
             replies.append(result)
 
     async with db() as session:
@@ -389,14 +390,36 @@ async def test_native_approval_uses_the_frozen_active_method_and_turn(db, phase)
         assert await bind_turn(repo, (ctx[0], ctx[4]), ctx[3], "native-turn")
         link = SandboxLink(runner, await repo.get_sandbox(ctx[2]))
         link.client = Connection()
+        link.active_turns[ctx[3]] = "native-turn"
+        root = (await repo.get_session(ctx[1]))["project_root"]
+        async with repo.transaction():
+            await repo.append_event(
+                session_id=ctx[1],
+                kind="item",
+                event_type="item/started",
+                payload={
+                    "threadId": ctx[3],
+                    "turnId": "native-turn",
+                    "item": {
+                        "id": "edit",
+                        "type": "fileChange",
+                        "status": "inProgress",
+                        "changes": [
+                            {
+                                "path": root + "/result.txt",
+                                "kind": {"type": "add"},
+                                "diff": "sample",
+                            }
+                        ],
+                    },
+                },
+            )
         if phase == "author-deny":
             async with repo.transaction():
-                await repo.insert_tool_grant(
-                    session_id=ctx[1],
-                    task_id=ctx[0],
-                    category="file_change_outside",
-                    command_prefix=None,
-                    granted_by=OWNER,
+                await session.execute(
+                    text("""insert into workbench_tool_grants
+        (session_id,task_id,category,granted_by) values (:s,:t,'file_change_outside',:owner)"""),
+                    {"s": ctx[1], "t": ctx[0], "owner": OWNER},
                 )
         if phase == "tampered":
             attempt = await repo.get_attempt(ctx[4])
@@ -407,9 +430,17 @@ async def test_native_approval_uses_the_frozen_active_method_and_turn(db, phase)
     params = {
         "threadId": ctx[3],
         "turnId": "old-turn" if phase == "wrong-turn" else "native-turn",
+        "itemId": "edit",
     }
     if phase == "author-deny":
         params["grantRoot"] = "/outside"
+    if phase == "wrong-turn":
+        with pytest.raises(RuntimeError, match="Original native turn ended"):
+            await link.on_server_request(
+                "native-call", "item/fileChange/requestApproval", params
+            )
+        assert not replies
+        return
     await link.on_server_request(
         "native-call", "item/fileChange/requestApproval", params
     )

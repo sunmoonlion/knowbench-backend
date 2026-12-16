@@ -613,6 +613,10 @@ class SessionService:
         pending = await self.repo.list_interactions(
             session_id=session_id, status="pending"
         )
+        from app.domain.workbench.native_approval import visible_prompt
+
+        for item in pending:
+            item["prompt"] = visible_prompt(item)
         for d in (s, *pending):
             for k, v in list(d.items()):
                 if hasattr(v, "hex") and not isinstance(v, (bytes, str)):

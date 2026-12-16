@@ -297,7 +297,7 @@ async def test_task_grant_does_not_survive_handoff_during_a_reply(db, monkeypatc
 
     async def relinquish(*args, **kwargs):
         answer = await wait(*args, **kwargs)
-        assert answer[0]["decision"] == "accept_task"
+        assert answer[0]["decision"] == "accept" and answer[0]["task_permission_digest"]
         async with db() as conn:
             repo = WorkbenchRepository(conn)
             async with repo.transaction():
@@ -306,10 +306,21 @@ async def test_task_grant_does_not_survive_handoff_during_a_reply(db, monkeypatc
 
     monkeypatch.setattr(link, "_wait_answer", relinquish)
     try:
-        await _task_runtime_task(db, sid, "NEED_APPROVAL_TWICE", "handoff-01")
+        await _task_runtime_task(db, sid, "NEED_APPROVAL_TWICE SCOPED", "handoff-01")
         await _pump(runner)
         [opened] = await _pending(db, sid, "tool_approval")
-        await _answer(db, sb, sid, opened, {"decision": "accept_task"})
+        await _answer(
+            db,
+            sb,
+            sid,
+            opened,
+            {
+                "decision": "accept",
+                "task_permission_digest": opened["prompt"]["subject"][
+                    "task_permission"
+                ]["digest"],
+            },
+        )
         await runner.run_once()
         for _ in range(300):
             if host.approval_decisions:
@@ -325,7 +336,7 @@ async def test_task_grant_does_not_survive_handoff_during_a_reply(db, monkeypatc
                 == "consumed"
             )
             assert not await conn.scalar(
-                text("select count(*) from workbench_tool_grants")
+                text("select count(*) from workbench_native_grants")
             )
             assert not await conn.scalar(
                 text(

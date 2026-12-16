@@ -21,6 +21,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from app.application.workbench.interactions import answer_interaction  # noqa: E402
 from app.application.workbench.ledger import Ledger  # noqa: E402
 from app.application.workbench.runner import Runner  # noqa: E402
 
@@ -276,22 +277,15 @@ async def main() -> int:
             async with factory() as s:
                 repo = WorkbenchRepository(s)
                 it = (await repo.list_interactions(session_id=sid, status="pending"))[0]
-                await Ledger(repo).respond_interaction(
+                await answer_interaction(
+                    repo,
                     str(it["id"]),
                     token=opened["payload"]["token"],
                     response={"decision": "accept"},
+                    subject_digest=it["subject_digest"],
+                    target_state_version=it["target_state_version"],
                     owner_actor_id=OWNER,
                 )
-                async with repo.transaction():
-                    await repo.enqueue_command(
-                        session_id=sid,
-                        sandbox_id=sb,
-                        kind="approval.respond",
-                        payload={
-                            "request_id": it["prompt"]["subject"]["request_id"],
-                            "decision": "accept",
-                        },
-                    )
             await pump(runner, 1)
             # 第二个 turn/completed；期间模型可能再次请求审批（被本地上限拒后重试），后续一律拒绝
             deadline = time.time() + 300
@@ -319,24 +313,24 @@ async def main() -> int:
                             if e["type"] == "interaction/opened"
                             and e["payload"]["interaction_id"] == str(pend["id"])
                         )
-                        await Ledger(repo).respond_interaction(
+                        choices = {
+                            o.get("id") for o in pend["prompt"].get("options", [])
+                        }
+                        if not choices.intersection(("decline", "cancel")):
+                            continue
+                        await answer_interaction(
+                            repo,
                             str(pend["id"]),
                             token=tok,
-                            response={"decision": "decline"},
+                            response={
+                                "decision": "decline"
+                                if "decline" in choices
+                                else "cancel"
+                            },
+                            subject_digest=pend["subject_digest"],
+                            target_state_version=pend["target_state_version"],
                             owner_actor_id=OWNER,
                         )
-                        async with repo.transaction():
-                            await repo.enqueue_command(
-                                session_id=sid,
-                                sandbox_id=sb,
-                                kind="approval.respond",
-                                payload={
-                                    "request_id": pend["prompt"]["subject"][
-                                        "request_id"
-                                    ],
-                                    "decision": "decline",
-                                },
-                            )
                         answered.add(str(pend["id"]))
                 await pump(runner, 0.5)
             verdict("批准后的 turn 结束", second is not None)

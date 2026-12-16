@@ -1614,6 +1614,24 @@ class WorkbenchRepository(
         )
         return [dict(row) for row in rows.mappings()]
 
+    async def native_change_events(
+        self, session_id: str, thread: str, turn: str, item: str
+    ) -> list[dict[str, Any]]:
+        result = await self.session.execute(
+            text("""
+                SELECT e.event_type AS type, e.payload
+                FROM workbench_session_events e
+                WHERE e.session_id=:sid AND e.kind='item'
+                  AND e.payload->>'threadId'=:thread AND e.payload->>'turnId'=:turn
+                  AND ((e.event_type IN ('item/started','item/completed')
+                       AND e.payload#>>'{item,id}'=:item)
+                    OR (e.event_type='item/fileChange/patchUpdated' AND e.payload->>'itemId'=:item))
+                ORDER BY e.cursor LIMIT 65
+            """),
+            {"sid": session_id, "thread": thread, "turn": turn, "item": item},
+        )
+        return [dict(row) for row in result.mappings()]
+
     async def file_version_events(
         self, session_id: str, event_id: str
     ) -> list[dict[str, Any]]:
@@ -3405,6 +3423,7 @@ class WorkbenchRepository(
             # links remain valid until PostgreSQL checks the statement boundary.
             "workbench_method_authorizations",
             "workbench_calls",
+            "workbench_native_grants",
             "workbench_approval_log",
             "workbench_tool_grants",
             "workbench_commands",
@@ -4233,6 +4252,132 @@ class WorkbenchRepository(
         return [dict(m) for m in r.mappings().all()]
 
     # ---------- approvals ----------
+    async def reserve_native_grant(
+        self, interaction_id: str, owner: str, scope: dict
+    ) -> None:
+        await self.session.execute(
+            text("""insert into workbench_native_grants
+                (id, granted_by, task_id, attempt_id, session_id, environment_id, scope)
+                values (:id, :owner, :task_id, :attempt_id, :session_id, :environment_id, cast(:scope as jsonb))"""),
+            {
+                "id": interaction_id,
+                "owner": owner,
+                "scope": _j(scope),
+                **{
+                    k: scope[k]
+                    for k in ("task_id", "attempt_id", "session_id", "environment_id")
+                },
+            },
+        )
+
+    async def matching_native_grant(self, owner: str, scope: dict) -> str | None:
+        value = await self.session.scalar(
+            text("""select id from workbench_native_grants
+            where granted_by=:owner and task_id=:task and scope=cast(:scope as jsonb)
+            and activated_at is not null and expired_at is null and revoked_at is null
+            order by created_at,id limit 1 for update"""),
+            {"owner": owner, "task": scope["task_id"], "scope": _j(scope)},
+        )
+        return str(value) if value else None
+
+    async def native_grants(self, task_id: str, owner: str) -> list[dict]:
+        rows = await self.session.execute(
+            text("""select g.id,g.scope,g.created_at,g.activated_at,
+            g.expired_at,g.revoked_at,a.request_id,a.summary->>'turnId' as turn_id,
+            a.summary->>'itemId' as item_id, a.method
+            from workbench_native_grants g join workbench_approval_log a on a.interaction_id=g.id
+            where g.task_id=:task and g.granted_by=:owner and a.task_id=g.task_id
+            order by g.created_at desc,g.id"""),
+            {"task": task_id, "owner": owner},
+        )
+        return [dict(row) for row in rows.mappings()]
+
+    async def revoke_native_grants(
+        self, task_id: str, owner: str, ids: list[str]
+    ) -> list[str]:
+        # Revoke only the identifiers confirmed by this viewer, never later grants.
+        rows = await self.session.execute(
+            text("""update workbench_native_grants
+            set revoked_at=clock_timestamp() where task_id=:task and granted_by=:owner
+            and id=any(cast(:ids as uuid[])) and expired_at is null and revoked_at is null
+            returning id"""),
+            {"task": task_id, "owner": owner, "ids": ids},
+        )
+        return [str(row) for row in rows.scalars()]
+
+    async def native_dispatch(
+        self, channel_id: str, rpc_id: Any, thread: str, turn: str
+    ) -> bool:
+        row = await self.session.scalar(
+            text("""update workbench_approval_log
+            set dispatch_at=clock_timestamp() where channel_id=:channel and rpc_id=cast(:rpc as jsonb)
+            and dispatch_at is null and resolved_at is null and outcome_at is null
+            and summary->>'threadId'=:thread and summary->>'turnId'=:turn returning id"""),
+            {"channel": channel_id, "rpc": _j(rpc_id), "thread": thread, "turn": turn},
+        )
+        return row is not None
+
+    async def native_reply_receipt(
+        self,
+        channel_id: str,
+        rpc_id: Any,
+        *,
+        thread: str | None = None,
+        resolved: bool = False,
+    ) -> dict | None:
+        column = "resolved_at" if resolved else "sent_at"
+        row = (
+            (
+                await self.session.execute(
+                    text(f"""update workbench_approval_log
+            set {column}=clock_timestamp()
+            where channel_id=:channel and rpc_id=cast(:rpc as jsonb) and dispatch_at is not null and {column} is null
+            and summary->>'threadId'=:thread
+            returning id,session_id,task_id,interaction_id,decision,summary->>'turnId' as turn_id"""),
+                    {"channel": channel_id, "rpc": _j(rpc_id), "thread": thread},
+                )
+            )
+            .mappings()
+            .first()
+        )
+        if row and row["interaction_id"] and row["decision"] == "accept":
+            await self.session.execute(
+                text("""update workbench_native_grants g
+                set activated_at=clock_timestamp() from workbench_approval_log a
+                where g.id=:interaction and a.id=:log and a.interaction_id=g.id
+                and a.resolved_at is not null and a.sent_at is not null
+                and g.activated_at is null and g.revoked_at is null and g.expired_at is null"""),
+                {"interaction": row["interaction_id"], "log": row["id"]},
+            )
+        return dict(row) if row else None
+
+    async def native_operation_result(
+        self,
+        channel_id: str,
+        session_id: str,
+        thread: str,
+        turn: str,
+        item: str,
+        method: str,
+        status: str,
+    ) -> None:
+        await self.session.execute(
+            text("""update workbench_approval_log
+            set outcome=:status, outcome_at=clock_timestamp()
+            where channel_id=:channel and session_id=:sid and method=:method
+            and summary->>'threadId'=:thread and summary->>'turnId'=:turn
+            and summary->>'itemId'=:item and outcome_at is null"""),
+            {
+                "status": status,
+                "channel": channel_id,
+                "sid": session_id,
+                "thread": thread,
+                "turn": turn,
+                "item": item,
+                "method": method,
+            },
+        )
+
     async def log_approval(
         self,
         *,
@@ -4246,10 +4391,12 @@ class WorkbenchRepository(
         interaction_id: str | None = None,
         wheel: str | None = None,
         step_id: str | None = None,
+        channel_id: str | None = None,
+        rpc_id: Any = None,
     ) -> None:
         await self.session.execute(
-            text("""insert into workbench_approval_log (session_id, task_id, request_id, method, summary, decision, source, interaction_id, wheel, step_id)
-                    values (:s, :t, :r, :m, cast(:sm as jsonb), :d, :src, :i, :w, :st)"""),
+            text("""insert into workbench_approval_log (session_id, task_id, request_id, method, summary, decision, source, interaction_id, wheel, step_id, channel_id, rpc_id)
+                    values (:s, :t, :r, :m, cast(:sm as jsonb), :d, :src, :i, :w, :st, :channel_id, cast(:rpc as jsonb))"""),
             {
                 "s": session_id,
                 "t": task_id,
@@ -4261,6 +4408,8 @@ class WorkbenchRepository(
                 "i": interaction_id,
                 "w": wheel,
                 "st": step_id,
+                "channel_id": channel_id,
+                "rpc": _j(rpc_id) if channel_id else None,
             },
         )
 
@@ -4283,7 +4432,7 @@ class WorkbenchRepository(
         if step_id is not None:
             where.append("step_id = :st")
             params["st"] = step_id
-        sql = "select id, session_id, task_id, step_id, wheel, request_id, method, summary, decision, source, interaction_id, created_at from workbench_approval_log"
+        sql = "select id, session_id, task_id, step_id, wheel, request_id, method, summary, decision, source, interaction_id, created_at, dispatch_at, sent_at, resolved_at, outcome, outcome_at from workbench_approval_log"
         if where:
             sql += " where " + " and ".join(where)
         sql += " order by created_at, id"
@@ -4300,56 +4449,6 @@ class WorkbenchRepository(
             }
             for m in r.mappings().all()
         ]
-
-    async def insert_tool_grant(
-        self,
-        *,
-        session_id: str,
-        task_id: str | None,
-        category: str,
-        command_prefix: list[str] | None,
-        granted_by: str,
-    ) -> str:
-        r = await self.session.execute(
-            text(
-                """insert into workbench_tool_grants (session_id, task_id, category, command_prefix, granted_by)
-                   values (:s, :t, :c, cast(:p as jsonb), :g) returning id"""
-            ),
-            {
-                "s": session_id,
-                "t": task_id,
-                "c": category,
-                "p": _j(command_prefix) if command_prefix is not None else None,
-                "g": granted_by,
-            },
-        )
-        return str(r.scalar_one())
-
-    async def list_tool_grants(
-        self, *, session_id: str, task_id: str | None
-    ) -> list[dict[str, Any]]:
-        if task_id is not None:
-            r = await self.session.execute(
-                text(
-                    "select id, category, command_prefix, created_at from workbench_tool_grants where task_id = :t order by created_at"
-                ),
-                {"t": task_id},
-            )
-        else:
-            # 自驾的授权到下一次交接为止：只认最近一次 wheel/handover 之后记下的
-            r = await self.session.execute(
-                text(
-                    """select g.id, g.category, g.command_prefix, g.created_at from workbench_tool_grants g
-                       where g.session_id = :s and g.task_id is null
-                         and g.created_at > coalesce(
-                           (select max(e.created_at) from workbench_session_events e
-                             where e.session_id = :s and e.event_type = 'wheel/handover'),
-                           'epoch'::timestamptz)
-                       order by g.created_at"""
-                ),
-                {"s": session_id},
-            )
-        return [{**dict(m), "id": str(m["id"])} for m in r.mappings().all()]
 
     async def require_clear_dispatch(self, session_id: str) -> None:
         if await self.session.scalar(

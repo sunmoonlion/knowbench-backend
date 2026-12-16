@@ -46,6 +46,7 @@ from app.application.workbench.file_versions import FileVersions, read_file_vers
 from app.application.workbench.interactions import answer_interaction
 from app.application.workbench.interactions import cancel_task as stop_task
 from app.application.workbench.ledger import Ledger
+from app.application.workbench.native_grants import native_permissions
 from app.application.workbench.project_service import ProjectService
 from app.application.workbench.provisioning import (
     ProvisioningUnavailable,
@@ -202,6 +203,7 @@ class Handover(Strict):
 
 
 class RespondInteraction(Strict):
+    task_permission_digest: str | None = Field(default=None, pattern="^[a-f0-9]{64}$")
     target_state_version: int | None = Field(default=None, strict=True, ge=0)
     token: str = Field(min_length=16)
     decision: str | None = None
@@ -1238,6 +1240,44 @@ async def get_task(
         raise _http(exc) from exc
 
 
+class RevokeNativePermissions(Strict):
+    grant_ids: list[uuid.UUID] = Field(min_length=1)
+
+
+@router.get("/tasks/{task_id}/native-permissions")
+async def task_native_permissions(
+    task_id: uuid.UUID,
+    principal: Principal = Depends(get_web_current_user),
+    session: AsyncSession = Depends(get_db_session),
+):
+    """Execution sidebar and closed-task history for the original grantor."""
+    try:
+        return await native_permissions(
+            workbench_store(session), str(task_id), _actor(principal)
+        )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.post("/tasks/{task_id}/native-permissions/revoke")
+async def revoke_native_permissions(
+    task_id: uuid.UUID,
+    body: RevokeNativePermissions,
+    principal: Principal = Depends(get_web_current_user),
+    session: AsyncSession = Depends(get_db_session),
+):
+    """Revoke one permission or the exact list confirmed in the execution sidebar."""
+    try:
+        return await native_permissions(
+            workbench_store(session),
+            str(task_id),
+            _actor(principal),
+            revoke=sorted({str(item) for item in body.grant_ids}),
+        )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
 @router.post("/tasks/{task_id}/cancel", status_code=202)
 async def cancel_task(
     task_id: str,
@@ -1803,6 +1843,7 @@ async def respond_interaction(
         k: v
         for k, v in {
             "decision": body.decision,
+            "task_permission_digest": body.task_permission_digest,
             "answer": body.answer,
             "amount": body.amount,
         }.items()
@@ -1812,11 +1853,24 @@ async def respond_interaction(
         interaction = await repo.get_interaction(
             interaction_id, owner_actor_id=_actor(principal)
         )
+        from app.domain.workbench.native_approval import visible_prompt
+
+        if interaction["kind"] == "tool_approval" and not visible_prompt(
+            interaction
+        ).get("options"):
+            raise StaleStateVersion("This approval has no verifiable choices")
         if body.target_state_version != interaction["target_state_version"]:
             raise StaleStateVersion("Reload the original request before replying")
         capability_call = ((interaction.get("prompt") or {}).get("subject") or {}).get(
             "capability_call_id"
         )
+        if body.task_permission_digest and (
+            capability_call or interaction["kind"] != "tool_approval"
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail="This answer cannot grant a native task permission",
+            )
         if capability_call:
             from app.bootstrap.workbench import capability_service
             from app.domain.workbench.capabilities import ActionDecision

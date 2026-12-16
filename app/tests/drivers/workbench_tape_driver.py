@@ -30,7 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bound_session_fixture import seed_bound_project  # noqa: E402
 from workbench_chain_driver import events_of, link_device, migrate, pump  # noqa: E402
 
-from app.application.workbench.ledger import Ledger  # noqa: E402
+from app.application.workbench.interactions import answer_interaction  # noqa: E402
 from app.application.workbench.runner import SandboxLink  # noqa: E402
 from app.application.workbench.session_service import SessionService  # noqa: E402
 from app.bootstrap.workbench import build_runner  # noqa: E402
@@ -123,22 +123,18 @@ async def decline_pending(factory, runner, sandbox, sid) -> int:
                 if e["type"] == "interaction/opened"
                 and e["payload"]["interaction_id"] == str(pending["id"])
             )
-            await Ledger(repo).respond_interaction(
+            choices = {o.get("id") for o in pending["prompt"].get("options", [])}
+            if not choices.intersection(("decline", "cancel")):
+                continue
+            await answer_interaction(
+                repo,
                 str(pending["id"]),
                 token=token,
-                response={"decision": "decline"},
+                response={"decision": "decline" if "decline" in choices else "cancel"},
+                subject_digest=pending["subject_digest"],
+                target_state_version=pending["target_state_version"],
                 owner_actor_id=OWNER,
             )
-            async with repo.transaction():
-                await repo.enqueue_command(
-                    session_id=sid,
-                    sandbox_id=sandbox,
-                    kind="approval.respond",
-                    payload={
-                        "request_id": pending["prompt"]["subject"]["request_id"],
-                        "decision": "decline",
-                    },
-                )
             answered += 1
     return answered
 

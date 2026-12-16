@@ -1331,6 +1331,7 @@ class KnowbotTestConductor:
             token=token,
             response=response,
             owner_actor_id=account.actor_id,
+            subject_digest=interaction.get("subject_digest"),
             target_state_version=interaction["target_state_version"],
         )
         return True

@@ -290,11 +290,19 @@ class AppServerClient:
             json.dumps({"jsonrpc": "2.0", "method": method, "params": params or {}})
         )
 
-    async def respond(self, rid: Any, result: dict[str, Any]) -> None:
+    async def respond(
+        self,
+        rid: Any,
+        result: dict[str, Any],
+        *,
+        before_reply: Callable[[], Awaitable[None]] | None = None,
+    ) -> None:
         if self._ws is None or not self.connected:
-            return
+            raise ConnectionError("Native reply channel disconnected")
         if self._before_send:
             await self._before_send()
+        if before_reply:
+            await before_reply()
         await self._ws.send(json.dumps({"jsonrpc": "2.0", "id": rid, "result": result}))
 
     async def respond_error(self, rid: Any, code: int, message: str) -> None:

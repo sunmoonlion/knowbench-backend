@@ -10,7 +10,7 @@ from datetime import datetime
 from typing import Any
 
 from app.domain.workbench.packs import ExpertPack
-from app.domain.workbench.step_view import brief, budget_view
+from app.domain.workbench.step_view import budget_view
 
 AFTER_EXPIRY = "过期不等于同意，也不等于拒绝：委托停在等待，要重新请专家或重新发起"
 
@@ -53,7 +53,6 @@ def consequence(
     if kind == "tool_approval":
         return {
             "accept": "只允许这一次。你机器上的白名单仍然有效，白名单之外的写入照样会被拒",
-            "accept_task": "这个任务里同样的动作不再问你，任务结束即失效。白名单之外的写入照样会被拒",
             "acceptForSession": "这段对话里同样的动作不再问你。白名单之外的写入照样会被拒",
             "decline": "不执行这一条。这一轮继续，它会接着做不依赖它的部分；之后同一步里再要做什么都会先问你",
             "cancel": "整轮停下。专家停在这一步等你决定：带着你的要求重做，还是停止",
@@ -113,7 +112,9 @@ def review_view(
     summary: bool = False,
 ) -> dict[str, Any]:
     """step 是步骤视图里的那一步（带每一次的验收结果）；工具审批没有委托，也就没有步骤。"""
-    prompt = interaction.get("prompt") or {}
+    from app.domain.workbench.native_approval import visible_prompt
+
+    prompt = visible_prompt(interaction)
     kind = str(interaction["kind"])
     subject = dict(prompt.get("subject") or {})
     declined = bool(subject.get("out_of_scope"))
@@ -183,6 +184,9 @@ def review_view(
         "expires_at": expires,
         "created_at": interaction.get("created_at"),
     }
+    if subject.get("approval_kind") == "codex":
+        where["about"] = prompt["title"]
+        view["why"] = subject.get("reason") or "本次请求未提供理由"
     if status != "pending":
         view["why"] = None
         view["failed"] = []
@@ -196,7 +200,10 @@ def review_view(
             {
                 "id": option.get("id") or option.get("value"),
                 "label": option.get("label"),
-                "consequence": consequence(
+                "consequence": "仅允许本轮使用列明的权限。"
+                if subject.get("registry_action") == "permissions"
+                and option.get("id") == "accept"
+                else consequence(
                     str(option.get("id") or option.get("value")),
                     kind,
                     reserve=reserve,
@@ -218,7 +225,30 @@ def review_view(
         ),
         "digest": interaction.get("subject_digest"),
         "target_state_version": interaction.get("target_state_version"),
-        "command": brief(subject["command"]) if subject.get("command") else None,
+        "command": subject.get("command"),
+        **(
+            {
+                k: subject[k]
+                for k in (
+                    "approval_kind",
+                    "registry_action",
+                    "itemId",
+                    "turnId",
+                    "threadId",
+                    "request_id",
+                    "environment_name",
+                    "environmentId",
+                    "reason",
+                    "changes",
+                    "permissions",
+                    "task_permission",
+                    "grantRoot",
+                )
+                if k in subject
+            }
+            if subject.get("approval_kind") == "codex"
+            else {}
+        ),
         "cwd": subject.get("cwd"),
         "returned": subject.get("last_output"),
         "budget": budget_view(subject["budget"]) if subject.get("budget") else None,

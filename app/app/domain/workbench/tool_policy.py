@@ -23,12 +23,9 @@ CATEGORY_COMMAND = "command"
 CATEGORY_NETWORK = "network"
 CATEGORY_OTHER = "other"
 
-# 四个按钮（approval.md「问人怎么问」第 3 条）。工作台永远不向 Codex 发 acceptForSession
 DECISION_ACCEPT = "accept"
-DECISION_ACCEPT_TASK = "accept_task"
 DECISION_DECLINE = "decline"
 DECISION_CANCEL = "cancel"
-DECISIONS = (DECISION_ACCEPT, DECISION_ACCEPT_TASK, DECISION_DECLINE, DECISION_CANCEL)
 
 # 回给 Codex 的只有这三个
 CODEX_DECISIONS = {"accept", "decline", "cancel"}
@@ -170,26 +167,6 @@ def decide(
         if any(prefix_matches(p, tokens) for p in policy.command_allow):
             return "allow"
     return tier
-
-
-def grant_prefix(category: str, tokens: tuple[str, ...]) -> list[str] | None:
-    """「这个任务里都允许」记什么前缀：命令记可执行文件加子命令（至多两个参数），别的类别不记。"""
-    if category != CATEGORY_COMMAND:
-        return None
-    return list(tokens[:2]) if tokens else []
-
-
-def grant_matches(
-    grant: dict[str, Any], category: str, tokens: tuple[str, ...]
-) -> bool:
-    if grant.get("category") != category:
-        return False
-    prefix = grant.get("command_prefix")
-    if category != CATEGORY_COMMAND:
-        return True
-    if not prefix:
-        return False
-    return prefix_matches(tuple(str(x) for x in prefix), tokens)
 
 
 def dependents(workflow: list[Any], step_id: str) -> list[dict[str, str]]:

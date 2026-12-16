@@ -40,22 +40,42 @@ async def start(db):
         return sid, tid, aid
 
 
+def prompt_for(rid):
+    return InteractionPrompt(
+        title="动作" + rid,
+        question="允许一次吗？",
+        subject={
+            "request_id": rid,
+            "native_binding": rid * 64,
+            "approval_kind": "codex",
+            "registry_action": "command",
+            "threadId": "thread",
+            "turnId": "one-turn",
+            "itemId": rid,
+            "command": "wc -l /p/" + rid,
+            "cwd": "/p",
+        },
+        options=[
+            {"id": "accept", "label": "允许一次"},
+            {"id": "decline", "label": "拒绝"},
+        ],
+    )
+
+
+def digest_for(rid):
+    from app.domain.workbench.native_approval import digest
+
+    return digest(prompt_for(rid).model_dump())
+
+
 async def ask(led, tid, aid, rid):
     return await led.open_interaction(
         tid,
         kind="tool_approval",
         attempt_id=aid,
         waiting_reason=WaitingReason.APPROVAL,
-        subject_digest=rid * 64,
-        prompt=InteractionPrompt(
-            title="动作" + rid,
-            question="允许一次吗？",
-            subject={"request_id": rid},
-            options=[
-                {"id": "accept", "label": "允许一次"},
-                {"id": "decline", "label": "拒绝"},
-            ],
-        ),
+        subject_digest=digest_for(rid),
+        prompt=prompt_for(rid),
     )
 
 
@@ -78,7 +98,7 @@ async def test_two_questions_in_one_turn_can_be_decided_in_either_order(db, orde
             args = {
                 "token": pair[r]["token"],
                 "owner_actor_id": OWNER,
-                "subject_digest": r * 64,
+                "subject_digest": digest_for(r),
                 "response": {"decision": decision},
             }
             return await answer_interaction(
@@ -88,7 +108,7 @@ async def test_two_questions_in_one_turn_can_be_decided_in_either_order(db, orde
         with pytest.raises(NotFound):
             await respond(first, "accept", owner_actor_id=OTHER)
         with pytest.raises(InteractionRejected):
-            await respond(first, "accept", subject_digest=last * 64)
+            await respond(first, "accept", subject_digest=digest_for(last))
         with pytest.raises(InteractionRejected):
             await respond(first, "accept", token=pair[last]["token"])
         assert (await desk.waiting_page(owner_actor_id=OWNER))["total"] == 2
@@ -147,7 +167,11 @@ async def test_current_revision_after_late_usage_and_other_tab(db, make_client):
                 tid, expected_version=revision, budget=task["budget"]
             )
     url = "/api/workbench/interactions/" + first["interaction_id"]
-    body = {"token": first["token"], "decision": "accept", "subject_digest": "a" * 64}
+    body = {
+        "token": first["token"],
+        "decision": "accept",
+        "subject_digest": digest_for("a"),
+    }
     async with make_client(OWNER) as http:
         for stale in (body, body | {"target_state_version": revision}):
             assert (await http.post(url + "/respond", json=stale)).status_code == 409
@@ -218,7 +242,7 @@ async def test_one_unavailable_request_does_not_claim_its_sibling(
                     "target_state_version": revision,
                     "decision": "decline",
                     "token": item["token"],
-                    "subject_digest": key * 64,
+                    "subject_digest": digest_for(key),
                 },
             )
             assert response.status_code == status
@@ -258,7 +282,7 @@ async def test_late_completion_does_not_cancel_new_questions_and_real_turn_end_p
                 first["interaction_id"],
                 token=first["token"],
                 response={"decision": "accept"},
-                subject_digest="a" * 64,
+                subject_digest=digest_for("a"),
                 owner_actor_id=OWNER,
             )
         assert (

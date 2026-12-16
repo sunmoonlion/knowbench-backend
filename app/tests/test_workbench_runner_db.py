@@ -35,6 +35,7 @@ class FakeAppServer:
     def __init__(self):
         self.server = None
         self.disk: set[str] = set()
+        self.project_dirs: dict[str, str] = {}
         self.live: set[str] = set()
         self.strict_threads = False
         self.meter = UsageMeter()
@@ -80,6 +81,7 @@ class FakeAppServer:
             )
         elif m == "thread/start":
             tid = f"thread-{uuid.uuid4().hex[:8]}"
+            self.project_dirs[tid] = p.get("cwd")
             self.disk.add(tid)
             self.live.add(tid)
             await send(
@@ -246,11 +248,40 @@ class FakeAppServer:
             asks: list[tuple[str, dict]] = []
             command_ask = {
                 "command": "touch /home/u/x",
-                "cwd": "/home/u/research/proj",
+                "availableDecisions": ["accept", "decline", "cancel"],
+                "cwd": self.project_dirs.get(tid) or p.get("cwd"),
                 "reason": "write outside workspace",
             }
             file_ask = {"reason": "apply patch inside the project"}
-            if "RETRY_FILE_WRITE" in text:
+            if "SCOPED" in text:
+                command_ask.update(
+                    command="wc -l /home/u/research/proj/x",
+                    reason="count project lines",
+                )
+            if "SCOPED_SERIES" in text:
+                asks = [
+                    (
+                        "command",
+                        {
+                            **command_ask,
+                            "command": f"wc -l /home/u/research/proj/{tail}",
+                        },
+                    )
+                    for tail in "xxyzxzyz"
+                ]
+            elif "LIMIT_CHOICES" in text:
+                asks = [
+                    (
+                        "command",
+                        {
+                            **command_ask,
+                            "availableDecisions": ["cancel", "acceptForSession"],
+                        },
+                    )
+                ]
+            elif "NO_FILE_BASIS" in text:
+                asks = [("file", file_ask)]
+            elif "RETRY_FILE_WRITE" in text:
                 asks = [
                     (
                         "file",
@@ -278,6 +309,28 @@ class FakeAppServer:
                     if what == "command"
                     else "item/fileChange/requestApproval"
                 )
+                if what == "file" and "NO_FILE_BASIS" not in text:
+                    await send(
+                        {
+                            "method": "item/started",
+                            "params": {
+                                "threadId": tid,
+                                "turnId": turn_id,
+                                "item": {
+                                    "type": "fileChange",
+                                    "status": "inProgress",
+                                    "id": f"it-{n}",
+                                    "changes": [
+                                        {
+                                            "path": "/home/u/research/proj/result.md",
+                                            "kind": {"type": "add"},
+                                            "diff": "planned output",
+                                        }
+                                    ],
+                                },
+                            },
+                        }
+                    )
                 await send(
                     {
                         "id": srid,
@@ -294,6 +347,12 @@ class FakeAppServer:
                 decision = await asyncio.wait_for(fut, 20)
                 if decision is None:  # protocol error, no action was approved
                     return
+                await send(
+                    {
+                        "method": "serverRequest/resolved",
+                        "params": {"threadId": tid, "requestId": srid},
+                    }
+                )
                 if decision.get("decision") == "cancel":
                     cancelled = True
                     break
@@ -575,7 +634,18 @@ async def test_start_thread_and_user_turn_project_events(db):
         await fake.close()
 
 
-async def test_user_wheel_approval_becomes_interaction_and_decision_returns(db):
+@pytest.mark.parametrize(
+    ("request_text", "options", "chosen"),
+    [
+        ("NEED_APPROVAL", ["accept", "decline", "cancel"], "accept"),
+        ("LIMIT_CHOICES", ["cancel"], "cancel"),
+        ("NO_FILE_BASIS", ["decline", "cancel"], "decline"),
+        ("NEED_FILE_APPROVAL", ["accept", "decline", "cancel"], "accept"),
+    ],
+)
+async def test_user_wheel_approval_becomes_interaction_and_decision_returns(
+    db, request_text, options, chosen
+):
     fake = FakeAppServer()
     await fake.start()
     try:
@@ -592,7 +662,7 @@ async def test_user_wheel_approval_becomes_interaction_and_decision_returns(db):
                     sandbox_id=sb,
                     kind="turn.start",
                     payload={
-                        "text": "please NEED_APPROVAL now",
+                        "text": request_text,
                         "request_id": "req-2",
                         "by": "user",
                     },
@@ -615,35 +685,34 @@ async def test_user_wheel_approval_becomes_interaction_and_decision_returns(db):
             repo = WorkbenchRepository(s)
             it = (await repo.list_interactions(session_id=sid, status="pending"))[0]
             assert it["kind"] == "tool_approval" and it["task_id"] is None
+            assert [o["id"] for o in it["prompt"]["options"]] == options
+            subject = it["prompt"]["subject"]
+            assert subject["approval_kind"] == "codex"
+            if request_text == "NEED_FILE_APPROVAL":
+                assert subject["changes"][0]["diff"] == "planned output"
             token = next(
                 e["payload"]["token"]
                 for e in await repo.list_events(session_id=sid)
                 if e["type"] == "interaction/opened"
             )
-            # 网页上的回答：消费 Interaction，再排一条 approval.respond 命令（与路由层做的一样）
-            await Ledger(repo).respond_interaction(
+            from app.application.workbench.interactions import answer_interaction
+
+            await answer_interaction(
+                repo,
                 str(it["id"]),
                 token=token,
-                response={"decision": "accept"},
+                response={"decision": chosen},
+                subject_digest=it["subject_digest"],
+                target_state_version=it["target_state_version"],
                 owner_actor_id=OWNER,
             )
-            async with repo.transaction():
-                await repo.enqueue_command(
-                    session_id=sid,
-                    sandbox_id=sb,
-                    kind="approval.respond",
-                    payload={
-                        "request_id": it["prompt"]["subject"]["request_id"],
-                        "decision": "accept",
-                    },
-                )
         assert await runner.run_once() == 1
 
         async def decided():
             return len(fake.approval_decisions) == 1
 
         assert await wait_for(decided)
-        assert fake.approval_decisions[0]["result"] == {"decision": "accept"}
+        assert fake.approval_decisions[0]["result"] == {"decision": chosen}
 
         async def done():
             async with db() as s:
@@ -660,7 +729,7 @@ async def test_user_wheel_approval_becomes_interaction_and_decision_returns(db):
                 ),
                 {"s": sid},
             )
-            assert [tuple(x) for x in r.all()] == [("accept", "user")]
+            assert [tuple(x) for x in r.all()] == [(chosen, "user")]
         for link in runner.links.values():
             await link.client.close()
     finally:
@@ -1941,20 +2010,17 @@ async def _answer(db, sb, sid, it, response):
             if e["type"] == "interaction/opened"
             and e["payload"]["interaction_id"] == str(it["id"])
         )
-        await Ledger(repo).respond_interaction(
-            str(it["id"]), token=token, response=response, owner_actor_id=OWNER
+        from app.application.workbench.interactions import answer_interaction
+
+        await answer_interaction(
+            repo,
+            str(it["id"]),
+            token=token,
+            response=response,
+            subject_digest=it["subject_digest"],
+            target_state_version=it["target_state_version"],
+            owner_actor_id=OWNER,
         )
-        async with repo.transaction():
-            await repo.enqueue_command(
-                session_id=sid,
-                sandbox_id=sb,
-                kind="approval.respond",
-                payload={
-                    "request_id": it["prompt"]["subject"]["request_id"],
-                    "decision": response.get("decision"),
-                    "response": response,
-                },
-            )
 
 
 async def _approval_rows(db, sid):
@@ -1992,12 +2058,10 @@ async def test_task_file_policy_distinguishes_initial_patch_from_unrestricted_re
             async with db() as s:
                 repo = WorkbenchRepository(s)
                 async with repo.transaction():
-                    await repo.insert_tool_grant(
-                        session_id=sid,
-                        task_id=tid,
-                        category="file_change_in_project",
-                        command_prefix=None,
-                        granted_by=OWNER,
+                    await s.execute(
+                        text("""insert into workbench_tool_grants
+        (session_id,task_id,category,granted_by) values (:s,:t,'file_change_in_project',:owner)"""),
+                        {"s": sid, "t": tid, "owner": OWNER},
                     )
         await _pump(runner)
 
@@ -2096,7 +2160,7 @@ async def test_task_file_policy_distinguishes_initial_patch_from_unrestricted_re
             await fake.close()
 
 
-async def test_task_runtime_command_asks_with_four_buttons_and_a_task_grant_covers_the_next(
+async def test_task_runtime_command_requires_separate_consent_and_grant_covers_next(
     db,
 ):
     from app.domain.workbench.states import TaskState, WaitingReason
@@ -2110,7 +2174,9 @@ async def test_task_runtime_command_asks_with_four_buttons_and_a_task_grant_cove
             db, publisher=RedisPublisher(None, "t"), runner_id="r1", poll_seconds=0.05
         )
         await runner.run_once()
-        task_id = await _task_runtime_task(db, sid, "NEED_APPROVAL_TWICE", "grant-0001")
+        task_id = await _task_runtime_task(
+            db, sid, "NEED_APPROVAL_TWICE SCOPED", "grant-0001"
+        )
         async with db() as s:
             repo = WorkbenchRepository(s)
             async with repo.transaction():
@@ -2127,7 +2193,6 @@ async def test_task_runtime_command_asks_with_four_buttons_and_a_task_grant_cove
         assert str(it["task_id"]) == task_id
         assert [o["id"] for o in it["prompt"]["options"]] == [
             "accept",
-            "accept_task",
             "decline",
             "cancel",
         ]
@@ -2139,7 +2204,27 @@ async def test_task_runtime_command_asks_with_four_buttons_and_a_task_grant_cove
         assert task["state"] == TaskState.WAITING
         assert task["waiting_reason"] == WaitingReason.APPROVAL
 
-        await _answer(db, sb, sid, it, {"decision": "accept_task"})
+        from app.domain.workbench.errors import InteractionRejected
+
+        scope = subject["task_permission"]
+        assert scope["operation"] == {
+            "command": "wc -l /home/u/research/proj/x",
+            "cwd": "/home/u/research/proj",
+        }
+        for bad in (
+            {"decision": "accept_task"},
+            {"decision": "accept", "task_permission_digest": "0" * 64},
+            {"decision": "cancel", "task_permission_digest": scope["digest"]},
+        ):
+            with pytest.raises(InteractionRejected):
+                await _answer(db, sb, sid, it, bad)
+        await _answer(
+            db,
+            sb,
+            sid,
+            it,
+            {"decision": "accept", "task_permission_digest": scope["digest"]},
+        )
         await _pump(runner)
 
         async def both():
@@ -2153,25 +2238,27 @@ async def test_task_runtime_command_asks_with_four_buttons_and_a_task_grant_cove
             )
 
         assert await wait_for(both)
-        # 第二次同样的命令没有再问人：由工作台记的任务内授权放行（SMOKE 验收不过会返工，返工轮里的
-        # 同样命令也都靠这条授权放行，所以后面可能不止一行 task_grant）
-        assert await _pending(db, sid, "tool_approval") == []
         rows = await _approval_rows(db, sid)
         assert [r[:2] for r in rows[:2]] == [
             ("accept", "user"),
             ("accept", "task_grant"),
         ]
-        assert all(r[:2] == ("accept", "task_grant") for r in rows[2:])
         assert all(r[2] == "runtime" and r[3] for r in rows)
         async with db() as s:
-            r = await s.execute(
-                text(
-                    "select category, command_prefix from workbench_tool_grants where task_id = :t"
-                ),
-                {"t": task_id},
+            grants = await WorkbenchRepository(s).native_grants(task_id, OWNER)
+            assert (
+                len(grants) == 1
+                and grants[0]["scope"] == scope
+                and grants[0]["activated_at"]
             )
-            grants = [tuple(x) for x in r.all()]
-        assert grants == [("command", ["touch", "/home/u/x"])]
+            assert not await s.scalar(
+                text("select count(*) from workbench_tool_grants")
+            )
+        # A new execution attempt cannot inherit this grant.
+        for later in await _pending(db, sid, "tool_approval"):
+            assert later["attempt_id"] != it["attempt_id"]
+            await _answer(db, sb, sid, later, {"decision": "cancel"})
+            await _pump(runner)
         await runner.wait_drivers(timeout=5)
     finally:
         try:

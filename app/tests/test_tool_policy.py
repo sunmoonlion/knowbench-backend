@@ -12,8 +12,6 @@ from app.domain.workbench.tool_policy import (
     classify,
     decide,
     dependents,
-    grant_matches,
-    grant_prefix,
     merge_policy,
     requires_file_review,
 )
@@ -73,19 +71,34 @@ def test_steps_can_only_tighten():
         )
 
 
-def test_task_grant_matches_same_category_and_prefix():
-    tokens = ("python", "scripts/build.py", "--all")
-    prefix = grant_prefix(CATEGORY_COMMAND, tokens)
-    assert prefix == ["python", "scripts/build.py"]
-    grant = {"category": CATEGORY_COMMAND, "command_prefix": prefix}
-    assert grant_matches(grant, CATEGORY_COMMAND, tokens)
-    assert grant_matches(grant, CATEGORY_COMMAND, ("python", "scripts/build.py"))
-    assert not grant_matches(grant, CATEGORY_COMMAND, ("python", "other.py"))
-    assert not grant_matches(grant, CATEGORY_FILE_IN, ())
-    # 文件类授权不记前缀，同类即匹配
-    assert grant_prefix(CATEGORY_FILE_OUT, ()) is None
-    assert grant_matches(
-        {"category": CATEGORY_FILE_OUT, "command_prefix": None}, CATEGORY_FILE_OUT, ()
+def test_task_permission_requires_verifiable_arguments_and_paths():
+    from app.domain.workbench.native_approval import COMMAND, FILE, repeatable_operation
+
+    def command(tail):
+        return repeatable_operation(
+            {"method": COMMAND, "cwd": "/p", "command": "wc -l " + tail}, "/p"
+        )
+
+    assert command("/p/a") and command("/p/a") != command("/p/b")
+    for tail in ["/p/../else", "/other", "/p/a /p/b", "$file", "/p/a; echo"]:
+        assert command(tail) is None
+
+    def files(*paths):
+        return repeatable_operation(
+            {
+                "method": FILE,
+                "changes": [{"path": name, "type": "update"} for name in paths],
+            },
+            "/p",
+        )
+
+    assert files("/p/a") and files("/p/a") != files("/p/b")
+    assert files("/p/a", "/other") is None
+    assert (
+        repeatable_operation(
+            {"category": CATEGORY_FILE_IN, "command_prefix": None}, "/p"
+        )
+        is None
     )
 
 
@@ -114,3 +127,107 @@ def test_failed_patch_requires_review_even_with_no_grant_root():
     assert not requires_file_review(method, {"reason": "new patch"})
     assert not requires_file_review(method, {})
     assert not requires_file_review("item/commandExecution/requestApproval", params)
+
+
+def test_proposal_belongs_to_one_open_item_and_current_content():
+    from app.domain.workbench.native_approval import FILE, choices, proposals
+
+    request = {"itemId": "a", "threadId": "thread", "turnId": "turn"}
+
+    def change(diff, **fields):
+        return {
+            "kind": {"type": "update"},
+            "path": "/work/report",
+            "diff": diff,
+            **fields,
+        }
+
+    def start(*changes):
+        return {
+            "type": "item/started",
+            "payload": {
+                "turnId": "turn",
+                "threadId": "thread",
+                "item": {
+                    "type": "fileChange",
+                    "id": "a",
+                    "status": "inProgress",
+                    "changes": list(changes),
+                },
+            },
+        }
+
+    first = start(change("initial"))
+    patch = {
+        "type": "item/fileChange/patchUpdated",
+        "payload": {**request, "changes": [change("latest")]},
+    }
+    latest = proposals([first, patch], request, "/work")
+    assert latest and [row["diff"] for row in latest] == ["latest"]
+    assert proposals([first], request, "/work") != latest
+    for rows in (
+        [first, first],
+        [patch],
+        [first, {**first, "type": "item/completed"}],
+        [first, {**patch, "payload": {**patch["payload"], "turnId": "previous"}}],
+        [first, {**patch, "payload": {**patch["payload"], "itemId": "b"}}],
+        [start(change(""))],
+        [start(change("x"), change("y", path="/elsewhere"))],
+        [start(change("x", kind={"type": "update", "move_path": "/elsewhere"}))],
+        [start(change("x", kind={"type": "update", "move_path": ""}))],
+    ):
+        assert proposals(rows, request, "/work") is None
+    for extra in (
+        {"environmentId": "other"},
+        {"additionalPermissions": {"network": {}}},
+        {"grantRoot": "/other"},
+    ):
+        assert [
+            o["id"]
+            for o in choices(
+                FILE,
+                request | extra,
+                root="/work",
+                environment="selected",
+                changes=latest,
+            )
+        ] == ["decline", "cancel"]
+
+
+def test_native_decisions_cannot_be_widened_or_borrowed():
+    from app.domain.workbench.native_approval import COMMAND, choices
+
+    request = {
+        "itemId": "a",
+        "threadId": "thread",
+        "turnId": "turn",
+        "command": "wc -l /work/details",
+        "cwd": "/work",
+        "environmentId": "selected",
+    }
+
+    def offered(**values):
+        return [
+            o["id"]
+            for o in choices(
+                COMMAND, request | values, root="/work", environment="selected"
+            )
+        ]
+
+    assert not offered()
+    assert not offered(availableDecisions=[])
+    options = [
+        "accept",
+        "acceptForSession",
+        {"acceptWithExecpolicyAmendment": {}},
+        "cancel",
+    ]
+    assert offered(availableDecisions=options) == ["accept", "cancel"]
+    for extra in (
+        {"cwd": "/other"},
+        {"command": ""},
+        {"environmentId": "other"},
+        {"kind": "unknown"},
+        {"additionalPermissions": {"network": {}}},
+    ):
+        assert offered(availableDecisions=options, **extra) == ["cancel"]

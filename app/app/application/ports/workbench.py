@@ -60,7 +60,13 @@ class AppServerConnection(Protocol):
         """Run on_result synchronously when the successful reply is read, before the next frame."""
         ...
 
-    async def respond(self, rid: Any, result: dict[str, Any]) -> None: ...
+    async def respond(
+        self,
+        rid: Any,
+        result: dict[str, Any],
+        *,
+        before_reply: Callable[[], Awaitable[None]] | None = None,
+    ) -> None: ...
 
     async def respond_error(self, rid: Any, code: int, message: str) -> None: ...
 
@@ -658,6 +664,10 @@ class WorkbenchStore(Protocol):
 
     async def update_attempt(self, attempt_id: str, **fields: Any) -> None: ...
 
+    async def native_change_events(
+        self, session_id: str, thread: str, turn: str, item: str
+    ) -> list[dict[str, Any]]: ...
+
     async def file_version_events(
         self, session_id: str, event_id: str
     ) -> list[dict[str, Any]]: ...
@@ -928,6 +938,42 @@ class WorkbenchStore(Protocol):
 
     async def ledger_list(self, task_id: str) -> list[dict[str, Any]]: ...
 
+    async def reserve_native_grant(
+        self, interaction_id: str, owner: str, scope: dict
+    ) -> None: ...
+
+    async def matching_native_grant(self, owner: str, scope: dict) -> str | None: ...
+
+    async def native_grants(self, task_id: str, owner: str) -> list[dict]: ...
+
+    async def revoke_native_grants(
+        self, task_id: str, owner: str, ids: list[str]
+    ) -> list[str]: ...
+
+    async def native_dispatch(
+        self, channel_id: str, rpc_id: Any, thread: str, turn: str
+    ) -> bool: ...
+
+    async def native_reply_receipt(
+        self,
+        channel_id: str,
+        rpc_id: Any,
+        *,
+        thread: str | None = None,
+        resolved: bool = False,
+    ) -> dict | None: ...
+
+    async def native_operation_result(
+        self,
+        channel_id: str,
+        session_id: str,
+        thread: str,
+        turn: str,
+        item: str,
+        method: str,
+        status: str,
+    ) -> None: ...
+
     async def log_approval(
         self,
         *,
@@ -941,6 +987,8 @@ class WorkbenchStore(Protocol):
         interaction_id: str | None = None,
         wheel: str | None = None,
         step_id: str | None = None,
+        channel_id: str | None = None,
+        rpc_id: Any = None,
     ) -> None: ...
 
     async def list_approvals(
@@ -951,22 +999,6 @@ class WorkbenchStore(Protocol):
         step_id: str | None = None,
     ) -> list[dict[str, Any]]:
         """审批日志，按时间。每一次决定一行，不论放行还是拒绝、策略还是用户（approval.md「看得见」）。"""
-        ...
-
-    async def insert_tool_grant(
-        self,
-        *,
-        session_id: str,
-        task_id: str | None,
-        category: str,
-        command_prefix: list[str] | None,
-        granted_by: str,
-    ) -> str: ...
-
-    async def list_tool_grants(
-        self, *, session_id: str, task_id: str | None
-    ) -> list[dict[str, Any]]:
-        """「这个任务里都允许」记下的授权：有 Task 的按 Task；自驾的按对话，且只认最近一次交接之后的。"""
         ...
 
     async def require_clear_dispatch(self, session_id: str) -> None: ...

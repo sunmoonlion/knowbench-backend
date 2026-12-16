@@ -1826,7 +1826,57 @@ class Ledger:
                     for option in options
                     if isinstance(option, dict)
                 )
-                if not timeout and not (decision and offered):
+                subject = (it.get("prompt") or {}).get("subject") or {}
+                if "task_permission_digest" in response and not (
+                    decision == "accept"
+                    and subject.get("approval_kind") == "codex"
+                    and it["task_id"]
+                    and it["attempt_id"]
+                    and it["subject_digest"]
+                    and subject.get("task_permission")
+                    and response["task_permission_digest"]
+                    == subject["task_permission"]["digest"]
+                ):
+                    raise InteractionRejected(
+                        "Permission scope was not offered",
+                        interaction_id=interaction_id,
+                    )
+                if subject.get("approval_kind") == "codex":
+                    from app.domain.workbench.native_approval import (
+                        FILE,
+                        digest,
+                        proposals,
+                    )
+
+                    if digest(it["prompt"]) != it["subject_digest"] or not subject.get(
+                        "native_binding"
+                    ):
+                        raise InteractionRejected(
+                            "Original request changed", interaction_id=interaction_id
+                        )
+                    if (
+                        decision == "accept"
+                        and offered
+                        and subject.get("method") == FILE
+                    ):
+                        rows = await self.repo.native_change_events(
+                            str(session["id"]),
+                            subject["threadId"],
+                            subject["turnId"],
+                            subject["itemId"],
+                        )
+                        if (
+                            not subject.get("changes")
+                            or proposals(rows, subject, session.get("project_root"))
+                            != subject["changes"]
+                        ):
+                            raise StaleStateVersion(
+                                "File proposal changed. Review the current request."
+                            )
+                if not timeout and (
+                    decision in ("accept_task", "acceptForSession")
+                    or not (decision and offered)
+                ):
                     raise InteractionRejected(
                         "decision not offered for this approval",
                         interaction_id=interaction_id,

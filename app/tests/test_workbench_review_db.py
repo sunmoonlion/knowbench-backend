@@ -262,13 +262,8 @@ async def test_a_command_waiting_for_approval_in_a_conversation(db):
         full = await desk(db, "review", interaction_id=iid, owner_actor_id=OWNER)
         assert full["subject"]["command"] == "touch /etc/x"
         assert full["subject"]["cwd"] == "/home/u/research/proj"
-        assert [o["id"] for o in full["pending"]["options"]] == [
-            "accept",
-            "acceptForSession",
-            "decline",
-        ]
-        assert all(o["consequence"] for o in full["pending"]["options"])
-        assert "白名单" in full["pending"]["options"][0]["consequence"]
+        # This old prompt does not identify a current channel. The command remains readable.
+        assert full["pending"]["options"] == []
         assert full["opened_event"]["cursor"] is None  # 这一条是直接插的，没有事件
     finally:
         await close(runner)

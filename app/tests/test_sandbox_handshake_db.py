@@ -163,7 +163,12 @@ async def test_unverified_handshake_does_not_deliver_callbacks(info):
                 await client.request("thread/read", {"threadId": "private"})
             with pytest.raises(ConnectionError):
                 await client.notify("thread/updated")
-            await client.respond("early", {"decision": "accept"})
+            dispatch = AsyncMock()
+            with pytest.raises(ConnectionError, match="reply channel disconnected"):
+                await client.respond(
+                    "early", {"decision": "accept"}, before_reply=dispatch
+                )
+            dispatch.assert_not_awaited()
             release.set()
             with pytest.raises(ConnectionError, match="Codex version"):
                 await asyncio.wait_for(handshake, 3)

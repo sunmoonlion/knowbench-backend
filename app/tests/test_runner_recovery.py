@@ -176,14 +176,44 @@ async def test_native_answer_can_arrive_before_opened_notification_returns():
     link.active_turns["thread"] = "new"
 
     async def open_question(**kwargs):
+        assert link._waits_open.get("thread") == 1
         link._forget_turn("thread", "old")
         assert link.resolve_approval("request", {"decision": "accept"})
         return {"interaction_id": "question"}
 
     link._open_ask = open_question
-    opened, answer = await link._ask_and_wait("request", "thread", "new")
+    from app.domain.workbench.models import InteractionPrompt
+
+    opened, answer = await link._ask_and_wait(
+        "request",
+        "thread",
+        "new",
+        session={"id": "session"},
+        prompt=InteractionPrompt(title="step", question="approve?"),
+    )
     assert opened["interaction_id"] == "question" and answer == (
         {"decision": "accept"},
         "user",
     )
     assert not link.pending_approvals and not link.pending_threads
+    assert not link._waits_open.get("thread")
+
+
+async def test_failed_native_publish_releases_the_wait_clock():
+    import pytest
+
+    from app.domain.workbench.models import InteractionPrompt
+
+    runner = Runner(None, connector=None, publisher=None, runner_id="r")
+    link = SandboxLink(runner, {"id": "sandbox"})
+    link._open_ask = AsyncMock(side_effect=RuntimeError("publish failed"))
+    with pytest.raises(RuntimeError, match="publish failed"):
+        await link._ask_and_wait(
+            "question",
+            "thread",
+            "turn",
+            session={"id": "session"},
+            prompt=InteractionPrompt(title="step", question="approve?"),
+        )
+    assert not link._waits_open.get("thread") and not link.pending_threads
+    assert not link.pending_approvals and not link.pending_bindings

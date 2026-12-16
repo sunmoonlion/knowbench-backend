@@ -111,6 +111,7 @@ async def test_exact_turn_permissions_through_runner_and_durable_interaction(
                     await Ledger(repo).respond_interaction(
                         str(item["id"]),
                         token=opened["payload"]["token"],
+                        subject_digest=item["subject_digest"],
                         response=answer,
                         owner_actor_id=OWNER,
                     )
@@ -128,12 +129,19 @@ async def test_exact_turn_permissions_through_runner_and_durable_interaction(
                     item["prompt"]["subject"]["request_id"], answer
                 )
         await asyncio.wait_for(work, 5)
+        from unittest.mock import ANY
+
         client.respond.assert_awaited_once_with(
             1,
             {
                 "permissions": {"fileSystem": fs} if case == "accept" else {},
                 "scope": "turn",
             },
+            **(
+                {}
+                if case in ("outside", "network_off", "other_turn")
+                else {"before_reply": ANY}
+            ),
         )
     finally:
         if not work.done():

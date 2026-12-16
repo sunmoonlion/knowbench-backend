@@ -135,7 +135,11 @@ async def test_probe_never_turns_native_questions_into_operation_approval(method
         await link.on_server_request(
             1,
             "item/commandExecution/requestApproval",
-            {"threadId": "thread", "command": "untrusted command"},
+            {
+                "threadId": "thread",
+                "command": "untrusted command",
+                "availableDecisions": ["decline", "accept"],
+            },
         )
         link.client.respond.assert_awaited_once_with(1, {"decision": "decline"})
     assert guard.failure is not None

@@ -51,6 +51,9 @@ async def answer_interaction(
                 kind="approval.respond",
                 payload={
                     "request_id": request_id,
+                    "interaction_id": interaction_id,
+                    "subject_digest": it.get("subject_digest"),
+                    "native_binding": it["prompt"]["subject"].get("native_binding"),
                     "decision": response.get("decision")
                     or ("answer" if it["kind"] == "question" else "decline"),
                     "response": response,
