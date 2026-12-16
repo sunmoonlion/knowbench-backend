@@ -7,6 +7,25 @@ from app.domain.workbench.native_approval import approval_options, business_subj
 from app.domain.workbench.tokens import token_hash
 
 
+def matches_business_request(it: dict, call: dict, token: str) -> bool:
+    """Both the approval card and the locked write refer to the same call."""
+    prompt = it["prompt"] or {}
+    subject = prompt.get("subject") or {}
+    return not (
+        str(it["id"]) != str(call.get("interaction_id"))
+        or it["kind"] != "tool_approval"
+        or it["audience"] != "owner"
+        or not business_subject(subject)
+        or subject.get("capability_call_id") != str(call["id"])
+        or any(
+            str(it.get(key)) != str(call.get(key))
+            for key in ("session_id", "task_id", "attempt_id")
+        )
+        or it["subject_digest"] != call["digest"]
+        or token_hash(token) != it["token_hash"]
+    )
+
+
 async def business_response(
     repo: WorkbenchStore, owner: str, call: dict, body: ActionDecision
 ) -> dict | None:
@@ -19,23 +38,9 @@ async def business_response(
     ):
         raise Forbidden("Approval does not match the operation")
     it = await repo.get_interaction(str(iid), owner_actor_id=owner, for_update=True)
-    prompt = it["prompt"] or {}
-    subject = prompt.get("subject") or {}
-    if (
-        it["kind"] != "tool_approval"
-        or it["audience"] != "owner"
-        or not business_subject(subject)
-        or subject.get("capability_call_id") != str(call["id"])
-        or any(
-            str(it.get(key)) != str(call.get(key))
-            for key in ("session_id", "task_id", "attempt_id")
-        )
-        or it["subject_digest"] != call["digest"]
-        or token_hash(body.token) != it["token_hash"]
-        or (
-            body.target_state_version is not None
-            and body.target_state_version != it["target_state_version"]
-        )
+    if not matches_business_request(it, call, body.token) or (
+        body.target_state_version is not None
+        and body.target_state_version != it["target_state_version"]
     ):
         raise Forbidden("Approval no longer identifies this business request")
     accepted = body.decision == "accept"

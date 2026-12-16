@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import ROUND_DOWN, Decimal
 from typing import Any, cast
 
+from app.application.workbench.business_approval import matches_business_request
 from app.application.workbench.formal_evidence import collect_case_evidence
 from app.application.workbench.formal_execution import FormalExecution
 from app.application.workbench.formal_orchestration import resolve_plan
@@ -58,6 +59,7 @@ from app.domain.workbench.formal_method_execution_generated import (
 )
 from app.domain.workbench.formal_method_generated import Orchestration
 from app.domain.workbench.models import HandoverRequest
+from app.domain.workbench.native_approval import approval_options
 from app.domain.workbench.states import TASK_TERMINAL, TaskState
 
 ACTIVE = ("accepted", "running", "waiting")
@@ -293,10 +295,25 @@ class FormalExecutions:
                             "interaction_id"
                         ):
                             interaction = await self.repo.get_interaction(
-                                str(call["interaction_id"])
+                                str(call["interaction_id"]), owner_actor_id=owner
                             )
+                            token = call["detail"].get("approval_token")
+                            decisions = [
+                                o["value"]
+                                for o in approval_options(interaction)
+                                if o.get("value") in ("accept", "decline")
+                            ]
                             if (
-                                interaction["status"] == "pending"
+                                token
+                                and decisions
+                                and matches_business_request(interaction, call, token)
+                                and str(call["task_id"]) == str(task["id"])
+                                and str(call["attempt_id"]) == str(attempt["id"])
+                                and str(interaction["id"])
+                                == str(task.get("active_interaction_id"))
+                                and interaction["target_state_version"]
+                                == task["state_version"]
+                                and interaction["status"] == "pending"
                                 and interaction["expires_at"] > self.now()
                                 and task["state"] not in TASK_TERMINAL
                             ):
@@ -307,7 +324,12 @@ class FormalExecutions:
                                         case_id=case.case_id,
                                         repetition=n,
                                         interaction_id=str(interaction["id"]),
-                                        token=call["detail"]["approval_token"],
+                                        token=token,
+                                        approval_kind="business",
+                                        decisions=decisions,
+                                        target_state_version=interaction[
+                                            "target_state_version"
+                                        ],
                                         subject_digest=call["digest"],
                                         expires_at=interaction["expires_at"],
                                         title=prompt["title"],
@@ -466,7 +488,8 @@ class FormalExecutions:
                 token=body.token,
                 decision=body.decision,
                 subject_digest=body.subject_digest,
-                interaction_id=call.get("interaction_id"),
+                interaction_id=body.interaction_id,
+                target_state_version=body.target_state_version,
             )
         except ValidationError as exc:
             raise Forbidden("Invalid action decision") from exc

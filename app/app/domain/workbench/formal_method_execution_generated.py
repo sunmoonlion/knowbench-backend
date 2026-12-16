@@ -453,34 +453,55 @@ class ExecuteFormalMethod(Strict):
     execution: FormalExecutionInput
 
 
-class FormalExecutionAction(Strict):
-    call_id: UUID
+class TrialBusinessRequest(Strict):
+    """The author answers one business request at its original task revision."""
+
+    approval_kind: Literal["business"]
     case_id: CaseId
     repetition: int = Field(strict=True, ge=1, le=10)
     interaction_id: UUID
+    target_state_version: int = Field(strict=True, ge=0)
     token: str = Field(min_length=1, max_length=256)
     subject_digest: str = Field(min_length=1, max_length=128)
+
+    def same_request(self, other: TrialBusinessRequest) -> bool:
+        return all(
+            getattr(self, key) == getattr(other, key)
+            for key in TrialBusinessRequest.model_fields
+        )
+
+
+class FormalExecutionAction(TrialBusinessRequest):
+    call_id: UUID
+    decisions: tuple[Literal["accept", "decline"], ...] = Field(
+        min_length=1, max_length=2
+    )
     expires_at: datetime
     title: str = Field(max_length=200)
     question: str = Field(max_length=2000)
     subject: dict[str, JsonValue]
 
+    @model_validator(mode="after")
+    def bound_business_request(self):
+        if (
+            self.subject.get("approval_kind") != self.approval_kind
+            or self.subject.get("capability_call_id") != str(self.call_id)
+            or self.subject.get("request_id") is not None
+            or self.subject.get("native_binding") is not None
+            or self.expires_at.tzinfo is None
+            or len(set(self.decisions)) != len(self.decisions)
+        ):
+            raise ValueError("Expected one business request and its exact choices")
+        return self
 
-class FormalExecutionDecision(Strict):
+
+class FormalExecutionDecision(TrialBusinessRequest):
     owner_subject: str = Field(min_length=1, max_length=512)
-    case_id: CaseId
-    repetition: int = Field(strict=True, ge=1, le=10)
-    token: str = Field(min_length=1, max_length=256)
-    subject_digest: str = Field(min_length=1, max_length=128)
     decision: Literal["accept", "decline"]
 
 
-class DecideFormalExecution(Strict):
+class DecideFormalExecution(TrialBusinessRequest):
     request_id: UUID
-    case_id: CaseId
-    repetition: int = Field(strict=True, ge=1, le=10)
-    token: str = Field(min_length=1, max_length=256)
-    subject_digest: str = Field(min_length=1, max_length=128)
     decision: Literal["accept", "decline"]
 
 
@@ -716,6 +737,21 @@ class FormalMethodExecutionResult(Strict):
             raise ValueError("Admission belongs to another execution")
         if len({(c.case_id, c.repetition) for c in self.cases}) != len(self.cases):
             raise ValueError("Duplicate execution case repetition")
+        waiting = {
+            (c.case_id, c.repetition, c.call_id)
+            for c in self.cases
+            if c.status == "waiting"
+        }
+        if self.actions and (
+            self.status not in ("waiting", "running")
+            or len({a.interaction_id for a in self.actions}) != len(self.actions)
+            or len({a.call_id for a in self.actions}) != len(self.actions)
+            or any(
+                (a.case_id, a.repetition, a.call_id) not in waiting
+                for a in self.actions
+            )
+        ):
+            raise ValueError("Action outside the active execution case")
         if self.admission.receipt is not None:
             r = self.admission.receipt
             e = r.execution

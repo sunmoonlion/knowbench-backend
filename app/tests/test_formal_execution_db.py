@@ -156,6 +156,9 @@ async def approve(db, request, factory, result, decision="accept"):
             action["call_id"],
             FormalExecutionDecision(
                 owner_subject=request.owner_subject,
+                approval_kind=action["approval_kind"],
+                interaction_id=action["interaction_id"],
+                target_state_version=action["target_state_version"],
                 case_id=action["case_id"],
                 repetition=action["repetition"],
                 token=action["token"],
@@ -179,6 +182,17 @@ async def test_real_execution_approves_once_seals_private_receipt_and_survives_c
     await conductor.advance(run_id)
     pending = await status(db, request, factory)
     assert pending["status"] == "waiting" and len(pending["actions"]) == 1
+    [action] = pending["actions"]
+    assert action["approval_kind"] == "business"
+    assert action["decisions"] == ["accept", "decline"]
+    assert action["target_state_version"] >= 1
+    assert action["subject"]["capability_call_id"] == action["call_id"]
+    for change in (
+        {"interaction_id": request.run_id},
+        {"target_state_version": action["target_state_version"] + 1},
+    ):
+        with pytest.raises(Forbidden):
+            await approve(db, request, factory, {"actions": [{**action, **change}]})
     assert not remote.calls
     task_id = pending["cases"][0]["task_id"]
     async with db() as s:

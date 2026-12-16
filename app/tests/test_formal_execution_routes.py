@@ -83,6 +83,9 @@ def decision_body():
         "owner_subject": "author",
         "case_id": "positive",
         "repetition": 1,
+        "approval_kind": "business",
+        "interaction_id": str(RUN),
+        "target_state_version": 4,
         "token": "exact-approval-token",
         "subject_digest": "exact-call-digest",
         "decision": "accept",
@@ -235,7 +238,7 @@ async def test_formal_routes_dispatch_exact_typed_identity(execution_app, monkey
     assert accept.call_args.kwargs == {"caller": "knowlab"}
     cancel.assert_awaited_once_with("author", RUN, caller="knowlab")
     assert decide.call_args.args[:3] == ("author", RUN, CALL)
-    assert decide.call_args.args[3].model_dump() == decision_body()
+    assert decide.call_args.args[3].model_dump(mode="json") == decision_body()
     assert decide.call_args.kwargs == {"caller": "knowlab"}
 
 
@@ -259,6 +262,12 @@ async def test_execution_intake_rejects_client_runtime_claims(execution_app, ext
         ("POST", f"/{RUN}/actions/not-a-uuid", decision_body()),
         ("POST", f"/{RUN}/actions/{CALL}", decision_body() | {"passed": True}),
         ("POST", f"/{RUN}/actions/{CALL}", decision_body() | {"repetition": 0}),
+        (
+            "POST",
+            f"/{RUN}/actions/{CALL}",
+            decision_body() | {"approval_kind": "codex"},
+        ),
+        ("POST", f"/{RUN}/actions/{CALL}", decision_body() | {"decision": "cancel"}),
     ],
 )
 async def test_formal_routes_reject_invalid_identity_or_decision(

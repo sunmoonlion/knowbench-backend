@@ -129,9 +129,9 @@
     "FormalExecutionAction": {
       "additionalProperties": false,
       "properties": {
-        "call_id": {
-          "format": "uuid",
-          "title": "Call Id",
+        "approval_kind": {
+          "const": "business",
+          "title": "Approval Kind",
           "type": "string"
         },
         "case_id": {
@@ -150,6 +150,11 @@
           "title": "Interaction Id",
           "type": "string"
         },
+        "target_state_version": {
+          "minimum": 0,
+          "title": "Target State Version",
+          "type": "integer"
+        },
         "token": {
           "maxLength": 256,
           "minLength": 1,
@@ -161,6 +166,24 @@
           "minLength": 1,
           "title": "Subject Digest",
           "type": "string"
+        },
+        "call_id": {
+          "format": "uuid",
+          "title": "Call Id",
+          "type": "string"
+        },
+        "decisions": {
+          "items": {
+            "enum": [
+              "accept",
+              "decline"
+            ],
+            "type": "string"
+          },
+          "maxItems": 2,
+          "minItems": 1,
+          "title": "Decisions",
+          "type": "array"
         },
         "expires_at": {
           "format": "date-time",
@@ -186,12 +209,15 @@
         }
       },
       "required": [
-        "call_id",
+        "approval_kind",
         "case_id",
         "repetition",
         "interaction_id",
+        "target_state_version",
         "token",
         "subject_digest",
+        "call_id",
+        "decisions",
         "expires_at",
         "title",
         "question",

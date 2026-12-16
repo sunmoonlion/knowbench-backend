@@ -3,10 +3,9 @@
   "$id": "https://contracts.sunmoonai.com/knowlab/formal-method/v1/execution-decision.schema.json",
   "additionalProperties": false,
   "properties": {
-    "owner_subject": {
-      "maxLength": 512,
-      "minLength": 1,
-      "title": "Owner Subject",
+    "approval_kind": {
+      "const": "business",
+      "title": "Approval Kind",
       "type": "string"
     },
     "case_id": {
@@ -18,6 +17,16 @@
       "maximum": 10,
       "minimum": 1,
       "title": "Repetition",
+      "type": "integer"
+    },
+    "interaction_id": {
+      "format": "uuid",
+      "title": "Interaction Id",
+      "type": "string"
+    },
+    "target_state_version": {
+      "minimum": 0,
+      "title": "Target State Version",
       "type": "integer"
     },
     "token": {
@@ -32,6 +41,12 @@
       "title": "Subject Digest",
       "type": "string"
     },
+    "owner_subject": {
+      "maxLength": 512,
+      "minLength": 1,
+      "title": "Owner Subject",
+      "type": "string"
+    },
     "decision": {
       "enum": [
         "accept",
@@ -42,11 +57,14 @@
     }
   },
   "required": [
-    "owner_subject",
+    "approval_kind",
     "case_id",
     "repetition",
+    "interaction_id",
+    "target_state_version",
     "token",
     "subject_digest",
+    "owner_subject",
     "decision"
   ],
   "title": "formal-method execution v1 decision",
