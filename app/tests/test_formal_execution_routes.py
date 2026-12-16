@@ -313,6 +313,18 @@ async def test_legacy_routes_never_project_or_mutate_formal_runs(
             await client.post(legacy + "/cancel"),
             await client.get(legacy + "/cases/positive/outputs"),
             await client.get(legacy + "/execution?owner_subject=author"),
+            await client.get(legacy + f"/permissions/{CALL}?owner_subject=author"),
+            await client.post(
+                legacy + f"/permissions/{CALL}",
+                json={
+                    "owner_subject": "author",
+                    "case_id": "positive",
+                    "approval_kind": "codex",
+                    "subject_digest": "a" * 64,
+                    "target_state_version": 1,
+                    "decision": "accept",
+                },
+            ),
             await client.post(
                 legacy + "/answers",
                 json={
@@ -320,7 +332,7 @@ async def test_legacy_routes_never_project_or_mutate_formal_runs(
                     "answers": [
                         {
                             "question_id": "fixture",
-                            "decision": "approve",
+                            "text": "fixture answer",
                             "answered_by": "user",
                         }
                     ],

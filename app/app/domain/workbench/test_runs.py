@@ -8,7 +8,7 @@
 ⑯：平台测试也一样，平台的测试账号与测试电脑不再用于测试）。
 
 有人值守：跑到要人决定的地方（工作台的「待人回答」交互）就报成待回答的问题，knowlab 那边
-运营答跑法、用户答投资判断，答完接着跑。结果只有运行正确与否，不含分析内容；成稿与各步交回物
+仅作者办理执行许可，代测人员可接手普通跑法问题。结果只有运行正确与否，不含分析内容；成稿与各步交回物
 走单独的产出（SDD 0037，`case_outputs`）：运营看来验证这一稿，用户看自己的作验收依据。
 """
 
@@ -213,9 +213,19 @@ class RunRequest(Strict):
         return hashlib.sha256(body.encode("utf-8")).hexdigest()
 
 
+class TrialPermissionDecision(Strict):
+    """Issued only on behalf of the owner by KnowLab, never by a test operator."""
+
+    owner_subject: str = Field(pattern=r"^[A-Za-z0-9._:@-]{1,512}$")
+    approval_kind: Literal["codex"]
+    case_id: str = Field(pattern=CASE_ID)
+    subject_digest: str = Field(pattern="^[0-9a-f]{64}$")
+    target_state_version: int = Field(strict=True, ge=0)
+    decision: Literal["accept", "decline", "cancel"]
+
+
 class Answer(Strict):
     question_id: str = Field(pattern=r"^[A-Za-z0-9._:-]{1,128}$")
-    decision: Literal["approve", "deny"] | None = None
     option_id: str | None = Field(default=None, max_length=64)
     text: str | None = Field(default=None, min_length=1, max_length=4000)
     # 回答 data 问题：作者确认的这条用例的数据（几份都不要时 items 为空）
@@ -224,6 +234,12 @@ class Answer(Strict):
 
     @model_validator(mode="after")
     def _data_by_the_user(self) -> Answer:
+        if self.data is None and not self.option_id and not self.text:
+            raise ValueError("give an option or text")
+        if self.data is not None and (
+            self.option_id is not None or self.text is not None
+        ):
+            raise ValueError("a data answer carries only the data")
         if self.data is not None and self.answered_by != "user":
             raise ValueError("only the user confirms the data")
         return self

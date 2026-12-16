@@ -37,7 +37,7 @@ from app.domain.workbench.errors import (
     QuestionNotOpen,
 )
 from app.domain.workbench.packs import SMOKE
-from app.domain.workbench.test_runs import Answers, RunRequest
+from app.domain.workbench.test_runs import Answers, RunRequest, TrialPermissionDecision
 from app.infrastructure.workbench.publisher import RedisPublisher
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
@@ -1079,8 +1079,26 @@ def unique_run():
     return f"knowlab-run-{uuid.uuid4().hex[:8]}"
 
 
+async def permission(db, run, iid, *, owner=AUTHOR, caller="knowlab", decision=None):
+    async with db() as s:
+        return await KnowbotTestService(WorkbenchRepository(s)).permission(
+            run, iid, owner, caller=caller, decision=decision
+        )
+
+
+def permit(value, choice="accept"):
+    return TrialPermissionDecision(
+        owner_subject=AUTHOR,
+        case_id=value["case_id"],
+        approval_kind="codex",
+        subject_digest=value["subject_digest"],
+        target_state_version=value["target_state_version"],
+        decision=choice,
+    )
+
+
 async def test_a_mid_step_approval_is_answered_through_knowlab(db):
-    """中途的工具审批（runner 级的等待）：报成 tool_approval 问题，运营批准后答复送到 app-server。"""
+    """中途的工具审批（runner 级的等待）：报成 tool_approval 问题，仅作者可答原生请求。"""
     import asyncio
 
     from test_workbench_runner_db import wait_for
@@ -1105,20 +1123,47 @@ async def test_a_mid_step_approval_is_answered_through_knowlab(db):
         assert await wait_for(asked, timeout=15)
         [q] = (await status(db, "knowlab-run-0030"))["questions"]
         assert q["kind"] == "tool_approval" and q["allow_free_text"] is False
-        assert "touch /home/u/x" in q["text"]
-        await answer(
-            db,
-            "knowlab-run-0030",
-            {
-                "answers": [
-                    {
-                        "question_id": q["question_id"],
-                        "decision": "approve",
-                        "answered_by": "operator",
-                    }
-                ]
-            },
+        assert "touch" not in q["text"] and not q["options"]
+        iid = q["question_id"]
+        run = "knowlab-run-0030"
+        with pytest.raises(NotFound):
+            await permission(db, run, iid, owner="operator")
+        with pytest.raises(NotFound):
+            await permission(db, run, iid, caller="other")
+        with pytest.raises(QuestionNotOpen):
+            await answer(
+                db,
+                run,
+                {
+                    "answers": [
+                        {"question_id": iid, "answered_by": "operator", "text": "yes"}
+                    ]
+                },
+            )
+        current = await permission(db, run, iid)
+        assert current["approval_kind"] == "codex"
+        assert current["subject"]["command"] == "touch /home/u/x"
+        assert current["choices"] == ["accept", "decline", "cancel"]
+        assert current["decision"] is None
+        given = permit(current)
+        for change in (
+            {"subject_digest": "0" * 64},
+            {"case_id": "c2"},
+            {"target_state_version": 99},
+        ):
+            with pytest.raises(KnowbotTestConflict):
+                await permission(db, run, iid, decision=given.model_copy(update=change))
+        assert not fake.approval_decisions
+        receipt = await permission(db, run, iid, decision=given)
+        assert (
+            receipt["decision"] == "accept"
+            and not receipt["choices"]
+            and not receipt["subject"]
         )
+        assert receipt == await permission(db, run, iid)
+        assert receipt == await permission(db, run, iid, decision=given)
+        with pytest.raises(KnowbotTestConflict):
+            await permission(db, run, iid, decision=permit(current, "decline"))
 
         async def approved():
             await conductor.tick()
@@ -1147,10 +1192,8 @@ async def test_a_mid_step_approval_is_answered_through_knowlab(db):
         await fake.close()
 
 
-async def test_an_answer_that_cannot_go_in_is_noted_once_not_every_tick(db, caplog):
-    """预给的答复答不进去（问题已失效）：记一次原因，测试不每 5 秒整轮报错一遍（2026-10-19 K19 第 2 稿）。"""
+async def test_stale_native_permission_never_reaches_the_runner(db):
     import asyncio
-    import logging
 
     from test_workbench_runner_db import wait_for
 
@@ -1173,6 +1216,7 @@ async def test_an_answer_that_cannot_go_in_is_noted_once_not_every_tick(db, capl
 
         assert await wait_for(asked, timeout=15)
         [q] = (await status(db, "knowlab-run-0040"))["questions"]
+        current = await permission(db, "knowlab-run-0040", q["question_id"])
         async with db() as s:  # 问题打开之后委托又被动过：版本对不上，答不进去
             await s.execute(
                 text(
@@ -1181,26 +1225,13 @@ async def test_an_answer_that_cannot_go_in_is_noted_once_not_every_tick(db, capl
                 )
             )
             await s.commit()
-        await answer(
-            db,
-            "knowlab-run-0040",
-            {
-                "answers": [
-                    {
-                        "question_id": q["question_id"],
-                        "decision": "approve",
-                        "answered_by": "operator",
-                    }
-                ]
-            },
-        )
-        caplog.clear()
-        with caplog.at_level(logging.WARNING):
-            for _ in range(3):
-                await conductor.tick()
-        assert not [r for r in caplog.records if "advance failed" in r.getMessage()]
-        noted = [r for r in caplog.records if "could not answer" in r.getMessage()]
-        assert len(noted) == 1
+        with pytest.raises(QuestionNotOpen):
+            await permission(
+                db, "knowlab-run-0040", q["question_id"], decision=permit(current)
+            )
+        for _ in range(3):
+            await conductor.tick()
+        assert not fake.approval_decisions
         clock.at += timedelta(seconds=601)
         await conductor.tick()
         await conductor.tick()

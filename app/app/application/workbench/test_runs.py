@@ -7,9 +7,8 @@ knowlab 交来一份草稿清单与验收用例。我们用真引擎跑，都在
 对话，用草稿的专家包快照建委托（来源 knowlab-test，不进钉表、不进用户的专家清单），
 runner 照常驱动。同一台电脑、同一个根目录一次只跑一个测试，其余按受理先后排队（账 129）。
 
-跑到要人决定的地方（工作台的「待人回答」交互）就报成待回答的问题：开步前的提问先用用例里
-预给的答案；审批与 Codex 反问报给 knowlab，那边运营答跑法、用户答投资判断，答完我们代作者
-在他的工作台里回答，委托接着跑。验收不过、返工用完要交人的那种不问，这条用例记 failed。
+开步前的提问可以使用用例的预填答案。代测人员只能接手普通跑法问题。
+原生执行许可在试跑中仅向作者开放。按原请求核对选择、保存回执并派发答复。
 等人的时间不计入超时，一个问题最多等 max_wait_seconds，过了这条用例记 needs_human。中途的
 审批与反问还受 runner 的一小时等待上限约束（Codex 那一轮挂在沙箱里），超时按停下收尾，
 这条用例记 needs_human。
@@ -82,6 +81,7 @@ from app.domain.workbench.formal_method_execution_generated import (
     FormalMethodExecutionRequest,
 )
 from app.domain.workbench.models import HandoverRequest
+from app.domain.workbench.native_approval import approval_options
 from app.domain.workbench.projects import link_online
 from app.domain.workbench.states import TASK_TERMINAL, TaskState, WaitingReason
 from app.domain.workbench.test_runs import (
@@ -91,11 +91,11 @@ from app.domain.workbench.test_runs import (
     CaseData,
     RunCase,
     RunRequest,
+    TrialPermissionDecision,
     case_outputs,
     case_result,
     trial_profile_id,
 )
-from app.domain.workbench.tool_policy import DECISION_ACCEPT, DECISION_DECLINE
 
 log = logging.getLogger(__name__)
 
@@ -207,19 +207,13 @@ def _questions_of(
     if interaction["kind"] == "tool_approval":
         if iid in answered:
             return []
-        what = (
-            subject.get("command")
-            or subject.get("path")
-            or prompt.get("question")
-            or prompt.get("title")
-        )
         return [
             {
                 "question_id": iid,
                 "step_id": step_id,
                 "kind": "tool_approval",
                 "key": None,
-                "text": f"{prompt.get('title') or '需要批准'}：{what}"[:4000],
+                "text": "等待作者在原试跑中核对执行许可",
                 "options": [],
                 "allow_free_text": False,
                 "asked_at": asked,
@@ -725,6 +719,118 @@ class KnowbotTestService:
             raise NotFound("no outputs for this case", run_id=run_id, case_id=case_id)
         return dict(found)
 
+    async def permission(
+        self,
+        run_id: str,
+        iid: str,
+        owner: str,
+        *,
+        caller: str,
+        decision: TrialPermissionDecision | None = None,
+    ) -> dict[str, Any]:
+        """KnowLab author only. Store the receipt and enqueue the native reply together."""
+        async with self.repo.transaction():
+            run = await self.repo.get_test_run(run_id, for_update=decision is not None)
+            if (
+                caller != "knowlab"
+                or run is None
+                or retired_trial(run)
+                or (run.get("request") or {}).get("contract")
+                not in (CONTRACT, "knowbot-test-run/v2")
+                or run["request"].get("owner_subject") != owner
+                or (decision is not None and decision.owner_subject != owner)
+            ):
+                raise NotFound("No such trial permission")
+            prior = await self.repo.get_test_answer(run_id, iid)
+            if prior:
+                receipt = prior["answer"].get("permission")
+                if not receipt or prior["answered_by"] != "user":
+                    raise NotFound("No such trial permission")
+                if decision and not all(
+                    receipt.get(k) == v
+                    for k, v in decision.model_dump(exclude={"owner_subject"}).items()
+                ):
+                    raise KnowbotTestConflict("Different decision for this permission")
+                return receipt
+            actor = await self.repo.actor_for_subject(owner)
+            if not actor or run["status"] not in ACTIVE:
+                raise QuestionNotOpen("Trial is not active")
+            cases = await self.repo.list_test_cases(run_id)
+            interaction = await self.repo.get_interaction(iid, owner_actor_id=actor)
+            case = next(
+                (
+                    c
+                    for c in cases
+                    if c.get("task_id")
+                    and not c.get("result")
+                    and str(c["task_id"]) == str(interaction.get("task_id"))
+                ),
+                None,
+            )
+            if not case:
+                raise NotFound("No such trial permission")
+            task = await self.repo.get_task(str(case["task_id"]), owner_actor_id=actor)
+            prompt = interaction.get("prompt") or {}
+            subject = prompt.get("subject") or {}
+            choices = list(
+                dict.fromkeys(
+                    o["id"] for o in approval_options(interaction) if "id" in o
+                )
+            )
+            if (
+                interaction["kind"] != "tool_approval"
+                or interaction["audience"] != "owner"
+                or interaction["status"] != "pending"
+                or interaction["expires_at"] <= self.now()
+                or task["state"] != TaskState.WAITING
+                or str(task.get("active_interaction_id")) != iid
+                or task["state_version"] != interaction["target_state_version"]
+                or str(task.get("active_attempt_id"))
+                != str(interaction.get("attempt_id"))
+                or subject.get("approval_kind") != "codex"
+                or not choices
+            ):
+                raise QuestionNotOpen("Verify the original native request")
+            binding = dict(
+                run_id=run_id,
+                interaction_id=iid,
+                case_id=case["case_id"],
+                approval_kind="codex",
+                subject_digest=interaction["subject_digest"],
+                target_state_version=interaction["target_state_version"],
+                expires_at=interaction["expires_at"].isoformat(),
+            )
+            if decision is None:
+                return dict(**binding, choices=choices, subject=subject, decision=None)
+            if decision.decision not in choices or not all(
+                binding.get(k) == v
+                for k, v in decision.model_dump(
+                    exclude={"owner_subject", "decision"}
+                ).items()
+            ):
+                raise KnowbotTestConflict("The offered permission has changed")
+            token = await self.repo.interaction_token(
+                session_id=str(interaction["session_id"]), interaction_id=iid
+            )
+            if token is None:
+                raise QuestionNotOpen("The permission is unavailable")
+            await answer_interaction(
+                self.repo,
+                iid,
+                token=token,
+                response={"decision": decision.decision},
+                owner_actor_id=actor,
+                subject_digest=decision.subject_digest,
+                target_state_version=decision.target_state_version,
+            )
+            receipt = dict(
+                **binding, choices=[], subject={}, decision=decision.decision
+            )
+            await self.repo.insert_test_answer(
+                run_id, iid, {"permission": receipt}, "user"
+            )
+            return receipt
+
     async def answer(self, run_id: str, answers: Answers) -> dict[str, Any]:
         run = await self.repo.get_test_run(run_id)
         if (
@@ -739,7 +845,11 @@ class KnowbotTestService:
             raise NotFound("no such test run", run_id=run_id)
         cases = await self.repo.list_test_cases(run_id)
         open_ids = (
-            {q["question_id"] for q in await self.open_questions(run, cases)}
+            {
+                q["question_id"]
+                for q in await self.open_questions(run, cases)
+                if q["kind"] != "tool_approval"
+            }
             if run["status"] not in FINAL
             else set()
         )
@@ -752,7 +862,10 @@ class KnowbotTestService:
                 )
                 prior = await self.repo.get_test_answer(run_id, given.question_id)
                 if prior is not None:
-                    if prior["answer"] != body:
+                    if (
+                        prior["answer"] != body
+                        or prior["answered_by"] != given.answered_by
+                    ):
                         raise KnowbotTestConflict(
                             "this question was answered differently",
                             question_id=given.question_id,
@@ -1295,37 +1408,28 @@ class KnowbotTestConductor:
         """这个交互的问题都有答案了（预给的或 knowlab 交来的）：代作者在他的工作台里回答。"""
         iid = str(interaction["id"])
         subject = (interaction.get("prompt") or {}).get("subject") or {}
-        if interaction["kind"] == "tool_approval":
-            given = await repo.get_test_answer(run["run_id"], iid)
-            if given is None:
-                return False
-            decision = (
-                DECISION_ACCEPT
-                if given["answer"].get("decision") == "approve"
-                else DECISION_DECLINE
+        if interaction["kind"] != "question":
+            return False
+        answers: dict[str, str] = {}
+        for q in subject.get("questions") or []:
+            qid = str(q.get("id"))
+            labels = {
+                _option_id(o): str(o.get("label") or o.get("id") or "")
+                for o in q.get("options") or []
+            }
+            given = await repo.get_test_answer(
+                run["run_id"], _bounded_id(f"{iid}:{qid}", 128)
             )
-            response: dict[str, Any] = {"decision": decision}
-        else:
-            answers: dict[str, str] = {}
-            for q in subject.get("questions") or []:
-                qid = str(q.get("id"))
-                labels = {
-                    _option_id(o): str(o.get("label") or o.get("id") or "")
-                    for o in q.get("options") or []
-                }
-                given = await repo.get_test_answer(
-                    run["run_id"], _bounded_id(f"{iid}:{qid}", 128)
-                )
-                if given is not None:
-                    chosen = given["answer"].get("option_id")
-                    text = given["answer"].get("text")
-                    answers[qid] = text or labels.get(str(chosen), str(chosen or ""))
-                elif subject.get("ask_before") and qid in case.input.answers:
-                    value = case.input.answers[qid]
-                    answers[qid] = labels.get(value, value)
-                else:
-                    return False
-            response = {"answers": answers}
+            if given is not None:
+                chosen = given["answer"].get("option_id")
+                text = given["answer"].get("text")
+                answers[qid] = text or labels.get(str(chosen), str(chosen or ""))
+            elif subject.get("ask_before") and qid in case.input.answers:
+                value = case.input.answers[qid]
+                answers[qid] = labels.get(value, value)
+            else:
+                return False
+        response: dict[str, Any] = {"answers": answers}
         token = await repo.interaction_token(
             session_id=str(interaction["session_id"]), interaction_id=iid
         )

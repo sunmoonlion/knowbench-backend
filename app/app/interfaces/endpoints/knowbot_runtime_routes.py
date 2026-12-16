@@ -51,7 +51,13 @@ from app.domain.workbench.review_routes import (
     RouteKey,
     preview_routes,
 )
-from app.domain.workbench.test_runs import CASE_ID, RUN_ID, Answers, RunRequest
+from app.domain.workbench.test_runs import (
+    CASE_ID,
+    RUN_ID,
+    Answers,
+    RunRequest,
+    TrialPermissionDecision,
+)
 from app.infrastructure.security.relation_auth import (
     ServiceCaller,
     require_incubate_service,
@@ -539,6 +545,48 @@ async def execution(
                 await execution_view(
                     svc.repo, run_id, owner_subject=owner_subject, case_id=case_id
                 )
+            )
+        )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.get("/test-runs/{run_id}/permissions/{interaction_id}")
+async def trial_permission(
+    caller: Caller,
+    run_id: RunId,
+    interaction_id: UUID,
+    owner_subject: str,
+    svc: Service,
+):
+    """KnowLab retrieves the author's original permission or its saved receipt."""
+    try:
+        return _out(
+            await svc.permission(
+                run_id, str(interaction_id), owner_subject, caller=caller.caller
+            )
+        )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.post("/test-runs/{run_id}/permissions/{interaction_id}")
+async def decide_trial_permission(
+    caller: Caller,
+    run_id: RunId,
+    interaction_id: UUID,
+    body: TrialPermissionDecision,
+    svc: Service,
+):
+    """Only the author's trial screen may answer the exact native request."""
+    try:
+        return _out(
+            await svc.permission(
+                run_id,
+                str(interaction_id),
+                body.owner_subject,
+                caller=caller.caller,
+                decision=body,
             )
         )
     except WorkbenchError as exc:
