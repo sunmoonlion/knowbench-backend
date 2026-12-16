@@ -23,7 +23,11 @@ from fastapi.responses import (
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.application.workbench import resource_grants, resource_history
+from app.application.workbench import (
+    resource_grants,
+    resource_history,
+    resource_returns,
+)
 from app.application.workbench.artifact_read_authority import (
     ArtifactConsent,
     ArtifactRestriction,
@@ -116,6 +120,11 @@ from app.domain.workbench.resource_permissions import (
     ResourceDecision,
     ResourcePage,
     ResourceReceipt,
+)
+from app.domain.workbench.resource_returns import (
+    ResourceLocation,
+    ResourceReturn,
+    ResourceTarget,
 )
 from app.domain.workbench.skill_execution import observed_status, public_result
 from app.domain.workbench.skill_installation import (
@@ -317,6 +326,49 @@ async def planning_declaration(
     try:
         return await svc.formal_sources.registry.planning_declaration(
             _actor(user), body
+        )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.post("/workbench/method-skill-center/returns", response_model=ResourceLocation)
+async def locate_resource(
+    response: Response,
+    body: ResourceTarget,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    """Only a click in an authorized usage or grant record issues a temporary locator."""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await resource_returns.issue(svc, _actor(user), user.subject, body)
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.get(
+    "/workbench/method-skill-center/returns/{reference}", response_model=ResourceReturn
+)
+async def resolved_resource(
+    response: Response,
+    reference: UUID,
+    project_id: UUID,
+    session_id: UUID,
+    commission_id: UUID,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    """The original commission rechecks the selected receipt and its current display rights."""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await resource_returns.resolve(
+            svc,
+            _actor(user),
+            user.subject,
+            reference,
+            project_id,
+            session_id,
+            commission_id,
         )
     except WorkbenchError as exc:
         raise _http(exc) from exc

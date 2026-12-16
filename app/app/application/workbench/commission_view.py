@@ -143,7 +143,7 @@ async def visible(
 
 
 async def task_location(repo: WorkbenchStore, owner: str, task_id: str) -> Task:
-    """Resolve a legacy return reference without reading attempts or delivered content."""
+    """Resolve the exact visible commission for uploads and resource returns."""
     task = await repo.get_task(task_id, owner_actor_id=owner)
     session_id = str(task["session_id"])
     session = await repo.get_session(

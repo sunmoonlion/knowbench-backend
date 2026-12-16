@@ -193,6 +193,32 @@ async def test_empty_intake_temporary_plan_runs_only_after_confirmation(
                 for step in attempts
             ]
         assert len(calls) == 1 and not ctx.remote.calls
+        returns = "/api/workbench/method-skill-center/returns"
+        target = dict(
+            basis="usage",
+            target_id=str(calls[0]["id"]),
+            task_id=tid,
+            attempt_id=str(attempts[0]["id"]),
+            session_id=str(current["session_id"]),
+        )
+        link = await client.post(returns, json=target)
+        assert link.status_code == 200, link.text[:178]
+        assert link.json()["commission_id"] == planning["work_id"] != tid
+        location = returns + "/" + link.json()["reference"]
+        scope = {
+            k: link.json()[k] for k in ["project_id", "session_id", "commission_id"]
+        }
+        pending = await client.get(location, params=scope)
+        assert (
+            pending.status_code == 200
+            and pending.json()["usage"]["status"] == "pending"
+        )
+        assert (
+            await client.post(
+                returns, json={**target, "attempt_id": str(rounds[0]["id"])}
+            )
+        ).status_code == 404
+        assert not ctx.remote.calls
         res = await client.post(
             f"/api/workbench/capability-calls/{calls[0]['id']}/decision",
             json=approval(calls[0]).model_dump(mode="json"),
@@ -204,6 +230,13 @@ async def test_empty_intake_temporary_plan_runs_only_after_confirmation(
             await client.get(url, params={"selected": planning["work_id"]})
         ).json()["selected"]
         assert delivered["phase"] == "delivered" and delivered["delivered_at"]
+        finished = await client.get(location, params=scope)
+        assert finished.status_code == 200, finished.text[:178]
+        assert finished.json()["usage"]["authorization_id"]
+        assert (
+            finished.json()["closed"]
+            and finished.json()["usage"]["status"] == "succeeded"
+        )
         assert delivered["id"] == dto["selected"]["id"] and delivered["cost_verified"]
         project_url = f"/api/workbench/projects/{current['project_id']}"
         project = (await client.get(project_url)).json()
