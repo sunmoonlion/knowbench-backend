@@ -63,6 +63,8 @@ class FormalMethodInvocation(Strict):
     title: str = Field(min_length=1, max_length=20000)
     status: Literal[
         "awaiting_approval",
+        "pending_dispatch",
+        "not_dispatched",
         "dispatching",
         "succeeded",
         "failed",

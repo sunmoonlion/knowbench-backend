@@ -768,3 +768,163 @@ async def test_changed_read_offer_cannot_create_a_remembered_permission(db):
         assert not (await svc.repo.capability_call(OWNER, first["id"]))[
             "read_scope_key"
         ]
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["unchanged", "disabled", "content", "expired", "turn", "decision", "credential"],
+)
+async def test_approved_unsent_survives_restart_and_rechecks_original(
+    db, monkeypatch, change
+):
+    remote = Records()
+    sid, asset, key, token = await setup(db, remote, SEND)
+    args = {
+        "to": "buyer",
+        "body": "signed",
+        "attachments": [{"name": "report", "content_base64": "djE="}],
+    }
+
+    def build(session):
+        return service(WorkbenchRepository(session), remote, operations=(SEND_POLICY,))
+
+    async with db() as s:
+        svc = build(s)
+        call = await prompt(svc, sid, token, key, args, "unsent")
+        cid = call["id"]
+
+        async def disconnected(*args, **kwargs):
+            raise ConnectionError("lost client after decision")
+
+        monkeypatch.setattr(svc, "dispatch_approved", disconnected)
+        with pytest.raises(ConnectionError):
+            await svc.decide(OWNER, cid, approval(call))
+    async with db() as s:
+        svc = build(s)
+        row = await svc.repo.capability_call(OWNER, cid)
+        assert row["status"] == "pending_dispatch"
+        assert row["business_decision"]["choice"] == "accept" and not remote.calls
+        receipt = await svc.decide(OWNER, cid, approval(call))
+        assert receipt["status"] == "pending_dispatch" and not remote.calls
+        async with svc.repo.transaction():
+            await s.execute(
+                text(
+                    "UPDATE workbench_calls SET updated_at=now()-interval '3 minutes' WHERE id=:id"
+                ),
+                {"id": cid},
+            )
+            if change == "content":
+                await s.execute(
+                    text(
+                        "UPDATE workbench_calls SET detail=jsonb_set(detail,'{arguments,to}',to_jsonb('other'::text)) WHERE id=:id"
+                    ),
+                    {"id": cid},
+                )
+            elif change == "disabled":
+                await s.execute(
+                    text(
+                        "UPDATE workbench_capability_assets SET status='disabled' WHERE id=:id"
+                    ),
+                    {"id": asset["id"]},
+                )
+            elif change == "turn":
+                await s.execute(
+                    text(
+                        "UPDATE workbench_capability_selections SET runtime=jsonb_set(runtime,'{aborted}','true') WHERE session_id=:sid"
+                    ),
+                    {"sid": sid},
+                )
+            elif change == "expired":
+                await s.execute(
+                    text(
+                        "UPDATE workbench_interactions SET expires_at=now()-interval '1 minute' WHERE id=:id"
+                    ),
+                    {"id": call["interaction_id"]},
+                )
+            elif change == "decision":
+                await s.execute(
+                    text(
+                        "UPDATE workbench_interactions SET subject_digest=repeat('0',64) WHERE id=:id"
+                    ),
+                    {"id": call["interaction_id"]},
+                )
+        await svc.repo.recover_calls(OWNER, sid)
+        assert (await svc.repo.capability_call(OWNER, cid))[
+            "status"
+        ] == "pending_dispatch"
+
+    from app.application.workbench.runner import Runner
+    from app.bootstrap.workbench import workbench_stores
+
+    def worker(repo):
+        svc = service(repo, remote, operations=(SEND_POLICY,))
+        if change == "credential":
+            from cryptography.fernet import Fernet
+
+            svc.cipher = Fernet(Fernet.generate_key())
+        return svc
+
+    async def recover(name):
+        runner = Runner(
+            workbench_stores(db),
+            connector=None,
+            publisher=None,
+            runner_id=name,
+            capabilities=worker,
+        )
+        await runner._approved_actions()
+
+    await asyncio.gather(recover("a"), recover("b"))
+    await recover("restarted")
+    async with db() as s:
+        current = await build(s).repo.capability_call(OWNER, cid)
+        if change == "unchanged":
+            assert current["status"] == "succeeded" and remote.calls == [("send", args)]
+        else:
+            assert current["status"] == "not_dispatched" and not remote.calls
+        if change != "decision":
+            assert (
+                current["business_decision"] == row["business_decision"]
+                or change == "expired"
+            )
+
+
+async def test_lost_after_external_send_does_not_reenter_dispatch_queue(
+    db, monkeypatch
+):
+    remote = Records()
+    sid, _, key, token = await setup(db, remote, SEND)
+    args = {
+        "to": "buyer",
+        "body": "signed",
+        "attachments": [{"name": "report", "content_base64": "djE="}],
+    }
+    async with db() as s:
+        svc = service(WorkbenchRepository(s), remote, operations=(SEND_POLICY,))
+        call = await prompt(svc, sid, token, key, args, "lost-receipt")
+        update = svc.repo.update_call
+
+        async def lose_reply(owner, cid, status, detail):
+            if status == "succeeded":
+                raise ConnectionError("lost after actual delivery")
+            await update(owner, cid, status, detail)
+
+        monkeypatch.setattr(svc.repo, "update_call", lose_reply)
+        with pytest.raises(ConnectionError):
+            await svc.decide(OWNER, call["id"], approval(call))
+        assert remote.calls == [("send", args)]
+    async with db() as s:
+        svc = service(WorkbenchRepository(s), remote, operations=(SEND_POLICY,))
+        async with svc.repo.transaction():
+            await s.execute(
+                text(
+                    "UPDATE workbench_calls SET updated_at=now()-interval '3 minutes' WHERE id=:id"
+                ),
+                {"id": call["id"]},
+            )
+        await svc.recover_approved()
+        await svc.repo.recover_calls(OWNER, sid)
+        assert (await svc.decide(OWNER, call["id"], approval(call)))[
+            "status"
+        ] == "unknown"
+        assert remote.calls == [("send", args)]

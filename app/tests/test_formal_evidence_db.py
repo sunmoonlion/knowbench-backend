@@ -111,8 +111,38 @@ async def test_actual_approval_denial_is_safe_evidence_without_approval_grant(db
     assert evidence["governance"]["approved"] is False
 
 
-async def test_expired_call_uses_real_expiry_when_driver_cancels_interaction(db):
-    request, _, remote, factory, conductor = await setup(db)
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_expired_call_never_passes_a_required_owner_refusal(db, legacy):
+    cases = [
+        {
+            "case_id": "negative",
+            "input": {"values": {"to": "test@example.test"}},
+            "repetitions": 1,
+            "minimum_passes": 1,
+            "expected": {
+                "outcome": "rejected",
+                "rejection_code": "approval_denied",
+                "assertions": [],
+            },
+        },
+        {
+            "case_id": "positive",
+            "input": {"values": {"to": "test@example.test"}},
+            "repetitions": 1,
+            "minimum_passes": 1,
+            "expected": {
+                "outcome": "succeeded",
+                "assertions": [
+                    {
+                        "kind": "equals",
+                        "pointer": "/receipt",
+                        "value": "expected-never-sent",
+                    }
+                ],
+            },
+        },
+    ]
+    request, _, remote, factory, conductor = await setup(db, cases=cases)
     await conductor.advance(str(request.run_id))
     pending = await status(db, request, factory)
     action = pending["actions"][0]
@@ -126,11 +156,32 @@ async def test_expired_call_uses_real_expiry_when_driver_cancels_interaction(db)
     await conductor.advance(str(request.run_id))
     await conductor.advance(str(request.run_id))
     result = (await status(db, request, factory))["cases"][0]
-    assert result["outcome"] == "rejected" and not remote.calls
+    assert (
+        result["status"] == "failed"
+        and result["outcome"] == "failed"
+        and not remote.calls
+    )
+    assert result["rejection_code"] is None and "expired" in result["detail"]
+    if legacy:
+        # Old drivers closed the unanswered interaction during finalization.
+        async with db() as session:
+            await session.execute(
+                text(
+                    "UPDATE workbench_interactions SET status='cancelled' WHERE id=:id AND status='expired'"
+                ),
+                {"id": action["interaction_id"]},
+            )
+            await session.commit()
     evidence = await collect(db, request, result)
     assert evidence["validated"], evidence["errors"]
-    assert evidence["governance"]["interaction_status"] == "cancelled"
-    assert not evidence["governance"]["approved"]
+    view = evidence["governance"]
+    assert view["status"] == "expired"
+    assert view["interaction_status"] == ("cancelled" if legacy else "expired")
+    assert (
+        not view["approved"]
+        and view["approval"]["decision"] is None
+        and view["approval"]["responded_by"] is None
+    )
 
 
 async def test_invalid_input_is_recomputed_from_frozen_case_without_dispatch(db):

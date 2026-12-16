@@ -131,15 +131,15 @@ async def reconcile(svc):
         try:
             await _collect(svc, call)
         except (WorkbenchError, ValueError) as exc:
-            await svc.repo.record_script_poll(
+            await svc.repo.record_call_poll(
                 call, "receipt_conflict:" + type(exc).__name__[:80], 3600
             )
         except Exception as exc:
-            await svc.repo.record_script_poll(
+            await svc.repo.record_call_poll(
                 call, "collector_unavailable:" + type(exc).__name__[:80], 15
             )
         else:
-            await svc.repo.record_script_poll(call)
+            await svc.repo.record_call_poll(call)
 
 
 async def _collect(svc, call):

@@ -941,8 +941,10 @@ class FormalMethodCatalog:
                 _require(
                     result.rejection_code == "approval_denied"
                     and governance["approved"] is False
-                    and governance["status"] in ("declined", "expired")
-                    and approval["decision"] != "accept",
+                    and governance["status"] == "declined"
+                    and governance["interaction_status"] == "consumed"
+                    and approval["decision"] == "decline"
+                    and approval["responded_by"] == str(owner),
                     "Action refusal evidence is incomplete",
                 )
                 continue

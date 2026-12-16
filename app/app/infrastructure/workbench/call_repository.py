@@ -189,6 +189,20 @@ class CallRepositoryMixin:
             {"id": attempt_id},
         )
 
+    async def pending_dispatches(self):
+        # Discovery does not claim work. The winner must lock the original
+        # task, session and call and revalidate all of the original authority.
+        result = await self.session.execute(
+            text("""
+           SELECT owner_actor_id,id,status,updated_at,receipt_retry_at FROM workbench_calls
+            WHERE status='pending_dispatch' AND kind='tool' AND origin='managed'
+            AND updated_at < statement_timestamp()-interval '5 seconds'
+            AND (receipt_retry_at IS NULL OR receipt_retry_at <= statement_timestamp())
+            ORDER BY updated_at,id LIMIT 16
+        """)
+        )
+        return [dict(item) for item in result.mappings()]
+
     async def recover_calls(self, owner, session_id):
         # Remote adapter has a 45 s deadline. After 2 min a lost dispatch receipt
         # is unknown, never retried. Expired/cancelled approvals cannot authorize

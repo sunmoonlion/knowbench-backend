@@ -1212,7 +1212,11 @@ async def method_call_stream(svc, session_id, token, call_id, mid):
                 "status": "authorization_changed",
                 "message": exc.message,
             }
-        if value["status"] not in ("awaiting_approval", "dispatching"):
+        if value["status"] not in (
+            "awaiting_approval",
+            "pending_dispatch",
+            "dispatching",
+        ):
             result = {
                 "content": [
                     {"type": "text", "text": json.dumps(value, ensure_ascii=False)}

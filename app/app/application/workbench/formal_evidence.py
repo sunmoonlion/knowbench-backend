@@ -405,26 +405,30 @@ async def collect_case_evidence(repo, request, case, repetition, result) -> dict
 
             governance["script_cost"] = await cost_proof(repo, call, subject)
         evidence["governance"] = governance
-        if outcome == "rejected":
-            declined = (
-                call["status"] == "declined"
-                and interaction["status"] == "consumed"
-                and (interaction.get("response") or {}).get("decision") == "decline"
-                and str(interaction.get("responded_by")) == str(owner)
-            )
-            expired = (
-                call["status"] == "expired"
+        if call["status"] == "expired":
+            # An old driver may have cancelled the prompt at finalization.
+            # The original deadline, not that label, proves an actual expiry.
+            require(
+                outcome == "failed"
+                and result.get("rejection_code") is None
                 and interaction["status"] in {"expired", "cancelled"}
                 and attempt.get("ended_at") is not None
                 and interaction["expires_at"] <= attempt["ended_at"]
-                and (interaction.get("response") or {}).get("decision") != "accept"
+                and not (interaction.get("response") or {}).get("decision")
+                and interaction.get("responded_by") is None,
+                "approval_expiry_not_proven",
             )
+        elif outcome == "rejected":
             require(
                 result.get("rejection_code") == "approval_denied"
-                and (declined or expired),
+                and call["status"] == "declined"
+                and interaction["status"] == "consumed"
+                and (interaction.get("response") or {}).get("decision") == "decline"
+                and str(interaction.get("responded_by")) == str(owner)
+                and consumed_at is not None
+                and consumed_at < interaction["expires_at"],
                 "approval_rejection_not_proven",
             )
-            require("result" not in intent, "rejected_call_has_dispatch_result")
         else:
             require(approved, "exact_approval_not_proven")
             if "artifact_read_digest" in intent or "artifact_read" in interaction[

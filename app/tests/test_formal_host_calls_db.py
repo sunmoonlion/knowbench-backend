@@ -249,7 +249,10 @@ async def test_concurrent_host_requests_and_decisions_dispatch_once(db):
             )
 
     results = await asyncio.gather(decide(), decide())
-    assert all(r["status"] in ("dispatching", "succeeded") for r in results)
+    assert all(
+        r["status"] in ("pending_dispatch", "dispatching", "succeeded") for r in results
+    )
+    assert any(r["status"] == "succeeded" for r in results)
     assert len(remote.calls) == 1
 
 
@@ -509,8 +512,10 @@ async def test_driver_recovers_expiry_and_lost_dispatch_without_another_action(
         repo = WorkbenchRepository(s)
         result = (await repo.get_attempt(attempt))["refs"]["formal_result"]
         assert result["outcome"] == (
-            "rejected" if lost_state == "awaiting_approval" else "unknown"
+            "failed" if lost_state == "awaiting_approval" else "unknown"
         )
+        if lost_state == "awaiting_approval":
+            assert result["rejection_code"] is None and "expired" in result["detail"]
         assert (await repo.get_task(task))["active_interaction_id"] is None
     assert not remote.calls
 

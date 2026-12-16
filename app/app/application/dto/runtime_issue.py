@@ -123,6 +123,8 @@ class ReportedAttempt(Strict):
     operation: (
         Literal[
             "awaiting_approval",
+            "pending_dispatch",
+            "not_dispatched",
             "dispatching",
             "succeeded",
             "failed",

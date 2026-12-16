@@ -192,7 +192,7 @@ class FormalExecution:
             task = await repo.get_task(task_id)
             attempt = await repo.get_attempt(str(active))
             validate_host_call(task, attempt, call)
-            if state in ("awaiting_approval", "dispatching"):
+            if state in ("awaiting_approval", "pending_dispatch", "dispatching"):
                 return task["state"]
             if task["state"] in TASK_TERMINAL:
                 return task["state"]
@@ -227,7 +227,7 @@ class FormalExecution:
                 observed_call=call,
                 v0_checks=[asdict(r) for r in v0_results] if v0_results else None,
             )
-        if state in ("declined", "expired", "cancelled"):
+        if state == "declined":
             return await self._finish(
                 task_id,
                 str(active),

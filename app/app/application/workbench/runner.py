@@ -3093,6 +3093,8 @@ class Runner:
         self.instructions = instructions
         self.instruction_cleanup: asyncio.Task | None = None
         self.script_receipts: asyncio.Task | None = None
+        self.approved_actions: asyncio.Task[None] | None = None
+        self.next_approval_scan = 0.0
         self.fixed_as_plan_owners = fixed_as_plan_owners  # SDD 0050；默认没人
         self.deliverables = deliverables
         # 第四版：数值验收回查事实编号、资料页码（run_reader.RunReader）
@@ -3198,6 +3200,8 @@ class Runner:
         running = list(self.driving.values())
         if self.instruction_cleanup:
             running.append(self.instruction_cleanup)
+        if self.approved_actions:
+            running.append(self.approved_actions)
         if self.script_receipts:
             running.append(self.script_receipts)
         if self.turn_lookup:
@@ -3475,6 +3479,13 @@ class Runner:
         except Exception:
             log.exception("could not reconcile instruction execution units")
 
+    async def _approved_actions(self) -> None:
+        try:
+            async with self.stores() as repo:
+                await self.capabilities(repo).recover_approved()
+        except Exception:
+            log.exception("could not recover unclaimed business decisions")
+
     async def _script_receipts(self) -> None:
         try:
             async with self.stores() as repo:
@@ -3483,6 +3494,16 @@ class Runner:
             log.exception("could not reconcile Skill script receipts")
 
     async def run_once(self) -> int:
+        now = asyncio.get_running_loop().time()
+        if (
+            self.capabilities is not None
+            and now >= self.next_approval_scan
+            and (self.approved_actions is None or self.approved_actions.done())
+        ):
+            self.next_approval_scan = now + 5
+            self.approved_actions = asyncio.create_task(
+                self._approved_actions(), name="approved-actions"
+            )
         if self.capabilities is not None and (
             self.script_receipts is None or self.script_receipts.done()
         ):

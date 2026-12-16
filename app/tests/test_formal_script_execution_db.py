@@ -1078,3 +1078,86 @@ async def test_unavailable_metered_receipt_records_backoff_without_changing_dead
         ] and "consume" not in await repo.script_budget_entries(cid)
         await factory(repo).reconcile_scripts()
         executor.status.assert_awaited_once()
+
+
+@pytest.mark.parametrize("interrupt", ["paused", "cancelled", "price", "unchanged"])
+async def test_unsent_script_retains_approval_and_only_debits_a_real_start(
+    db, monkeypatch, interrupt
+):
+    from sqlalchemy import text
+
+    from app.application.workbench.collaboration_runtime import assignment_for, record
+    from app.domain.workbench.capabilities import ActionDecision
+
+    req, factory, conductor, executor = await script_setup(db)
+    await conductor.advance(str(req.run_id))
+    pending = (await status(db, req, factory))["actions"][0]
+    cid = pending["call_id"]
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        svc = factory(repo)
+
+        async def lost(*args):
+            raise ConnectionError("client left before claim")
+
+        monkeypatch.setattr(svc, "dispatch_approved", lost)
+        decision = ActionDecision(
+            decision="accept",
+            token=pending["token"],
+            subject_digest=pending["subject_digest"],
+        )
+        with pytest.raises(ConnectionError, match="before claim"):
+            await svc.decide(OWNER, cid, decision)
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        svc = factory(repo)
+        await svc.reconcile_scripts()
+        call = await repo.capability_call(OWNER, cid)
+        assert call["status"] == "pending_dispatch" and not executor.calls
+        assert set(await repo.script_budget_entries(cid)) == {"reserve"}
+        async with repo.transaction():
+            tid = call["task_id"]
+            task = await repo.get_task(tid, for_update=True)
+            if interrupt == "paused":
+                prior, _ = await assignment_for(repo, tid)
+                await record(repo, task, "agent/paused", prior)
+            if interrupt == "cancelled":
+                await session.execute(
+                    text(
+                        "UPDATE workbench_tasks SET cancel_requested_at=now() WHERE id=:id"
+                    ),
+                    {"id": tid},
+                )
+            if interrupt == "price":
+                await session.execute(
+                    text(
+                        """UPDATE workbench_calls SET detail=jsonb_set(detail,'{script_quote,maximum}',to_jsonb('0.001'::text)) WHERE id=:id"""
+                    ),
+                    {"id": cid},
+                )
+            await session.execute(
+                text(
+                    "UPDATE workbench_calls SET updated_at=now()-interval '3 minutes' WHERE id=:id"
+                ),
+                {"id": cid},
+            )
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        svc = factory(repo)
+        await svc.recover_approved()
+        await svc.recover_approved()
+        await svc.reconcile_scripts()
+        now = await repo.capability_call(OWNER, cid)
+        ledger = await repo.script_budget_entries(cid)
+        assert now["business_decision"] == call["business_decision"]
+        if interrupt == "unchanged":
+            assert now["status"] == "succeeded" and executor.calls == [cid]
+            assert ledger["consume"]["amount"] > 0
+        else:
+            assert now["status"] == "not_dispatched" and not executor.calls
+            assert ledger["consume"]["amount"] == 0
+            assert ledger["release"]["amount"] == ledger["reserve"]["amount"]
+            assert (await svc.decide(OWNER, cid, decision))[
+                "status"
+            ] == "not_dispatched"
+            assert not executor.calls

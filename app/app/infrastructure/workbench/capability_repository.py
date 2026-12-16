@@ -47,6 +47,7 @@ PENDING_SCRIPTS = """
     JOIN workbench_budget_ledger h ON h.script_call_id=c.id AND h.entry='reserve'
     LEFT JOIN workbench_budget_ledger d ON d.script_call_id=c.id AND d.entry='consume'
     WHERE c.detail->>'execution_kind' IN ('formal_script','registry_script')
+      AND c.status <> 'pending_dispatch'
       AND (c.detail ? 'script_cleanup_pending' OR d.script_call_id IS NULL)
 """
 
@@ -56,6 +57,9 @@ INSTRUCTION_CLEANUP = """a.ended_at IS NOT NULL
 
 def row(value):
     result = dict(value)
+    # Calls without a matching interaction keep their original ledger shape.
+    if result.get("business_decision") is None:
+        result.pop("business_decision", None)
     for key in (
         "id",
         "owner_actor_id",
@@ -585,7 +589,7 @@ class CapabilityRepositoryMixin:
         )
         return [row(r) for r in result.mappings()]
 
-    async def record_script_poll(self, call, problem=None, delay=0):
+    async def record_call_poll(self, call, problem=None, delay=0):
         # A concurrent settlement wins. Polling must never move the dispatch deadline.
         async with self.transaction():
             await self.session.execute(

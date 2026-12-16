@@ -231,13 +231,19 @@ class FormalModelExecution:
                             outcome, detail = "succeeded", ""
                         except ValueError as exc:
                             detail = str(exc)
-                    elif call["status"] in ("declined", "expired"):
+                    elif call["status"] == "expired":
+                        outcome, code, detail = (
+                            "failed",
+                            None,
+                            "Approval expired without an answer",
+                        )
+                    elif call["status"] == "declined":
                         outcome, code, detail = (
                             "rejected",
                             "approval_denied",
                             "Candidate operation was not approved",
                         )
-                if call["status"] in ("dispatching", "unknown"):
+                if call["status"] in ("pending_dispatch", "dispatching", "unknown"):
                     outcome = "unknown"
             if not known or not stopped:
                 outcome = "unknown"

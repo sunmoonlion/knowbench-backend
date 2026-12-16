@@ -1040,7 +1040,13 @@ class FormalHostCalls:
                 TaskState.RUNNING,
                 reason={"resume_active_attempt": host["attempt_id"]},
             )
-            status = "dispatching" if context else "declined"
+            status = "declined"
+            if context:
+                status = (
+                    "dispatching"
+                    if intent.get("execution_kind") == "formal_instruction"
+                    else "pending_dispatch"
+                )
             await self.repo.update_call(owner, call["id"], status, intent)
             if context and intent.get("script_quote"):
                 from app.application.workbench.script_budget import reserve
@@ -1068,10 +1074,8 @@ class FormalHostCalls:
                     kind="task.drive",
                     payload={"task_id": host["task_id"]},
                 )
-        if context and intent.get("execution_kind") != "formal_instruction":
-            return await self.capabilities._dispatch_call(
-                owner, call, context.asset, intent, context.knowbase_read
-            )
+        if status == "pending_dispatch":
+            return await self.capabilities.dispatch_approved(owner, call["id"])
         return public_call(await self.repo.capability_call(owner, call["id"]))
 
     async def authorize(self, owner, call, context, resource=None):

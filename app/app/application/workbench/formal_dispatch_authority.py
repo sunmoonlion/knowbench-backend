@@ -15,9 +15,22 @@ from app.domain.workbench.states import TaskState
 
 async def check_formal_dispatch(svc, owner, call, intent, *, grants=None):
     repo = svc.repo
-    if intent.get("execution_kind") in ("formal_method", "formal_method_model"):
-        await svc.require_formal_use(owner, intent["formal_method"]["reference"])
     host = intent.get("formal_host") or intent.get("formal_probe")
+    if intent.get("execution_kind") in ("formal_method", "formal_method_model"):
+        if (grants or {}).get("qualified_reference") != intent["formal_method"][
+            "reference"
+        ]:
+            raise CapabilityError("Formal method qualification changed")
+    if call.get("interaction_id"):
+        from app.domain.workbench.formal_model import model_intent_digest
+
+        identity = (
+            host_intent_digest(intent)
+            if intent.get("formal_host")
+            else model_intent_digest(intent)
+        )
+        if identity != call["digest"]:
+            raise CapabilityError("The approved formal action changed")
     function_probe = (
         intent.get("execution_kind") == "formal_probe"
         and (intent.get("registered_source") or {}).get("kind") == "service_function"
@@ -25,6 +38,7 @@ async def check_formal_dispatch(svc, owner, call, intent, *, grants=None):
     registered_function = (
         intent.get("execution_kind") == "formal_function" or function_probe
     )
+    read = None
     if registered_function:
         from app.application.workbench.formal_host_calls import FormalHostCalls
 
@@ -40,20 +54,16 @@ async def check_formal_dispatch(svc, owner, call, intent, *, grants=None):
                 FormalModelCalls,
                 bind_model_intent,
             )
-            from app.domain.workbench.formal_model import model_intent_digest
 
             bind_model_intent(
                 context, await FormalModelCalls(svc).existing_model(owner, call)
             )
-            approved_digest = model_intent_digest(intent)
-        else:
-            approved_digest = host_intent_digest(intent)
-
-        if context.identity != call["digest"] or approved_digest != context.identity:
+        if context.identity != call["digest"]:
             raise CapabilityError(
                 "Function registration, approval or data scope changed"
             )
         asset, registration = context.asset, context.registration
+        read = context.knowbase_read
     elif intent.get("execution_kind") == "formal_script":
         from app.application.workbench.formal_host_calls import FormalHostCalls
 
@@ -173,3 +183,4 @@ async def check_formal_dispatch(svc, owner, call, intent, *, grants=None):
             raise CapabilityError("Formal task changed before dispatch")
     elif session.get("active_task_id") or session["wheel"] != "user":
         raise CapabilityError("Formal conversation changed before dispatch")
+    return asset, read

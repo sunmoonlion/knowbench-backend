@@ -41,7 +41,7 @@ async def reserve(repo, owner, call_id, quote):
                 raise IdempotencyConflict("Script price changed after reservation")
             return
         if (
-            call["status"] != "dispatching"
+            call["status"] not in ("pending_dispatch", "dispatching")
             or call["detail"].get("execution_kind")
             not in ("formal_script", "registry_script")
             or call["detail"].get("script_quote") != quote

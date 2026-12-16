@@ -5040,6 +5040,8 @@
       "status": {
         "enum": [
           "awaiting_approval",
+          "pending_dispatch",
+          "not_dispatched",
           "dispatching",
           "succeeded",
           "failed",
@@ -5366,6 +5368,8 @@
           "status": {
             "enum": [
               "awaiting_approval",
+              "pending_dispatch",
+              "not_dispatched",
               "dispatching",
               "succeeded",
               "failed",
@@ -7562,6 +7566,8 @@
           "status": {
             "enum": [
               "awaiting_approval",
+              "pending_dispatch",
+              "not_dispatched",
               "dispatching",
               "succeeded",
               "failed",
@@ -8994,6 +9000,8 @@
       "status": {
         "enum": [
           "awaiting_approval",
+          "pending_dispatch",
+          "not_dispatched",
           "dispatching",
           "succeeded",
           "failed",
@@ -9292,6 +9300,8 @@
           "status": {
             "enum": [
               "awaiting_approval",
+              "pending_dispatch",
+              "not_dispatched",
               "dispatching",
               "succeeded",
               "failed",
@@ -9945,6 +9955,8 @@
           "status": {
             "enum": [
               "awaiting_approval",
+              "pending_dispatch",
+              "not_dispatched",
               "dispatching",
               "succeeded",
               "failed",

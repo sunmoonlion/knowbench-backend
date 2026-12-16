@@ -134,6 +134,7 @@ def test_one_linear_canonical_migration_chain() -> None:
         "20261216_0090_turn_history.py",
         "20261216_0091_workbench_native_thread.py",
         "20261216_0092_native_grants.py",
+        "20261216_0093_pending_dispatch.py",
     ]
     contents = [path.read_text() for path in revisions]
     for path, content in zip(revisions, contents, strict=True):

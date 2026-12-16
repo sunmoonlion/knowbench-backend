@@ -764,7 +764,8 @@ class FormalOrchestrationExecution:
                     and self.instructions is not None
                 )
                 if task["state"] in TASK_TERMINAL or (
-                    status == "dispatching" and not instruction_ready
+                    status in ("pending_dispatch", "dispatching")
+                    and not instruction_ready
                 ):
                     return task["state"]
                 if status == "succeeded":
@@ -825,7 +826,7 @@ class FormalOrchestrationExecution:
                 "succeeded"
                 if status == "succeeded"
                 else "rejected"
-                if status in ("declined", "expired")
+                if status == "declined"
                 else "unknown"
                 if status == "unknown"
                 else "failed"
@@ -837,6 +838,8 @@ class FormalOrchestrationExecution:
                 outputs=outputs,
                 detail=str((call["detail"].get("result") or {}).get("message") or "")
                 if outcome == "unknown"
+                else "Approval expired without an answer"
+                if status == "expired"
                 else "",
                 rejection_code="approval_denied" if outcome == "rejected" else None,
                 observed=call,

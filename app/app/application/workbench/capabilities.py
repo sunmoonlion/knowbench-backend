@@ -59,7 +59,6 @@ from app.domain.workbench.skill_dependencies import (
     skill_dependencies,
 )
 from app.domain.workbench.skill_execution import (
-    execution_input,
     public_call,
     public_result,
     script_tool,
@@ -214,7 +213,12 @@ class Capabilities:
             return None
         if self.cipher is None:
             raise CapabilityError("Credential storage is unavailable")
-        return self.cipher.decrypt(asset["secret"].encode()).decode()
+        from cryptography.fernet import InvalidToken
+
+        try:
+            return self.cipher.decrypt(asset["secret"].encode()).decode()
+        except (InvalidToken, UnicodeDecodeError) as exc:
+            raise CapabilityError("The connection credential is unavailable") from exc
 
     async def assets(self, owner):
         assets = await self.repo.capability_assets(owner)
@@ -2100,15 +2104,6 @@ class Capabilities:
                     await self.repo.grant_call_read_scope(
                         owner, call_id, intent["read_offer_key"], expiry
                     )
-            script_input = None
-            if (
-                body.decision == "accept"
-                and intent.get("execution_kind") == "skill_script"
-            ):
-                resources = await self.repo.skill_package_files(owner, connection["id"])
-                script_input = execution_input(
-                    connection, intent["arguments"], resources
-                )
             answered = await Ledger(self.repo).respond_interaction(
                 call["interaction_id"],
                 token=body.token,
@@ -2123,13 +2118,27 @@ class Capabilities:
                     TaskState.RUNNING,
                     reason={"resume_active_attempt": intent["method"]["attempt_id"]},
                 )
-            status = "dispatching" if body.decision == "accept" else "declined"
+            status = "pending_dispatch" if body.decision == "accept" else "declined"
             await self.repo.update_call(owner, call_id, status, intent)
-        if status == "dispatching":
-            return await self._dispatch_call(
-                owner, call, connection, intent, script_input=script_input
-            )
+        if status == "pending_dispatch":
+            return await self.dispatch_approved(owner, call_id)
         return public_call(await self.repo.capability_call(owner, call_id))
+
+    async def dispatch_approved(self, owner, call_id):
+        from app.application.workbench.approved_dispatch import dispatch
+
+        return await dispatch(self, owner, call_id)
+
+    async def recover_approved(self):
+        for row in await self.repo.pending_dispatches():
+            try:
+                await self.dispatch_approved(str(row["owner_actor_id"]), str(row["id"]))
+            except Exception as exc:
+                # One unavailable source cannot starve unrelated decisions.
+                # A committed claim has changed status and cannot be requeued.
+                await self.repo.record_call_poll(
+                    row, "dispatch_check:" + type(exc).__name__[:80], 15
+                )
 
     async def _check_managed_action(self, owner, call, connection, selected, intent):
         if not intent.get("operation"):
@@ -2211,6 +2220,11 @@ class Capabilities:
             raise CapabilityError("Operation policy changed; request approval again")
 
     async def _dispatch_grants(self, owner, intent):
+        # Remote eligibility probes never run while holding a session lock.
+        if intent.get("execution_kind") in ("formal_method", "formal_method_model"):
+            reference = intent["formal_method"]["reference"]
+            await self.require_formal_use(owner, reference)
+            return {"qualified_reference": reference}
         host = intent.get("formal_host")
         if not host:
             return {}
@@ -2229,60 +2243,67 @@ class Capabilities:
 
                 await check_script_call(self, owner, current)
                 return
-            selected = await self.repo.capability_selection(
-                owner, call["session_id"], lock=True
-            )
-            if (
-                intent.get("execution_kind") == "skill_script"
-                and self.operations.script_tariff
-                and self.operations.script_tariff.per_container_second
-            ):
-                raise CapabilityError(
-                    "Metered script execution requires an approved root budget"
-                )
-            if (
-                current["status"] != "dispatching"
-                or current["detail"] != intent
-                or (
-                    intent.get("execution_kind") == "formal_script"
-                    and (intent.get("result") or {}).get("stop_requested")
-                )
-            ):
+            if current["status"] != "dispatching":
                 raise CapabilityError("The dispatch receipt changed")
-            if current.get("read_scope_key") and (
-                current["read_revoked_at"]
-                or current["read_scope_until"] <= datetime.now(UTC)
-            ):
-                raise CapabilityError("The read approval expired or was revoked")
-            if intent.get("execution_kind") in (
-                "formal_function",
-                "formal_mcp",
-                "formal_a2a",
-                "formal_script",
-                "formal_probe",
-                "formal_method",
-                "formal_method_model",
-            ):
-                from app.application.workbench.formal_dispatch_authority import (
-                    check_formal_dispatch,
-                )
+            from app.application.workbench.approved_dispatch import check_control
 
-                await check_formal_dispatch(self, owner, current, intent, grants=grants)
-                return
-            asset = await self.repo.capability_asset(
-                owner, call["source_asset_id"], lock=True
+            await check_control(self.repo, owner, current)
+            await self._verified_adapter(owner, current, intent, grants=grants)
+
+    async def _verified_adapter(self, owner, current, intent, *, grants):
+        selected = await self.repo.capability_selection(
+            owner, current["session_id"], lock=True
+        )
+        if (
+            intent.get("execution_kind") == "skill_script"
+            and self.operations.script_tariff
+            and self.operations.script_tariff.per_container_second
+        ):
+            raise CapabilityError(
+                "Metered script execution requires an approved root budget"
             )
-            await self._check_managed_action(owner, current, asset, selected, intent)
-            if intent.get(
-                "read_approval_id"
-            ) and not await self.repo.active_call_read_scope(
-                owner,
-                call["session_id"],
-                intent["read_offer_key"],
-                intent["operation"]["resources"],
-                origin=intent["read_approval_id"],
-            ):
-                raise CapabilityError("The read scope expired or was revoked")
+        if current["detail"] != intent or (
+            intent.get("execution_kind") == "formal_script"
+            and (intent.get("result") or {}).get("stop_requested")
+        ):
+            raise CapabilityError("The dispatch receipt changed")
+        if current.get("read_scope_key") and (
+            current["read_revoked_at"]
+            or current["read_scope_until"] <= datetime.now(UTC)
+        ):
+            raise CapabilityError("The read approval expired or was revoked")
+        if intent.get("execution_kind") in (
+            "formal_function",
+            "formal_mcp",
+            "formal_a2a",
+            "formal_script",
+            "formal_probe",
+            "formal_method",
+            "formal_method_model",
+        ):
+            from app.application.workbench.formal_dispatch_authority import (
+                check_formal_dispatch,
+            )
+
+            return await check_formal_dispatch(
+                self, owner, current, intent, grants=grants
+            )
+        asset = await self.repo.capability_asset(
+            owner, current["source_asset_id"], lock=True
+        )
+        await self._check_managed_action(owner, current, asset, selected, intent)
+        if intent.get(
+            "read_approval_id"
+        ) and not await self.repo.active_call_read_scope(
+            owner,
+            current["session_id"],
+            intent["read_offer_key"],
+            intent["operation"]["resources"],
+            origin=intent["read_approval_id"],
+        ):
+            raise CapabilityError("The read scope expired or was revoked")
+
+        return asset, None
 
     async def _start_script(self, owner, call, intent, script_input):
         from app.application.workbench.script_inputs import (
@@ -2553,7 +2574,7 @@ class Capabilities:
             try:
                 await self._collect_skill_receipt(call)
             except Exception as exc:
-                await self.repo.record_script_poll(
+                await self.repo.record_call_poll(
                     call, "collector_unavailable:" + type(exc).__name__[:80], 15
                 )
 
@@ -2631,7 +2652,7 @@ class Capabilities:
                     },
                 )
         if not status:
-            await self.repo.record_script_poll(call)
+            await self.repo.record_call_poll(call)
             return
         async with self.repo.transaction():
             await self._locked_call_session(owner, call)

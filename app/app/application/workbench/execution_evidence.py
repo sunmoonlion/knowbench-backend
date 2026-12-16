@@ -36,6 +36,8 @@ _IDENTIFIER = TypeAdapter(Identifier)
 
 OperationStatus = Literal[
     "awaiting_approval",
+    "pending_dispatch",
+    "not_dispatched",
     "dispatching",
     "succeeded",
     "failed",

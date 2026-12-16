@@ -23,6 +23,7 @@ from app.domain.workbench.formal_execution import (
 )
 from app.domain.workbench.formal_method_admission_generated import FrozenFormalMethod
 from app.domain.workbench.formal_method_execution_generated import bounded_json
+from app.domain.workbench.formal_model import model_intent_digest
 from app.domain.workbench.method_authorization import (
     MethodAuthorization,
     PermissionGrant,
@@ -35,16 +36,6 @@ from app.domain.workbench.tool_operations import McpOperation
 
 def _root_key(request_id):
     return "formal-session:" + str(request_id)
-
-
-def _intent_digest(detail):
-    return digest(
-        {
-            k: v
-            for k, v in detail.items()
-            if k not in ("approval_token", "authorization", "result")
-        }
-    )
 
 
 class FormalMethodCalls:
@@ -292,7 +283,7 @@ class FormalMethodCalls:
                 owner, body, root_id, model=model, eligible=eligible
             )
             frozen = resolved.frozen
-            identity = _intent_digest(intent)
+            identity = model_intent_digest(intent)
             token = secrets.token_urlsafe(32)
             prompt = InteractionPrompt(
                 title="确认调用正式工具方法",
@@ -455,7 +446,7 @@ class FormalMethodCalls:
             )
             or child["detail"].get("arguments") != request["values"]
             or child["digest"] != data["intent_digest"]
-            or _intent_digest(child["detail"]) != child["digest"]
+            or model_intent_digest(child["detail"]) != child["digest"]
         ):
             raise Forbidden("Formal call evidence belongs to different work")
         return frozen
@@ -478,6 +469,10 @@ class FormalMethodCalls:
                 state = "failed"
                 outputs = None
                 detail = "The external operation returned, but its output did not match the frozen method contract. Any external effects are not rolled back."
+        elif state == "not_dispatched":
+            detail = (
+                "Approved, but the dispatch checks did not pass. No operation was sent."
+            )
         elif state == "unknown":
             detail = "The external outcome is unknown. This request will not be sent again automatically."
         elif state in ("declined", "expired", "cancelled"):
@@ -620,7 +615,7 @@ class FormalMethodCalls:
                 )
                 if (
                     resolved.frozen != frozen
-                    or _intent_digest(current) != child["digest"]
+                    or model_intent_digest(current) != child["digest"]
                     or child["source_asset_id"] != resolved.asset["id"]
                     or child["connection_id"] != resolved.asset["id"]
                     or child["registration_id"] != resolved.registration.tool_id
@@ -641,11 +636,14 @@ class FormalMethodCalls:
             if resolved:
                 intent = await self._authorize(owner, root, child, frozen)
             await self.repo.update_call(
-                owner, child_call_id, "dispatching" if resolved else "declined", intent
+                owner,
+                child_call_id,
+                "pending_dispatch" if resolved else "declined",
+                intent,
             )
             await self._project(owner, session_id, root)
         if resolved:
-            await self.capabilities._dispatch_call(owner, child, resolved.asset, intent)
+            await self.capabilities.dispatch_approved(owner, child_call_id)
         return await self.status(
             owner, session_id, root["detail"]["request"]["request_id"]
         )

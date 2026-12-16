@@ -1,0 +1,123 @@
+"""The only recoverable boundary is a persisted, unclaimed business approval."""
+
+from datetime import UTC, datetime
+from decimal import Decimal
+
+from app.domain.workbench.capabilities import (
+    CapabilityError,
+    external_account,
+    require_open_protocol,
+)
+from app.domain.workbench.errors import WorkbenchError
+from app.domain.workbench.skill_execution import execution_input, public_call
+
+
+async def check_control(repo, owner, call):
+    if not call.get("task_id"):
+        return
+    from app.application.workbench.collaboration_runtime import assignment_for
+
+    task = await repo.get_task(
+        str(call["task_id"]), owner_actor_id=owner, for_update=True
+    )
+    if task.get("cancel_requested_at") or str(task.get("active_attempt_id")) != str(
+        call.get("attempt_id")
+    ):
+        raise CapabilityError("The step is no longer active")
+    _, paused = await assignment_for(repo, str(task["id"]))
+    if paused:
+        raise CapabilityError("The step has been paused")
+
+
+async def _verify(svc, owner, call, grants):
+    intent = call["detail"]
+    approval = call.get("business_decision") or {}
+    kind = intent.get("execution_kind", "")
+    if (
+        call["kind"] != "tool"
+        or not call.get("interaction_id")
+        or approval.get("status") != "consumed"
+        or approval.get("choice") not in ("accept", "accept_read_scope")
+        or not approval.get("answer_id")
+        or not approval.get("expires_at")
+        or datetime.fromisoformat(approval["expires_at"]) <= datetime.now(UTC)
+        or intent.get("result") is not None
+        or kind in ("registry_script", "formal_instruction")
+    ):
+        raise CapabilityError("The original approval is no longer valid")
+    require_open_protocol(kind, intent.get("tool", {}).get("name", ""))
+    await check_control(svc.repo, owner, call)
+    asset, read = await svc._verified_adapter(owner, call, intent, grants=grants)
+    if asset and external_account(asset):
+        require_open_protocol("a2a")
+    if asset and asset.get("secret") and asset["detail"].get("auth") != "oauth":
+        # Verify local credential availability before committing the send claim.
+        # Do not keep a decrypted credential in the queue or projection.
+        svc.secret(asset)
+    script_input = None
+    if kind == "skill_script":
+        resources = await svc.repo.skill_package_files(owner, asset["id"])
+        script_input = execution_input(asset, intent["arguments"], resources)
+    return asset, read, script_input
+
+
+async def _record(svc, owner, call, status):
+    await svc.repo.update_call(owner, call["id"], status, call["detail"])
+    await svc.repo.append_event(
+        session_id=call["session_id"],
+        task_id=call.get("task_id"),
+        attempt_id=call.get("attempt_id"),
+        kind="tool",
+        event_type="capability/action_dispatch",
+        payload={
+            "call_id": call["id"],
+            "status": status,
+            "subject_digest": call["digest"],
+        },
+    )
+
+
+async def dispatch(svc, owner, call_id):
+    repo = svc.repo
+    peek = await repo.capability_call(owner, call_id)
+    if peek["status"] != "pending_dispatch":
+        return public_call(peek)
+    try:
+        grants = await svc._dispatch_grants(owner, peek["detail"])
+    except WorkbenchError:
+        grants = None
+    async with repo.transaction(independent=True):
+        await svc._locked_call_session(owner, peek)
+        call = await repo.capability_call(owner, call_id, lock=True)
+        if call["status"] != "pending_dispatch":
+            return public_call(call)
+        try:
+            if grants is None or any(
+                call.get(k) != peek.get(k)
+                for k in ("task_id", "attempt_id", "session_id", "digest", "detail")
+            ):
+                raise CapabilityError(
+                    "Authority or approval changed while qualifying the call"
+                )
+            asset, read, script_input = await _verify(svc, owner, call, grants)
+        except WorkbenchError:
+            if call["detail"].get("execution_kind") == "formal_script":
+                from app.application.workbench.script_budget import settle
+
+                await settle(
+                    repo,
+                    owner,
+                    call_id,
+                    amount=Decimal(0),
+                    evidence={"run_id": call_id, "stage": "before_provisioning"},
+                )
+            await _record(svc, owner, call, "not_dispatched")
+            return public_call(await repo.capability_call(owner, call_id))
+        await _record(svc, owner, call, "dispatching")
+    # Never recover past the committed claim. Adapters recheck again just before I/O.
+    call["status"] = "dispatching"
+    if script_input is not None:
+        return await svc._dispatch_call(
+            owner, call, asset, call["detail"], script_input=script_input
+        )
+    return await svc._dispatch_call(owner, call, asset, call["detail"], read)

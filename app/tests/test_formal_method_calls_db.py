@@ -130,7 +130,11 @@ async def test_concurrent_retries_create_one_approval_and_dispatch(db):
 
     decisions = await asyncio.gather(decide(), decide(), return_exceptions=True)
     assert not [r for r in decisions if isinstance(r, BaseException)], decisions
-    assert all(d["status"] in ("dispatching", "succeeded") for d in decisions)
+    assert all(
+        d["status"] in ("pending_dispatch", "dispatching", "succeeded")
+        for d in decisions
+    )
+    assert any(d["status"] == "succeeded" for d in decisions)
     assert len(remote.calls) == 1
 
 
