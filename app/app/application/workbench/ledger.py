@@ -1867,6 +1867,10 @@ class Ledger:
                 raise StaleStateVersion(
                     "the decision changed while waiting for the task"
                 )
+            if it["kind"] == "resource_permission":
+                raise InteractionRejected(
+                    "Use the original resource request", interaction_id=interaction_id
+                )
             questions = ((it.get("prompt") or {}).get("subject") or {}).get(
                 "questions"
             ) or []

@@ -6,6 +6,7 @@ import json
 import pytest
 from httpx import AsyncClient
 from method_access_support import ACCESS
+from resource_support import decide_current
 from sqlalchemy import text
 from test_capabilities_db import OWNER, URL, Remote, approval, body, service
 from test_capability_routes_db import application
@@ -22,7 +23,6 @@ from app.domain.workbench.ai_roles import NO_AI
 from app.domain.workbench.capabilities import (
     AssetAction,
     CapabilityError,
-    SelectionPut,
     SkillCreate,
     digest,
     tool_key,
@@ -33,7 +33,9 @@ from app.domain.workbench.states import TaskState
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
 
-async def setup_method(db, *, access=None, remote=None, operation=None):
+async def setup_method(
+    db, *, access=None, remote=None, operation=None, before_grant=None
+):
     _, _, sid = await seed(db, kind="expert")
     remote = remote or Remote()
     entry = operation.tool_name if operation else "send"
@@ -91,32 +93,22 @@ async def setup_method(db, *, access=None, remote=None, operation=None):
             {**pack, "profile_id": profile, "version": "1"}
         )
         selected = await svc.selection(OWNER, sid)
-        assert selected["editable"] and selected["method"]["managed_bindings_supported"]
+        assert (
+            not selected["editable"]
+            and selected["method"]["managed_bindings_supported"]
+        )
         assert selected["issues"][0]["code"] == "method_bindings_required"
         assert [a["id"] for a in selected["available_skills"]] == [skill["id"]]
         with pytest.raises(CapabilityError):
             await svc.prepare(OWNER, sid, scene="method")
         with pytest.raises(CapabilityError):
-            await svc.save_selection(
-                OWNER,
-                sid,
-                SelectionPut(
-                    revision=selected["revision"],
-                    tools=[key],
-                    skills=[unrelated["id"]],
-                    method_context=selected["method"]["context"],
-                ),
+            await decide_current(
+                svc, OWNER, selected, "grant", tools=[key], skills=[unrelated["id"]]
             )
-        saved = await svc.save_selection(
-            OWNER,
-            sid,
-            SelectionPut(
-                revision=selected["revision"],
-                tools=[key],
-                skills=[skill["id"]],
-                method_context=selected["method"]["context"],
-                purpose="Deliver the declared notice",
-            ),
+        if before_grant:
+            await before_grant(svc, task_id)
+        saved = await decide_current(
+            svc, OWNER, selected, "grant", tools=[key], skills=[skill["id"]]
         )
         assert not saved["issues"]
         led = Ledger(repo)
@@ -180,13 +172,11 @@ async def test_step_scope_lazy_read_and_cancellation(db):
         selection = await svc.selection(OWNER, sid)
         assert not selection["editable"]
         with pytest.raises(CapabilityError):
-            await svc.save_selection(
+            await decide_current(
+                svc,
                 OWNER,
-                sid,
-                SelectionPut(
-                    revision=selection["revision"],
-                    method_context=selection["method"]["context"],
-                ),
+                selection,
+                "grant",
             )
         async with repo.transaction():
             await s.execute(
@@ -365,24 +355,13 @@ async def test_dynamic_plan_step_inherits_requirements_after_planning_finishes(d
         # A binding pause must not open a billable execution attempt.
         assert len(await repo.list_attempts(tid)) == 1
         selected = await svc.selection(OWNER, sid)
-        assert selected["editable"] and selected["method"]["step_id"] == "inspect_1"
-        await svc.save_selection(
-            OWNER,
-            sid,
-            SelectionPut(
-                revision=selected["revision"],
-                skills=[skill["id"]],
-                method_context=selected["method"]["context"],
-            ),
-        )
+        assert not selected["editable"] and selected["method"]["step_id"] == "inspect_1"
+        await decide_current(svc, OWNER, selected, "grant", skills=[skill["id"]])
         events = await repo.list_events(session_id=sid)
-        event = next(e for e in reversed(events) if e["type"] == "interaction/opened")
-        await Ledger(repo).respond_interaction(
-            str(waiting["active_interaction_id"]),
-            token=event["payload"]["token"],
-            response={"decision": "continue"},
-            owner_actor_id=OWNER,
-        )
+        assert any(e["type"] == "method/resourceDecided" for e in events)
+        assert (await repo.get_interaction(str(waiting["active_interaction_id"])))[
+            "status"
+        ] == "consumed"
         assert not await svc.hold_method(OWNER, sid)
     opened = await open_step(db, tid)
     async with db() as s:

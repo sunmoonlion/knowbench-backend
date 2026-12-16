@@ -5,6 +5,7 @@ import json
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
+from resource_support import decide_current
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from test_calls_db import migration
@@ -14,7 +15,6 @@ from test_workbench_ledger_db import db as db  # noqa: F401
 from tool_invocation_support import request_call
 
 from app.application.workbench.ledger import Ledger
-from app.domain.workbench.capabilities import SelectionPut
 from app.domain.workbench.method_authorization import MethodAuthorization
 from app.domain.workbench.states import AttemptState
 from app.infrastructure.workbench.repository import WorkbenchRepository
@@ -102,17 +102,7 @@ async def test_upgrade_invalidates_implicit_authority_preserves_evidence_and_cha
         # only new exact-call grants. The archived documents are never read.
         await Ledger(repo).attempt_transition(opened["attempt_id"], AttemptState.FAILED)
         panel = await svc.selection(OWNER, sid)
-        await svc.save_selection(
-            OWNER,
-            sid,
-            SelectionPut(
-                revision=panel["revision"],
-                method_context=panel["method"]["context"],
-                tools=[key],
-                skills=[],
-                purpose="Deliver the notice",
-            ),
-        )
+        await decide_current(svc, OWNER, panel, "grant", tools=[key], skills=[])
         child_id = attempt["refs"]["method_call_id"]
         child = MethodAuthorization.model_validate(
             await repo.method_authorization(OWNER, child_id)

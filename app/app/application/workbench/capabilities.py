@@ -17,7 +17,6 @@ from app.application.workbench.ledger import Ledger
 from app.application.workbench.method_access import check_access, declared_access
 from app.application.workbench.method_authorizations import (
     bind_method_permissions,
-    confirm_method_permissions,
 )
 from app.application.workbench.method_authorizations import (
     permission_status as method_permission_status,
@@ -27,6 +26,11 @@ from app.application.workbench.method_capabilities import (
     method_scope,
     selection_issues,
 )
+from app.application.workbench.resource_permissions import (
+    active_bindings,
+    resource_request_id,
+)
+from app.application.workbench.resource_waits import hold_permission
 from app.application.workbench.task_output_reader import TOOL as TASK_OUTPUT_TOOL
 from app.application.workbench.tool_invocation import verify_tool_invocation
 from app.application.workbench.tool_registry import (
@@ -534,10 +538,10 @@ class Capabilities:
         detail = selected["detail"]
         scope = await method_scope(self.repo, owner, session)
         if scope:
-            detail = detail.get("method_selections", {}).get(
-                scope["context"],
-                {"tools": [], "skills": [], "skill_mode": "explicit", "bindings": {}},
+            paths = active_bindings(
+                await self.repo.resource_decisions(owner, str(scope["task"]["id"]))
             )
+            detail = paths.get(scope["context"], {})
         issues = selection_issues(scope, detail, assets) if scope else []
         formal_methods = (
             detail.get("formal_methods", [])
@@ -668,7 +672,7 @@ class Capabilities:
             "skill_mode": "explicit" if method else skill_mode,
             "purpose": detail.get("purpose", ""),
             "issues": issues,
-            "editable": scope["editable"] if scope else session["wheel"] == "user",
+            "editable": not scope and session["wheel"] == "user",
             "applied_revision": runtime.get("selection_revision"),
             "preparation": "method_managed"
             if scope
@@ -749,29 +753,15 @@ class Capabilities:
                 owner, session_id, lock=True
             )
             scope = await method_scope(self.repo, owner, session, lock=True)
-            if body.delegations and not scope:
-                raise CapabilityError(
-                    "Resource delegation is only available to a method child"
-                )
+            if scope or session["wheel"] != "user":
+                raise CapabilityError("Use the original task to decide resource access")
             if body.formal_methods and (
-                scope
-                or session.get("kind") not in ("chat", "work")
+                session.get("kind") not in ("chat", "work")
                 or session.get("active_task_id")
                 or session.get("archived_at")
             ):
                 raise CapabilityError(
                     "Formal model selections require an active chat or work conversation"
-                )
-            if scope:
-                if not scope["editable"] or body.method_context != scope["context"]:
-                    raise CapabilityError(
-                        "Method changed or is executing; reload at an idle step boundary"
-                    )
-                if body.skill_mode != "explicit":
-                    raise CapabilityError("Method Skill scope must be explicit")
-            elif session["wheel"] != "user" or body.method_context is not None:
-                raise CapabilityError(
-                    "Method execution owns this session; frozen method requirements cannot be changed here"
                 )
             assets = await self.repo.capability_assets(owner, lock=True)
             if body.formal_methods:
@@ -783,11 +773,6 @@ class Capabilities:
                     await FormalSessionTools(self).resolve(
                         owner, reference, eligible=eligible
                     )
-            if scope and selection_issues(scope, body.model_dump(), assets):
-                raise CapabilityError(
-                    "Bind exactly the declared method capabilities",
-                    issues=selection_issues(scope, body.model_dump(), assets),
-                )
             by_tool = {
                 tool_key(a["id"], t["name"]): a
                 for a in assets
@@ -796,7 +781,6 @@ class Capabilities:
             }
             by_id = {a["id"]: a for a in assets if a["kind"] == "skill"}
             chosen = []
-            access = {}
             for key in body.tools:
                 if key not in by_tool:
                     raise CapabilityError("Unknown or inaccessible tool")
@@ -806,9 +790,7 @@ class Capabilities:
                     for t in asset["detail"]["tools"]
                     if tool_key(asset["id"], t["name"]) == key
                 )
-                policy = self.operation(asset, tool)
-                if scope:
-                    access[key] = declared_access(scope, policy)
+                self.operation(asset, tool)
                 chosen.append(by_tool[key])
             for key in body.skills:
                 if key not in by_id:
@@ -824,62 +806,15 @@ class Capabilities:
                 raise CapabilityError(
                     "Select every required tool before selecting this skill"
                 )
-            detail = body.model_dump(
-                mode="json", exclude={"revision", "method_context"}
-            )
+            detail = body.model_dump(mode="json", exclude={"revision"})
             detail["bindings"] = {a["id"]: a["revision"] for a in chosen}
-            if scope:
-                # This context-bound user action confirms the displayed declaration
-                # for exactly these accounts/revisions, never all owned connections.
-                detail["access"] = access
-                detail["authorization"] = await confirm_method_permissions(
-                    self.repo,
-                    owner,
-                    scope,
-                    access,
-                    by_tool,
-                    delegations=body.delegations,
-                    resource_delegations=self.resource_delegations,
-                )
-                detail = {
-                    **selected["detail"],
-                    "method_selections": {
-                        **selected["detail"].get("method_selections", {}),
-                        scope["context"]: detail,
-                    },
-                }
-            elif selected["detail"].get("method_selections"):
-                detail["method_selections"] = selected["detail"]["method_selections"]
             selected = await self.repo.capability_save_selection(
                 owner, session_id, body.revision, detail
             )
         return await self.view(owner, session_id, selected)
 
-    async def revoke_method_permissions(self, owner, session_id, body):
-        async with self.repo.transaction():
-            session = await self._locked_session(owner, session_id)
-            selected = await self.repo.capability_selection(
-                owner, session_id, lock=True
-            )
-            scope = await method_scope(self.repo, owner, session, lock=True)
-            if not scope or scope["context"] != body.method_context:
-                raise CapabilityError(
-                    "Method changed; reload before revoking permissions"
-                )
-            selected = await self._revoke_method_scope(
-                owner,
-                session_id,
-                scope,
-                selected,
-                revision=body.revision,
-                reason="owner_permission_revoked",
-            )
-        return await self.view(owner, session_id, selected)
-
-    async def _revoke_method_scope(
-        self, owner, session_id, scope, selected, *, revision, reason
-    ):
-        """Caller holds Task, Session and Selection; both withdrawal paths share this."""
+    async def withdraw_path(self, owner, session_id, scope, selected, paths, *, reason):
+        """The task and session are locked. Stop only this authorized invocation."""
         from app.application.workbench.method_calls import root_call
         from app.domain.workbench.method_authorization import MethodAuthorization
 
@@ -889,7 +824,6 @@ class Capabilities:
             raise CapabilityError("This method has no confirmed permissions")
         old = MethodAuthorization.model_validate(raw)
         context = scope["context"]
-        paths = selected["detail"]["method_selections"]
         detail = paths.get(context) or {}
         signed = detail.get("authorization") or {}
         if signed.get("call_id") != root["id"] or not signed.get("invocation_id"):
@@ -950,9 +884,6 @@ class Capabilities:
                 "reason": reason,
             },
         )
-        selected = await self.repo.capability_save_selection(
-            owner, session_id, revision, selected["detail"]
-        )
         runtime = selected["runtime"]
         if (runtime.get("method") or {}).get("context") == context:
             await self.repo.capability_runtime(
@@ -970,6 +901,9 @@ class Capabilities:
                         "call_id": root["id"],
                         "revision": revoked.revision,
                         "context": scope["context"],
+                        "resource_request_id": resource_request_id(
+                            scope["task"], scope
+                        ),
                     },
                 },
             )
@@ -1038,12 +972,13 @@ class Capabilities:
                     resource_delegations=self.resource_delegations,
                 )
             except CapabilityError:
-                await self._revoke_method_scope(
+                rows = await self.repo.resource_decisions(owner, expected[0])
+                await self.withdraw_path(
                     owner,
                     session_id,
                     scope,
                     selected,
-                    revision=selected["revision"],
+                    active_bindings(rows),
                     reason="method_permission_unavailable",
                 )
 
@@ -1060,19 +995,16 @@ class Capabilities:
             view = await self.view(owner, session_id, selected)
             if not view["issues"]:
                 return False
-            await Ledger(self.repo).open_interaction(
-                str(scope["task"]["id"]),
-                kind="question",
-                waiting_reason=WaitingReason.INPUT,
-                prompt=InteractionPrompt(
-                    title="配置本步骤的工具与技能",
-                    question="请打开「本次能力」，选择本步骤所需的连接和技能并保存；完成后继续。尚未启动本步骤的模型调用。",
-                    options=[{"value": "continue", "label": "已配置，继续"}],
-                    subject={
-                        "capability_binding": scope["context"],
-                        "step_id": view["method"]["step_id"],
-                    },
-                ),
+            tid = str(scope["task"]["id"])
+            entries = active_bindings(await self.repo.resource_decisions(owner, tid))
+            context = scope["context"]
+            await hold_permission(
+                self.repo,
+                tid,
+                context,
+                view["method"]["step_id"],
+                request_id=resource_request_id(scope["task"], scope),
+                refused=entries.get(context, {}).get("action") == "refuse",
             )
             return True
 
@@ -1099,8 +1031,7 @@ class Capabilities:
         current = await self.selection(owner, session_id)
         if scene == ExecutionScene.CONVERSATION and current["method"]:
             raise CapabilityError("Active method tasks require method execution scope")
-        # Legacy method contracts do not declare managed capabilities. Never inherit
-        # chat's extra authority into a frozen method. Requirements support is explicit.
+        # A task without managed requirements cannot inherit chat authority.
         if scene == ExecutionScene.METHOD and not current["method"]:
             async with self.repo.transaction():
                 await self._locked_session(owner, session_id)
@@ -1180,6 +1111,7 @@ class Capabilities:
                     }
                 )
             method_binding = None
+            authorized = {}
             if scene == ExecutionScene.METHOD and fresh["method"]:
                 session = await self.repo.get_session(session_id, owner_actor_id=owner)
                 scope = await method_scope(self.repo, owner, session, lock=True)
@@ -1190,6 +1122,12 @@ class Capabilities:
                 ):
                     if not scope["attempt"]:
                         raise CapabilityError("Method has no active attempt")
+                    paths = active_bindings(
+                        await self.repo.resource_decisions(
+                            owner, str(scope["task"]["id"])
+                        )
+                    )
+                    authorized = paths.get(scope["context"], {})
                     method_binding = {
                         "context": scope["context"],
                         "task_id": str(scope["task"]["id"]),
@@ -1199,9 +1137,7 @@ class Capabilities:
                             self.repo,
                             owner,
                             scope,
-                            selected["detail"]
-                            .get("method_selections", {})
-                            .get(scope["context"], {}),
+                            authorized,
                             resource_delegations=self.resource_delegations,
                         ),
                     }
@@ -1222,13 +1158,7 @@ class Capabilities:
                                     asset, tool
                                 ).policy_digest,
                                 **(
-                                    {
-                                        "access": selected["detail"]
-                                        .get("method_selections", {})
-                                        .get(method_binding["context"], {})
-                                        .get("access", {})
-                                        .get(key)
-                                    }
+                                    {"access": authorized.get("access", {}).get(key)}
                                     if method_binding
                                     else {}
                                 ),

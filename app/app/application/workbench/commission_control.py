@@ -272,6 +272,7 @@ async def view(repo, task, attempts):
                 )
                 if it["task_id"] == task["id"]
                 and it["audience"] == "owner"
+                and it["kind"] != "resource_permission"
                 and not clarification(it)
             ]
             active = [

@@ -1030,33 +1030,6 @@
         ],
         "title": "MethodRef",
         "type": "object"
-      },
-      "ResourceAuthorityRef": {
-        "additionalProperties": false,
-        "properties": {
-          "record_id": {
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
-            "title": "Record Id",
-            "type": "string"
-          },
-          "revision": {
-            "minimum": 1,
-            "title": "Revision",
-            "type": "integer"
-          },
-          "digest": {
-            "pattern": "^sha256:[a-f0-9]{64}$",
-            "title": "Digest",
-            "type": "string"
-          }
-        },
-        "required": [
-          "record_id",
-          "revision",
-          "digest"
-        ],
-        "title": "ResourceAuthorityRef",
-        "type": "object"
       }
     },
     "additionalProperties": false,
@@ -1105,27 +1078,6 @@
         ],
         "title": "Skill Mode",
         "type": "string"
-      },
-      "method_context": {
-        "anyOf": [
-          {
-            "pattern": "^[a-f0-9]{64}$",
-            "type": "string"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "default": null,
-        "title": "Method Context"
-      },
-      "delegations": {
-        "additionalProperties": {
-          "$ref": "#/$defs/ResourceAuthorityRef"
-        },
-        "maxProperties": 50,
-        "title": "Delegations",
-        "type": "object"
       }
     },
     "required": [
@@ -1209,25 +1161,1086 @@
     "title": "ActionDecision",
     "type": "object"
   },
-  "MethodPermissionRevoke": {
+  "ResourcePage": {
+    "$defs": {
+      "AccessRequirement": {
+        "additionalProperties": false,
+        "description": "Business permission, independent of installation IDs and tool names.\n\nFirst supported scope: connector operations with exact resource sets and\ntop-level outbound argument fields. Unsupported expressions are rejected.\nThis declaration is a ceiling, not authorization by the account owner.",
+        "properties": {
+          "requirement_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Requirement Id",
+            "type": "string"
+          },
+          "capability_ref": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Capability Ref",
+            "type": "string"
+          },
+          "version": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Version",
+            "type": "string"
+          },
+          "operations": {
+            "items": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 30,
+            "minItems": 1,
+            "title": "Operations",
+            "type": "array"
+          },
+          "resources": {
+            "items": {
+              "$ref": "#/$defs/ResourceScope"
+            },
+            "maxItems": 30,
+            "title": "Resources",
+            "type": "array"
+          },
+          "data_transfer": {
+            "$ref": "#/$defs/DataTransfer"
+          },
+          "required_when": {
+            "default": "always",
+            "enum": [
+              "always",
+              "when_selected"
+            ],
+            "title": "Required When",
+            "type": "string"
+          },
+          "on_unavailable": {
+            "default": "pause",
+            "enum": [
+              "pause",
+              "fail",
+              "skip_optional"
+            ],
+            "title": "On Unavailable",
+            "type": "string"
+          },
+          "origin_steps": {
+            "default": [],
+            "items": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Origin Steps",
+            "type": "array"
+          }
+        },
+        "required": [
+          "requirement_id",
+          "capability_ref",
+          "version",
+          "operations",
+          "resources",
+          "data_transfer"
+        ],
+        "title": "AccessRequirement",
+        "type": "object"
+      },
+      "DataTransfer": {
+        "additionalProperties": false,
+        "properties": {
+          "destination": {
+            "maxLength": 1000,
+            "minLength": 8,
+            "title": "Destination",
+            "type": "string"
+          },
+          "argument_fields": {
+            "items": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Argument Fields",
+            "type": "array"
+          },
+          "purpose": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Purpose",
+            "type": "string"
+          }
+        },
+        "required": [
+          "destination",
+          "argument_fields",
+          "purpose"
+        ],
+        "title": "DataTransfer",
+        "type": "object"
+      },
+      "DelegationBinding": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "accepted_plan",
+            "default": "accepted_plan",
+            "title": "Kind",
+            "type": "string"
+          },
+          "parent_method_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+            "title": "Parent Method Id",
+            "type": "string"
+          },
+          "parent_snapshot_digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Parent Snapshot Digest",
+            "type": "string"
+          },
+          "child_method_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+            "title": "Child Method Id",
+            "type": "string"
+          },
+          "child_method_version": {
+            "maxLength": 200,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+            "title": "Child Method Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "parent_method_id",
+          "parent_snapshot_digest",
+          "child_method_id",
+          "child_method_version"
+        ],
+        "title": "DelegationBinding",
+        "type": "object"
+      },
+      "DelegationOption": {
+        "additionalProperties": false,
+        "properties": {
+          "tool_key": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Tool Key",
+            "type": "string"
+          },
+          "authority": {
+            "$ref": "#/$defs/ResourceAuthorityRef"
+          },
+          "issuer": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Issuer",
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "binding": {
+            "discriminator": {
+              "mapping": {
+                "accepted_plan": "#/$defs/DelegationBinding",
+                "formal_call_tree": "#/$defs/FormalTreeDelegationBinding"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/DelegationBinding"
+              },
+              {
+                "$ref": "#/$defs/FormalTreeDelegationBinding"
+              }
+            ],
+            "title": "Binding"
+          }
+        },
+        "required": [
+          "tool_key",
+          "authority",
+          "issuer",
+          "expires_at",
+          "binding"
+        ],
+        "title": "DelegationOption",
+        "type": "object"
+      },
+      "FormalTreeDelegationBinding": {
+        "additionalProperties": false,
+        "description": "Explicit multi-hop call-tree binding for frozen formal orchestrations.",
+        "properties": {
+          "kind": {
+            "const": "formal_call_tree",
+            "default": "formal_call_tree",
+            "title": "Kind",
+            "type": "string"
+          },
+          "root_method_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+            "title": "Root Method Id",
+            "type": "string"
+          },
+          "root_method_version": {
+            "maxLength": 200,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+            "title": "Root Method Version",
+            "type": "string"
+          },
+          "root_definition_digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Root Definition Digest",
+            "type": "string"
+          },
+          "allowed_method_ids": {
+            "items": {
+              "maxLength": 200,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Allowed Method Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "root_method_id",
+          "root_method_version",
+          "root_definition_digest",
+          "allowed_method_ids"
+        ],
+        "title": "FormalTreeDelegationBinding",
+        "type": "object"
+      },
+      "ResourceAuthorityRef": {
+        "additionalProperties": false,
+        "properties": {
+          "record_id": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+            "title": "Record Id",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Digest",
+            "type": "string"
+          }
+        },
+        "required": [
+          "record_id",
+          "revision",
+          "digest"
+        ],
+        "title": "ResourceAuthorityRef",
+        "type": "object"
+      },
+      "ResourceChoice": {
+        "additionalProperties": false,
+        "properties": {
+          "tools": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 30,
+            "title": "Tools",
+            "type": "array"
+          },
+          "skills": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 10,
+            "title": "Skills",
+            "type": "array"
+          },
+          "delegations": {
+            "additionalProperties": {
+              "$ref": "#/$defs/ResourceAuthorityRef"
+            },
+            "maxProperties": 30,
+            "title": "Delegations",
+            "type": "object"
+          }
+        },
+        "title": "ResourceChoice",
+        "type": "object"
+      },
+      "ResourceOption": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "tool",
+              "skill"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "account": {
+            "title": "Account",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "requirement_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requirement Id"
+          }
+        },
+        "required": [
+          "key",
+          "kind",
+          "name",
+          "account",
+          "revision",
+          "available",
+          "requirement_id"
+        ],
+        "title": "ResourceOption",
+        "type": "object"
+      },
+      "ResourcePath": {
+        "additionalProperties": false,
+        "properties": {
+          "context": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Context",
+            "type": "string"
+          },
+          "step_id": {
+            "title": "Step Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "index": {
+            "title": "Index",
+            "type": "integer"
+          },
+          "delivery": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Delivery",
+            "type": "array"
+          },
+          "depends_on": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Depends On",
+            "type": "array"
+          },
+          "current": {
+            "title": "Current",
+            "type": "boolean"
+          },
+          "completed": {
+            "title": "Completed",
+            "type": "boolean"
+          },
+          "status": {
+            "enum": [
+              "required",
+              "active",
+              "expired",
+              "withdrawn",
+              "refused",
+              "unavailable",
+              "unverified"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "last_decision": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Decision"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "selected": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ResourceChoice"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "actions": {
+            "items": {
+              "enum": [
+                "grant",
+                "refuse",
+                "reconsider",
+                "withdraw"
+              ],
+              "type": "string"
+            },
+            "title": "Actions",
+            "type": "array"
+          },
+          "delegation_options": {
+            "items": {
+              "$ref": "#/$defs/DelegationOption"
+            },
+            "title": "Delegation Options",
+            "type": "array"
+          },
+          "calls": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Calls",
+            "type": "object"
+          }
+        },
+        "required": [
+          "context",
+          "step_id",
+          "title",
+          "index",
+          "delivery",
+          "depends_on",
+          "current",
+          "completed",
+          "status",
+          "last_decision",
+          "expires_at",
+          "selected",
+          "actions",
+          "delegation_options",
+          "calls"
+        ],
+        "title": "ResourcePath",
+        "type": "object"
+      },
+      "ResourceReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "operation_id": {
+            "format": "uuid",
+            "title": "Operation Id",
+            "type": "string"
+          },
+          "task_id": {
+            "format": "uuid",
+            "title": "Task Id",
+            "type": "string"
+          },
+          "request_id": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Request Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "action": {
+            "enum": [
+              "grant",
+              "refuse",
+              "reconsider",
+              "withdraw"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "previous": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous"
+          },
+          "decided_at": {
+            "format": "date-time",
+            "title": "Decided At",
+            "type": "string"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "steps": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Steps",
+            "type": "object"
+          },
+          "deadlines": {
+            "additionalProperties": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "title": "Deadlines",
+            "type": "object"
+          },
+          "authorized": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Authorized",
+            "type": "object"
+          },
+          "outstanding": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Outstanding",
+            "type": "array"
+          },
+          "resumed": {
+            "title": "Resumed",
+            "type": "boolean"
+          },
+          "paused": {
+            "title": "Paused",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "operation_id",
+          "task_id",
+          "request_id",
+          "revision",
+          "action",
+          "previous",
+          "decided_at",
+          "expires_at",
+          "steps",
+          "deadlines",
+          "authorized",
+          "outstanding",
+          "resumed",
+          "paused"
+        ],
+        "title": "ResourceReceipt",
+        "type": "object"
+      },
+      "ResourceRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "request_id": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Request Id",
+            "type": "string"
+          },
+          "revision": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Revision",
+            "type": "string"
+          },
+          "requirements": {
+            "items": {
+              "$ref": "#/$defs/AccessRequirement"
+            },
+            "title": "Requirements",
+            "type": "array"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/$defs/ResourceOption"
+            },
+            "title": "Options",
+            "type": "array"
+          },
+          "suggested": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ResourceChoice"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "skills": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Skills",
+            "type": "object"
+          },
+          "paths": {
+            "items": {
+              "$ref": "#/$defs/ResourcePath"
+            },
+            "title": "Paths",
+            "type": "array"
+          },
+          "deadline": {
+            "format": "date-time",
+            "title": "Deadline",
+            "type": "string"
+          },
+          "waiting": {
+            "title": "Waiting",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "request_id",
+          "revision",
+          "requirements",
+          "options",
+          "suggested",
+          "skills",
+          "paths",
+          "deadline",
+          "waiting"
+        ],
+        "title": "ResourceRequest",
+        "type": "object"
+      },
+      "ResourceScope": {
+        "additionalProperties": false,
+        "properties": {
+          "resource_kind": {
+            "const": "connector",
+            "default": "connector",
+            "title": "Resource Kind",
+            "type": "string"
+          },
+          "resource_role": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Resource Role",
+            "type": "string"
+          },
+          "values": {
+            "items": {
+              "maxLength": 2048,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Values",
+            "type": "array"
+          }
+        },
+        "required": [
+          "resource_role",
+          "values"
+        ],
+        "title": "ResourceScope",
+        "type": "object"
+      }
+    },
     "additionalProperties": false,
     "properties": {
-      "revision": {
-        "minimum": 0,
-        "title": "Revision",
-        "type": "integer"
+      "task_id": {
+        "format": "uuid",
+        "title": "Task Id",
+        "type": "string"
       },
-      "method_context": {
-        "pattern": "^[a-f0-9]{64}$",
-        "title": "Method Context",
+      "requests": {
+        "items": {
+          "$ref": "#/$defs/ResourceRequest"
+        },
+        "title": "Requests",
+        "type": "array"
+      },
+      "history": {
+        "items": {
+          "$ref": "#/$defs/ResourceReceipt"
+        },
+        "title": "History",
+        "type": "array"
+      },
+      "completed": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Completed",
+        "type": "array"
+      },
+      "paused": {
+        "title": "Paused",
+        "type": "boolean"
+      },
+      "closed": {
+        "title": "Closed",
+        "type": "boolean"
+      },
+      "spent": {
+        "title": "Spent",
+        "type": "string"
+      },
+      "currency": {
+        "title": "Currency",
+        "type": "string"
+      },
+      "checked_at": {
+        "format": "date-time",
+        "title": "Checked At",
         "type": "string"
       }
     },
     "required": [
-      "revision",
-      "method_context"
+      "task_id",
+      "requests",
+      "history",
+      "completed",
+      "paused",
+      "closed",
+      "spent",
+      "currency",
+      "checked_at"
     ],
-    "title": "MethodPermissionRevoke",
+    "title": "ResourcePage",
+    "type": "object"
+  },
+  "ResourceDecision": {
+    "$defs": {
+      "ResourceAuthorityRef": {
+        "additionalProperties": false,
+        "properties": {
+          "record_id": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+            "title": "Record Id",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Digest",
+            "type": "string"
+          }
+        },
+        "required": [
+          "record_id",
+          "revision",
+          "digest"
+        ],
+        "title": "ResourceAuthorityRef",
+        "type": "object"
+      },
+      "ResourceChoice": {
+        "additionalProperties": false,
+        "properties": {
+          "tools": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 30,
+            "title": "Tools",
+            "type": "array"
+          },
+          "skills": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 10,
+            "title": "Skills",
+            "type": "array"
+          },
+          "delegations": {
+            "additionalProperties": {
+              "$ref": "#/$defs/ResourceAuthorityRef"
+            },
+            "maxProperties": 30,
+            "title": "Delegations",
+            "type": "object"
+          }
+        },
+        "title": "ResourceChoice",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "operation_id": {
+        "format": "uuid",
+        "title": "Operation Id",
+        "type": "string"
+      },
+      "request_id": {
+        "pattern": "^[a-f0-9]{64}$",
+        "title": "Request Id",
+        "type": "string"
+      },
+      "revision": {
+        "pattern": "^[a-f0-9]{64}$",
+        "title": "Revision",
+        "type": "string"
+      },
+      "action": {
+        "enum": [
+          "grant",
+          "refuse",
+          "reconsider",
+          "withdraw"
+        ],
+        "title": "Action",
+        "type": "string"
+      },
+      "contexts": {
+        "items": {
+          "pattern": "^[a-f0-9]{64}$",
+          "type": "string"
+        },
+        "maxItems": 100,
+        "minItems": 1,
+        "title": "Contexts",
+        "type": "array"
+      },
+      "choice": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ResourceChoice"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "expires_at": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Expires At"
+      },
+      "previous": {
+        "anyOf": [
+          {
+            "format": "uuid",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Previous"
+      }
+    },
+    "required": [
+      "operation_id",
+      "request_id",
+      "revision",
+      "action",
+      "contexts"
+    ],
+    "title": "ResourceDecision",
+    "type": "object"
+  },
+  "ResourceReceipt": {
+    "additionalProperties": false,
+    "properties": {
+      "operation_id": {
+        "format": "uuid",
+        "title": "Operation Id",
+        "type": "string"
+      },
+      "task_id": {
+        "format": "uuid",
+        "title": "Task Id",
+        "type": "string"
+      },
+      "request_id": {
+        "pattern": "^[a-f0-9]{64}$",
+        "title": "Request Id",
+        "type": "string"
+      },
+      "revision": {
+        "title": "Revision",
+        "type": "integer"
+      },
+      "action": {
+        "enum": [
+          "grant",
+          "refuse",
+          "reconsider",
+          "withdraw"
+        ],
+        "title": "Action",
+        "type": "string"
+      },
+      "previous": {
+        "anyOf": [
+          {
+            "format": "uuid",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Previous"
+      },
+      "decided_at": {
+        "format": "date-time",
+        "title": "Decided At",
+        "type": "string"
+      },
+      "expires_at": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Expires At"
+      },
+      "steps": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "title": "Steps",
+        "type": "object"
+      },
+      "deadlines": {
+        "additionalProperties": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "title": "Deadlines",
+        "type": "object"
+      },
+      "authorized": {
+        "additionalProperties": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "title": "Authorized",
+        "type": "object"
+      },
+      "outstanding": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Outstanding",
+        "type": "array"
+      },
+      "resumed": {
+        "title": "Resumed",
+        "type": "boolean"
+      },
+      "paused": {
+        "title": "Paused",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "operation_id",
+      "task_id",
+      "request_id",
+      "revision",
+      "action",
+      "previous",
+      "decided_at",
+      "expires_at",
+      "steps",
+      "deadlines",
+      "authorized",
+      "outstanding",
+      "resumed",
+      "paused"
+    ],
+    "title": "ResourceReceipt",
     "type": "object"
   },
   "Asset": {

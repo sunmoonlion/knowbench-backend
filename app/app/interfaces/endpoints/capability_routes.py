@@ -36,6 +36,11 @@ from app.application.workbench.gateway_helpers import (
     check_output,
     descriptor,
 )
+from app.application.workbench.resource_permissions import (
+    decide_resource,
+    resource_page,
+    resource_receipt,
+)
 from app.application.workbench.tool_registry import (
     formal_registration,
     installed_registration,
@@ -53,7 +58,6 @@ from app.domain.workbench.capabilities import (
     CapabilityError,
     ConnectionCreate,
     ConnectionRenew,
-    MethodPermissionRevoke,
     SelectionPut,
     SkillCreate,
 )
@@ -90,6 +94,11 @@ from app.domain.workbench.registry_views import (
     InstalledRegistration,
     RegistryEvent,
     RegistryInventory,
+)
+from app.domain.workbench.resource_permissions import (
+    ResourceDecision,
+    ResourcePage,
+    ResourceReceipt,
 )
 from app.domain.workbench.skill_execution import public_result
 from app.domain.workbench.skill_installation import (
@@ -972,19 +981,51 @@ async def decide_call(
         raise _http(exc) from exc
 
 
-@router.post(
-    "/workbench/sessions/{session_id}/capabilities/revoke-method",
-    response_model=Selection,
-    response_model_exclude_unset=True,
+@router.get(
+    "/workbench/tasks/{task_id}/resource-permissions", response_model=ResourcePage
 )
-async def revoke_method_permissions(
-    session_id: UUID,
-    body: MethodPermissionRevoke,
+async def resource_requests(
+    task_id: UUID, user: Principal = Depends(get_web_current_user), svc=Depends(service)
+):
+    """工作台原委托、步骤和待办按同一请求号核对实际授权范围。"""
+    try:
+        return await resource_page(svc, _actor(user), str(task_id))
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.post(
+    "/workbench/tasks/{task_id}/resource-permissions/decisions",
+    response_model=ResourceReceipt,
+)
+async def decide_resource_request(
+    task_id: UUID,
+    body: ResourceDecision,
     user: Principal = Depends(get_web_current_user),
     svc=Depends(service),
 ):
+    """本人在原委托逐路径办理补授权、拒绝、重授或收回。"""
     try:
-        return await svc.revoke_method_permissions(_actor(user), str(session_id), body)
+        return await decide_resource(svc, _actor(user), str(task_id), body)
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.get(
+    "/workbench/tasks/{task_id}/resource-permissions/decisions/{operation_id}",
+    response_model=ResourceReceipt,
+)
+async def read_resource_decision(
+    task_id: UUID,
+    operation_id: UUID,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    """断线与重开时按原委托、操作号查回本人决定。"""
+    try:
+        return await resource_receipt(
+            svc, _actor(user), str(task_id), str(operation_id)
+        )
     except WorkbenchError as exc:
         raise _http(exc) from exc
 

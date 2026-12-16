@@ -124,10 +124,9 @@ async def confirm_method_permissions(
     delegations=None,
     resource_delegations=None,
 ) -> dict:
-    """Called only by the owner-confirmed, context/revision-checked selection save.
+    """Called only after the task decision and resource revision have been checked.
 
-    Grants apply to the displayed method step only. Broader task binding and
-    reusable account preferences remain separate from this confirmation.
+    Only the selected method path receives a grant.
     """
     task = scope["task"]
     root = await root_call(repo, task)

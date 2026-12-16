@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 from method_access_support import ACCESS
+from resource_support import current_command, decide_current
 from sqlalchemy import text
 from test_capabilities_db import OWNER, URL, Remote, approval, body, service
 from test_execution_plan_db import open_step
@@ -16,15 +17,13 @@ from test_workbench_ledger_db import db as db
 from tool_invocation_support import request_call
 
 from app.application.workbench.execution_plan import execution_for_task
-from app.application.workbench.interactions import answer_interaction
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.method_capabilities import check_runtime_method
+from app.application.workbench.resource_permissions import decide_resource
 from app.application.workbench.task_runtime import StepAssessment, TaskRuntime
 from app.application.workbench.turn import TurnResult
 from app.domain.workbench.capabilities import (
     CapabilityError,
-    MethodPermissionRevoke,
-    SelectionPut,
     digest,
     tool_key,
 )
@@ -72,17 +71,7 @@ async def setup(db):
         svc = service(repo, remote)
         view = await svc.selection(OWNER, sid)
         assert view["method"]["permission_status"] == "unconfirmed"
-        view = await svc.save_selection(
-            OWNER,
-            sid,
-            SelectionPut(
-                revision=view["revision"],
-                tools=[key],
-                skills=[],
-                method_context=view["method"]["context"],
-                purpose="Deliver the notice",
-            ),
-        )
+        view = await decide_current(svc, OWNER, view, "grant", tools=[key], skills=[])
         assert view["method"]["permission_status"] == "active"
     opened = await open_step(db, tid)
     async with db() as s:
@@ -157,18 +146,7 @@ async def test_expired_child_needs_explicit_reconfirmation_not_parent_renewal(db
             failure_code="authorization_expired",
         )
         view = await svc.selection(OWNER, sid)
-        await svc.save_selection(
-            OWNER,
-            sid,
-            SelectionPut(
-                revision=view["revision"],
-                method_context=view["method"]["context"],
-                tools=[key],
-                skills=[],
-                skill_mode="explicit",
-                purpose="Deliver the notice",
-            ),
-        )
+        await decide_current(svc, OWNER, view, "grant", tools=[key], skills=[])
         renewed = await repo.method_authorization(OWNER, child_id)
         assert renewed["revision"] == child["revision"] + 1
         assert datetime.fromisoformat(renewed["expires_at"]) > datetime.now(UTC)
@@ -247,19 +225,19 @@ async def test_revoke_is_owned_and_transactional_and_keeps_completed_evidence(db
         call = await repo.capability_call(OWNER, staged["call_id"])
         await svc.decide(OWNER, call["id"], approval(call))
         view = await svc.selection(OWNER, sid)
-        cmd = MethodPermissionRevoke(
-            revision=view["revision"], method_context=view["method"]["context"]
-        )
+        tid = view["method"]["task_id"]
+        cmd = await current_command(svc, OWNER, tid, "withdraw")
         with pytest.raises(NotFound):
-            await svc.revoke_method_permissions(OTHER, sid, cmd)
+            await decide_resource(svc, OTHER, tid, cmd)
         with pytest.raises(StaleStateVersion):
-            await svc.revoke_method_permissions(
-                OWNER, sid, cmd.model_copy(update={"revision": 0})
+            await decide_resource(
+                svc, OWNER, tid, cmd.model_copy(update={"revision": "0" * 64})
             )
         assert (await svc.selection(OWNER, sid))["method"][
             "permission_status"
         ] == "active"
-        revoked = await svc.revoke_method_permissions(OWNER, sid, cmd)
+        await decide_resource(svc, OWNER, tid, cmd)
+        revoked = await svc.selection(OWNER, sid)
         assert revoked["method"]["permission_status"] == "revoked"
         assert (await repo.capability_call(OWNER, call["id"]))["status"] == "succeeded"
         assert len(remote.calls) == 1
@@ -288,13 +266,11 @@ async def test_revoke_stops_settles_and_waits_for_explicit_reconfirmation(
             remote.fail = outcome == "unknown"
             await svc.decide(OWNER, call["id"], approval(call))
         selection = await svc.selection(OWNER, sid)
-        revoked = await svc.revoke_method_permissions(
+        revoked = await decide_current(
+            svc,
             OWNER,
-            sid,
-            MethodPermissionRevoke(
-                revision=selection["revision"],
-                method_context=selection["method"]["context"],
-            ),
+            selection,
+            "withdraw",
         )
         assert not revoked["editable"]  # The old turn has not confirmed its stop.
         before = await repo.get_task(tid)
@@ -347,33 +323,19 @@ async def test_revoke_stops_settles_and_waits_for_explicit_reconfirmation(
         original = next(c for c in calls if c["id"] == call["id"])
         assert original["status"] == ("expired" if pending else outcome)
         selection = await svc.selection(OWNER, sid)
-        assert selection["editable"]
+        assert not selection["editable"]
         assert selection["method"]["permission_status"] == "revoked"
-        await svc.save_selection(
-            OWNER,
-            sid,
-            SelectionPut(
-                revision=selection["revision"],
-                tools=[key],
-                skills=[],
-                method_context=selection["method"]["context"],
-                purpose="Deliver the notice",
-            ),
-        )
-        assert (await repo.get_task(tid))["state"] == TaskState.WAITING
-        events = await repo.list_task_events(tid, types=("interaction/opened",))
-        wait = next(
-            e["payload"]
-            for e in reversed(events)
-            if e["payload"]["interaction_id"] == str(row["active_interaction_id"])
-        )
-        await answer_interaction(
-            repo,
-            wait["interaction_id"],
-            token=wait["token"],
-            response={"answers": {"continue": "continue"}},
-            owner_actor_id=OWNER,
-        )
+        if outcome == "unknown":
+            with pytest.raises(CapabilityError):
+                await decide_current(svc, OWNER, selection, "grant", tools=[key])
+            assert (await repo.get_task(tid))["state"] == TaskState.WAITING
+            assert len(remote.calls) == 1
+            return
+        await decide_current(svc, OWNER, selection, "grant", tools=[key])
+        assert (await repo.get_task(tid))["state"] == TaskState.QUEUED
+        assert (await repo.get_interaction(str(row["active_interaction_id"])))[
+            "status"
+        ] == "consumed"
     retried = await open_step(db, tid)
     async with db() as s:
         repo = WorkbenchRepository(s)
@@ -391,13 +353,11 @@ async def test_unconfirmed_permission_stop_cannot_offer_a_retry(db):
         repo = WorkbenchRepository(s)
         svc = service(repo, remote)
         selection = await svc.selection(OWNER, sid)
-        await svc.revoke_method_permissions(
+        await decide_current(
+            svc,
             OWNER,
-            sid,
-            MethodPermissionRevoke(
-                revision=selection["revision"],
-                method_context=selection["method"]["context"],
-            ),
+            selection,
+            "withdraw",
         )
         view = await execution_for_task(repo, await repo.get_task(tid))
     task_runtime = TaskRuntime(SqlWorkbenchStores(db), SimpleNamespace())
@@ -460,13 +420,11 @@ async def test_revocation_before_dispatch_needs_explicit_not_started_evidence(
         repo = WorkbenchRepository(s)
         svc = service(repo, remote)
         selection = await svc.selection(OWNER, sid)
-        await svc.revoke_method_permissions(
+        await decide_current(
+            svc,
             OWNER,
-            sid,
-            MethodPermissionRevoke(
-                revision=selection["revision"],
-                method_context=selection["method"]["context"],
-            ),
+            selection,
+            "withdraw",
         )
         view = await execution_for_task(repo, await repo.get_task(tid))
     result = TurnResult(
@@ -510,13 +468,11 @@ async def test_cancel_after_revocation_preserves_late_unknown_usage(db, not_star
         repo = WorkbenchRepository(s)
         svc = service(repo, remote)
         selection = await svc.selection(OWNER, sid)
-        await svc.revoke_method_permissions(
+        await decide_current(
+            svc,
             OWNER,
-            sid,
-            MethodPermissionRevoke(
-                revision=selection["revision"],
-                method_context=selection["method"]["context"],
-            ),
+            selection,
+            "withdraw",
         )
         view = await execution_for_task(repo, await repo.get_task(tid))
         await Ledger(repo).request_cancel(tid, control="runtime", owner_actor_id=OWNER)

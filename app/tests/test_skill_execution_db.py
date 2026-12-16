@@ -8,6 +8,7 @@ import json
 import zipfile
 
 import pytest
+from resource_support import decide_current
 from sqlalchemy import text
 from test_capabilities_db import service
 from test_workbench_ledger_db import OWNER, seed
@@ -70,7 +71,6 @@ async def setup(db, *, method=False):
             from test_workbench_ledger_db import handover
 
             from app.application.workbench.ledger import Ledger
-            from app.domain.workbench.capabilities import SelectionPut
             from app.domain.workbench.packs import BUILTIN_PACKS, SMOKE
             from app.domain.workbench.states import TaskState
 
@@ -95,15 +95,7 @@ async def setup(db, *, method=False):
                 {**pack, "profile_id": profile, "version": "1"}
             )
             selection = await svc.selection(OWNER, sid)
-            await svc.save_selection(
-                OWNER,
-                sid,
-                SelectionPut(
-                    revision=selection["revision"],
-                    skills=[asset["id"]],
-                    method_context=selection["method"]["context"],
-                ),
-            )
+            await decide_current(svc, OWNER, selection, "grant", skills=[asset["id"]])
             await led.transition(task_id, TaskState.VALIDATING)
             await led.transition(task_id, TaskState.QUEUED)
             await led.open_attempt(

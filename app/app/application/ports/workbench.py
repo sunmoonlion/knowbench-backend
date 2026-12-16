@@ -153,6 +153,18 @@ class WorkbenchStore(Protocol):
     async def scene_function_revisions(self, bindings: dict, *, scene: str) -> list: ...
 
     async def active_source_tasks(self, sandbox_ids: set[str]) -> list[str]: ...
+    async def resource_decisions(
+        self, owner: str, task_id: str, *, operation_id: str | None = None
+    ) -> list[dict[str, Any]]: ...
+    async def record_resource_decision(
+        self,
+        owner: str,
+        task_id: str,
+        *,
+        request_digest: str,
+        receipt: dict,
+        bindings: dict,
+    ) -> None: ...
     async def method_authorization(
         self, owner: str, call_id: str, *, lock: bool = False
     ) -> dict[str, Any] | None: ...

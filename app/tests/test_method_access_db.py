@@ -42,11 +42,14 @@ async def test_missing_saved_confirmation_is_not_reconstructed_from_declaration(
         svc = service(repo, remote)
         async with repo.transaction():
             selected = await repo.capability_selection(OWNER, sid, lock=True)
-            detail = selected["detail"]
+            from sqlalchemy import text
+
             context = selected["runtime"]["method"]["context"]
-            del detail["method_selections"][context]["access"]
-            await repo.capability_save_selection(
-                OWNER, sid, selected["revision"], detail
+            await session.execute(
+                text(
+                    "UPDATE workbench_task_resource_decisions SET bindings=bindings #- ARRAY[cast(:c as text),'access'] WHERE task_id=:tid"
+                ),
+                {"c": context, "tid": selected["runtime"]["method"]["task_id"]},
             )
         view = await svc.selection(OWNER, sid)
         assert any(i["code"] == "method_permission_unconfirmed" for i in view["issues"])
@@ -58,8 +61,19 @@ async def test_missing_saved_confirmation_is_not_reconstructed_from_declaration(
 async def test_method_cannot_bind_a_technical_tool_with_another_business_permission(db):
     access = deepcopy(ACCESS)
     access["capability_ref"] = "unrelated-mailbox-read"
-    with pytest.raises(CapabilityError, match="differs"):
-        await setup_method(db, access=access)
+
+    async def unavailable(svc, task_id):
+        from app.application.workbench.resource_permissions import resource_page
+
+        [request] = (await resource_page(svc, OWNER, task_id)).requests
+        assert request.suggested is None
+        assert request.paths[0].actions == ["refuse"]
+        assert request.paths[0].status == "unavailable"
+        assert not any(o.available for o in request.options if o.kind == "tool")
+        assert not await svc.repo.resource_decisions(OWNER, task_id)
+
+    with pytest.raises(CapabilityError, match="Decision is not available"):
+        await setup_method(db, access=access, before_grant=unavailable)
 
 
 async def test_changed_permission_invalidates_pending_approval_and_discovery(db):
@@ -75,7 +89,9 @@ async def test_changed_permission_invalidates_pending_approval_and_discovery(db)
             del runtime["tools"][key]["access"]
             await repo.capability_runtime(OWNER, sid, runtime)
         assert key not in svc.runtime_tools(runtime)
-        with pytest.raises(CapabilityError, match="permission.*(changed|no longer covers)"):
+        with pytest.raises(
+            CapabilityError, match="permission.*(changed|no longer covers)"
+        ):
             await svc.decide(OWNER, call["id"], approval(call))
         assert (await repo.capability_call(OWNER, call["id"]))[
             "status"

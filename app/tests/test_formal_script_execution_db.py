@@ -26,14 +26,18 @@ from test_workbench_ledger_db import seed
 from app.application.workbench.capabilities import Capabilities
 from app.application.workbench.formal_method_catalog import FormalMethodCatalog
 from app.application.workbench.formal_test_runs import FormalExecutions
+from app.application.workbench.resource_permissions import (
+    decide_resource,
+    resource_page,
+)
 from app.application.workbench.test_runs import KnowbotTestConductor
 from app.bootstrap.workbench import workbench_stores
-from app.domain.workbench.capabilities import MethodPermissionRevoke
 from app.domain.workbench.formal_host import host_intent_digest
 from app.domain.workbench.formal_method_execution_generated import (
     FormalMethodExecutionRequest,
     FormalTestSuiteDraft,
 )
+from app.domain.workbench.resource_permissions import ResourceDecision
 from app.domain.workbench.script_contract_generated import ScriptContainerMeter
 from app.domain.workbench.script_pricing import ScriptTariff
 from app.infrastructure.workbench.repository import WorkbenchRepository
@@ -594,16 +598,23 @@ async def mixed_expert(
                 svc = factory(repo)
                 call = await repo.capability_call(OWNER, cid)
                 if behavior == "revoke":
-                    sid = call["session_id"]
-                    view = await svc.selection(OWNER, sid)
-                    await svc.revoke_method_permissions(
+                    page = await resource_page(svc, OWNER, call["task_id"])
+                    [group] = [g for g in page.requests if g.paths[0].current]
+                    [path] = group.paths
+                    assert path.actions == ["withdraw"]
+                    receipt = await decide_resource(
+                        svc,
                         OWNER,
-                        sid,
-                        MethodPermissionRevoke(
-                            revision=view["revision"],
-                            method_context=view["method"]["context"],
+                        call["task_id"],
+                        ResourceDecision(
+                            request_id=group.request_id,
+                            revision=group.revision,
+                            contexts=(path.context,),
+                            operation_id=uuid4(),
+                            action="withdraw",
                         ),
                     )
+                    assert not receipt.resumed
                 elif behavior == "cancel":
                     await svc.cancel_script(OWNER, cid)
             conductor = KnowbotTestConductor(

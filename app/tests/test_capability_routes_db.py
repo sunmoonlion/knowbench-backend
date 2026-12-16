@@ -16,7 +16,6 @@ from app.domain.workbench.capabilities import (
     AssetAction,
     ConnectionCreate,
     ConnectionRenew,
-    MethodPermissionRevoke,
     SelectionPut,
     SkillCreate,
 )
@@ -39,6 +38,11 @@ from app.domain.workbench.formal_method_calls import (
     FormalMethodCatalogResponse,
     FormalMethodInvocation,
     FormalMethodInvocations,
+)
+from app.domain.workbench.resource_permissions import (
+    ResourceDecision,
+    ResourcePage,
+    ResourceReceipt,
 )
 from app.domain.workbench.skill_installation import (
     SkillInstall,
@@ -175,7 +179,9 @@ MODELS = (
     AssetAction,
     SelectionPut,
     ActionDecision,
-    MethodPermissionRevoke,
+    ResourcePage,
+    ResourceDecision,
+    ResourceReceipt,
     Asset,
     Catalog,
     Selection,

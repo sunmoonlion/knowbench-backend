@@ -47,3 +47,43 @@ class AuthorizationRepositoryMixin:
         result = await self.session.execute(text(statement), params)
         if result.scalar_one_or_none() is None:
             raise StaleStateVersion("method authorization changed")
+
+    async def resource_decisions(self, owner, task_id, *, operation_id=None):
+        """Decision history of this task's owner. No writes on display or recovery."""
+        result = await self.session.execute(
+            text("""
+            SELECT d.request_digest,d.receipt,d.bindings,d.revision
+              FROM workbench_task_resource_decisions d
+              JOIN workbench_tasks t ON t.id=d.task_id
+             WHERE t.owner_actor_id=:owner AND d.actor_id=:owner AND t.id=:task
+               AND (cast(:operation as uuid) IS NULL OR d.operation_id=:operation)
+             ORDER BY d.revision"""),
+            {"owner": owner, "task": task_id, "operation": operation_id},
+        )
+        return [dict(row) for row in result.mappings()]
+
+    async def record_resource_decision(
+        self, owner, task_id, *, request_digest, receipt, bindings
+    ):
+        """The caller has locked the task and rechecked the offered scopes."""
+        result = await self.session.execute(
+            text("""
+            INSERT INTO workbench_task_resource_decisions
+                (operation_id,task_id,actor_id,revision,request_digest,receipt,bindings)
+            SELECT :operation,t.id,t.owner_actor_id,:revision,:digest,
+                   cast(:receipt as jsonb),cast(:bindings as jsonb)
+              FROM workbench_tasks t
+             WHERE t.id=:task AND t.owner_actor_id=:owner
+            ON CONFLICT DO NOTHING RETURNING operation_id"""),
+            dict(
+                operation=receipt["operation_id"],
+                task=task_id,
+                owner=owner,
+                revision=receipt["revision"],
+                digest=request_digest,
+                receipt=json.dumps(receipt),
+                bindings=json.dumps(bindings),
+            ),
+        )
+        if result.scalar_one_or_none() is None:
+            raise StaleStateVersion("Resource decision has changed")

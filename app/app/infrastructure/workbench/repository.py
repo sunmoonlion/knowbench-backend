@@ -431,7 +431,7 @@ def _owner_wait(alias: str, browser: bool) -> str:
 
 
 # Readable at its original step even when it cannot currently be answered.
-_ACTIONABLE = """(i.kind='question' OR (i.kind='input' AND coalesce(i.prompt->'options','[]'::jsonb)='[]'::jsonb) OR NOT EXISTS (
+_ACTIONABLE = """(i.kind IN ('question','resource_permission') OR (i.kind='input' AND coalesce(i.prompt->'options','[]'::jsonb)='[]'::jsonb) OR NOT EXISTS (
     SELECT FROM workbench_tasks paused WHERE paused.id=i.task_id AND paused.paused_at IS NOT NULL))"""
 
 

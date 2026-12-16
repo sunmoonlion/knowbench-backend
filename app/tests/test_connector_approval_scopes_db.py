@@ -6,6 +6,7 @@ import hashlib
 from copy import deepcopy
 
 import pytest
+from resource_support import decide_current
 from sqlalchemy import text
 from test_capabilities_db import (
     OPERATION,
@@ -341,7 +342,6 @@ async def test_method_awaits_owner_once_and_reuses_only_its_live_step_grant(db):
     from test_method_capabilities_db import setup_method
 
     from app.application.workbench.expert_desk import ExpertDesk
-    from app.domain.workbench.capabilities import MethodPermissionRevoke
 
     access = deepcopy(ACCESS)
     access.update(
@@ -393,12 +393,11 @@ async def test_method_awaits_owner_once_and_reuses_only_its_live_step_grant(db):
         with pytest.raises(CapabilityError):
             await request_call(svc, sid, token, key, {"id": "b"}, call_id="outside")
         view = await svc.selection(OWNER, sid)
-        await svc.revoke_method_permissions(
+        await decide_current(
+            svc,
             OWNER,
-            sid,
-            MethodPermissionRevoke(
-                revision=view["revision"], method_context=view["method"]["context"]
-            ),
+            view,
+            "withdraw",
         )
         with pytest.raises((CapabilityError, Forbidden)):
             await request_call(svc, sid, token, key, args, call_id="revoked-method")

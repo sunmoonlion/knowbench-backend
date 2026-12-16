@@ -1386,9 +1386,7 @@
       }
     ],
     "purpose": "",
-    "skill_mode": "explicit",
-    "method_context": null,
-    "delegations": {}
+    "skill_mode": "explicit"
   },
   "FormalModelInvocation": {
     "request_id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
@@ -1620,22 +1618,28 @@
       }
     ]
   },
-  "ResourceDelegationSelectionPut": {
-    "revision": 1,
-    "tools": [
-      "c_11111111111141118111111111111111_27ce1d1bf4270020"
+  "ResourceDecision": {
+    "operation_id": "44444444-4444-4444-8444-444444444444",
+    "request_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "revision": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "action": "grant",
+    "contexts": [
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     ],
-    "skills": [],
-    "formal_methods": [],
-    "purpose": "",
-    "skill_mode": "explicit",
-    "method_context": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-    "delegations": {
-      "c_11111111111141118111111111111111_27ce1d1bf4270020": {
-        "record_id": "example-resource-review",
-        "revision": 1,
-        "digest": "sha256:4fe4d5f7d6e01eaa86a4094fabde87de6de90a62ae3c6cff5f1a624c000c7cd6"
+    "choice": {
+      "tools": [
+        "c_11111111111141118111111111111111_27ce1d1bf4270020"
+      ],
+      "skills": [],
+      "delegations": {
+        "c_11111111111141118111111111111111_27ce1d1bf4270020": {
+          "record_id": "example-resource-review",
+          "revision": 1,
+          "digest": "sha256:4fe4d5f7d6e01eaa86a4094fabde87de6de90a62ae3c6cff5f1a624c000c7cd6"
+        }
       }
-    }
+    },
+    "expires_at": null,
+    "previous": null
   }
 }

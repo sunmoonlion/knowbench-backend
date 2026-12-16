@@ -17,7 +17,6 @@ from app.domain.workbench.capabilities import (  # noqa: E402
     AssetAction,
     ConnectionCreate,
     ConnectionRenew,
-    MethodPermissionRevoke,
     SelectionPut,
     SkillCreate,
     tool_key,
@@ -43,6 +42,11 @@ from app.domain.workbench.formal_method_calls import (  # noqa: E402
     FormalMethodInvocations,
 )
 from app.domain.workbench.resource_delegation import ResourceDelegation  # noqa: E402
+from app.domain.workbench.resource_permissions import (  # noqa: E402
+    ResourceDecision,
+    ResourcePage,
+    ResourceReceipt,
+)
 from app.domain.workbench.skill_dependencies import public_skill_asset  # noqa: E402
 from app.domain.workbench.skill_execution import public_call  # noqa: E402
 from app.domain.workbench.skill_installation import (  # noqa: E402
@@ -68,7 +72,9 @@ models = (
     AssetAction,
     SelectionPut,
     ActionDecision,
-    MethodPermissionRevoke,
+    ResourcePage,
+    ResourceDecision,
+    ResourceReceipt,
     Asset,
     Catalog,
     Selection,
@@ -494,12 +500,17 @@ delegation_selection = {
 examples["ResourceDelegationSelection"] = Selection.model_validate(
     delegation_selection
 ).model_dump(mode="json")
-examples["ResourceDelegationSelectionPut"] = SelectionPut.model_validate(
+examples["ResourceDecision"] = ResourceDecision.model_validate(
     {
-        "revision": 1,
-        "tools": [key],
-        "method_context": "a" * 64,
-        "delegations": {key: authority.reference.model_dump(mode="json")},
+        "request_id": "b" * 64,
+        "operation_id": CID,
+        "revision": "c" * 64,
+        "contexts": ["a" * 64],
+        "action": "grant",
+        "choice": {
+            "tools": [key],
+            "delegations": {key: authority.reference.model_dump(mode="json")},
+        },
     }
 ).model_dump(mode="json")
 text = json.dumps(examples, ensure_ascii=False, indent=2) + "\n"

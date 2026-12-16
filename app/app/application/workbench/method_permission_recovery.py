@@ -1,12 +1,10 @@
 """Resume revoked methods only after their previous turn has stopped and settled."""
 
 from app.application.workbench.ledger import Ledger
-from app.domain.workbench.models import InteractionPrompt
 from app.domain.workbench.states import (
     ATTEMPT_TERMINAL,
     AttemptState,
     TaskState,
-    WaitingReason,
 )
 
 
@@ -30,28 +28,16 @@ async def hold_revoked_method(repo, task, attempt, *, cost_unknown=False):
         )
         await led.transition(task_id, TaskState.RUNNING)
     revocation = attempt["refs"]["permission_revocation"]
-    await led.open_interaction(
+    from app.application.workbench.resource_waits import hold_permission
+
+    await hold_permission(
+        repo,
         task_id,
-        kind="question",
-        waiting_reason=WaitingReason.INPUT,
-        prompt=InteractionPrompt(
-            title="方法权限已撤销，本步骤已暂停",
-            question=(
-                (
-                    "本轮已停止，本轮费用待核对，已有调用结果已保留。"
-                    if cost_unknown
-                    else "本轮已停止，已产生的费用和调用结果已保留。"
-                )
-                + "请在「本次能力」重新确认所需权限，再继续本步骤；"
-                "继续前请核对已完成或结果未知的外部操作。"
-            ),
-            options=[{"value": "continue", "label": "已确认权限，继续"}],
-            subject={
-                "capability_binding": revocation["context"],
-                "step_id": attempt["step_id"],
-                "method_permission_revoked": True,
-            },
-        ),
+        revocation["context"],
+        attempt["step_id"],
+        request_id=revocation.get("resource_request_id"),
+        revoked=True,
+        cost_unknown=cost_unknown,
     )
     return TaskState.WAITING
 

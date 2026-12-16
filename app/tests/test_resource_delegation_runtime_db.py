@@ -8,6 +8,7 @@ from uuid import UUID
 
 import pytest
 from method_access_support import ACCESS
+from resource_support import decide_current
 from sqlalchemy import text
 from test_capabilities_db import CIPHER, OPERATION, OWNER, URL, Remote, approval, body
 from test_execution_plan_db import open_step
@@ -21,7 +22,6 @@ from app.application.workbench.method_capabilities import method_scope
 from app.application.workbench.method_permission_recovery import recover_revoked_method
 from app.domain.workbench.capabilities import (
     CapabilityError,
-    SelectionPut,
     digest,
     tool_key,
 )
@@ -120,19 +120,16 @@ async def confirm(db, ctx, *, delegated=True, reference=None):
     async with db() as session:
         svc = ctx.service(WorkbenchRepository(session))
         view = await svc.selection(OWNER, ctx.sid)
-        return await svc.save_selection(
+        return await decide_current(
+            svc,
             OWNER,
-            ctx.sid,
-            SelectionPut(
-                revision=view["revision"],
-                tools=[ctx.key],
-                skills=[],
-                method_context=view["method"]["context"],
-                purpose="Deliver the notice",
-                delegations={ctx.key: reference or ctx.record.reference}
-                if delegated
-                else {},
-            ),
+            view,
+            "grant",
+            tools=[ctx.key],
+            skills=[],
+            delegations={ctx.key: reference or ctx.record.reference}
+            if delegated
+            else {},
         )
 
 
@@ -433,7 +430,6 @@ async def test_shorter_grant_and_revocation_leave_another_invocation_intact(db):
         permission_status,
     )
     from app.application.workbench.method_capabilities import step_scope
-    from app.domain.workbench.capabilities import MethodPermissionRevoke
 
     ctx = await setup(db, include_report=True)
     async with db() as session:
@@ -454,13 +450,11 @@ async def test_shorter_grant_and_revocation_leave_another_invocation_intact(db):
         repo = WorkbenchRepository(session)
         assert await permission_status(repo, OWNER, other, detail) == "active"
         svc = ctx.service(repo)
-        result = await svc.revoke_method_permissions(
+        result = await decide_current(
+            svc,
             OWNER,
-            ctx.sid,
-            MethodPermissionRevoke(
-                revision=current["revision"],
-                method_context=current["method"]["context"],
-            ),
+            current,
+            "withdraw",
         )
         assert result["method"]["permission_status"] == "revoked"
         assert await permission_status(repo, OWNER, other, detail) == "active"

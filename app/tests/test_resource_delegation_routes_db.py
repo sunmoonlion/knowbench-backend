@@ -1,5 +1,7 @@
 """Real HTTP/guard authorization with synthetic runner events and MCP supplier."""
 
+from uuid import uuid4
+
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
@@ -15,17 +17,20 @@ from app.domain.workbench.method_authorization import MethodAuthorization
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
 
-def selection_body(ctx, view, *, delegated=True):
-    body = {
-        "revision": view["revision"],
-        "tools": [ctx.key],
-        "skills": [],
-        "method_context": view["method"]["context"],
-        "purpose": "Deliver the notice",
+def grant_request(ctx, group, *, delegated=True):
+    return {
+        "request_id": group["request_id"],
+        "revision": group["revision"],
+        "operation_id": str(uuid4()),
+        "action": "grant",
+        "contexts": [group["paths"][0]["context"]],
+        "choice": {
+            "tools": [ctx.key],
+            "delegations": {ctx.key: ctx.record.reference.model_dump(mode="json")}
+            if delegated
+            else {},
+        },
     }
-    if delegated:
-        body["delegations"] = {ctx.key: ctx.record.reference.model_dump(mode="json")}
-    return body
 
 
 def change_catalog(ctx, change):
@@ -41,31 +46,30 @@ def change_catalog(ctx, change):
 
 
 @pytest.mark.parametrize("delegated", [False, True])
-async def test_http_selection_preserves_explicit_reference_without_default_delegation(
+async def test_http_task_preserves_explicit_reference_without_default_delegation(
     db, delegated
 ):
     ctx = await setup(db)
-    path = f"/api/workbench/sessions/{ctx.sid}/capabilities"
+    path = f"/api/workbench/tasks/{ctx.tid}/resource-permissions"
     async with AsyncClient(
         transport=ASGITransport(application(db, ctx.service)),
         base_url="http://testserver",
     ) as http:
         response = await http.get(path)
         assert response.status_code == 200, response.text
-        view = response.json()
+        [group] = response.json()["requests"]
+        [entry] = group["paths"]
         reference = ctx.record.reference.model_dump(mode="json")
-        assert view["delegations"] == {}
-        assert view["method"]["delegation_options"][0]["authority"] == reference
-        saved = await http.put(
-            path, json=selection_body(ctx, view, delegated=delegated)
-        )
+        assert entry["selected"] is None
+        assert entry["delegation_options"][0]["authority"] == reference
+        sent = grant_request(ctx, group, delegated=delegated)
+        saved = await http.post(path + "/decisions", json=sent)
         assert saved.status_code == 200, saved.text
-        assert saved.json()["delegations"] == (
-            {ctx.key: reference} if delegated else {}
-        )
+        assert set(saved.json()["authorized"]) == {entry["context"]}
         restored = await http.get(path)
         assert restored.status_code == 200, restored.text
-        assert restored.json()["delegations"] == saved.json()["delegations"]
+        [live] = restored.json()["requests"][0]["paths"]
+        assert live["selected"]["delegations"] == sent["choice"]["delegations"]
     opened, _ = await prepare(db, ctx)
     async with db() as session:
         repo = WorkbenchRepository(session)
@@ -88,26 +92,28 @@ async def test_http_selection_preserves_explicit_reference_without_default_deleg
 
 
 @pytest.mark.parametrize("change", ["empty", "revoked", "changed"])
-async def test_http_selection_rejects_stale_resource_reference(db, change):
+async def test_http_task_rejects_stale_resource_reference(db, change):
     ctx = await setup(db)
-    path = f"/api/workbench/sessions/{ctx.sid}/capabilities"
+    path = f"/api/workbench/tasks/{ctx.tid}/resource-permissions"
     async with AsyncClient(
         transport=ASGITransport(application(db, ctx.service)),
         base_url="http://testserver",
     ) as http:
         response = await http.get(path)
         assert response.status_code == 200, response.text
-        initial = response.json()
+        [initial] = response.json()["requests"]
         change_catalog(ctx, change)
-        response = await http.put(path, json=selection_body(ctx, initial))
+        response = await http.post(
+            path + "/decisions", json=grant_request(ctx, initial)
+        )
         assert response.status_code == 409, response.text
-        assert response.json()["code"] == "capability_unavailable"
+        assert response.json()["code"] == "stale_state_version"
         current = await http.get(path)
         assert current.status_code == 200, current.text
-        view = current.json()
-        assert view["revision"] == initial["revision"]
-        assert view["delegations"] == {}
-        options = view["method"]["delegation_options"]
+        [view] = current.json()["requests"]
+        assert view["revision"] != initial["revision"]
+        assert not current.json()["history"] and view["paths"][0]["selected"] is None
+        options = view["paths"][0]["delegation_options"]
         if change == "changed":
             assert options[0]["authority"] == ctx.records[0].reference.model_dump(
                 mode="json"

@@ -3,11 +3,11 @@
 import asyncio
 
 import pytest
+from resource_support import decide_current
 from test_capabilities_db import OWNER, service
 from test_method_capabilities_db import setup_method
 from test_workbench_ledger_db import db as db  # noqa: F401
 
-from app.domain.workbench.capabilities import MethodPermissionRevoke
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
 
@@ -34,13 +34,11 @@ async def test_method_scope_waits_on_task_before_bulk_recovery_needs_selection(
         async with db() as session:
             svc = service(ObservedRepository(session), remote)
             if operation == "revoke":
-                return await svc.revoke_method_permissions(
+                return await decide_current(
+                    svc,
                     OWNER,
-                    sid,
-                    MethodPermissionRevoke(
-                        revision=current["revision"],
-                        method_context=current["method"]["context"],
-                    ),
+                    current,
+                    "withdraw",
                 )
             return await svc.prepare(OWNER, sid, scene="method")
 

@@ -17,6 +17,7 @@ AFTER_EXPIRY = "过期不等于同意，也不等于拒绝：委托停在等待�
 KIND_WORDS = {
     "input": "验收没有通过",
     "resource": "预算",
+    "resource_permission": "补授权",
     "tool_approval": "命令要你批准",
     "question": "Codex 想问你",
 }
@@ -184,6 +185,9 @@ def review_view(
         "expires_at": expires,
         "created_at": interaction.get("created_at"),
     }
+    if kind == "resource_permission":
+        view["resource_request_id"] = subject["resource_request_id"]
+        view["why"] = prompt.get("question")
     business = kind == "tool_approval" and business_subject(subject)
     if business:
         where["about"] = "业务审批"
@@ -304,6 +308,14 @@ def review_view(
                 if option["id"] == chosen
             ),
             None,
+        )
+    if decided and kind == "resource_permission":
+        answer = interaction["response"]
+        choice = answer["action"]
+        view["decision"].update(
+            chosen=choice,
+            label={"refuse": "已拒绝授权", "grant": "已授权"}[choice],
+            resource_operation=answer["resource_operation"],
         )
     if status != "pending":
         # A resolved link shows the outcome, never the former input form.
