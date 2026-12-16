@@ -253,7 +253,24 @@ async def test_registered_instruction_through_dedicated_runner(db):
     s = await stack(db, setup_case=source_case, result={"result": "ready"})
     s.units.ready = True
     await drive(s)
-    await drive(s)
+    async with s.host() as model:
+        done = await model.repo.get_task(s.task)
+        assert done["state"] == "SUCCEEDED"
+        from app.application.workbench.resource_history import detail
+
+        evidence = await detail(model.repo, OWNER, s.task)
+        assert evidence.status == "succeeded" and evidence.resource == "skill"
+    # A redelivered command for the final task must not schedule another driver.
+    await s.runner.handle(
+        dict(
+            kind="task.drive",
+            session_id=s.session,
+            sandbox_id=s.sandbox,
+            agent_target="knowbench.default",
+            payload={"task_id": s.task, "control_revision": done["control_revision"]},
+        )
+    )
+    assert s.task not in s.runner.driving
     async with s.host() as model:
         task = await model.repo.get_task(s.task)
         assert task["state"] == "SUCCEEDED"
@@ -311,12 +328,19 @@ async def test_web_approval_and_changed_authority_between_prepare_and_input(db):
             assert (
                 Call.model_validate(calls[0]).detail.execution_kind == "registry_script"
             )
-        events = await web.get("/api/workbench/method-skill-center/activity")
-        assert events.status_code == 200, events.text
-        event = next(e for e in events.json() if e["record_id"] == tid)
-        assert (
-            event["source"]["digest"] == req.digest and event["status"] == "CANCELLED"
+        events = await web.post(
+            "/api/workbench/method-skill-center/usage/search", json={"task_id": tid}
         )
+        assert events.status_code == 200, events.text
+        assert events.json()["total"] >= 1
+        [event] = events.json()["items"]
+        assert event["record_id"] == str(calls[0]["id"])
+        evidence = (
+            await web.get(
+                "/api/workbench/method-skill-center/usage/" + event["record_id"]
+            )
+        ).json()
+        assert evidence["evidence"] == req.digest and evidence["control"] == "CANCELLED"
         again = await web.post(path, json=body)
         assert again.json()["task_id"] == tid and not again.json()["created"]
 

@@ -23,6 +23,7 @@ from fastapi.responses import (
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.application.workbench import resource_history
 from app.application.workbench.artifact_read_authority import (
     ArtifactConsent,
     ArtifactRestriction,
@@ -102,8 +103,14 @@ from app.domain.workbench.registry_sources import (
 from app.domain.workbench.registry_views import (
     FormalRegistration,
     InstalledRegistration,
-    RegistryEvent,
     RegistryInventory,
+)
+from app.domain.workbench.resource_history import (
+    UsageDetail,
+    UsageFilters,
+    UsagePage,
+    VisibilityChoice,
+    VisibilityReceipt,
 )
 from app.domain.workbench.resource_permissions import (
     ResourceDecision,
@@ -315,16 +322,56 @@ async def planning_declaration(
         raise _http(exc) from exc
 
 
-@router.get(
-    "/workbench/method-skill-center/activity", response_model=list[RegistryEvent]
-)
-async def method_skill_center_activity(
+@router.post("/workbench/method-skill-center/usage/search", response_model=UsagePage)
+async def usage_history(
     response: Response,
+    body: UsageFilters,
     user: Principal = Depends(get_web_current_user),
     svc=Depends(service),
 ):
+    """Both center views page the same authorized calls and skill reads."""
     response.headers["Cache-Control"] = "private, no-store"
-    return await svc.repo.registry_activity(_actor(user))
+    try:
+        return await resource_history.history(svc.repo, _actor(user), body)
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.get(
+    "/workbench/method-skill-center/usage/{record_id}", response_model=UsageDetail
+)
+async def usage_receipt(
+    response: Response,
+    record_id: UUID,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    """Read the allowed part of a selected record, never the raw connector payload."""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await resource_history.detail(svc.repo, _actor(user), record_id)
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.post(
+    "/workbench/method-skill-center/usage/{record_id}/visibility",
+    response_model=VisibilityReceipt,
+)
+async def usage_visibility(
+    response: Response,
+    record_id: UUID,
+    body: VisibilityChoice,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    """Hide or restore a single result on the owner's personal list."""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        async with svc.repo.transaction():
+            return await svc.repo.set_usage_visibility(_actor(user), record_id, body)
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
 
 
 @router.get("/workbench/method-skill-center", response_model=RegistryInventory)
@@ -1208,7 +1255,7 @@ async def capability_rpc(
             elif params.get("name") == "action_result":
                 async with svc.verified_read(
                     str(session_id), token, "action_result", args, params.get("_meta")
-                ) as (selected, revision):
+                ) as (selected, revision, _):
                     if not selected["runtime"].get("tools") or selected["runtime"].get(
                         "formal_probe"
                     ):

@@ -1,0 +1,272 @@
+"""Read the original ledger only. Opening a page never runs a connector or recovery."""
+
+from base64 import urlsafe_b64decode, urlsafe_b64encode
+from datetime import datetime
+from uuid import UUID
+
+from app.domain.workbench.capabilities import digest
+from app.domain.workbench.errors import StaleStateVersion, WorkbenchError
+from app.domain.workbench.resource_history import (
+    UsageDetail,
+    UsageFilters,
+    UsageItem,
+    UsagePage,
+)
+
+
+def _item(row):
+    amount = row["amount"]
+    fee = (
+        "confirmed"
+        if amount is not None
+        else "task"
+        if row["cost_receipts"]
+        else "unconfirmed"
+    )
+    item = {k: row.get(k) for k in UsageItem.model_fields}
+    item.update(
+        amount=str(amount) if amount is not None else None,
+        currency=row["task_currency"] if amount is not None else None,
+        fee=fee,
+        group_size=row.get("group_size", 1),
+    )
+    return item
+
+
+def _seek(owner, filters, now):
+    if not filters.cursor:
+        return min(filters.as_of or now, now), None
+    try:
+        stamp, at, after, check = (
+            urlsafe_b64decode(filters.cursor).decode("ascii").split("|")
+        )
+        end, before = datetime.fromisoformat(stamp), datetime.fromisoformat(at)
+        if (
+            not end.tzinfo
+            or not before.tzinfo
+            or before > end
+            or end > now
+            or check != _binding(owner, filters, stamp, at, after)
+        ):
+            raise ValueError
+        return end, (before, UUID(after))
+    except (ValueError, UnicodeError) as exc:
+        raise StaleStateVersion(
+            "Reload history after changing accounts or filters"
+        ) from exc
+
+
+def _binding(owner, filters, stamp, at, after):
+    return digest(
+        [
+            str(owner),
+            filters.model_dump(mode="json", exclude={"cursor"}),
+            stamp,
+            at,
+            after,
+        ]
+    )
+
+
+async def history(repo, owner, filters: UsageFilters):
+    end, after = _seek(owner, filters, await repo.history_clock())
+    rows = await repo.usage_rows(owner, filters, end, after)
+    counts = rows[0]
+    cursor = None
+    if len(rows) > filters.limit:
+        rows = rows[: filters.limit]
+        stamp, at, last = (
+            end.isoformat(),
+            rows[-1]["at"].isoformat(),
+            str(rows[-1]["group_id"]),
+        )
+        check = _binding(owner, filters, stamp, at, last)
+        cursor = urlsafe_b64encode(
+            "|".join((stamp, at, last, check)).encode("ascii")
+        ).decode("ascii")
+    return UsagePage(
+        items=[UsageItem(**_item(r)) for r in rows if r["record_id"]],
+        cursor=cursor,
+        as_of=end,
+        total=counts["total"],
+        groups=counts["groups"],
+        matched=counts["matched"],
+        visible=counts["visible"],
+    )
+
+
+def _current(row):
+    d = row["d"]
+    if row["asset_state"] and row["asset_state"] != "active" or row["withdrawn_at"]:
+        return "withdrawn"
+    if row["asset_revision"] is not None and d.get("revision") != row["asset_revision"]:
+        return "changed"
+    if row["read_key"]:
+        if not row["read_id"]:
+            return "unknown"
+        if row["revoked"]:
+            return "withdrawn"
+        if row["valid_until"] <= row["checked_at"]:
+            return "expired"
+    if row["authority_key"]:
+        grant = row["auth_now"]
+        if not grant:
+            return "unknown"
+        if grant["revoked"]:
+            return "withdrawn"
+        if datetime.fromisoformat(grant["expires_at"]) <= row["checked_at"]:
+            return "expired"
+        if row["auth_rev"] != d["authorization"].get("revision"):
+            return "changed"
+    if row["task_state"] in ("CANCELLED", "REJECTED", "FAILED", "SUCCEEDED"):
+        return "ended"
+    if row["origin"] == "skill":
+        if row["installed_digest"] != d.get("digest"):
+            return "changed"
+        if d.get("scope_id") != row["current_scope"] or row["scope_state"] not in (
+            "prepared",
+            "applied",
+        ):
+            return "ended"
+    if d.get("selection_revision") and d["selection_revision"] != row["selection_now"]:
+        return "changed"
+    if row["auth_id"] or row["source_id"] or row["asset_state"]:
+        return "recorded"
+    return "unknown"
+
+
+def _decision(row):
+    d = row["d"]
+    if d.get("business_approval_ref"):
+        return "early"
+    if row["read_key"] and not row["interaction_id"]:
+        return "reused"
+    if row["interaction_id"]:
+        if row["raw_status"] == "declined":
+            return "declined"
+        if row["question"] == "cancelled":
+            return "cancelled"
+        if (
+            row["raw_status"] == "expired"
+            or row["question"] == "expired"
+            or (
+                row["question"] == "pending"
+                and row["question_until"]
+                and row["question_until"] <= row["checked_at"]
+            )
+        ):
+            return "expired"
+        return {"pending": "pending", "consumed": "answered"}.get(
+            row["question"], "unknown"
+        )
+    if d.get("approval_digest"):
+        return "submission"
+    return "none"
+
+
+async def detail(repo, owner, record_id):
+    from app.domain.workbench.formal_method_generated import MethodRef
+    from app.domain.workbench.method_authorization import (
+        MethodAuthorization,
+        check_delegation,
+    )
+
+    row = await repo.usage_evidence(owner, record_id)
+    d = row["d"]
+    operation = d.get("operation") or {}
+    authorization = d.get("authorization") or {}
+    current = _current(row)
+    if current == "recorded" and row["auth_now"]:
+        try:
+            active = MethodAuthorization.model_validate(row["auth_now"])
+            seen = set()
+            while active.parent_call_id:
+                if active.parent_call_id in seen:
+                    raise ValueError
+                seen.add(active.parent_call_id)
+                parent = MethodAuthorization.model_validate(
+                    await repo.method_authorization(owner, str(active.parent_call_id))
+                )
+                check_delegation(parent, active, now=row["checked_at"])
+                active = parent
+        except (ValueError, WorkbenchError):
+            current = "changed"
+    args = d.get("arguments")
+    result = d.get("result")
+    authority = (
+        "read"
+        if row["read_key"]
+        else "method"
+        if row["authority_key"]
+        else "selection"
+        if d.get("selection_revision")
+        else "version"
+        if row["source_id"]
+        else "platform"
+        if row["origin"] == "platform"
+        else "unknown"
+    )
+    duration = None
+    if row["status"] in ("succeeded", "failed", "cancelled", "blocked"):
+        duration = max(0, round((row["receipt_at"] - row["at"]).total_seconds() * 1000))
+    delivery = {
+        "not_dispatched": "stopped",
+        "declined": "stopped",
+        "expired": "stopped",
+        "pending_dispatch": "queued",
+        "awaiting_approval": "waiting",
+    }.get(row["raw_status"])
+    if row["status"] == "blocked":
+        delivery = "stopped"
+    reason = (
+        row["raw_status"]
+        if row["raw_status"] in ("declined", "expired", "not_dispatched")
+        else None
+    )
+    ref = (
+        MethodRef.model_validate(row["reference"]).model_dump(mode="json")
+        if row["reference"]
+        else None
+    )
+    if row["source_id"]:
+        evidence = row["src"].get("digest")
+    elif row["origin"] == "skill":
+        evidence = d.get("digest")
+    else:
+        evidence = (
+            row["registration_digest"]
+            if row["installed_id"] or row["origin"] == "platform"
+            else None
+        )
+    return UsageDetail(
+        **_item(row),
+        project_id=row["project_id"],
+        environment_id=row["environment_id"],
+        control=row["task_state"],
+        model=row["model"] if row["mode"] == "codex" else None,
+        role=row["role"],
+        turn_id=(d.get("invocation") or {}).get("turn_id"),
+        duration_ms=duration,
+        purpose=row["purpose"],
+        effect=operation.get("effect"),
+        evidence=evidence,
+        reference=ref,
+        approval_id=row["read_id"],
+        authorization_id=row["auth_id"],
+        authorization_revision=authorization.get(
+            "revision", d.get("selection_revision")
+        ),
+        authority=authority,
+        decision=_decision(row),
+        current=current,
+        native="not_applicable" if row["mode"] == "direct" else "unknown",
+        cost_receipts=row["cost_receipts"] or [],
+        input_count=len(args) if isinstance(args, dict) else None,
+        output_count=len(result) if isinstance(result, (dict, list)) else None,
+        delivery=delivery,
+        cancel_pending=bool(
+            row["cancel_requested_at"]
+            and row["status"] in ("running", "pending", "unknown")
+        ),
+        reason=reason,
+    )

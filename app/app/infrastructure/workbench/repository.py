@@ -67,6 +67,7 @@ from app.infrastructure.workbench.expert_continuity import (
 from app.infrastructure.workbench.formal_method_repository import (
     FormalMethodRepositoryMixin,
 )
+from app.infrastructure.workbench.resource_history import ResourceHistoryRepository
 
 # Recover only the historical planner/confirmation race: a confirmed supply
 # phase was marked ready while its task still waits for data. Never revive a
@@ -551,6 +552,7 @@ _RELEASE_DUE = f"""
 
 
 class WorkbenchRepository(
+    ResourceHistoryRepository,
     ExpertContinuityRepositoryMixin,
     CapabilityRepositoryMixin,
     CallRepositoryMixin,

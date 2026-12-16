@@ -12,9 +12,11 @@ from test_workbench_ledger_db import seed
 from test_workbench_routes import principal
 from tool_invocation_support import request_call
 
+from app.application.workbench.resource_history import detail, history
 from app.bootstrap.workbench import build_runner
 from app.domain.workbench.capabilities import SelectionPut, tool_key
 from app.domain.workbench.errors import Forbidden
+from app.domain.workbench.resource_history import UsageFilters
 from app.infrastructure.workbench.publisher import RedisPublisher
 from app.infrastructure.workbench.repository import WorkbenchRepository
 from app.interfaces.http.middleware.auth import get_web_current_user
@@ -44,7 +46,10 @@ async def test_installed_send_and_expert_leaf_share_source_and_require_separate_
         assert any(row["name"] == "permissions" for row in listing["native"])
         assert (
             await http.get("/api/workbench/method-skill-center/activity")
-        ).json() == []
+        ).status_code == 404
+        assert (
+            await http.post("/api/workbench/method-skill-center/usage/search", json={})
+        ).json()["items"] == []
         asset = (await http.get(installed)).json()
         method = (await http.get(formal, params={"digest": ref.digest})).json()
         assert asset["path"] == "installed" and method["path"] == "formal"
@@ -234,13 +239,13 @@ async def test_installation_and_two_derived_methods_in_one_turn(db):
                     "status"
                 ] == "succeeded"
             assert len(remote.calls) == 3
-            history = {r["record_id"]: r for r in await repo.registry_activity(OWNER)}
-            assert [history[c["id"]]["path"] for c in calls] == [
-                "installed",
-                "formal",
-                "formal",
-            ]
-            assert [history[c["id"]]["reference"] for c in calls[1:]] == [
+            found = await history(
+                repo, OWNER, UsageFilters(asset_id=calls[0]["source_asset_id"])
+            )
+            assert {str(c.record_id) for c in found.items} == {c["id"] for c in calls}
+            evidence = [await detail(repo, OWNER, c["id"]) for c in calls]
+            assert evidence[0].reference is None
+            assert [e.reference for e in evidence[1:]] == [
                 r.model_dump(mode="json") for r in refs
             ]
 
@@ -331,12 +336,9 @@ async def test_link_writes_report_and_work_session_delivers_approved_content(
             "status"
         ] == "succeeded"
         assert len(remote.calls) == 1 and remote.calls[0][-1] == args
-        activity = await repo.registry_activity(OWNER)
-        assert any(
-            row["record_id"] == call["id"] and row["status"] == "succeeded"
-            for row in activity
-        )
-        assert not await repo.registry_activity(OTHER)
+        receipt = await detail(repo, OWNER, call["id"])
+        assert str(receipt.record_id) == call["id"] and receipt.status == "succeeded"
+        assert not (await history(repo, OTHER, UsageFilters())).items
 
 
 async def test_registry_scenes_share_versions_but_not_grants(db):

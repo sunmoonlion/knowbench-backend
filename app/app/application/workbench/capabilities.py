@@ -1418,8 +1418,8 @@ class Capabilities:
                 raise Forbidden("Session tool registration changed; prepare a new turn")
             if not schema_validator(revision.contract.input_schema).is_valid(arguments):
                 raise Forbidden("Invalid session tool arguments")
-            yield selected, revision
-            if name == "action_result":
+            yield selected, revision, invocation
+            if name != "skill_files":
                 return
             await self.repo.append_event(
                 session_id=session_id,
@@ -1444,6 +1444,7 @@ class Capabilities:
         async with self.verified_read(session_id, token, name, arguments, meta) as (
             selected,
             revision,
+            invocation,
         ):
             if listing and set(arguments) - {"skill_id", "offset"}:
                 raise Forbidden("Invalid skill_files arguments")
@@ -1496,11 +1497,21 @@ class Capabilities:
                     }
                     for d in dependencies
                 ]
-            await self.repo.append_event(
+            binding = runtime.get("method") or {}
+            await self.repo.append_event_once(
                 session_id=session_id,
+                task_id=binding.get("task_id"),
+                attempt_id=binding.get("attempt_id"),
                 kind="tool",
                 event_type="capability/skill_read",
+                same={"invocation": {"key": invocation.key}},
                 payload={
+                    "invocation": invocation.snapshot(),
+                    "registered_source": revision.model_dump(exclude={"contract"}),
+                    "arguments_digest": digest(arguments),
+                    "selection_revision": runtime["selection_revision"],
+                    "revision": asset["revision"],
+                    "connection_name": asset["name"],
                     "skill_id": asset["id"],
                     "version": asset["detail"]["version"],
                     "digest": asset["detail"]["digest"],

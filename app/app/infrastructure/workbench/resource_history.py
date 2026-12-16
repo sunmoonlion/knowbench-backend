@@ -1,0 +1,280 @@
+"""Owner-scoped execution evidence. Counts, cursors and detail use the same eligible set."""
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
+
+_USAGE = """WITH source_rows AS (
+    SELECT c.id AS record_id,c.session_id,c.task_id,c.attempt_id,c.created_at AS at,
+           c.updated_at AS receipt_at,c.detail AS d,c.origin,c.source_asset_id::text AS asset_key,
+           c.status AS raw_status,c.interaction_id,c.registration_digest,
+           c.read_scope_until,c.read_revoked_at,c.parent_call_id
+    FROM workbench_calls c
+    WHERE c.owner_actor_id=:owner AND c.kind='tool' AND c.origin IN ('managed','platform')
+    UNION ALL
+    SELECT e.id,e.session_id,e.task_id,e.attempt_id,e.created_at,e.created_at,
+           e.payload,'skill',e.payload->>'skill_id','read',NULL,NULL,NULL,NULL,NULL
+    FROM workbench_session_events e
+    JOIN workbench_sessions s ON s.id=e.session_id AND s.owner_actor_id=:owner
+    WHERE e.event_type='capability/skill_read'
+    UNION ALL
+    SELECT t.id,t.session_id,t.id,NULL,t.created_at,t.updated_at,
+           jsonb_build_object('source',t.pack_snapshot->'source'),'registered',NULL,
+           t.state,NULL,NULL,NULL,NULL,NULL
+    FROM workbench_tasks t
+    WHERE t.pack_source='registry-source' AND t.owner_actor_id=:owner
+      AND NOT EXISTS(SELECT FROM workbench_calls c WHERE c.task_id=t.id AND c.kind='tool'
+                     AND c.owner_actor_id=t.owner_actor_id AND c.detail->>'execution_kind'='registry_script')
+), scoped AS (
+    SELECT r.*,s.kind scene,s.project_id,s.environment_id,t.profile_id,t.state AS task_state,
+           t.cancel_requested_at,t.budget->>'currency' AS task_currency,a.step_id,a.role,a.model,
+           i.status AS question,i.expires_at AS question_until,
+           COALESCE(d#>'{{formal_method,reference}}',d#>'{{formal_host,reference}}',d#>'{{frozen,reference}}') AS reference,
+           COALESCE(d->>'execution_kind','') AS execution,
+           COALESCE(d->'source',d->'registered_source',d#>'{{operation,registered_source}}') AS src,
+           d#>>'{{authorization,call_id}}' AS authority_key,
+           COALESCE(d->>'read_approval_id',CASE WHEN r.read_scope_until IS NOT NULL THEN record_id::text END) AS read_key
+    FROM source_rows r
+    JOIN workbench_sessions s ON s.id=r.session_id AND s.owner_actor_id=:owner
+    LEFT JOIN workbench_tasks t ON t.id=r.task_id AND t.session_id=s.id AND t.owner_actor_id=:owner
+    LEFT JOIN workbench_attempts a ON a.id=r.attempt_id AND a.task_id=t.id AND a.session_id=s.id
+    LEFT JOIN workbench_interactions i ON i.id=r.interaction_id AND i.session_id=s.id
+    WHERE NOT {test_session} AND (r.task_id IS NULL OR (t.id IS NOT NULL AND NOT {test_task}))
+        AND (r.attempt_id IS NULL OR a.id IS NOT NULL)
+        AND (s.project_id IS NULL OR EXISTS(SELECT FROM workbench_projects p
+             WHERE p.id=s.project_id AND p.owner_actor_id=:owner AND p.purpose<>'knowlab-test'))
+        AND r.at<=:as_of
+), identified AS (
+    SELECT q.*, x.id AS installed_id,x.status AS asset_state,x.revision AS asset_revision,
+           x.detail->>'digest' AS installed_digest,
+           reg.source_id, reg.withdrawn_at,
+           COALESCE(x.id,reg.source_id) AS asset_id,
+           CASE WHEN origin='skill' OR execution='formal_instruction' OR src->>'kind'='instruction' THEN 'skill'
+                WHEN execution IN ('registry_script','skill_script','formal_script') OR src->>'kind' IN ('script','registered_script') THEN 'program'
+                ELSE 'mcp' END AS resource,
+           CASE WHEN d ? 'invocation' OR origin='skill' THEN 'codex' ELSE 'direct' END AS mode,
+           CASE WHEN raw_status='read' THEN 'read'
+                WHEN raw_status='awaiting_approval' AND (question IN ('cancelled','expired') OR question_until<=statement_timestamp()) THEN 'blocked'
+                WHEN raw_status IN ('awaiting_approval','pending_dispatch','WAITING','QUEUED','CREATED','READY') THEN 'pending'
+                WHEN raw_status IN ('dispatching','RUNNING') THEN 'running'
+                WHEN raw_status IN ('succeeded','SUCCEEDED') THEN 'succeeded'
+                WHEN raw_status IN ('failed','FAILED') THEN 'failed'
+                WHEN raw_status IN ('declined','expired','not_dispatched','REJECTED') THEN 'blocked'
+                WHEN raw_status IN ('cancelled','CANCELLED') THEN 'cancelled' ELSE 'unknown' END AS status,
+           COALESCE(reference->>'method_id',d#>>'{{formal_host,method_id}}') AS method_id,
+           COALESCE(d#>>'{{formal_host,slot}}',step_id) AS step,
+           CASE WHEN x.id IS NOT NULL THEN nullif(d->>'account_label','') END AS account,
+           CASE WHEN x.id IS NOT NULL THEN d->>'connection_name' WHEN reg.source_id IS NOT NULL THEN reg.name END AS name,
+           COALESCE(d->>'version',CASE WHEN reg.source_id IS NOT NULL OR origin='platform' OR execution='formal_function'
+             THEN src->>'version' END,CASE WHEN x.id IS NOT NULL THEN d->>'revision' END, reference->>'version') AS version,
+           CASE WHEN origin='skill' THEN 'skill_read' WHEN reg.source_id IS NOT NULL THEN reg.name
+                WHEN (asset_key IS NOT NULL AND x.id IS NULL) OR src->>'kind' IN ('registered_script','registered_instruction')
+                 THEN 'method'
+                ELSE COALESCE(d#>>'{{operation,operation}}',d#>>'{{tool,name}}',NULLIF(execution,''),'method') END AS action,
+           d->>'purpose' AS purpose,
+           COALESCE(pref.revision,0) AS revision, COALESCE(pref.hidden,false) AS hidden
+    FROM scoped q
+    LEFT JOIN workbench_capability_assets x ON x.id::text=q.asset_key AND x.owner_actor_id=:owner
+    LEFT JOIN workbench_registry_sources reg ON reg.owner_actor_id=:owner
+         AND reg.source_id::text=coalesce(src->>'source_id',src->>'source') AND reg.version::text=src->>'version'
+         AND reg.digest=src->>'digest'
+    LEFT JOIN LATERAL (SELECT revision,hidden FROM workbench_usage_preferences h
+        WHERE h.actor_id=:owner AND h.record_id=q.record_id ORDER BY revision DESC LIMIT 1) pref ON TRUE
+)
+"""
+
+
+def _evidence():
+    from app.infrastructure.workbench.repository import _test_session, _test_task
+
+    return _USAGE.format(test_task=_test_task("t"), test_session=_test_session("s"))
+
+
+def _conditions(filters, args):
+    terms = []
+    for key in (
+        "record_id",
+        "task_id",
+        "asset_id",
+        "version",
+        "mode",
+        "step",
+        "resource",
+        "scene",
+        "status",
+    ):
+        value = getattr(filters, key)
+        if value is not None:
+            terms.append(f"{key}=:{key}")
+            args[key] = value
+    for key in ("account", "purpose"):
+        if value := getattr(filters, key):
+            terms.append(f"strpos(lower({key}),lower(:{key}))>0")
+            args[key] = value.strip()
+    if filters.method_id:
+        terms.append(
+            "(method_id=:method OR d#>>'{formal_host,parent_method_id}'=:method)"
+        )
+        args["method"] = str(filters.method_id)
+    if filters.approval_id:
+        terms.append(
+            "(read_key=:approval OR authority_key=:approval OR interaction_id::text=:approval)"
+        )
+        args["approval"] = str(filters.approval_id)
+    if filters.since:
+        terms.append("at>=:since")
+        args["since"] = filters.since
+    if filters.until:
+        terms.append("at<:until")
+        args["until"] = filters.until
+    if term := filters.term.strip():
+        terms.append("""(record_id::text=:term OR task_id::text=:term OR attempt_id::text=:term OR
+            strpos(lower(concat_ws(' ',name,action,purpose,account,step,method_id,profile_id,version)),lower(:term))>0)""")
+        args["term"] = term
+    return " AND ".join(terms) or "TRUE"
+
+
+_COST = """
+LEFT JOIN LATERAL(
+    SELECT SUM(b.amount) FILTER(WHERE b.script_call_id=z.record_id) AS amount,
+        array_agg(b.id ORDER BY b.created_at,b.id) AS cost_receipts
+    FROM workbench_budget_ledger b
+    WHERE b.task_id=z.task_id AND b.entry='consume'
+     AND ((b.script_call_id=z.record_id AND b.attempt_id=z.attempt_id)
+      OR (b.script_call_id IS NULL AND b.attempt_id=z.attempt_id AND z.mode='codex'))
+) fee ON TRUE"""
+
+
+class ResourceHistoryRepository:
+    session: AsyncSession
+
+    async def history_clock(self):
+        return await self.session.scalar(text("SELECT statement_timestamp()"))
+
+    async def usage_rows(self, owner, filters, as_of, after):
+        args = {"owner": owner, "as_of": as_of, "take": filters.limit + 1}
+        where = _conditions(filters, args)
+        show = {"shown": "NOT hidden", "hidden": "hidden", "all": "TRUE"}[
+            filters.visibility
+        ]
+        group = (
+            "coalesce(task_id,record_id)" if filters.group == "task" else "record_id"
+        )
+        seek = ""
+        if after:
+            seek = "AND (at,group_id)<(:at,:after)"
+            args.update(at=after[0], after=after[1])
+        sql = (
+            _evidence()
+            + f""", filtered AS (
+            SELECT record_id,at,hidden,{group} AS group_id FROM identified WHERE {where}
+        ), ranked AS (
+            SELECT *,row_number() OVER (PARTITION BY group_id ORDER BY at DESC,record_id DESC) rn,
+                   count(*) OVER (PARTITION BY group_id) AS group_size FROM filtered WHERE {show}
+        ), page AS (
+            SELECT * FROM ranked WHERE rn=1 {seek} ORDER BY at DESC,group_id DESC LIMIT :take
+        ), totals AS (
+            SELECT (SELECT count(*) FROM identified) AS total,
+                   (SELECT count(*) FROM filtered) AS matched,count(*) AS visible,count(*) FILTER(WHERE rn=1) AS groups
+            FROM ranked
+        )
+        SELECT totals.*,p.group_size,p.group_id,z.record_id,z.at,z.session_id,z.task_id,z.attempt_id,z.scene,z.resource,z.mode,z.name,
+               z.action,z.account,z.asset_id,z.version,z.status,z.method_id,z.step,z.hidden,z.revision,
+               z.task_currency,fee.amount,fee.cost_receipts
+        FROM totals LEFT JOIN page p ON TRUE LEFT JOIN identified z ON z.record_id=p.record_id
+        {_COST}
+        ORDER BY p.at DESC,p.group_id DESC"""
+        )
+        result = await self.session.execute(text(sql), args)
+        return [dict(row) for row in result.mappings()]
+
+    async def usage_evidence(self, owner, record_id):
+        sql = (
+            _evidence()
+            + f"""
+            SELECT z.*,fee.amount,fee.cost_receipts,auth.call_id AS auth_id,
+                   auth.revision AS auth_rev,auth.document AS auth_now,orig.id AS read_id,
+                   orig.read_scope_until AS valid_until,orig.read_revoked_at AS revoked,
+                   sel.revision AS selection_now,sel.runtime->>'scope_id' AS current_scope,
+                   sel.runtime->>'status' AS scope_state,
+                   statement_timestamp() AS checked_at
+            FROM identified z
+            {_COST}
+            LEFT JOIN workbench_method_authorizations auth ON auth.owner_actor_id=:owner
+               AND auth.session_id=z.session_id AND auth.call_id::text=z.authority_key
+            LEFT JOIN workbench_calls orig ON orig.id::text=z.read_key AND orig.owner_actor_id=:owner AND orig.session_id=z.session_id
+                  AND orig.read_scope_until IS NOT NULL
+            LEFT JOIN workbench_capability_selections sel ON sel.session_id=z.session_id AND sel.owner_actor_id=:owner
+            WHERE z.record_id=:record"""
+        )
+        row = (
+            (
+                await self.session.execute(
+                    text(sql),
+                    {
+                        "owner": owner,
+                        "record": record_id,
+                        "as_of": await self.history_clock(),
+                    },
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if not row:
+            raise NotFound("Resource usage record unavailable")
+        return dict(row)
+
+    async def set_usage_visibility(self, owner, record_id, body):
+        # Serialize both a reused operation number and competing decisions on the same record.
+        await self.session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:owner, 633))"),
+            {"owner": str(owner)},
+        )
+        row = await self.usage_evidence(owner, record_id)
+        args = {
+            "owner": owner,
+            "record": record_id,
+            "operation": body.operation_id,
+            "revision": body.revision + 1,
+            "hidden": body.hidden,
+        }
+        previous = (
+            (
+                await self.session.execute(
+                    text("""
+            SELECT record_id,operation_id,revision,hidden,decided_at FROM workbench_usage_preferences
+            WHERE actor_id=:owner AND operation_id=:operation
+        """),
+                    args,
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if previous:
+            if (
+                previous["record_id"] != record_id
+                or previous["revision"] != body.revision + 1
+                or previous["hidden"] != body.hidden
+            ):
+                raise IdempotencyConflict("Display choice operation already used")
+            return dict(previous)
+        if row["revision"] != body.revision or row["hidden"] == body.hidden:
+            raise StaleStateVersion("Reload the current display preference")
+        saved = (
+            (
+                await self.session.execute(
+                    text("""
+            INSERT INTO workbench_usage_preferences(actor_id,record_id,operation_id,revision,hidden)
+            VALUES (:owner,:record,:operation,:revision,:hidden)
+            RETURNING record_id,operation_id,revision,hidden,decided_at
+        """),
+                    args,
+                )
+            )
+            .mappings()
+            .one()
+        )
+        return dict(saved)

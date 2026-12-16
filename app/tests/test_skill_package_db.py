@@ -223,6 +223,19 @@ async def test_http_package_import_and_lazy_mcp_read(db):
             json.loads(result["result"]["content"][0]["text"])["text"]
             == "REFERENCE_SENTINEL"
         )
+        async with db() as session:
+            from app.application.workbench.resource_history import detail, history
+            from app.domain.workbench.resource_history import UsageFilters
+
+            repo = WorkbenchRepository(session)
+            [loaded] = (
+                await history(
+                    repo, OWNER, UsageFilters(resource="skill", asset_id=asset["id"])
+                )
+            ).items
+            assert loaded.status == "read" and loaded.mode == "codex"
+            row = await detail(repo, OWNER, loaded.record_id)
+            assert row.turn_id and "REFERENCE_SENTINEL" not in row.model_dump_json()
         actions = f"/api/workbench/capabilities/{asset['id']}/actions"
         assert (
             await http.post(actions, json={"revision": 1, "action": "disable"})
