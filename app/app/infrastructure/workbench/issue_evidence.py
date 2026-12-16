@@ -16,6 +16,7 @@ from app.application.dto.runtime_issue import (
     OriginalReport,
     Progress,
     Reply,
+    ReportedFile,
     ReportList,
     ReturnToWork,
     Snapshot,
@@ -27,6 +28,7 @@ from app.application.errors.exceptions import (
     ValidationError,
 )
 from app.application.workbench.execution_evidence import execution_evidence
+from app.application.workbench.file_versions import inspect_file_versions
 from app.application.workbench.session_service import SessionService
 from app.domain.security import Principal
 from app.domain.workbench.errors import NotFound, StaleStateVersion
@@ -162,11 +164,93 @@ async def _selected_attempt(db, owner, task, event):
     )
 
 
-async def _snapshot(db, owner, task, request, event=None, *, lock=False):
+async def _reported_file(db, owner, task, selected, receipt, record, file_event, index):
+    """Resolve only the selected native event. Device receipts stay on Link."""
+    repo = WorkbenchRepository(db, browser_view=True)
+    sid = record.session_id
+    source = str(file_event)
+    if index is None or index < 0 or record.path != "agent":
+        raise NotFoundError()
+    try:
+        view, row = await inspect_file_versions(repo, sid, source, str(owner))
+    except (NotFound, StaleStateVersion):
+        raise NotFoundError() from None
+    item = row["payload"]["item"]
+    changes = item.get("changes")
+    if (
+        not view.thread_id
+        or not view.turn_id
+        or not isinstance(changes, list)
+        or index >= len(changes)
+        or not isinstance(changes[index], dict)
+        or not isinstance(changes[index].get("path"), str)
+        or not changes[index]["path"]
+        or item.get("status") not in ("completed", "failed", "declined")
+    ):
+        raise NotFoundError()
+    if task:
+        if not selected:
+            raise NotFoundError()
+        links = await repo.task_file_origins(str(task), owner_actor_id=str(owner))
+        if not any(
+            link["change_id"] == source
+            and link["opening_id"] == record.source_id
+            and link["attempt_id"] == str(selected.attempt_id)
+            for link in links
+        ):
+            raise NotFoundError()
+    else:
+        if (
+            not receipt
+            or receipt["kind"] != "work"
+            or row["task_id"]
+            or row["attempt_id"]
+            or receipt["accepted_thread"] != view.thread_id
+            or receipt["turn_id"] != view.turn_id
+            or receipt["accepted_command"] != str(receipt["command_id"])
+            or not await issues._claim_history(db, receipt, None)
+        ):
+            raise NotFoundError()
+        # A neighbouring request or an expert attempt can reuse a turn id.
+        observed = await repo.execution_observations(
+            sid, view.turn_id, view.thread_id, after_cursor=receipt["cursor"]
+        )
+        if not any(o["event_id"] == source for o in observed):
+            raise NotFoundError()
+    version = next((v for v in view.versions if v.index == index), None)
+    return ReportedFile(
+        target="attempt" if task else "sandbox",
+        outcome=item["status"],
+        versions=(
+            "unverified"
+            if version is None
+            else "created"
+            if version.before is None
+            else "deleted"
+            if version.after is None
+            else "changed"
+        ),
+    )
+
+
+async def _snapshot(
+    db,
+    owner,
+    task,
+    request,
+    event=None,
+    file_event=None,
+    file_index=None,
+    *,
+    lock=False,
+):
+    if (file_event is None) != (file_index is None):
+        raise ValidationError()
     if (task is None) == (request is None) or (event and not task):
         raise ValidationError()
     facts = {}
     session = None
+    row = None
     if task:
         if lock:
             await issues._one(
@@ -248,8 +332,19 @@ async def _snapshot(db, owner, task, request, event=None, *, lock=False):
         # Consent covers only the presence of usage, never the amount.
         if request and session and record.reported_tokens is not None:
             facts.update(usage="reported", usage_basis="execution")
-    if selected and not execution:
+    if (selected or file_event) and not execution:
         raise NotFoundError()
+    if file_event and execution and observed_execution:
+        execution.file = await _reported_file(
+            db,
+            owner,
+            task,
+            selected,
+            row,
+            observed_execution[0],
+            file_event,
+            file_index,
+        )
     preview = Snapshot(
         execution=execution,
         status=status,
@@ -263,6 +358,7 @@ async def _snapshot(db, owner, task, request, event=None, *, lock=False):
             observed,
             facts,
             *([event] if event else []),
+            *([file_event, file_index] if file_event else []),
             *(
                 [execution.model_dump(mode="json", exclude_unset=True)]
                 if execution
@@ -280,8 +376,10 @@ async def preview(
     task: UUID | None,
     request: UUID | None,
     event: UUID | None = None,
+    file_event: UUID | None = None,
+    file_index: int | None = None,
 ) -> Snapshot:
-    return (await _snapshot(db, owner, task, request, event))[0]
+    return (await _snapshot(db, owner, task, request, event, file_event, file_index))[0]
 
 
 async def original_report(
@@ -291,12 +389,19 @@ async def original_report(
     request: UUID | None,
     body: OriginalReport,
     event: UUID | None = None,
+    file_event: UUID | None = None,
+    file_index: int | None = None,
 ) -> Acknowledgement:
     # Keep pre-upgrade operation digests valid when no new disclosure is requested.
     digest = fingerprint(
         task,
         request,
         *([event] if event else []),
+        *(
+            [file_event, file_index]
+            if file_event is not None or file_index is not None
+            else []
+        ),
         body.model_dump(
             exclude=set() if body.include_execution else {"include_execution"}
         ),
@@ -321,7 +426,7 @@ async def original_report(
                 raise ConcurrencyConflictError(code="report_conflict")
             return issues._ack(replay)
         snap, facts, session = await _snapshot(
-            db, owner, task, request, event, lock=True
+            db, owner, task, request, event, file_event, file_index, lock=True
         )
         if body.snapshot != snap.snapshot:
             raise ConcurrencyConflictError(code="source_changed")

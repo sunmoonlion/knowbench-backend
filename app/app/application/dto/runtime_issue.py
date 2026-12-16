@@ -135,10 +135,21 @@ class ReportedAttempt(Strict):
     )
 
 
+class ReportedFile(Strict):
+    """Only the original host outcome and the result of comparing content ids."""
+
+    target: Literal["sandbox", "attempt"]
+    outcome: Literal["completed", "failed", "declined"]
+    versions: Literal["created", "deleted", "changed", "unverified"]
+
+
 class ExecutionSummary(Strict):
     """A fixed, non-identifying projection reviewed by the reporter."""
 
     selected: ReportedAttempt | None = None
+    file: ReportedFile | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     duty: Literal[
         "program",
         "interactor",

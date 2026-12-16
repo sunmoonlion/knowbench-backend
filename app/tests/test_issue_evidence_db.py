@@ -5,9 +5,11 @@ from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import text
+from test_file_versions_db import HUNK, NEW, OLD, PATCH
 from test_runtime_issues_db import OWNER, call, setup
 from test_workbench_ledger_db import db as db
 from test_workbench_ledger_db import seed
+from test_workbench_routes import make_client as make_client
 
 from app.application.dto.runtime_issue import (
     Claim,
@@ -770,3 +772,155 @@ async def test_device_hold_keeps_the_assigned_issue_and_original_snapshot(
         restored = await call(db, desk.inspect_issue, staff, issue)
         assert restored.continuation.state == "queued"
         assert restored.facts == original.facts
+
+
+@pytest.mark.parametrize("state", ["completed", "declined", "failed"])
+async def test_file_report_only_shares_the_selected_change_with_consent(
+    db, monkeypatch, make_client, state
+):
+    staff, peer, _, _ = await setup(db, monkeypatch)
+    req = uuid4()
+    _, _, sid = await seed(db, root="/home/u/research/other")
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        await SessionService(repo).accept_user_turn(
+            sid, OWNER, "PRIVATE REQUEST", str(req)
+        )
+        async with repo.transaction():
+            await repo.acquire_leases(runner_id="fixture", ttl_seconds=60)
+            cmd = next(
+                c
+                for c in await repo.claim_commands(claimed_by="fixture")
+                if c["session_id"] == sid
+            )
+            await repo.require_dispatch(cmd, begin=True)
+
+            async def event(name, **fields):
+                return await repo.append_event(
+                    session_id=sid,
+                    kind=name.split("/")[0],
+                    event_type=name,
+                    payload=fields,
+                )
+
+            await event(
+                "turn/accepted",
+                command_id=cmd["id"],
+                request_id=str(req),
+                by="user",
+                agent_dispatch=cmd["payload"]["agent_dispatch"],
+                turn={"id": "fixture-turn"},
+                thread_id="fixture-thread",
+            )
+            item = {
+                "type": "fileChange",
+                "status": state,
+                "id": "fixture-change",
+                "changes": [
+                    {
+                        "path": "/home/u/research/other/notes.txt",
+                        "diff": HUNK,
+                        "kind": {"type": "update"},
+                    }
+                ],
+            }
+
+            async def edit(tid="fixture-thread", turn="fixture-turn"):
+                return UUID(
+                    str(
+                        (
+                            await event(
+                                "item/completed", threadId=tid, turnId=turn, item=item
+                            )
+                        )["id"]
+                    )
+                )
+
+            source = await edit()
+            foreign = await edit("different-thread")
+            other = await edit(turn="different-turn")
+            await event(
+                "turn/diff/updated",
+                threadId="fixture-thread",
+                turnId="fixture-turn",
+                diff=PATCH,
+            )
+            await event(
+                "turn/completed",
+                threadId="fixture-thread",
+                turn={"id": "fixture-turn", "status": "completed"},
+            )
+
+    path = f"/api/workbench/issues?request_id={req}"
+    chosen = f"&file_event_id={source}&file_index=0"
+    async with make_client(OWNER) as client:
+        plain = (await client.get(path)).json()
+        assert "file" not in plain["execution"]
+        preview = await client.get(path + chosen)
+        assert preview.status_code == 200
+        snap = preview.json()
+        assert snap["snapshot"] != plain["snapshot"]
+        expected = {
+            "target": "sandbox",
+            "outcome": state,
+            "versions": "changed" if state == "completed" else "unverified",
+        }
+        assert snap["execution"]["file"] == expected
+        for invalid in [
+            f"&file_event_id={source}",
+            "&file_index=0",
+            chosen[:-1] + "2",
+            chosen[:-1] + "-1",
+            chosen.replace(str(source), str(other)),
+            chosen.replace(str(source), str(foreign)),
+        ]:
+            assert (await client.get(path + invalid)).status_code in (404, 422)
+
+    def submit(body, index=0):
+        return call(
+            db, evidence.original_report, USER, None, req, body, None, source, index
+        )
+
+    body = OriginalReport(
+        category="receipt",
+        operation_id=uuid4(),
+        snapshot=snap["snapshot"],
+        include_execution=True,
+    )
+    with pytest.raises(AppException):
+        await submit(body.model_copy(update={"snapshot": plain["snapshot"]}))
+
+    async def look(key):
+        await call(db, desk.assign, staff, key, Claim(operation_id=uuid4(), revision=1))
+        with pytest.raises(AppException):
+            await call(db, desk.inspect_issue, peer, key)
+        return await call(db, desk.inspect_issue, staff, key)
+
+    no = await submit(
+        body.model_copy(
+            update={
+                "operation_id": uuid4(),
+                "category": "progress",
+                "include_execution": False,
+            }
+        )
+    )
+    assert (await look(no.issue_id)).execution is None
+    yes = await submit(body)
+    assert (await submit(body)).issue_id == yes.issue_id
+    with pytest.raises(AppException):
+        await submit(body, 1)
+    saved = await look(yes.issue_id)
+    assert saved.execution.file.model_dump() == expected
+    for secret in (
+        "notes.txt",
+        "PRIVATE REQUEST",
+        "revised",
+        OLD,
+        NEW,
+        "fixture-change",
+        "fixture-thread",
+        str(source),
+    ):
+        assert secret not in saved.model_dump_json()
+        assert secret not in preview.text

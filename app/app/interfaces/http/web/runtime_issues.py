@@ -62,10 +62,18 @@ async def issue_preview(
     task_id: UUID | None = None,
     request_id: UUID | None = None,
     event_id: UUID | None = None,
+    file_event_id: UUID | None = None,
+    file_index: int | None = None,
 ) -> Snapshot:
     """Chat, Work, Home and Expert. Preview an original status without sending a report."""
     return await issue_evidence.preview(
-        db, _owner(user, response), task_id, request_id, event_id
+        db,
+        _owner(user, response),
+        task_id,
+        request_id,
+        event_id,
+        file_event_id,
+        file_index,
     )
 
 
@@ -78,9 +86,18 @@ async def submit_issue(
     task_id: UUID | None = None,
     request_id: UUID | None = None,
     event_id: UUID | None = None,
+    file_event_id: UUID | None = None,
+    file_index: int | None = None,
 ) -> Acknowledgement:
     return await issue_evidence.original_report(
-        db, _owner(user, response), task_id, request_id, body, event_id
+        db,
+        _owner(user, response),
+        task_id,
+        request_id,
+        body,
+        event_id,
+        file_event_id,
+        file_index,
     )
 
 

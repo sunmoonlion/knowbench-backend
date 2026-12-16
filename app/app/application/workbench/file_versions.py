@@ -207,6 +207,13 @@ def match_versions(
 async def read_file_versions(
     repo: WorkbenchStore, sid: str, source: str, owner: str
 ) -> FileVersions:
+    view, _ = await inspect_file_versions(repo, sid, source, owner)
+    return view
+
+
+async def inspect_file_versions(
+    repo: WorkbenchStore, sid: str, source: str, owner: str
+) -> tuple[FileVersions, dict]:
     session = await repo.get_session(sid, owner_actor_id=owner, visible_only=True)
     if session.get("archived_at") is not None:
         raise NotFound("File change unavailable")
@@ -229,4 +236,4 @@ async def read_file_versions(
         thread_id=thread,
         turn_id=turn,
         versions=versions,
-    )
+    ), rows[0]

@@ -1629,7 +1629,7 @@ class WorkbenchRepository(
                       AND e.event_type='item/completed' AND e.payload#>>'{{item,type}}'='fileChange'
                       AND {_visible_browser_event()}
                 )
-                SELECT e.id::text AS id,e.cursor,e.event_type AS type,e.payload
+                SELECT e.id::text AS id,e.cursor,e.event_type AS type,e.payload,e.task_id,e.attempt_id
                 FROM original o JOIN workbench_session_events e ON e.session_id=o.session_id
                 WHERE (e.id=o.id OR (
                     e.payload->>'threadId'=o.thread
@@ -1729,7 +1729,7 @@ class WorkbenchRepository(
                     SELECT id FROM workbench_attempts WHERE session_id=:session AND (thread_id IS NULL OR thread_id=:thread)
                       AND (refs->>'runtime_turn_id'=:turn OR turn_ids ? :turn)
                 )
-                SELECT e.event_type AS type, e.payload->>'threadId' AS thread_id,
+                SELECT e.id::text AS event_id, e.event_type AS type, e.payload->>'threadId' AS thread_id,
                     e.payload#>>'{{turn,model}}' AS model,
                     e.payload#>>'{{turn,modelProvider}}' AS provider,
                     e.payload->>'reported_family' AS family,

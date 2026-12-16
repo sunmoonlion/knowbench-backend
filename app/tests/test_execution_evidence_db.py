@@ -345,6 +345,22 @@ async def test_file_origins_need_exact_turn_thread_and_opening(db, make_client):
             response = await client.get(f"/api/workbench/tasks/{task}/steps")
             assert response.status_code == 200
             assert response.json()["file_origins"] == expected
+            url = f"/api/workbench/issues?task_id={task}&event_id={a['id']}&file_index=0&file_event_id="
+            preview = await client.get(url + early["id"])
+            assert preview.status_code == 200
+            summary = preview.json()["execution"]
+            assert summary["selected"]["number"] == 1
+            assert summary["file"] == {
+                "target": "attempt",
+                "outcome": "completed",
+                "versions": "unverified",
+            }
+            assert (
+                "never-reveal" not in preview.text
+                and "sensitive text" not in preview.text
+            )
+            assert (await client.get(url + late["id"])).status_code == 404
+
             assert (
                 "never-reveal" not in response.text
                 and "sensitive text" not in response.text
