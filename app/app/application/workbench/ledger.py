@@ -1794,7 +1794,9 @@ class Ledger:
                 subject_digest=subject_digest,
                 token=token,
                 target_state_version=version if additional else version + 1,
-                expires_at=datetime.now(UTC) + ttl,
+                expires_at=None
+                if kind == "resource_permission"
+                else datetime.now(UTC) + ttl,
             )
             if not additional:
                 await self.repo.cas_task(

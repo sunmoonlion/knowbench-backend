@@ -256,3 +256,95 @@ async def test_resource_migration_preserves_live_receipts(db):
             )
             == 1
         )
+
+
+@pytest.mark.parametrize("next_action", ["grant", "refuse", "reach", "cancel"])
+async def test_partial_decision_keeps_one_request_without_blocking_other_steps(
+    db, next_action
+):
+    from app.application.workbench.expert_desk import ExpertDesk
+    from app.domain.workbench.states import TaskState
+
+    ctx = await setup(db, include_report=True)
+    async with db() as s:
+        repo = WorkbenchRepository(s, browser_view=True)
+        svc = ctx.service(repo)
+        assert await svc.hold_method(OWNER, ctx.sid)
+        desk = ExpertDesk(repo)
+
+        async def one():
+            pending = await desk.waiting_page(owner_actor_id=OWNER)
+            assert pending["total"] == 1
+            return pending["interactions"][0]
+
+        opened = await one()
+        iid = opened["interaction_id"]
+        [group] = (await resource_page(svc, OWNER, ctx.tid)).requests
+        first, second = group.paths
+        assert opened["resource_request_id"] == group.request_id
+        receipt = await decide_resource(
+            svc, OWNER, ctx.tid, command(group, "grant", first)
+        )
+        assert receipt.resumed and receipt.outstanding == [second.context]
+        task = await repo.get_task(ctx.tid)
+        assert task["state"] == "QUEUED" and not task["active_interaction_id"]
+        pending = await one()
+        assert pending["interaction_id"] == iid
+        assert pending["resource_request_id"] == group.request_id
+        assert pending["where"]["step"]["index"] == second.index + 1
+        assert not await repo.task_waits(ctx.tid)
+        assert not (await desk.waiting_page(owner_actor_id=OTHER))["total"]
+        if next_action == "cancel":
+            await Ledger(repo).transition(ctx.tid, TaskState.CANCELLED)
+            assert not (await desk.waiting_page(owner_actor_id=OWNER))["total"]
+            assert (await repo.get_interaction(iid))["status"] == "cancelled"
+            return
+        if next_action == "reach":
+            from app.domain.workbench.states import AttemptState
+
+            led = Ledger(repo)
+            opened = await led.open_method_step(
+                ctx.tid, expected_version=task["state_version"]
+            )
+            step = opened["attempt_id"]
+            await led.attempt_transition(step, AttemptState.RUNNING)
+            async with repo.transaction():
+                result = await repo.put_artifact(
+                    task_id=ctx.tid,
+                    attempt_id=step,
+                    name=first.delivery[0],
+                    kind="step",
+                    content={"rows": ["synthetic"]},
+                )
+                await led.attempt_transition(
+                    step,
+                    AttemptState.COMPLETED,
+                    output_artifacts=[
+                        {k: result[k] for k in ("id", "name", "version")}
+                    ],
+                )
+                latest = await repo.get_task(ctx.tid)
+                await repo.cas_task(
+                    ctx.tid,
+                    expected_version=latest["state_version"],
+                    current_step=second.index,
+                )
+            assert await svc.hold_method(OWNER, ctx.sid)
+            assert (await one())["interaction_id"] == iid
+            task = await repo.get_task(ctx.tid)
+            assert (
+                str(task["active_interaction_id"]) == iid and task["state"] == "WAITING"
+            )
+            assert len(await repo.task_waits(ctx.tid)) == 1
+        [now] = (await resource_page(svc, OWNER, ctx.tid)).requests
+        changed = await decide_resource(
+            svc,
+            OWNER,
+            ctx.tid,
+            command(now, "refuse" if next_action == "refuse" else "grant", second),
+        )
+        assert changed.resumed == (next_action == "reach")
+        assert not (await desk.waiting_page(owner_actor_id=OWNER))["total"]
+        assert (await repo.get_interaction(iid))["status"] == "consumed"
+        assert (await repo.get_task(ctx.tid))["state"] == "QUEUED"
+        assert not ctx.remote.calls

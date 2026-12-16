@@ -433,8 +433,13 @@ class ExpertDesk:
                     "step_id": active["step_id"],
                     "step_version": active.get("step_version"),
                 }
-            method_phase = not is_dynamic(task) or bool(
-                active and (active.get("refs") or {}).get("kind") == "method_step"
+            resource = interaction["kind"] == "resource_permission"
+            method_phase = (
+                resource
+                or not is_dynamic(task)
+                or bool(
+                    active and (active.get("refs") or {}).get("kind") == "method_step"
+                )
             )
             if (
                 method_phase
@@ -443,7 +448,15 @@ class ExpertDesk:
             ):
                 # Historical requests must never move to the task's newest step.
                 index = int(task["current_step"]) + 1
-                if origin_id:
+                if resource:
+                    subject = interaction["prompt"]["subject"]
+                    index = subject["step_index"] + 1
+                    if (
+                        not 1 <= index <= len(pack.workflow)
+                        or pack.workflow[index - 1].step_id != subject["step_id"]
+                    ):
+                        index = 0
+                elif origin_id:
                     index = next(
                         (
                             i

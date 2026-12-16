@@ -461,11 +461,9 @@ async def decide_resource(service, owner, task_id, body: ResourceDecision):
             if not p.completed
             and (not granted if p.context in affected else p.status != "active")
         ]
-        resumed = False
-        if any(paths[k].current for k in affected):
-            from app.application.workbench.resource_waits import settle_wait
+        from app.application.workbench.resource_waits import settle_wait
 
-            resumed = await settle_wait(repo, owner, task, session, body, paths)
+        resumed = await settle_wait(repo, owner, task, session, body, paths)
         receipt = ResourceReceipt(
             task_id=UUID(task_id),
             request_id=body.request_id,

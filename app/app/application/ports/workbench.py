@@ -720,6 +720,19 @@ class WorkbenchStore(Protocol):
         self, *, session_id: str, interaction_id: str, token: str
     ) -> bool: ...
 
+    async def pending_resource_wait(
+        self, task_id: str, request_id: str
+    ) -> dict[str, Any] | None: ...
+    async def retarget_resource_wait(
+        self,
+        task_id: str,
+        interaction_id: str,
+        *,
+        prompt: dict[str, Any],
+        target: int | None,
+        previous: int | None,
+    ) -> None: ...
+
     async def task_waits(self, task_id: str) -> list[dict[str, Any]]:
         """Outstanding decisions, including those awaiting timeout settlement. Lock the task first."""
         ...

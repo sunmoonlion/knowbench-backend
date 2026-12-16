@@ -403,6 +403,14 @@ def _owner_wait(alias: str, browser: bool) -> str:
     # to retain that step as its active attempt while waiting for the reply.
     current = (
         f"""and ({alias}.status<>'pending' or (
+        {alias}.kind='resource_permission' and {alias}.target_state_version is null
+        and wt.state in ('RECEIVED','QUEUED','RUNNING','WAITING')
+        and wt.cancel_requested_at is null and ws.archived_at is null and ws.active_task_id=wt.id
+        and ws.wheel<>'user'
+        and ({alias}.prompt->'subject'->>'snapshot') is not distinct from wt.pack_digest
+        and ({alias}.prompt->'subject'->>'plan') is not distinct from wt.accepted_plan_version::text
+        and ({alias}.prompt->'subject'->>'step_index')::int >= wt.current_step
+    ) or (
         wt.state='WAITING' and (wt.state_version={alias}.target_state_version or
             ({alias}.target_state_version is null and wt.active_interaction_id={alias}.id))
         and ({alias}.attempt_id is null or {alias}.attempt_id=wt.active_attempt_id
@@ -443,6 +451,7 @@ def _task_projection(browser: bool) -> str:
     return f"""t.*, case when t.state='WAITING' then (
         select i.id from workbench_interactions i
         where i.task_id=t.id and i.session_id=t.session_id and i.status='pending'
+          and (i.kind<>'resource_permission' or i.target_state_version is not null)
           and (i.expires_at is null or i.expires_at>statement_timestamp())
           and {_owner_wait("i", True)}
         order by (not {_ACTIONABLE}), i.expires_at nulls last, i.created_at, i.id limit 1
@@ -2430,6 +2439,7 @@ class WorkbenchRepository(
                            prompt->'subject'->>'threadId' as thread_id,
                            prompt->'subject'->>'turnId' as turn_id
                     from workbench_interactions where task_id=:task and status='pending'
+                      and (kind<>'resource_permission' or target_state_version is not null)
                     order by created_at, id for update"""),
             {"task": task_id},
         )

@@ -87,3 +87,52 @@ class AuthorizationRepositoryMixin:
         )
         if result.scalar_one_or_none() is None:
             raise StaleStateVersion("Resource decision has changed")
+
+    async def pending_resource_wait(self, task_id, request_id):
+        """A locked task serialises creation, partial decisions and entering a step."""
+        row = (
+            (
+                await self.session.execute(
+                    text("""
+            SELECT i.id,i.kind,i.prompt,i.target_state_version
+            FROM workbench_interactions i
+            JOIN workbench_tasks t ON t.id=i.task_id AND t.session_id=i.session_id
+            JOIN workbench_sessions s ON s.id=i.session_id AND s.owner_actor_id=t.owner_actor_id
+            WHERE t.id=:task AND i.status='pending' AND i.audience='owner'
+              AND i.kind='resource_permission'
+              AND i.prompt->'subject'->>'resource_request_id'=:request
+              AND (i.expires_at IS NULL OR i.expires_at>statement_timestamp())
+            FOR UPDATE OF i
+        """),
+                    {"task": task_id, "request": request_id},
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        return dict(row) if row else None
+
+    async def retarget_resource_wait(
+        self, task_id, interaction_id, *, prompt, target, previous
+    ):
+        updated = await self.session.execute(
+            text("""
+            UPDATE workbench_interactions
+            SET prompt=cast(:prompt AS jsonb),target_state_version=:target
+            WHERE id=:iid AND task_id=:task AND status='pending' AND audience='owner'
+                AND kind='resource_permission'
+                AND prompt->'subject'->>'resource_request_id'=:request
+                AND target_state_version IS NOT DISTINCT FROM cast(:previous AS bigint)
+            RETURNING id
+        """),
+            {
+                "task": task_id,
+                "iid": interaction_id,
+                "prompt": json.dumps(prompt),
+                "request": prompt["subject"]["resource_request_id"],
+                "target": target,
+                "previous": previous,
+            },
+        )
+        if not updated.scalar_one_or_none():
+            raise StaleStateVersion("The pending resource request changed")
