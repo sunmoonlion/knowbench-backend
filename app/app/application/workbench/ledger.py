@@ -53,7 +53,7 @@ from app.domain.workbench.knowbots import is_knowbot
 from app.domain.workbench.method_catalog import CapabilityMethodCatalog
 from app.domain.workbench.method_plan import AnyMethodPlan
 from app.domain.workbench.models import Budget, HandoverRequest, InteractionPrompt
-from app.domain.workbench.ordinary_expert import ORDINARY_SOURCE, ConsumerPlan
+from app.domain.workbench.ordinary_expert import ConsumerPlan
 from app.domain.workbench.packs import current_pack_version
 from app.domain.workbench.projects import (
     link_online,
@@ -2201,12 +2201,22 @@ class Ledger:
     # ---------------- 查询 ----------------
     async def task_view(self, task_id: str, *, owner_actor_id: str) -> dict[str, Any]:
         task = await self.repo.get_task(task_id, owner_actor_id=owner_actor_id)
-        if task.get("pack_source") == ORDINARY_SOURCE:
-            task = {k: v for k, v in task.items() if k != "pack_snapshot"}
-        attempts = await self.repo.list_attempts(task_id)
-        artifacts = await self.repo.list_artifacts(task_id)
-        for d in (task, *attempts, *artifacts):
-            for k, v in list(d.items()):
-                if hasattr(v, "hex") and not isinstance(v, (bytes, str)):
-                    d[k] = str(v)
-        return {"task": task, "attempts": attempts, "artifacts": artifacts}
+        # Reads for the browser must never expose attempts, execution snapshots
+        # or filesystem locations. Child receipts have their own projection.
+        return {"task": task_summary(task)}
+
+
+def task_summary(task: dict[str, Any]) -> dict[str, Any]:
+    fields = (
+        "id",
+        "session_id",
+        "project_id",
+        "state",
+        "state_version",
+        "created_at",
+        "active_attempt_id",
+        "current_step",
+        "waiting_reason",
+        "active_interaction_id",
+    )
+    return {key: task[key] for key in fields if key in task}

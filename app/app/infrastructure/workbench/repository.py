@@ -501,6 +501,8 @@ def _visible_browser_event() -> str:
     # The opening event carries the reply token. Guard the stream and replay
     # with the same recipient rule as the list, drill-down and decision.
     return f"""{_visible_session_entry("e")}
+        and e.event_type not in ('method/delegationAssigned', 'method/delegationReceipt',
+                                 'method/delegationDisposition', 'method/delegationLateReceipt')
         and (e.event_type<>'expert/delegation' or {_visible_delegation("e")})
         and (e.event_type not like 'interaction/%' or exists (
             select 1 from workbench_interactions wi

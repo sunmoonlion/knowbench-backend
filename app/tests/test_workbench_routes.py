@@ -272,6 +272,21 @@ async def test_session_turn_handover_and_events(make_client, db):  # noqa: F811
         assert r.status_code == 409 and r.json()["code"] == "wheel_held_by_other"
         r = await http.get(f"/api/workbench/tasks/{task_id}")
         assert r.status_code == 200 and r.json()["task"]["state"] == "RECEIVED"
+        assert set(r.json()) == {"task"} and "pack_snapshot" not in r.json()["task"]
+        assert all(
+            "pack_snapshot" not in t
+            for t in (await http.get("/api/workbench/tasks")).json()["tasks"]
+        )
+        base = f"/api/workbench/tasks/{task_id}"
+        assert (await http.get(base + "/artifacts")).status_code == 404
+        assert (
+            await http.get(base + f"/handoffs/{task_id}/artifacts/{task_id}")
+        ).status_code == 404
+        assert (await http.put(base + "/handoffs", json={})).status_code == 405
+        status = await http.get(base + "/handoffs")
+        assert status.status_code == 200 and status.json() == {"parents": []}
+        assert "no-store" in status.headers["Cache-Control"]
+
         r = await cancel_commission(http, task_id)
         assert r.status_code == 202 and r.json()["state"] == "CANCELLED"
         r = await http.get(f"/api/workbench/sessions/{sid}")

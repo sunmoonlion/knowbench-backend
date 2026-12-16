@@ -212,10 +212,7 @@ async def test_unknown_receipts(db):
             for receipt in entry["receipts"]
             if receipt["attempt_id"] is None
         ]
-        assert any(
-            r["state"] == "UNKNOWN" and r["failure"] == refs["formal_result"]["detail"]
-            for r in receipts
-        )
+        assert any(r["state"] == "UNKNOWN" and "failure" not in r for r in receipts)
 
 
 async def test_four_leaf_tree(db, monkeypatch):

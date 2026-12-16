@@ -515,7 +515,6 @@ async def record_everything(world: World) -> None:
         tid = task["id"]
         base = f"/api/workbench/tasks/{tid}"
         await rec.get(http, base)
-        await rec.get(http, f"{base}/artifacts")
         shown = await rec.get(http, f"{base}/steps")
         for step in shown["steps"]:
             await rec.get(http, f"{base}/steps/{step['index']}")

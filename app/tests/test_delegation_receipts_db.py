@@ -1,6 +1,7 @@
-"""Real nested handoff, owner-only adjudication and late provider receipts."""
+"""Child output versions, owner isolation and late operation receipts."""
 
 import asyncio
+import json
 
 import pytest
 from formal_plan_support import advance
@@ -9,50 +10,26 @@ from test_formal_execution_db import approve
 from test_workbench_ledger_db import OTHER
 from test_workbench_ledger_db import db as db
 
-from app.application.workbench.delegation_receipts import HandoffClosure, handoffs
+from app.application.workbench.delegation_receipts import handoffs
 from app.application.workbench.ledger import Ledger
-from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
+from app.domain.workbench.errors import NotFound
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
 
-def decision(parent):
-    return HandoffClosure.model_validate(
-        {
-            "parent_call_id": parent["parent_call_id"],
-            "scope_digest": parent["scope_digest"],
-            "residual": "Owner will open a new task for omitted roles"
-            if parent["missing"]
-            else None,
-            "decisions": [
-                {
-                    "child_call_id": c["child_call_id"],
-                    "evidence_digest": c["evidence_digest"],
-                    "decision": "accept" if c["state"] == "COMPLETED" else "defer",
-                    "reason": "Verified the pinned output or retained the interruption",
-                    "next_owner": "requester" if c["state"] != "COMPLETED" else None,
-                }
-                for c in parent["children"]
-            ],
-        }
-    )
-
-
 @pytest.mark.parametrize("cancel", [True, False])
-async def test_nested_parent_closure_and_late_receipt(db, cancel):
+async def test_nested_receipts_are_read_only_and_include_late_results(db, cancel):
     ctx = await setup_recursive(db)
     pending = await advance(db, ctx)
     tid = pending["cases"][0]["task_id"]
 
-    async def view(command=None, owner=ctx.owner):
+    async def view(owner=ctx.owner):
         async with db() as s:
-            return (await handoffs(WorkbenchRepository(s), owner, tid, command))[
-                "parents"
-            ]
+            return (await handoffs(WorkbenchRepository(s), owner, tid))["parents"]
 
     with pytest.raises(NotFound):
         await view(owner=OTHER)
     issued = await view()
-    assert issued and all(not p["can_close"] for p in issued)
+    assert issued and all("can_close" not in p for p in issued)
     started = asyncio.Event()
     release = asyncio.Event()
     if cancel:
@@ -72,12 +49,7 @@ async def test_nested_parent_closure_and_late_receipt(db, cancel):
                     tid, control="runtime", owner_actor_id=ctx.owner
                 )
             before = await view()
-            group = next(p for p in before if p["can_close"])
-            assert group["missing"]
-            cmd = decision(group)
-            with pytest.raises(StaleStateVersion):
-                await view(cmd.model_copy(update={"residual": None}))
-            await view(cmd)
+            assert any(group["missing"] for group in before)
         finally:
             release.set()
             await action
@@ -95,50 +67,71 @@ async def test_nested_parent_closure_and_late_receipt(db, cancel):
         assert pending["status"] == "passed"
     groups = await view()
     assert len(groups) == (2 if cancel else 3)
-    root = next(
-        p for p in groups if len(p["children"][0]["rounds"][0]["request"]["role"]) == 1
-    )
-    if not cancel:
-        with pytest.raises(StaleStateVersion):
-            await view(decision(root))
-    for group in sorted(groups, key=lambda p: p is root):
-        cmd = decision(group)
-        first, second = await asyncio.gather(view(cmd), view(cmd))
+    assert groups == await view()
+    seen = json.dumps(groups)
+    for private in (
+        "outputs",
+        "workspace_path",
+        "inputs",
+        "executor_token",
+        "gateway",
+        "failure",
+        "command",
+        "next_owner",
+    ):
+        assert f'"{private}"' not in seen
+    if cancel:
+        return
+    versions = [
+        ref
+        for group in groups
+        for child in group["children"]
+        for round_ in child["rounds"]
+        for row in round_["receipts"]
+        for ref in row["artifacts"]
+    ]
+    assert versions and all(set(v) == {"id", "version", "digest"} for v in versions)
+    ref = versions[0]
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        async with repo.transaction():
+            original = next(
+                a for a in await repo.list_artifacts(tid) if str(a["id"]) == ref["id"]
+            )
+            newer = await repo.put_artifact(
+                task_id=tid,
+                attempt_id=None,
+                name=original["name"],
+                kind=original["kind"],
+                content={"private": "newer-output"},
+                workspace_path="/private/hidden",
+            )
+            assert newer["version"] > ref["version"]
+    assert groups == await view()
+    assert newer["id"] not in seen
+    assert "/private/hidden" not in seen
+    assert len(ctx.remote.calls) == 4
 
-        def result(rows, parent_id=group["parent_call_id"]):
-            return next(p["closure"] for p in rows if p["parent_call_id"] == parent_id)
-
-        assert result(first) == result(second)
-        assert result(first)["writer"] == ctx.owner
-        with pytest.raises(IdempotencyConflict):
-            await view(cmd.model_copy(update={"scope_digest": "0" * 64}))
-    final = await view()
-    assert all(p["closure"] for p in final)
-    if not cancel:
-        from app.application.workbench.delegation_receipts import handoff_evidence
-
-        children = [c for p in final for c in p["children"]]
-        child = children[0]
-        ref = child["rounds"][-1]["receipts"][-1]["artifacts"][0]
-        async with db() as session:
-            repo = WorkbenchRepository(session)
-            assert (
-                await handoff_evidence(
-                    repo, ctx.owner, tid, child["child_call_id"], ref["id"]
-                )
-            )["outputs"]
-            with pytest.raises(NotFound):
-                await handoff_evidence(
-                    repo, OTHER, tid, child["child_call_id"], ref["id"]
-                )
-            with pytest.raises(NotFound):
-                await handoff_evidence(
-                    repo, ctx.owner, tid, children[1]["child_call_id"], ref["id"]
-                )
-    assert not any(
-        "outputs" in receipt
-        for p in final
-        for c in p["children"]
-        for r in c["rounds"]
-        for receipt in r["receipts"]
-    )
+    # A genuine assignment injected below the wrong parent is not a receipt
+    # for that parent. Leave the original evidence intact.
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        async with repo.transaction():
+            events = await repo.list_task_events(
+                tid, types=("method/delegationAssigned",)
+            )
+            event = events[0]
+            request = event["payload"]
+            wrong = next(
+                p["parent_call_id"]
+                for p in groups
+                if p["parent_call_id"] != request["parent_call_id"]
+            )
+            await repo.append_event(
+                session_id=str(event["session_id"]),
+                task_id=tid,
+                kind="task",
+                event_type=event["type"],
+                payload={**request, "parent_call_id": wrong},
+            )
+    assert groups == await view()

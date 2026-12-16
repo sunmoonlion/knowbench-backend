@@ -49,7 +49,7 @@ from app.application.workbench.execution_evidence import (
 from app.application.workbench.expert_data import ensure_data_session
 from app.application.workbench.file_versions import FileVersions, read_file_versions
 from app.application.workbench.interactions import answer_interaction
-from app.application.workbench.ledger import Ledger
+from app.application.workbench.ledger import Ledger, task_summary
 from app.application.workbench.native_grants import native_permissions
 from app.application.workbench.project_service import ProjectService
 from app.application.workbench.provisioning import (
@@ -1223,7 +1223,7 @@ async def list_tasks(
     return {
         "contract_version": CONTRACT_VERSION,
         "tasks": [
-            {**_plain(t), "dossier": await task_dossier(repo, t)}
+            {**task_summary(t), "dossier": await task_dossier(repo, t)}
             for t in await repo.list_tasks(
                 owner_actor_id=_actor(principal), session_id=session_id
             )
@@ -1308,25 +1308,6 @@ async def control_task(
         raise _http(exc) from exc
     await publish_commands_wakeup()
     return result
-
-
-@router.get("/tasks/{task_id}/artifacts")
-async def task_artifacts(
-    task_id: str,
-    principal: Principal = Depends(get_web_current_user),
-    session: AsyncSession = Depends(get_db_session),
-):
-    """底稿页：每个交回物的最新版本带内容。不渲染任何评级、目标价字段（F-WEB-05 由网页守，后端只给事实）。"""
-    repo = workbench_store(session)
-    try:
-        await repo.get_task(task_id, owner_actor_id=_actor(principal))
-    except WorkbenchError as exc:
-        raise _http(exc) from exc
-    arts = await repo.list_artifacts_with_content(task_id)
-    return {
-        "contract_version": CONTRACT_VERSION,
-        "artifacts": [_plain(a) for a in arts],
-    }
 
 
 # ---------------- sandbox provisioning (0003 D9) ----------------

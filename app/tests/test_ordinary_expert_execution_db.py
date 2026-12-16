@@ -259,6 +259,48 @@ async def test_normal_execution_uses_confirmed_revision_and_per_step_approval(
                 ]
                 assert len(returns) == 1 and returns[0]["payload"]["from"] == "runtime"
             assert final == ("FAILED" if revoke else "SUCCEEDED")
+            base = f"/api/workbench/tasks/{task}"
+            handback = await client.get(base + "/handoffs")
+            assert handback.status_code == 200
+            assert handback.json()["parents"]
+            assert "no-store" in handback.headers["cache-control"]
+            for field in (
+                "test@example.test",
+                "workspace_path",
+                "outputs",
+                "inputs",
+                "gateway",
+                "next_owner",
+            ):
+                assert field not in handback.text
+            detail = await client.get(base)
+            assert set(detail.json()) == {"task"}
+            assert "test@example.test" not in detail.text
+            history = await client.get(
+                f"/api/workbench/sessions/{call['session_id']}/events?limit=1000"
+            )
+            assert (
+                history.status_code == 200 and "method/delegation" not in history.text
+            )
+            if revoke:
+                assert not any(
+                    "outputs" in r
+                    for p in handback.json()["parents"]
+                    for c in p["children"]
+                    for h in c["rounds"]
+                    for r in h["receipts"]
+                )
+            else:
+                refs = [
+                    ref
+                    for group in handback.json()["parents"]
+                    for c in group["children"]
+                    for h in c["rounds"]
+                    for row in h["receipts"]
+                    for ref in row["artifacts"]
+                ]
+                assert len(refs) >= steps and all(ref["version"] == 1 for ref in refs)
+
             assert len(ctx.remote.calls) == (1 if revoke else steps)
             assert (await client.put(path + "/execution", json=body)).json() == receipt
             finished = (await client.get(path)).json()

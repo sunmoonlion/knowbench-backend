@@ -1,36 +1,12 @@
-"""Child execution evidence and the parent's disposition on the existing task ledger."""
-
-from datetime import UTC, datetime
-from typing import Literal
-from uuid import UUID
-
-from pydantic import Field
+"""Record child execution and expose receipt facts separately from private evidence."""
 
 from app.domain.workbench.capabilities import digest
-from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
 from app.domain.workbench.formal_execution import expanded_plan, host_snapshot
-from app.domain.workbench.formal_method_generated import ReviewPhaseStep, Strict
-from app.domain.workbench.states import TASK_TERMINAL
+from app.domain.workbench.formal_method_generated import ReviewPhaseStep
 
 ASSIGNED = "method/delegationAssigned"
 RETURNED = "method/delegationReceipt"
-DECIDED = "method/delegationDisposition"
 LATE = "method/delegationLateReceipt"
-
-
-class HandoffDecision(Strict):
-    child_call_id: UUID
-    evidence_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
-    decision: Literal["accept", "decline", "defer"]
-    reason: str = Field(min_length=1, max_length=2000, pattern=r"\S")
-    next_owner: str | None = Field(default=None, min_length=1, max_length=200)
-
-
-class HandoffClosure(Strict):
-    parent_call_id: UUID
-    scope_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
-    residual: str | None = Field(default=None, min_length=1, max_length=2000)
-    decisions: tuple[HandoffDecision, ...] = Field(min_length=1, max_length=100)
 
 
 async def assign(
@@ -172,58 +148,122 @@ async def record_late(repo, task, attempt, operation_id, status, result):
     )
 
 
-async def handoffs(repo, owner, task_id, command=None):
+def _versions(receipt, stored):
+    # Only a receipt's own immutable references are evidence. No lookup by
+    # latest name, no preview of output values, even after a successful run.
+    result = []
+    if receipt["state"] != "COMPLETED":
+        return result
+    for ref in receipt["artifacts"]:
+        item = stored.get(str(ref.get("id")))
+        if (
+            item
+            and all(item[k] == ref.get(k) for k in ("name", "version", "digest"))
+            and str(item["attempt_id"] or "") == str(receipt["attempt_id"] or "")
+        ):
+            result.append(
+                {
+                    "id": str(item["id"]),
+                    "version": item["version"],
+                    "digest": item["digest"],
+                }
+            )
+    return result
+
+
+def _round(request, receipts, late, stored):
+    execution = request["execution_call_id"]
+    visible = []
+    for row in receipts:
+        if (
+            row.get("execution_call_id", row["child_call_id"]) != execution
+            or row["plan_digest"] != request["plan_digest"]
+            or row["role"] != request["role"]
+        ):
+            continue
+        visible.append(
+            {
+                "attempt_id": row["attempt_id"],
+                "state": row["state"],
+                "artifacts": _versions(row, stored),
+                "cost": row["cost"],
+                "cost_pending": row["cost_pending"],
+                "executor": {
+                    k: v
+                    for k, v in row["executor"].items()
+                    if k in ("model", "reported_model")
+                },
+            }
+        )
+    return {
+        "request": {
+            "role": request["role"],
+            "attempt_id": request["attempt_id"],
+            "version": request["reference"]["version"],
+        },
+        "receipts": visible,
+        "late": [
+            {"status": row["status"], "operation_call_id": row["operation_call_id"]}
+            for row in late
+            if row["execution_call_id"] == execution
+        ],
+    }
+
+
+async def handoffs(repo, owner, task_id):
     async with repo.transaction():
-        task = await repo.get_task(
-            task_id, owner_actor_id=owner, for_update=command is not None
-        )
-        events = await repo.list_task_events(
-            task_id, types=(ASSIGNED, RETURNED, DECIDED, LATE)
-        )
-        parents, receipts, closures, late = {}, {}, {}, {}
+        task = await repo.get_task(task_id, owner_actor_id=owner)
+        events = await repo.list_task_events(task_id, types=(ASSIGNED, RETURNED, LATE))
+        parents, receipts, late = {}, {}, {}
         for event in events:
             row = event["payload"]
-            kind = event["type"]
-            if kind == ASSIGNED:
-                children = parents.setdefault(row["parent_call_id"], {})
-                children.setdefault(row["child_call_id"], []).append(row)
-            elif kind == DECIDED:
-                closures[row["parent_call_id"]] = row
-            elif kind == RETURNED:
-                receipts.setdefault(
-                    (row["child_call_id"], row["attempt_id"]), []
-                ).append(row)
+            child = row["child_call_id"]
+            key = (child, row["attempt_id"])
+            if event["type"] == ASSIGNED:
+                if (
+                    row["task_id"] == task_id
+                    and row["plan_digest"] == task["pack_digest"]
+                ):
+                    children = parents.setdefault(row["parent_call_id"], {})
+                    children.setdefault(child, []).append(row)
+            elif event["type"] == RETURNED:
+                receipts.setdefault(key, []).append(row)
             else:
-                late.setdefault(row["attempt_id"], []).append(row)
+                late.setdefault(key, []).append(row)
+        if not parents:
+            return {"parents": []}
+        stored = {str(a["id"]): a for a in await repo.list_artifacts(task_id)}
         result = []
-        plan = expanded_plan(host_snapshot(task)) if parents else None
-        by_id = (
-            {c["id"]: c for c in await repo.list_task_calls(owner, task_id)}
-            if parents
-            else {}
-        )
+        plan = expanded_plan(host_snapshot(task))
+        by_id = {c["id"]: c for c in await repo.list_task_calls(owner, task_id)}
         for parent, children in parents.items():
+            if parent not in by_id:
+                continue
             items = []
             for child, rounds in children.items():
-                history = [
-                    {
-                        "request": r,
-                        "receipts": receipts.get((child, r["attempt_id"]), []),
-                        "late": late.get(r["attempt_id"], []),
-                    }
-                    for r in rounds
-                ]
+                history = []
+                for request in rounds:
+                    execution = by_id.get(request["execution_call_id"])
+                    if not execution or execution["parent_call_id"] != parent:
+                        continue
+                    key = (child, request["attempt_id"])
+                    history.append(
+                        _round(
+                            request, receipts.get(key, ()), late.get(key, ()), stored
+                        )
+                    )
+                if not history:
+                    continue
                 final = history[-1]["receipts"]
-                state = final[-1]["state"] if final else "CREATED"
-                evidence = digest([[h["request"], h["receipts"]] for h in history])
                 items.append(
                     {
                         "child_call_id": child,
                         "rounds": history,
-                        "state": state,
-                        "evidence_digest": evidence,
+                        "state": final[-1]["state"] if final else "CREATED",
                     }
                 )
+            if not items:
+                continue
             parent_path = tuple(by_id[parent]["detail"].get("path", []))
             expected = (
                 [
@@ -236,110 +276,13 @@ async def handoffs(repo, owner, task_id, command=None):
                 if plan
                 else []
             )
-            actual = [rounds[0]["role"] for rounds in children.values()]
+            actual = [item["rounds"][0]["request"]["role"] for item in items]
             missing = [
                 list(role)
                 for role in dict.fromkeys(map(tuple, expected))
                 if list(role) not in actual
             ]
-            parent_state = (
-                by_id[parent]["status"].upper() if parent_path else str(task["state"])
-            )
-            terminal = parent_state in TASK_TERMINAL or task["state"] in TASK_TERMINAL
-            scope = digest(
-                [
-                    task_id,
-                    task["pack_digest"],
-                    parent,
-                    parent_state,
-                    missing,
-                    [[i["child_call_id"], i["evidence_digest"]] for i in items],
-                ]
-            )
-            closed = closures.get(parent)
-            if command and parent == str(command.parent_call_id):
-                canonical = command.model_dump(mode="json")
-                canonical["decisions"].sort(key=lambda d: d["child_call_id"])
-                if closed and closed["command"] != canonical:
-                    raise IdempotencyConflict("The parent already closed this handoff")
-                if not closed:
-                    choices = {str(d.child_call_id): d for d in command.decisions}
-                    if (
-                        command.scope_digest != scope
-                        or not terminal
-                        or missing
-                        and not (command.residual or "").strip()
-                        or any(c in parents and c not in closures for c in children)
-                        or set(choices) != children.keys()
-                        or len(choices) != len(command.decisions)
-                    ):
-                        raise StaleStateVersion(
-                            "Review the terminal task and every assigned child"
-                        )
-                    for item in items:
-                        choice = choices[item["child_call_id"]]
-                        if (
-                            choice.evidence_digest != item["evidence_digest"]
-                            or choice.decision == "accept"
-                            and item["state"] != "COMPLETED"
-                            or choice.decision != "accept"
-                            and not (choice.next_owner or "").strip()
-                        ):
-                            raise StaleStateVersion(
-                                "The disposition must account for missing work and residual ownership"
-                            )
-                    closed = {
-                        "parent_call_id": parent,
-                        "writer": owner,
-                        "command": canonical,
-                        "state": task["state"],
-                        "closed_at": datetime.now(UTC).isoformat(),
-                        "missing": missing,
-                    }
-                    await repo.append_event(
-                        session_id=str(task["session_id"]),
-                        task_id=task_id,
-                        kind="task",
-                        event_type=DECIDED,
-                        payload=closed,
-                    )
             result.append(
-                {
-                    "parent_call_id": parent,
-                    "scope_digest": scope,
-                    "children": items,
-                    "can_close": not closed
-                    and terminal
-                    and all(c not in parents or c in closures for c in children),
-                    "missing": missing,
-                    "closure": closed,
-                }
+                {"parent_call_id": parent, "children": items, "missing": missing}
             )
-        if command and str(command.parent_call_id) not in parents:
-            raise NotFound("No assigned child for this parent call")
         return {"parents": result}
-
-
-async def handoff_evidence(repo, owner, task_id, child_id, artifact_id):
-    async with repo.transaction():
-        await repo.get_task(task_id, owner_actor_id=owner)
-        events = await repo.list_task_events(task_id, types=(RETURNED,))
-        for event in events:
-            receipt = event["payload"]
-            if receipt["child_call_id"] != child_id or receipt["state"] != "COMPLETED":
-                continue
-            for ref in receipt["artifacts"]:
-                if str(ref["id"]) != artifact_id:
-                    continue
-                stored = await repo.get_artifact(
-                    task_id=task_id, name=ref["name"], version=ref["version"]
-                )
-                if (
-                    stored
-                    and str(stored["id"]) == artifact_id
-                    and stored["digest"] == ref["digest"]
-                    and str(stored["attempt_id"] or "")
-                    == str(receipt["attempt_id"] or "")
-                ):
-                    return {"artifact": ref, "outputs": stored["content"]}
-        raise NotFound("No such exported artifact on this child receipt")
