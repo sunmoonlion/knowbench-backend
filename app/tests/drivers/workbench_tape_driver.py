@@ -28,12 +28,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bound_session_fixture import seed_bound_project  # noqa: E402
-from workbench_chain_driver import events_of, migrate, pump  # noqa: E402
+from workbench_chain_driver import events_of, link_device, migrate, pump  # noqa: E402
 
 from app.application.workbench.ledger import Ledger  # noqa: E402
 from app.application.workbench.runner import SandboxLink  # noqa: E402
 from app.application.workbench.session_service import SessionService  # noqa: E402
 from app.bootstrap.workbench import build_runner  # noqa: E402
+from app.domain.workbench.projects import CODEX_VERSION  # noqa: E402
 from app.infrastructure.storage.postgres import make_session_factory
 from app.infrastructure.workbench.publisher import RedisPublisher  # noqa: E402
 from app.infrastructure.workbench.repository import WorkbenchRepository  # noqa: E402
@@ -239,6 +240,7 @@ async def main() -> int:
             return 3
         cleanup.callback(shutil.rmtree, directory)
         schema = "wb_tape_" + uuid.uuid4().hex[:8]
+        device = await asyncio.to_thread(link_device, root)
         sync = create_engine(url.replace("postgresql://", "postgresql+psycopg://"))
         cleanup.callback(sync.dispose)
         with sync.begin() as c:
@@ -280,10 +282,11 @@ async def main() -> int:
                 repo = WorkbenchRepository(s)
                 async with repo.transaction():
                     env = await repo.register_environment(
+                        device_id=device,
                         owner_actor_id=OWNER,
                         name="this-box",
                         agent_version="0.1.0",
-                        codex_version="0.155.1",
+                        codex_version=CODEX_VERSION,
                         roots=[root],
                         ceiling={"sandbox": "workspace-write", "network": False},
                     )
@@ -291,7 +294,7 @@ async def main() -> int:
                         owner_actor_id=OWNER,
                         app_server_url=app_url,
                         token_ref=f"inline:{token}",
-                        codex_version="0.155.1",
+                        codex_version=CODEX_VERSION,
                     )
                     await repo.put_prefs(
                         OWNER, model=None, approval_policy="on-request"
@@ -340,7 +343,7 @@ async def main() -> int:
                 json.dumps(
                     {
                         "recorded_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-                        "codex": "0.155.1",
+                        "codex": CODEX_VERSION,
                         "model": "kimi-k3",
                         "directory": str(directory),
                         "workspace": root,

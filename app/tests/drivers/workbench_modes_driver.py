@@ -2,7 +2,7 @@
 
 工作台（账房 + runner，进程内）→ 沙箱 app-server（容器，ws + 令牌）→ 会合点 → 本地代理 → 本机文件。
 假的对面上测过的（tests/test_workbench_modes_db.py）是「发了什么」；这里看的是 Codex 拿到之后「真的照做了没有」。
-env：AGENT_TEST_DATABASE_URL、APP_SERVER_URL、APP_SERVER_TOKEN、ROOT（本机白名单目录）、ENV_KEY（默认 user-pc）
+env：AGENT_TEST_DATABASE_URL、APP_SERVER_URL、APP_SERVER_TOKEN、SUNMOON_AGENT_HOME（本次 Link 目录）、ROOT（本机白名单目录）、ENV_KEY（默认 user-pc）
 """
 
 from __future__ import annotations
@@ -21,11 +21,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bound_session_fixture import seed_bound_project  # noqa: E402
-from workbench_chain_driver import events_of, migrate, pump  # noqa: E402
+from workbench_chain_driver import events_of, link_device, migrate, pump  # noqa: E402
 
 from app.application.workbench.session_service import SessionService  # noqa: E402
 from app.application.workbench.work_conversion import WorkConversion  # noqa: E402
 from app.bootstrap.workbench import build_runner  # noqa: E402
+from app.domain.workbench.projects import CODEX_VERSION  # noqa: E402
 from app.infrastructure.storage.postgres import make_session_factory
 from app.infrastructure.workbench.publisher import RedisPublisher  # noqa: E402
 from app.infrastructure.workbench.repository import WorkbenchRepository  # noqa: E402
@@ -112,6 +113,7 @@ async def main() -> int:
     root = os.environ["ROOT"]
     env_key = os.environ.get("ENV_KEY", "user-pc")
     schema = "wb_modes_" + uuid.uuid4().hex[:8]
+    device = await asyncio.to_thread(link_device, root)
     sync = create_engine(url.replace("postgresql://", "postgresql+psycopg://"))
     with sync.begin() as c:
         c.execute(text(f'CREATE SCHEMA "{schema}"'))
@@ -143,9 +145,9 @@ async def main() -> int:
                 env = await repo.register_environment(
                     owner_actor_id=OWNER,
                     name="this-box",
-                    device_id=run_id,
+                    device_id=device,
                     agent_version="0.1.0",
-                    codex_version="0.155.1",
+                    codex_version=CODEX_VERSION,
                     roots=[root],
                     ceiling={"sandbox": "workspace-write", "network": False},
                 )
@@ -153,7 +155,7 @@ async def main() -> int:
                     owner_actor_id=OWNER,
                     app_server_url=app_url,
                     token_ref=f"inline:{token}",
-                    codex_version="0.155.1",
+                    codex_version=CODEX_VERSION,
                 )
             project = await seed_bound_project(
                 repo,
@@ -239,7 +241,7 @@ async def main() -> int:
             class LocalDirectory:
                 async def call(self, relay_user, method, params=None, **kwargs):
                     assert relay_user == "modes-driver" and method == "fs/getMetadata"
-                    assert params == {"path": str(directory), "device_id": run_id}
+                    assert params == {"path": str(directory), "device_id": device}
                     return {
                         "type": "dir"
                         if await asyncio.to_thread(directory.is_dir)

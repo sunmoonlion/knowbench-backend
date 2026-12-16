@@ -54,6 +54,7 @@ from app.domain.workbench.method_plan import AnyMethodPlan
 from app.domain.workbench.models import Budget, HandoverRequest, InteractionPrompt
 from app.domain.workbench.ordinary_expert import ORDINARY_SOURCE, ConsumerPlan
 from app.domain.workbench.packs import current_pack_version
+from app.domain.workbench.projects import link_online
 from app.domain.workbench.scheduling import ProjectLane, lane_of
 from app.domain.workbench.source_tasks import PACK_SOURCE, SourceTask
 from app.domain.workbench.states import (
@@ -291,7 +292,7 @@ class Ledger:
             environment = await self.repo.get_environment(
                 str(session["environment_id"]), owner_actor_id=owner_actor_id
             )
-            if environment.get("status") != "online":
+            if not link_online(environment):
                 raise EnvironmentOffline(
                     "the machine of this project is offline; the expert works on it",
                     environment_id=str(session["environment_id"]),
@@ -805,7 +806,7 @@ class Ledger:
             environment = await self.repo.get_environment(
                 environment_id, owner_actor_id=str(session["owner_actor_id"])
             )
-            if environment.get("status") != "online":
+            if not link_online(environment):
                 return False
             await self.transition(
                 task_id,

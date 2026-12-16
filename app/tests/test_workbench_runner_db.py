@@ -457,6 +457,7 @@ async def seed(db, fake, *, kind="work"):
         repo = WorkbenchRepository(s)
         async with repo.transaction():
             env = await repo.register_environment(
+                device_id=str(uuid.uuid4()),
                 owner_actor_id=OWNER,
                 name="pc",
                 agent_version="0.1.0",

@@ -61,7 +61,6 @@ from app.application.workbench.expert_data import (
 from app.application.workbench.expert_desk import ExpertDesk
 from app.application.workbench.interactions import answer_interaction, cancel_task
 from app.application.workbench.ledger import Ledger
-from app.application.workbench.project_service import ONLINE
 from app.application.workbench.session_service import SessionService
 from app.application.workbench.test_folders import (
     FolderRefused,
@@ -83,6 +82,7 @@ from app.domain.workbench.formal_method_execution_generated import (
     FormalMethodExecutionRequest,
 )
 from app.domain.workbench.models import HandoverRequest
+from app.domain.workbench.projects import link_online
 from app.domain.workbench.states import TASK_TERMINAL, TaskState, WaitingReason
 from app.domain.workbench.test_runs import (
     CONTRACT,
@@ -462,7 +462,7 @@ class KnowbotTestService:
                 "environment_id": str(e["id"]),
                 "name": str(e.get("name") or ""),
                 "os": e.get("os"),
-                "online": e.get("status") == ONLINE,
+                "online": link_online(e),
                 "roots": list(e.get("roots") or []),
             }
             for e in await self.repo.list_environments(owner_actor_id=actor)
@@ -885,14 +885,14 @@ class KnowbotTestConductor:
         others = tuple(
             str(e["name"])
             for e in await repo.list_environments(owner_actor_id=actor)
-            if str(e["id"]) != str(env["id"]) and e.get("status") == ONLINE
+            if str(e["id"]) != str(env["id"]) and link_online(e)
         )
         return Account(
             actor_id=actor,
             environment_id=str(env["id"]),
             project_id=project_id,
             root=root,
-            online=env.get("status") == ONLINE,
+            online=link_online(env),
             others_online=others,
         )
 

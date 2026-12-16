@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import uuid
+
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
@@ -106,6 +108,7 @@ async def authors_computer(db) -> None:  # noqa: F811
         repo = WorkbenchRepository(s)
         async with repo.transaction():
             made = await repo.register_environment(
+                device_id=str(uuid.uuid4()),
                 owner_actor_id=OWNER,
                 name="我的电脑",
                 agent_version="0.5.3",

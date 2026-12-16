@@ -94,6 +94,7 @@ from app.domain.workbench.projects import (
     CODEX_VERSION,
     THREAD_CONFIG,
     ExecutionScene,
+    link_online,
     mode_note,
     mode_of,
     orchestrator_cwd,
@@ -3659,7 +3660,7 @@ class Runner:
             online = True
             if session.get("environment_id") is not None:
                 env = await repo.get_environment(str(session["environment_id"]))
-                online = env.get("status") == "online"
+                online = link_online(env)
         legacy = dict(session.get("thread_settings") or {})
         directory = session.get("project_root")
         facts: dict[str, Any] = {
@@ -3715,7 +3716,7 @@ class Runner:
                 or task.get("cancel_requested_at") is not None
                 or task.get("active_attempt_id") is not None
                 or task.get("active_interaction_id") is not None
-                or environment.get("status") != "online"
+                or not link_online(environment)
             ):
                 return
         env_key = (session.get("thread_settings") or {}).get(

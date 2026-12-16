@@ -1,13 +1,14 @@
 """整条链的驱动：工作台（账房 + runner，进程内）→ 沙箱 app-server（容器，ws + 令牌）→ 会合点 → 本地代理 → 本机文件。
 
 不走 HTTP 与登录（路由另有 tests/test_workbench_routes.py），直接用应用层服务，验的是工作台与沙箱、代理之间的真实往来。
-env：AGENT_TEST_DATABASE_URL（*_tests 库，脚本自建 schema 跑迁移）、APP_SERVER_URL、APP_SERVER_TOKEN、ROOT（本机白名单目录）、ENV_KEY（默认 user-pc）
+env：AGENT_TEST_DATABASE_URL（*_tests 库，脚本自建 schema 跑迁移）、APP_SERVER_URL、APP_SERVER_TOKEN、SUNMOON_AGENT_HOME（本次 Link 目录）、ROOT（本机白名单目录）、ENV_KEY（默认 user-pc）
 """
 
 from __future__ import annotations
 
 import asyncio
 import importlib.util
+import json
 import os
 import os.path
 import sys
@@ -30,6 +31,7 @@ from app.application.workbench.session_service import SessionService  # noqa: E4
 from app.bootstrap.workbench import build_runner  # noqa: E402
 from app.domain.workbench.errors import WheelHeldByOther  # noqa: E402
 from app.domain.workbench.models import HandoverRequest  # noqa: E402
+from app.domain.workbench.projects import CODEX_VERSION  # noqa: E402
 from app.domain.workbench.step_view import amount as step_amount  # noqa: E402
 from app.infrastructure.storage.postgres import make_session_factory
 from app.infrastructure.workbench.publisher import RedisPublisher  # noqa: E402
@@ -101,6 +103,23 @@ async def pump(runner: Runner, seconds: float) -> None:
             await asyncio.sleep(0.3)
 
 
+def link_device(root: str) -> str:
+    """Read only the test installation selected by the integration launcher."""
+    home = os.environ.get("SUNMOON_AGENT_HOME")
+    if home:
+        config = json.loads((Path(home) / "config.json").read_text())
+        device = config.get("deviceId")
+        roots = config.get("roots")
+        if (
+            isinstance(device, str)
+            and isinstance(roots, list)
+            and os.path.abspath(root) in roots
+            and str(uuid.UUID(device, version=4)) == device
+        ):
+            return device
+    raise ValueError("Check the selected Link installation and test root")
+
+
 async def main() -> int:
     url = os.environ["AGENT_TEST_DATABASE_URL"]
     app_url = os.environ.get("APP_SERVER_URL", "ws://127.0.0.1:47800")
@@ -108,6 +127,7 @@ async def main() -> int:
     root = os.environ["ROOT"]
     env_key = os.environ.get("ENV_KEY", "user-pc")
     schema = "wb_chain_" + uuid.uuid4().hex[:8]
+    device = await asyncio.to_thread(link_device, root)
     sync = create_engine(url.replace("postgresql://", "postgresql+psycopg://"))
     with sync.begin() as c:
         c.execute(text(f'CREATE SCHEMA "{schema}"'))
@@ -132,10 +152,11 @@ async def main() -> int:
             repo = WorkbenchRepository(s)
             async with repo.transaction():
                 env = await repo.register_environment(
+                    device_id=device,
                     owner_actor_id=OWNER,
                     name="this-box",
                     agent_version="0.1.0",
-                    codex_version="0.155.1",
+                    codex_version=CODEX_VERSION,
                     roots=[root],
                     ceiling={"sandbox": "workspace-write", "network": False},
                 )
@@ -143,7 +164,7 @@ async def main() -> int:
                     owner_actor_id=OWNER,
                     app_server_url=app_url,
                     token_ref=f"inline:{token}",
-                    codex_version="0.155.1",
+                    codex_version=CODEX_VERSION,
                 )
             sid = (
                 await seed_bound_session(

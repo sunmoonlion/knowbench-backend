@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import uuid
 from decimal import Decimal
 
 import pytest
@@ -42,6 +43,7 @@ async def test_a_new_conversation_gets_its_thread_and_the_expert_finishes(db):
             repo = WorkbenchRepository(s)
             async with repo.transaction():
                 env = await repo.register_environment(
+                    device_id=str(uuid.uuid4()),
                     owner_actor_id=OWNER,
                     name="pc",
                     agent_version="0.1.0",

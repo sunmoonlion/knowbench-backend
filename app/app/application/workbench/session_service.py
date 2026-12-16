@@ -29,6 +29,7 @@ from app.domain.workbench.projects import (
     ConversationKind,
     clean_title,
     default_title,
+    link_online,
     project_dir,
 )
 from app.domain.workbench.states import Wheel
@@ -68,7 +69,7 @@ class SessionService:
         environment = await self.repo.get_environment(
             env_id, owner_actor_id=owner, for_update=True
         )
-        if environment["status"] != "online":
+        if not link_online(environment):
             raise EnvironmentOffline(
                 "reconnect the selected computer", environment_id=env_id
             )

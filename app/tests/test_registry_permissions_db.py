@@ -148,6 +148,8 @@ def test_permission_profile_obeys_local_ceiling_and_concrete_paths():
         "ceiling": {"sandbox": "read-only", "network": True},
     }
     network = {"network": {"enabled": True}}
+    assert permission_profile(network, "/work/p", env) is None
+    env["device_id"] = "selected-pc"
     assert permission_profile(network, "/work/p", env) == network
     for path in ["/work/p/../a", "/work/p/*", "/other", "relative"]:
         assert (

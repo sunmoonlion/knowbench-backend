@@ -26,11 +26,10 @@ from app.domain.workbench.errors import (
 from app.domain.workbench.projects import (
     clean_relative_path,
     clean_title,
+    link_online,
     project_dir,
     split_under_roots,
 )
-
-ONLINE = "online"
 
 
 def plain(row: dict[str, Any]) -> dict[str, Any]:
@@ -84,7 +83,7 @@ class ProjectService:
                     {
                         "environment_id": str(env["id"]),
                         "environment_name": env["name"],
-                        "online": env.get("status") == ONLINE,
+                        "online": link_online(env),
                         "root": root,
                     }
                 )
@@ -111,7 +110,7 @@ class ProjectService:
         )
         # 机器被移除（账 179）后项目还挂着它：字段不能缺，缺了前端整份清单校验不过
         row["environment_name"] = env["name"] if env is not None else "已移除的机器"
-        row["online"] = env is not None and env.get("status") == ONLINE
+        row["online"] = env is not None and link_online(env)
         return row
 
     async def create_named(
@@ -156,8 +155,7 @@ class ProjectService:
         assigned = await self.repo.assigned_environment(owner_actor_id)
         identity = await self.repo.get_relay_identity(owner_actor_id)
         if (
-            env["status"] != ONLINE
-            or not env.get("device_id")
+            not link_online(env)
             or not assigned
             or str(assigned["id"]) != environment_id
             or not identity

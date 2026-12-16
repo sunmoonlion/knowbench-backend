@@ -54,6 +54,16 @@ HANDS_ON: frozenset[ConversationKind] = frozenset(
 )
 
 
+def link_online(environment: dict[str, Any]) -> bool:
+    """A manual or legacy registration alone cannot identify the selected Link."""
+    device = environment.get("device_id")
+    return (
+        environment.get("status") == "online"
+        and isinstance(device, str)
+        and bool(device.strip())
+    )
+
+
 def is_windows_root(root: str) -> bool:
     return bool(_WINDOWS_ROOT.match(root))
 

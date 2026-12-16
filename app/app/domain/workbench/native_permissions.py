@@ -3,7 +3,11 @@
 from pathlib import PurePosixPath, PureWindowsPath
 
 from app.domain.workbench.errors import ProjectPathInvalid
-from app.domain.workbench.projects import clean_relative_path, is_windows_root
+from app.domain.workbench.projects import (
+    clean_relative_path,
+    is_windows_root,
+    link_online,
+)
 
 
 def inside(path, root):
@@ -29,7 +33,7 @@ def permission_profile(request, project, environment):
     if not isinstance(request, dict) or set(request) - {"network", "fileSystem"}:
         return None
     ceiling = environment.get("ceiling") or {}
-    if environment.get("status") != "online" or not any(
+    if not link_online(environment) or not any(
         inside(project, root) for root in environment.get("roots") or []
     ):
         return None

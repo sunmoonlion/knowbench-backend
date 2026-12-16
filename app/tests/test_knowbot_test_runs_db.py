@@ -211,6 +211,7 @@ async def setup_test_computer(db, fake) -> None:
         repo = WorkbenchRepository(s)
         async with repo.transaction():
             made = await repo.register_environment(
+                device_id=str(uuid.uuid4()),
                 owner_actor_id=OWNER,
                 name="knowbot-test",
                 agent_version="0.4.1",
@@ -623,6 +624,7 @@ async def test_tests_elsewhere_do_not_wait(db):
             repo = WorkbenchRepository(s)
             async with repo.transaction():
                 other = await repo.register_environment(
+                    device_id=str(uuid.uuid4()),
                     owner_actor_id=OWNER,
                     name="另一台",
                     agent_version="0.5.3",
@@ -830,6 +832,7 @@ async def test_an_offline_test_computer_never_starts_and_says_who_is_online(db, 
             repo = WorkbenchRepository(s)
             async with repo.transaction():
                 await repo.register_environment(
+                    device_id=str(uuid.uuid4()),
                     owner_actor_id=OWNER,
                     name="zymun",
                     agent_version="0.5.0",
@@ -1391,6 +1394,7 @@ async def users_computer(db, fake) -> str:
         repo = WorkbenchRepository(s)
         async with repo.transaction():
             env = await repo.register_environment(
+                device_id=str(uuid.uuid4()),
                 owner_actor_id=USER,
                 name="我的电脑",
                 agent_version="0.5.3",

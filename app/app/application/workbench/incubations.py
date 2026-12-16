@@ -31,7 +31,6 @@ from app.application.workbench.agent_service import AgentRefused, AgentService
 from app.application.workbench.deliverable_check import join_path
 from app.application.workbench.interactions import cancel_task
 from app.application.workbench.ledger import Ledger
-from app.application.workbench.project_service import ONLINE
 from app.application.workbench.session_service import SessionService
 from app.application.workbench.test_folders import FolderRefused
 from app.application.workbench.test_runs import queued_behind
@@ -53,6 +52,7 @@ from app.domain.workbench.incubations import (
 )
 from app.domain.workbench.models import HandoverRequest
 from app.domain.workbench.packs import INCUBATE
+from app.domain.workbench.projects import link_online
 from app.domain.workbench.states import TASK_TERMINAL, TaskState, WaitingReason
 
 log = logging.getLogger(__name__)
@@ -263,7 +263,7 @@ class AgentIncubationFolders:
                 not env
                 or str(env["id"]) != environment_id
                 or env.get("device_id") != device_id
-                or env["status"] != ONLINE
+                or not link_online(env)
                 or root not in (env.get("roots") or [])
             ):
                 return False
@@ -373,7 +373,7 @@ class IncubationConductor:
             return
         waited = (now - row["created_at"]).total_seconds()
         root = request.runner.workspace_root
-        if env.get("status") != ONLINE:
+        if not link_online(env):
             # 那台电脑不在线不开跑，免得委托落到他名下别的电脑上（同测试，账 133）
             await self._wait(repo, row, "computer_offline")
             if waited > row["timeout_seconds"]:
@@ -417,7 +417,7 @@ class IncubationConductor:
                     str(env["id"]), owner_actor_id=actor, for_update=True
                 )
                 if (
-                    current["status"] != ONLINE
+                    not link_online(current)
                     or root not in (current.get("roots") or [])
                     or current.get("device_id") != env.get("device_id")
                     or (current.get("ceiling") or {}).get("sandbox") == "read-only"

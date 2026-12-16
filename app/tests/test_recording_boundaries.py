@@ -1,3 +1,6 @@
+import json
+import uuid
+
 import pytest
 from drivers import workbench_tape_driver as driver
 from preview_samples import Company
@@ -65,3 +68,23 @@ def test_preview_observations_match_the_displayed_figures(growth, observation):
     notes = sample.note()["observations"]
     assert observation in notes[0]
     assert "40.0%" in notes[1] and "20.0%" in notes[1]
+
+
+def test_drivers_require_the_initialized_link_and_matching_workspace(
+    tmp_path, monkeypatch
+):
+    root = tmp_path / "workspace"
+    device = str(uuid.uuid4())
+    monkeypatch.delenv("SUNMOON_AGENT_HOME", raising=False)
+    with pytest.raises(ValueError):
+        driver.link_device(str(root))
+    monkeypatch.setenv("SUNMOON_AGENT_HOME", str(tmp_path))
+    config = tmp_path / "config.json"
+    for invalid in (None, "", "not-an-id", str(uuid.UUID(int=0))):
+        config.write_text(json.dumps({"deviceId": invalid, "roots": [str(root)]}))
+        with pytest.raises(ValueError):
+            driver.link_device(str(root))
+    config.write_text(json.dumps({"deviceId": device, "roots": [str(root)]}))
+    with pytest.raises(ValueError):
+        driver.link_device(str(root / "sibling"))
+    assert driver.link_device(str(root)) == device

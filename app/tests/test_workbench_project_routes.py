@@ -859,8 +859,9 @@ async def test_direct_handover_never_takes_control_of_the_source_conversation(
 
 
 @pytest.mark.parametrize("kind", ["work", "expert"])
+@pytest.mark.parametrize("missing_id", [False, True])
 async def test_start_checks_only_the_chosen_machine_and_does_not_queue_when_offline(
-    make_client, db, kind
+    make_client, db, kind, missing_id
 ):
     async with make_client(A) as http:
         env = await machine(http)
@@ -869,15 +870,39 @@ async def test_start_checks_only_the_chosen_machine_and_does_not_queue_when_offl
         args = {"project_id": made["id"], "kind": kind}
         async with db() as s:
             await s.execute(
-                text("update workbench_environments set status='offline' where id=:id"),
+                text(
+                    "update workbench_environments set device_id=null where id=:id"
+                    if missing_id
+                    else "update workbench_environments set status='offline' where id=:id"
+                ),
                 {"id": env},
             )
             await s.commit()
         refused = await http.post(url, json=args)
         assert refused.status_code == 409
         assert refused.json()["code"] == "environment_offline"
+        detail = (await http.get(f"/api/workbench/projects/{made['id']}")).json()
+        assert detail["project"]["online"] is False
+        spaces = (await http.get("/api/workbench/workspaces")).json()["workspaces"]
+        assert spaces and not any(space["online"] for space in spaces)
+        if kind == "work":
+            first = await http.post(
+                "/api/workbench/turn-requests",
+                json={
+                    **args,
+                    "request_id": str(uuid.uuid4()),
+                    "text": "核对原项目",
+                },
+            )
+            assert (
+                first.status_code == 409
+                and first.json()["code"] == "environment_offline"
+            )
         async with db() as s:
             for table in (
+                "workbench_turn_requests",
+                "workbench_turn_claims",
+                "workbench_calls",
                 "workbench_sessions",
                 "workbench_commands",
                 "workbench_budget_ledger",

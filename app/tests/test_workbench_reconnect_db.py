@@ -282,3 +282,19 @@ async def test_only_original_device_can_queue_reconnect(db, other):
     assert len(probes) == 1 and str(probes[0]["session_id"]) == sid
     assert probes[0]["payload"] == {"task_id": task, "environment_id": env}
     assert await commands(db, "task.drive") == []
+
+
+async def test_unidentified_online_record_does_not_restore_the_task(db):
+    env, _, sid, task, _ = await waiting(db)
+    async with db() as session:
+        await session.execute(
+            text("update workbench_environments set device_id=null where id=:env"),
+            {"env": env},
+        )
+        await session.commit()
+        repo = WorkbenchRepository(session)
+        assert not await Ledger(repo).resume_environment(
+            task, session_id=sid, environment_id=env
+        )
+        assert (await repo.get_task(task))["state"] == "WAITING"
+    assert await commands(db, "task.drive") == []
