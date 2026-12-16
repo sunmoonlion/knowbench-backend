@@ -16,7 +16,7 @@ from app.application.workbench.formal_expert_intake import (
 from app.application.workbench.preparation_accounts import account_choices
 from app.domain.workbench.errors import NotFound, StaleStateVersion
 from app.domain.workbench.match_requirements import digest
-from app.domain.workbench.ordinary_expert import CONFIRMED, MaterialPin
+from app.domain.workbench.ordinary_expert import CONFIRMED, ExecutionScope, MaterialPin
 
 PREPARATION = "task/formal_expert_preparation"
 Digest = Annotated[str, Field(pattern=r"^sha256:[a-f0-9]{64}$")]
@@ -29,7 +29,15 @@ class Strict(BaseModel):
 class ExecutionConfirmation(Strict):
     revision: int = Field(strict=True, gt=0)
     preview_digest: Digest
+    resources: tuple[ExecutionScope, ...] = Field(min_length=1, max_length=1000)
     approved_actions: tuple[Digest, ...] = Field(default=(), max_length=1000)
+
+    @field_validator("resources")
+    @classmethod
+    def unique_scopes(cls, items):
+        if len(items) != len({item.scope_id for item in items}):
+            raise ValueError("Duplicate resource selection")
+        return tuple(sorted(items, key=lambda item: item.scope_id))
 
     @field_validator("approved_actions")
     @classmethod
@@ -363,6 +371,9 @@ async def prepare(
             from app.application.workbench.business_actions import offer_actions
 
             preview["dispatch_gap"] = unavailable
+            from app.application.workbench.execution_permissions import offer_scopes
+
+            offer_scopes(owner, preview, sources)
             offer_actions(owner, task, definition, graph, preview, sources)
             preview["preview_digest"] = digest(
                 [preview, [s.fingerprint() for s in sources.values()]]
@@ -398,6 +409,7 @@ async def prepare(
                     preview,
                     sources,
                     temporary=is_temp,
+                    resources=submission.resources,
                     approved_actions=submission.approved_actions,
                 )
             return preview

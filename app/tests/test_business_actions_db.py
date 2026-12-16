@@ -40,7 +40,11 @@ async def test_early_then_dispatch(db, monkeypatch, revoke):
             "unresolved",
             "platform",
         ], actions
-        body = {"revision": 1, "preview_digest": view["preview_digest"]}
+        body = {
+            "revision": 1,
+            "resources": [{"scope_id": s["resource_id"]} for s in view["steps"]],
+            "preview_digest": view["preview_digest"],
+        }
         target = actions[0]["action_id"]
         for foreign in [
             "sha256:" + "f" * 64,
@@ -288,6 +292,7 @@ async def test_only_selected_repeated_reads_and_original_bulk_list(db, monkeypat
         chosen = [key for index, key in enumerate(targets) if index != 2]
         body = {
             "revision": 1,
+            "resources": [{"scope_id": s["resource_id"]} for s in view["steps"]],
             "preview_digest": view["preview_digest"],
             "approved_actions": chosen,
         }
@@ -419,7 +424,11 @@ async def test_manual_read_then_approved_script_does_not_approve_send(db, monkey
             "eligible",
             "platform",
         ], view.get("issues")
-        body = {"revision": 1, "preview_digest": view["preview_digest"]}
+        body = {
+            "revision": 1,
+            "resources": [{"scope_id": s["resource_id"]} for s in view["steps"]],
+            "preview_digest": view["preview_digest"],
+        }
         assert (
             await client.put(
                 path + "/execution",
@@ -484,7 +493,9 @@ async def test_manual_read_then_approved_script_does_not_approve_send(db, monkey
 async def test_expiry_between_preview_and_withdrawal_requires_a_fresh_decision(
     db, monkeypatch
 ):
-    from sqlalchemy import text
+    from datetime import UTC, datetime, timedelta
+
+    from app.application.workbench import business_actions, business_revocation
 
     _, expert, leaves, factory, _ = await mixed_expert(db, "success", early=True)
     refs = {expert.reference, *(leaf.reference for leaf in leaves)}
@@ -497,6 +508,7 @@ async def test_expiry_between_preview_and_withdrawal_requires_a_fresh_decision(
             path + "/execution",
             json={
                 "revision": 1,
+                "resources": [{"scope_id": s["resource_id"]} for s in view["steps"]],
                 "preview_digest": view["preview_digest"],
                 "approved_actions": [choice],
             },
@@ -507,13 +519,13 @@ async def test_expiry_between_preview_and_withdrawal_requires_a_fresh_decision(
             await client.post(base + "/withdrawal-preview", json={"scope": "remaining"})
         ).json()
         assert len(impact["items"]) == 1
-        async with db.begin() as session:
-            await session.execute(
-                text(
-                    "UPDATE workbench_tasks SET created_at=clock_timestamp()-interval '25 hours' WHERE id=:id"
-                ),
-                {"id": task},
-            )
+
+        # Only the business approval expires. The resource permission is still valid.
+        def expired(task, plan):
+            return datetime.now(UTC) - timedelta(minutes=1)
+
+        for module in (business_revocation, business_actions):
+            monkeypatch.setattr(module, "approval_deadline", expired)
         receipt = (
             await client.put(base + "/withdrawal", json=impact["confirmation"])
         ).json()
@@ -532,3 +544,161 @@ async def test_expiry_between_preview_and_withdrawal_requires_a_fresh_decision(
             assert call["status"] == "awaiting_approval"
             opened = await repo.get_interaction(str(call["interaction_id"]))
             assert opened["prompt"]["subject"]["approval_reason"] == "out_of_scope"
+
+
+@pytest.mark.parametrize("loss", ["expiry", "withdraw", "both"])
+async def test_resource_scope_before_any_attempt(db, monkeypatch, loss):
+    withdraw = loss == "withdraw"
+    elapsed = 0 if withdraw else 1500 if loss == "both" else 11
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy import text
+
+    _, expert, leaves, factory, _ = await mixed_expert(db, "success", early=True)
+    refs = {expert.reference, *(v.reference for v in leaves)}
+    async with selected_match(db, monkeypatch, expert, refs, OWNER, factory) as match:
+        client, path, selected, runner, _, _ = match
+        view = await prepare_review(client, path, selected)
+        assert view["resource_hours"] == 24
+        required = [{"scope_id": s["resource_id"]} for s in view["steps"]]
+        assert len({s["scope_id"] for s in required}) == 3
+        url = path + "/execution"
+        base = {
+            "revision": 1,
+            "preview_digest": view["preview_digest"],
+            "approved_actions": [view["steps"][0]["business_approval"]["action_id"]],
+        }
+        assert (await client.put(url, json=base)).status_code == 422
+        until = (datetime.now(UTC) + timedelta(hours=2)).isoformat()
+        for status, items in (
+            (409, required[:1]),
+            (422, required + required[:1]),
+            (409, [{"scope_id": "sha256:" + "a" * 64}, *required[1:]]),
+            (422, [{**required[0], "minutes": 1, "until": until}, *required[1:]]),
+            (409, [{**required[0], "until": "2020-01-01T00:00:00Z"}, *required[1:]]),
+            (422, [{**required[0], "until": "2030-01-01T00:00:00"}, *required[1:]]),
+        ):
+            assert (
+                await client.put(url, json={**base, "resources": items})
+            ).status_code == status
+        items = [
+            {**required[0], "minutes": 10},
+            {**required[1], "until": until},
+            required[2],
+        ]
+        body = {**base, "resources": items}
+        created = await client.put(url, json=body)
+        assert created.status_code == 200, created.text
+        task = created.json()["task_id"]
+        assert (
+            await client.put(url, json={**base, "resources": items[::-1]})
+        ).json() == created.json()
+        assert (
+            await client.put(url, json={**base, "resources": required})
+        ).status_code == 409
+        endpoint = f"/api/workbench/tasks/{task}/resource-permissions"
+        read = await client.get(endpoint)
+        assert read.status_code == 200, read.text
+        groups = sorted(read.json()["requests"], key=lambda g: g["paths"][0]["index"])
+        steps = [g["paths"][0] for g in groups]
+        assert len(steps) == 3 and all(
+            p["actions"] == ["withdraw"] and p["status"] == "active" for p in steps
+        ), steps
+        dates = [datetime.fromisoformat(p["expires_at"]) for p in steps]
+        assert dates[1] == datetime.fromisoformat(until)
+        assert dates[2] - dates[0] == timedelta(minutes=1430)
+        if withdraw:
+            record = {
+                "operation_id": str(uuid4()),
+                "action": "withdraw",
+                "request_id": groups[0]["request_id"],
+                "revision": groups[0]["revision"],
+                "contexts": [steps[0]["context"]],
+            }
+            response = await client.post(endpoint + "/decisions", json=record)
+            assert response.status_code == 200, response.text
+            assert (
+                await client.post(endpoint + "/decisions", json=record)
+            ).json() == response.json()
+        else:
+            async with db.begin() as session:
+                await session.execute(
+                    text(
+                        "UPDATE workbench_tasks SET created_at=created_at-:minutes*interval '1 minute' WHERE id=:id"
+                    ),
+                    {"id": task, "minutes": elapsed},
+                )
+        await drive(runner)
+        recheck = (await client.get(endpoint)).json()
+        statuses = {
+            g["paths"][0]["context"]: g["paths"][0]["status"]
+            for g in recheck["requests"]
+        }
+        assert [statuses[p["context"]] for p in steps] == [
+            "withdrawn" if withdraw else "expired",
+            "expired" if loss == "both" else "active",
+            "expired" if loss == "both" else "active",
+        ]
+        async with db() as session:
+            repo = WorkbenchRepository(session)
+            assert not any(
+                c["kind"] != "method" for c in await repo.list_task_calls(OWNER, task)
+            )
+            assert (await repo.get_task(task))["state"] == "WAITING"
+        group = next(g for g in recheck["requests"] if g["paths"][0]["current"])
+        assert group["waiting"]
+        approved = {
+            "operation_id": str(uuid4()),
+            "action": "grant",
+            "request_id": group["request_id"],
+            "revision": group["revision"],
+            "contexts": [steps[0]["context"]],
+            "expires_at": until,
+        }
+        changed = await client.post(
+            endpoint + "/decisions",
+            json={**approved, "choice": {"tools": ["another account"]}},
+        )
+        assert changed.status_code in (400, 403, 409, 422)
+        approved_response = await client.post(endpoint + "/decisions", json=approved)
+        assert approved_response.status_code == 200, approved_response.text
+        assert approved_response.json()["resumed"]
+        assert (
+            await client.post(endpoint + "/decisions", json=approved)
+        ).json() == approved_response.json()
+        await drive(runner)
+        async with db() as session:
+            repo = WorkbenchRepository(session)
+            calls = await repo.list_task_calls(OWNER, task)
+            if loss == "both":
+                (pending,) = [c for c in calls if c["kind"] != "method"]
+                assert pending["status"] == "awaiting_approval"
+                assert (await repo.get_interaction(str(pending["interaction_id"])))[
+                    "prompt"
+                ]["subject"]["approval_reason"] == "out_of_scope"
+                return
+            assert (
+                sum(c["kind"] != "method" and c["status"] == "succeeded" for c in calls)
+                == 1
+            )
+        grants = await client.post(
+            "/api/workbench/method-skill-center/grants/search",
+            json={"task_id": task, "view": "all"},
+        )
+        assert grants.status_code == 200, grants.text
+        assert grants.json()["unverified"] == 0
+        assert grants.json()["matched"] == 4
+        history = [
+            g
+            for g in grants.json()["items"]
+            if g["paths"][0]["context"] == steps[0]["context"]
+        ]
+        assert len(history) == 2
+        old = next(g for g in history if g["basis"] == "formal")
+        assert old["paths"][0]["state"] == ("withdrawn" if withdraw else "expired")
+        assert datetime.fromisoformat(old["expires_at"]) == dates[0] - timedelta(
+            minutes=elapsed
+        )
+        replacement = next(g for g in history if g["basis"] == "decision")
+        assert replacement["grant_id"] == approved["operation_id"]
+        assert replacement["paths"][0]["state"] == "ended"

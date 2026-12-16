@@ -340,7 +340,11 @@ async def test_author_strict_then_ordinary_cross_family(
         ]
         confirmed = await client.put(
             path + "/execution",
-            json={"revision": 1, "preview_digest": preview["preview_digest"]},
+            json={
+                "revision": 1,
+                "resources": [{"scope_id": s["resource_id"]} for s in preview["steps"]],
+                "preview_digest": preview["preview_digest"],
+            },
         )
         assert confirmed.status_code == 200, confirmed.text
         task = confirmed.json()["task_id"]

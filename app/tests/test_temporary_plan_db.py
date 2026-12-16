@@ -114,7 +114,11 @@ async def test_empty_intake_temporary_plan_runs_only_after_confirmation(
         assert not ctx.remote.calls
         ack = await client.put(
             path + "/execution",
-            json={"revision": 1, "preview_digest": view["preview_digest"]},
+            json={
+                "revision": 1,
+                "resources": [{"scope_id": s["resource_id"]} for s in view["steps"]],
+                "preview_digest": view["preview_digest"],
+            },
         )
         assert ack.status_code == 200, ack.text
         tid = ack.json()["task_id"]

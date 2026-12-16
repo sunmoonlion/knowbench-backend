@@ -103,7 +103,13 @@ async def test_confirmed_metered_leaf(
         assert (
             await client.put(
                 path + "/execution",
-                json={"revision": 1, "preview_digest": small["preview_digest"]},
+                json={
+                    "revision": 1,
+                    "resources": [
+                        {"scope_id": s["resource_id"]} for s in small["steps"]
+                    ],
+                    "preview_digest": small["preview_digest"],
+                },
             )
         ).status_code == 409
         assert (
@@ -145,12 +151,22 @@ async def test_confirmed_metered_leaf(
             assert (
                 await client.put(
                     path + "/execution",
-                    json={"revision": 2, "preview_digest": view["preview_digest"]},
+                    json={
+                        "revision": 2,
+                        "resources": [
+                            {"scope_id": s["resource_id"]} for s in view["steps"]
+                        ],
+                        "preview_digest": view["preview_digest"],
+                    },
                 )
             ).status_code == 409
             async with db() as session, session.begin():
                 await WorkbenchRepository(session).save_reviewer_preference(OWNER, None)
-        body = {"revision": 2, "preview_digest": view["preview_digest"]}
+        body = {
+            "revision": 2,
+            "resources": [{"scope_id": s["resource_id"]} for s in view["steps"]],
+            "preview_digest": view["preview_digest"],
+        }
         enabled = False
         disabled = (await client.get(path + "/execution-preview?revision=2")).json()
         assert any(i["code"] == "driver_unavailable" for i in disabled["issues"])

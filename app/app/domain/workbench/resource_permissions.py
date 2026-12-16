@@ -98,6 +98,7 @@ class ResourceRequest(Strict):
     paths: list[ResourcePath]
     deadline: AwareDatetime
     waiting: bool
+    fixed: bool
 
 
 class ResourceReceipt(Strict):

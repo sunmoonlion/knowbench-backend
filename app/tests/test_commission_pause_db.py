@@ -305,7 +305,11 @@ async def test_ordinary_steps_only_proceed_after_owner_resume(db, monkeypatch, s
         preview = await prepare_review(client, path, selected)
         done = await client.put(
             path + "/execution",
-            json={"revision": 1, "preview_digest": preview["preview_digest"]},
+            json={
+                "revision": 1,
+                "resources": [{"scope_id": s["resource_id"]} for s in preview["steps"]],
+                "preview_digest": preview["preview_digest"],
+            },
         )
         assert done.status_code == 200
         tid = done.json()["task_id"]
@@ -548,6 +552,7 @@ async def test_pause_after_claim_but_before_adapter_send(
             path + "/execution",
             json={
                 "revision": 1,
+                "resources": [{"scope_id": s["resource_id"]} for s in preview["steps"]],
                 "preview_digest": preview["preview_digest"],
                 "approved_actions": [target] if early else [],
             },

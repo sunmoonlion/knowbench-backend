@@ -262,6 +262,7 @@ async def inspect_resources(service, owner, task, session, rows, assets):
                 paths=[],
                 deadline=now + timedelta(hours=METHOD_SCOPE_HOURS),
                 waiting=False,
+                fixed=False,
             )
         group = grouped[signature]
         state = await path_status(service, owner, scope, entry, assets)
@@ -420,6 +421,8 @@ async def decide_resource(service, owner, task_id, body: ResourceDecision):
 
                 await withdraw_formal(repo, owner, task, scope, k)
                 entry = {}
+            elif body.action == "withdraw" and "execution" in scope:
+                entry = {}
             elif body.action == "withdraw":
                 await service.withdraw_path(
                     owner,
@@ -430,6 +433,12 @@ async def decide_resource(service, owner, task_id, body: ResourceDecision):
                     reason="owner_permission_revoked",
                 )
                 entry = current[k]
+            elif body.action in ("grant", "reconsider") and "execution" in scope:
+                from app.application.workbench.execution_permissions import (
+                    renew_permission,
+                )
+
+                entry, expiry = renew_permission(body, scope, group, now)
             elif body.action == "refuse":
                 entry = {}
             else:

@@ -57,7 +57,11 @@ async def ordinary_read(db, monkeypatch, factory, chain, library, *, changed_rec
         assert (
             await client.put(
                 path + "/execution",
-                json={"revision": 1, "preview_digest": bad["preview_digest"]},
+                json={
+                    "revision": 1,
+                    "resources": [{"scope_id": s["resource_id"]} for s in bad["steps"]],
+                    "preview_digest": bad["preview_digest"],
+                },
             )
         ).status_code == 409
         assert (
@@ -70,7 +74,11 @@ async def ordinary_read(db, monkeypatch, factory, chain, library, *, changed_rec
             material_slot: pin["material_id"],
             "version_no": 1,
         }
-        submit = {"revision": 2, "preview_digest": view["preview_digest"]}
+        submit = {
+            "revision": 2,
+            "resources": [{"scope_id": s["resource_id"]} for s in view["steps"]],
+            "preview_digest": view["preview_digest"],
+        }
         response = await client.put(path + "/execution", json=submit)
         assert response.status_code == 200, response.text
         task_id = response.json()["task_id"]

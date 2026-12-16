@@ -263,6 +263,12 @@ def test_frontier_guard_skip_projection_lens_and_collect_pack_execution():
     assert [r.passed for r in v0_bad] == [False, False]
 
 
+def grants_for(*slots):
+    from app.domain.workbench.match_requirements import digest
+
+    return {slot: {"scope_id": digest(["grant", slot])} for slot in slots}
+
+
 def per_action(*slots):
     from app.domain.workbench.match_requirements import digest
 
@@ -336,6 +342,7 @@ def test_envelope_authorization_eligibility_and_multi_account_slot_sources():
             ),
         ),
         slot_sources={"second_b": src_b},
+        resources=grants_for("first_a", "second_b"),
         business_actions=per_action("first_a", "second_b"),
         policies={"first_a": "p1", "second_b": "p2"},
     )
@@ -580,6 +587,7 @@ async def test_recursive_root_expert_enforces_root_v0_checks_and_exports(monkeyp
                 ),
             ),
         ),
+        resources=grants_for(plan_slot(("sub", "only"), nested=True)),
         business_actions=per_action(plan_slot(("sub", "only"), nested=True)),
         policies={plan_slot(("sub", "only"), nested=True): "p1"},
         scope_hours=1,

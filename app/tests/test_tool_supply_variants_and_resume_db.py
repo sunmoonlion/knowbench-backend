@@ -939,6 +939,7 @@ async def test_slot_source_policy_enforced_in_consumer_plan(db):
             match_task_id=uuid4(),
             preparation_revision=1,
             preview_digest="sha256:" + "a" * 64,
+            resources={"raw_q01": {"scope_id": "sha256:" + "3" * 64}},
             reference=MethodRef(
                 method_id=uuid4(),
                 version=1,
@@ -979,6 +980,7 @@ async def test_slot_source_policy_enforced_in_consumer_plan(db):
             match_task_id=uuid4(),
             preparation_revision=1,
             preview_digest="sha256:" + "a" * 64,
+            resources={"raw_q01": {"scope_id": "sha256:" + "3" * 64}},
             reference=MethodRef(
                 method_id=uuid4(),
                 version=1,
@@ -1318,7 +1320,13 @@ async def test_cross_account_buyer_executes_supply_variant_with_interrupt_resume
 
             exec_resp = await client.put(
                 path + "/execution",
-                json={"revision": 1, "preview_digest": preview["preview_digest"]},
+                json={
+                    "revision": 1,
+                    "resources": [
+                        {"scope_id": s["resource_id"]} for s in preview["steps"]
+                    ],
+                    "preview_digest": preview["preview_digest"],
+                },
             )
             assert exec_resp.status_code == 200, exec_resp.text
             task_id = exec_resp.json()["task_id"]

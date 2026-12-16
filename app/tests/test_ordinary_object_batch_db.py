@@ -171,7 +171,11 @@ async def test_fixed_list_and_missing_object(db, monkeypatch, policy, expire):
             and [m["object_id"] for m in preview["object_batch"]["members"]]
             and len(preview["steps"]) == 3
         ), preview
-        body = {"preview_digest": preview["preview_digest"], "revision": 1}
+        body = {
+            "resources": [{"scope_id": s["resource_id"]} for s in preview["steps"]],
+            "preview_digest": preview["preview_digest"],
+            "revision": 1,
+        }
         r = await client.put(path + "/execution", json=body)
         r.raise_for_status()
         task = r.json()["task_id"]

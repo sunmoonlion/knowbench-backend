@@ -72,7 +72,11 @@ async def test_partial_receipt_after_interrupted_join(db, monkeypatch, failure):
         preview = (await client.get(path + "/execution-preview?revision=1")).json()
         result = await client.put(
             path + "/execution",
-            json={"revision": 1, "preview_digest": preview["preview_digest"]},
+            json={
+                "revision": 1,
+                "resources": [{"scope_id": s["resource_id"]} for s in preview["steps"]],
+                "preview_digest": preview["preview_digest"],
+            },
         )
         result.raise_for_status()
         task = result.json()["task_id"]

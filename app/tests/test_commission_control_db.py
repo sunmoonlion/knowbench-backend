@@ -262,7 +262,11 @@ async def test_cancel_managed_call_before_dispatch(db, monkeypatch, stage):
         preview = await prepare_review(client, path, selected)
         done = await client.put(
             path + "/execution",
-            json={"revision": 1, "preview_digest": preview["preview_digest"]},
+            json={
+                "revision": 1,
+                "resources": [{"scope_id": s["resource_id"]} for s in preview["steps"]],
+                "preview_digest": preview["preview_digest"],
+            },
         )
         assert done.status_code == 200
         task = done.json()["task_id"]

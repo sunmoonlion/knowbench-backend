@@ -339,7 +339,11 @@ class FormalOrchestrationExecution:
                     waiting = await repo.get_interaction(
                         str(task["active_interaction_id"])
                     )
-                    if waiting["kind"] in (ADJUDICATE, CHANGE_ROUTE):
+                    if waiting["kind"] in (
+                        ADJUDICATE,
+                        CHANGE_ROUTE,
+                        "resource_permission",
+                    ):
                         return task["state"]
                 snapshot = host_snapshot(task)
                 steps = execution_steps(snapshot)
@@ -368,6 +372,19 @@ class FormalOrchestrationExecution:
                 slot = execution_slot(snapshot, index)
                 active = task.get("active_attempt_id")
                 if active is None:
+                    from app.domain.workbench.ordinary_expert import ConsumerPlan
+
+                    if isinstance(snapshot, ConsumerPlan):
+                        from app.application.workbench.execution_permissions import (
+                            wait_for_scope,
+                        )
+
+                        if task["state"] == TaskState.WAITING:
+                            return task["state"]
+                        if await wait_for_scope(
+                            repo, str(task["owner_actor_id"]), task, snapshot
+                        ):
+                            return TaskState.WAITING
                     attempts = await repo.list_attempts(task_id)
                     if any((a.get("refs") or {}).get("slot") == slot for a in attempts):
                         return (

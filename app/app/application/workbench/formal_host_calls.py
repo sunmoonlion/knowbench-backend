@@ -1100,6 +1100,13 @@ class FormalHostCalls:
             expiry = interaction["expires_at"]
         if context.scopes:
             expiry = min(expiry, context.scopes[0].expires_at)
+        snapshot = host_snapshot(context.task)
+        if isinstance(snapshot, ConsumerPlan):
+            from app.application.workbench.execution_permissions import check_scope
+
+            expiry = min(
+                expiry, await check_scope(self.repo, owner, context.task, snapshot)
+            )
         if expiry <= datetime.now(UTC):
             raise CapabilityError("Formal action approval expired")
         declared = context.access["requirement"]

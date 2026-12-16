@@ -102,6 +102,7 @@ async def test_frozen_input_selects_one_nested_expert(db, monkeypatch):
             ).json()
             confirmation = {
                 "revision": revision,
+                "resources": [{"scope_id": s["resource_id"]} for s in preview["steps"]],
                 "preview_digest": preview["preview_digest"],
             }
             if revision == 1:
@@ -110,6 +111,14 @@ async def test_frozen_input_selects_one_nested_expert(db, monkeypatch):
                 )
                 assert (
                     await client.put(path + "/execution", json=confirmation)
+                ).status_code == 422
+                assert not confirmation["resources"]
+                forged = {
+                    **confirmation,
+                    "resources": [{"scope_id": "sha256:" + "1" * 64}],
+                }
+                assert (
+                    await client.put(path + "/execution", json=forged)
                 ).status_code == 409
         assert not preview["issues"] and not preview["dispatch_gap"], preview
         assert [n["reference"] for n in preview["subexperts"]] == refs[1:]

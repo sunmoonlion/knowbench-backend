@@ -1,9 +1,10 @@
 """The consumer's confirmed fixed plan, pinned to an ordinary match and local sources."""
 
+from datetime import datetime, timedelta
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import Field, PrivateAttr, model_validator
+from pydantic import AwareDatetime, Field, PrivateAttr, model_validator
 
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.formal_method_admission_generated import (
@@ -62,6 +63,32 @@ def decision_ref(task, action):
     )
 
 
+class ExecutionScope(Strict):
+    """The owner's limit on one required path. Relative limits start at confirmation."""
+
+    scope_id: Digest
+    until: AwareDatetime | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    minutes: int | None = Field(
+        default=None, strict=True, gt=0, le=1440, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def single_limit(self):
+        if self.until is not None and self.minutes is not None:
+            raise ValueError("Choose one time limit per path")
+        return self
+
+    def deadline(self, start: datetime) -> datetime:
+        from app.domain.workbench.method_authorization import METHOD_SCOPE_HOURS
+
+        cap = start + timedelta(hours=METHOD_SCOPE_HOURS)
+        if self.minutes is not None:
+            return min(cap, start + timedelta(minutes=self.minutes))
+        return min(cap, self.until) if self.until is not None else cap
+
+
 class ConsumerPlan(Strict):
     runtime_contract: Literal["knowbench/formal-expert/v1"] = (
         "knowbench/formal-expert/v1"
@@ -80,6 +107,7 @@ class ConsumerPlan(Strict):
     slot_sources: dict[str, FormalMethodSource] = Field(
         default_factory=dict, exclude_if=lambda value: not value
     )
+    resources: dict[str, ExecutionScope]
     business_actions: dict[str, BusinessAction]
     scope_hours: int | None = Field(
         default=None, strict=True, gt=0, exclude_if=lambda value: value is None
@@ -146,6 +174,10 @@ class ConsumerPlan(Strict):
             {a.action_id for a in self.business_actions.values()}
         ) != len(self.business_actions):
             raise ValueError("Expected one decision for each confirmed operation")
+        if self.resources.keys() != self.policies.keys() or len(
+            {s.scope_id for s in self.resources.values()}
+        ) != len(self.resources):
+            raise ValueError("Expected a distinct resource decision for each step")
         reads = set()
         for leaf in graph.leaf_nodes:
             procedure = leaf.definition.procedure

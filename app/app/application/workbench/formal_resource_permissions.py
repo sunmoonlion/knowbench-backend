@@ -1,4 +1,4 @@
-"""Formal calls are issued by their original approval. Here one can only withdraw."""
+"""Project ordinary path decisions and the exact grants on individual formal calls."""
 
 from collections import Counter
 
@@ -9,6 +9,16 @@ from app.domain.workbench.resource_permissions import ResourcePath, ResourceRequ
 
 
 async def formal_grants(repo, owner, task, calls, last, now, closed):
+    from app.domain.workbench.ordinary_expert import ORDINARY_SOURCE
+
+    if task.get("pack_source") == ORDINARY_SOURCE:
+        from app.application.workbench.execution_permissions import execution_grants
+
+        async for result in execution_grants(
+            repo, owner, task, calls, last, now, closed
+        ):
+            yield result
+        return
     task_id = str(task["id"])
     methods = {c["id"]: c for c in calls if c["kind"] == "method"}
     records = await repo.list_task_events(
@@ -79,6 +89,7 @@ async def formal_grants(repo, owner, task, calls, last, now, closed):
             paths=[path],
             deadline=grant.expires_at,
             waiting=False,
+            fixed=True,
         )
         yield (
             group,

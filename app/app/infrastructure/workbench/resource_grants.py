@@ -34,7 +34,8 @@ class ResourceGrantsRepository:
              AND NOT {_test_session("s")} AND NOT {_test_task("t")}
              AND (s.project_id IS NULL OR EXISTS(SELECT FROM workbench_projects p
                   WHERE p.id=s.project_id AND p.owner_actor_id=:owner AND p.purpose<>'knowlab-test'))
-             AND (EXISTS(SELECT FROM workbench_task_resource_decisions d
+             AND (t.pack_source='formal-expert'
+               OR EXISTS(SELECT FROM workbench_task_resource_decisions d
                           WHERE d.task_id=t.id AND d.actor_id=:owner)
                OR EXISTS(SELECT FROM workbench_session_events e WHERE e.task_id=t.id
                   AND e.session_id=s.id AND e.event_type='method/permissionsConfirmed')

@@ -127,7 +127,11 @@ async def test_normal_execution_uses_confirmed_revision_and_per_step_approval(
                     "step": ["first"],
                     "output": "final_receipt",
                 }
-            body = {"revision": 1, "preview_digest": view["preview_digest"]}
+            body = {
+                "revision": 1,
+                "resources": [{"scope_id": s["resource_id"]} for s in view["steps"]],
+                "preview_digest": view["preview_digest"],
+            }
             refused = await client.put(
                 path + "/execution",
                 json={**body, "preview_digest": "sha256:" + "0" * 64},

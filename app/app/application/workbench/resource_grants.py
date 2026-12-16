@@ -264,43 +264,101 @@ async def _task(svc, owner, task_id, assets, items, gaps):
         if not page.closed and not path.completed and path.status != "active":
             gaps.append(GrantGap(name=path.title, state=path.status, task_id=task_id))
         scope = scopes[ctx]
-        if "formal" not in scope:
+        if "execution" in scope:
+            grant_id, revision = scope["execution"], scope["revision"]
+            requirements = scope["requirements"] or [None]
+        elif "formal" in scope:
+            original = scope["original"]
+            grant_id, revision = original.call_id, original.revision
+            requirements = [original.grants[0].requirement]
+        else:
             continue
-        original = scope["original"]
-        req = original.grants[0].requirement
         asset = index.get(str(scope["asset_id"]))
         state = (
             "ended"
             if path.status == "active" and (page.closed or path.completed)
             else path.status
         )
-        items.append(
-            Grant(
-                basis="formal",
-                grant_id=original.call_id,
-                revision=str(original.revision),
-                task_id=task_id,
-                session_id=UUID(sid),
-                decided_at=scope["issued_at"],
-                expires_at=path.expires_at,
-                paths=[
-                    GrantPath(
-                        name=asset["name"] if asset else req.capability_ref,
-                        asset_id=asset["id"] if asset else None,
-                        version=req.version,
-                        entry=", ".join(req.operations),
-                        purpose=req.data_transfer.purpose,
-                        destination=req.data_transfer.destination,
-                        fields=list(req.data_transfer.argument_fields),
-                        state=state,
-                        effect=scope["effect"],
-                        step=path.title,
-                        context=ctx,
-                        expires_at=path.expires_at,
-                    )
-                ],
-            )
+        original_grant = Grant(
+            basis="formal",
+            grant_id=grant_id,
+            revision=str(revision),
+            task_id=task_id,
+            session_id=UUID(sid),
+            decided_at=scope["issued_at"],
+            expires_at=path.expires_at,
+            paths=[
+                GrantPath(
+                    name=asset["name"]
+                    if asset
+                    else req.capability_ref
+                    if req
+                    else path.title,
+                    account=asset["detail"].get("account_label") if asset else None,
+                    asset_id=asset["id"] if asset else None,
+                    version=req.version if req else scope["version"],
+                    entry=", ".join(req.operations) if req else scope["entry"],
+                    purpose=req.data_transfer.purpose if req else path.title,
+                    destination=req.data_transfer.destination if req else None,
+                    fields=list(req.data_transfer.argument_fields) if req else [],
+                    state=state,
+                    effect=scope["effect"],
+                    step=path.title,
+                    context=ctx,
+                    expires_at=path.expires_at,
+                )
+                for req in requirements
+            ],
         )
+        if "execution" in scope:
+            items.extend(_execution_history(original_grant, scope, ctx, page.history))
+        else:
+            items.append(original_grant)
+
+
+def _execution_history(original, scope, ctx, history):
+    """Keep initial consent and each renewal distinct, even after the path ends."""
+    grant = original
+    deadline = scope["original_deadline"]
+    for receipt in history:
+        if ctx not in receipt.steps:
+            continue
+        if grant:
+            state = (
+                "expired"
+                if deadline <= receipt.decided_at
+                else "withdrawn"
+                if receipt.action == "withdraw"
+                else "replaced"
+            )
+            yield grant.model_copy(
+                update={
+                    "expires_at": deadline,
+                    "paths": [
+                        p.model_copy(
+                            update={
+                                "state": state,
+                                "expires_at": deadline,
+                                "changed_at": receipt.decided_at,
+                            }
+                        )
+                        for p in grant.paths
+                    ],
+                }
+            )
+            grant = None
+        if receipt.action in ("grant", "reconsider"):
+            deadline = receipt.deadlines[ctx]
+            grant = original.model_copy(
+                update={
+                    "basis": "decision",
+                    "grant_id": receipt.operation_id,
+                    "revision": str(receipt.revision),
+                    "decided_at": receipt.decided_at,
+                }
+            )
+    if grant:
+        yield grant
 
 
 def _session_grant(row, index, now):

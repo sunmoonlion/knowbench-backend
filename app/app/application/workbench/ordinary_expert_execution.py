@@ -52,7 +52,8 @@ async def confirm_execution(
     sources,
     *,
     temporary=False,
-    approved_actions=(),
+    resources,
+    approved_actions,
 ):
     methods = {}
     slot_sources = {}
@@ -79,6 +80,7 @@ async def confirm_execution(
         else:
             methods[node.reference] = method
     from app.application.workbench.business_actions import decisions
+    from app.application.workbench.execution_permissions import confirm_scopes
 
     plan = ConsumerPlan(
         temporary=temporary,
@@ -92,6 +94,7 @@ async def confirm_execution(
         arguments=preview["bindings"]["values"],
         dependencies=tuple(methods.values()),
         slot_sources=slot_sources,
+        resources=confirm_scopes(preview, nested, resources),
         business_actions=decisions(preview, nested, approved_actions),
         scope_hours=preview.get("scope_hours"),
         policies={
@@ -164,9 +167,13 @@ async def confirm_execution(
 
 def approval_receipt(plan):
     return {
+        "resources": [
+            s.model_dump(mode="json")
+            for s in sorted(plan.resources.values(), key=lambda s: s.scope_id)
+        ],
         "approved_actions": sorted(
             a.action_id for a in plan.business_actions.values() if a.approved
-        )
+        ),
     }
 
 
@@ -174,6 +181,8 @@ def replay(receipt, submission):
     if (
         receipt["revision"] != submission.revision
         or receipt["preview_digest"] != submission.preview_digest
+        or receipt["resources"]
+        != [s.model_dump(mode="json") for s in submission.resources]
         or receipt.get("approved_actions") != list(submission.approved_actions)
     ):
         raise IdempotencyConflict(
@@ -199,6 +208,9 @@ async def check_execution(methods, owner, task, plan, grants):
         }
     ):
         raise CapabilityError("Missing matching owner confirmation for this execution")
+    from app.application.workbench.execution_permissions import check_scope
+
+    await check_scope(repo, owner, task, plan)
     expected = {d.reference: d.draft.definition for d in plan.dependencies}
     from app.application.workbench.temporary_planning import PLAN
     from app.domain.workbench.planning_capabilities import same_runtime
