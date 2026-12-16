@@ -658,6 +658,10 @@ class WorkbenchStore(Protocol):
 
     async def update_attempt(self, attempt_id: str, **fields: Any) -> None: ...
 
+    async def file_version_events(
+        self, session_id: str, event_id: str
+    ) -> list[dict[str, Any]]: ...
+
     async def task_file_origins(
         self, task_id: str, *, owner_actor_id: str
     ) -> list[dict[str, str]]: ...

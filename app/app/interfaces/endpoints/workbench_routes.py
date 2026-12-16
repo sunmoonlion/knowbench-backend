@@ -42,6 +42,7 @@ from app.application.workbench.execution_evidence import (
     execution_evidence,
 )
 from app.application.workbench.expert_data import ensure_data_session
+from app.application.workbench.file_versions import FileVersions, read_file_versions
 from app.application.workbench.interactions import answer_interaction
 from app.application.workbench.interactions import cancel_task as stop_task
 from app.application.workbench.ledger import Ledger
@@ -988,6 +989,27 @@ async def execution_detail(
     response.headers["Cache-Control"] = "private, no-store"
     try:
         return await execution_evidence(
+            workbench_store(session), str(session_id), str(event_id), _actor(principal)
+        )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.get(
+    "/sessions/{session_id}/events/{event_id}/file-versions",
+    response_model=FileVersions,
+)
+async def file_versions(
+    session_id: uuid.UUID,
+    event_id: uuid.UUID,
+    response: Response,
+    principal: Principal = Depends(get_web_current_user),
+    session: AsyncSession = Depends(get_db_session),
+):
+    """工作和专家页展开文件差异时，按本人原变更核对回合前后的内容版本。"""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await read_file_versions(
             workbench_store(session), str(session_id), str(event_id), _actor(principal)
         )
     except WorkbenchError as exc:

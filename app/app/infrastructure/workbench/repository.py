@@ -1614,6 +1614,35 @@ class WorkbenchRepository(
         )
         return [dict(row) for row in rows.mappings()]
 
+    async def file_version_events(
+        self, session_id: str, event_id: str
+    ) -> list[dict[str, Any]]:
+        # Read a single snapshot. A thread can contain many turns and the same
+        # native turn id may also occur in a different thread.
+        rows = await self.session.execute(
+            text(f"""
+                WITH original AS (
+                    SELECT e.id, e.session_id, e.payload->>'threadId' AS thread,
+                           e.payload->>'turnId' AS turn
+                    FROM workbench_session_events e
+                    WHERE e.session_id=:sid AND e.id=:source AND e.kind='item'
+                      AND e.event_type='item/completed' AND e.payload#>>'{{item,type}}'='fileChange'
+                      AND {_visible_browser_event()}
+                )
+                SELECT e.id::text AS id,e.cursor,e.event_type AS type,e.payload
+                FROM original o JOIN workbench_session_events e ON e.session_id=o.session_id
+                WHERE (e.id=o.id OR (
+                    e.payload->>'threadId'=o.thread
+                    AND coalesce(e.payload->>'turnId', e.payload#>>'{{turn,id}}')=o.turn
+                    AND (e.event_type IN ('turn/diff/updated','turn/completed')
+                      OR (e.event_type='item/completed' AND e.payload#>>'{{item,type}}'='fileChange'))
+                )) AND {_visible_browser_event()}
+                ORDER BY (e.id=o.id) DESC,e.cursor LIMIT 129
+            """),
+            {"sid": session_id, "source": event_id},
+        )
+        return [dict(row) for row in rows.mappings()]
+
     async def task_file_origins(
         self, task_id: str, *, owner_actor_id: str
     ) -> list[dict[str, str]]:
