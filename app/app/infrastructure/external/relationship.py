@@ -34,6 +34,7 @@ async def verify_relationship(check: ConflictCheck) -> ConflictReceipt:
     age = (datetime.now(UTC) - receipt.checked_at).total_seconds()
     if (
         status != 200
+        or not receipt.covers(check.source, check.issue)
         or not -5 <= age <= 30
         or (receipt.result != "unknown" and receipt.revision == 0)
     ):

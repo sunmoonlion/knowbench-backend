@@ -42,6 +42,7 @@ async def setup(factory, monkeypatch):
 
     async def verify(check):
         return ConflictReceipt(
+            recheck=None,
             check_id=uuid4(),
             revision=7,
             checked_at=datetime.now(UTC),
@@ -123,6 +124,7 @@ async def test_runtime_assignment_race_and_replay(db, monkeypatch):
         await inspect(b)
     data = await inspect(a)
     assert data.task_id == task and "年报" not in data.model_dump_json()
+    assert b.actor_id is not None
     request = Handover(
         operation_id=uuid4(),
         target=b.actor_id,
