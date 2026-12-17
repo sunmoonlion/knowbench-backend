@@ -76,12 +76,18 @@ async def _current(login: BrowserSession, sid: str):
         raise UnauthorizedError()
 
 
+class LocalCard(PersonalCard):
+    actor_id: UUID
+
+
 @router.get("/personal-card")
-async def personal_card(response: Response, login: Login, sid: SID) -> PersonalCard:
+async def personal_card(response: Response, login: Login, sid: SID) -> LocalCard:
     response.headers["Cache-Control"] = "private, no-store"
     card = await read_card(*await _caller(login, sid))
     await _current(login, sid)
-    return card
+    if not login.principal.actor_id:
+        raise UnauthorizedError()
+    return LocalCard(actor_id=login.principal.actor_id, **card.model_dump())
 
 
 @router.post("/visits")

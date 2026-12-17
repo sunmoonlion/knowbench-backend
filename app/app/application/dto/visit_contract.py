@@ -24,7 +24,9 @@ class Strict(BaseModel):
 
 class PersonalCard(Strict):
     display_name: str | None
-    revision: int = Field(ge=0)
+    revision: int = Field(strict=True, ge=0)
+    mail_revision: int = Field(strict=True, ge=0)
+    reminder: int = Field(strict=True, ge=0)
 
 
 class Visit(Strict):
