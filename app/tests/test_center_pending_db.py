@@ -121,7 +121,8 @@ async def test_only_personal_exchange_from_user_center(db, monkeypatch):
         )
         s.add(user)
         await s.flush()
-        assert await read() == user.id
+        assert await read() == user
+        assert center_owner.actor_id(user) == user.id
         with pytest.raises(UnauthorizedError):
             await read("")
         with pytest.raises(ForbiddenError):

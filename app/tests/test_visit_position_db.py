@@ -10,11 +10,12 @@ from test_workbench_ledger_db import OTHER, OWNER, handover, seed
 from test_workbench_ledger_db import db as db
 from test_workbench_pending_db import add
 
+from app.application.dto.visit_snapshot import Visitor
 from app.application.errors.exceptions import NotFoundError
 from app.application.workbench.ledger import Ledger
 from app.infrastructure.repositories import visit_position as location
+from app.infrastructure.repositories.visit_bookmarks import Position
 from app.infrastructure.workbench.repository import WorkbenchRepository
-from app.interfaces.http.web.visits import Position
 
 
 @pytest.mark.parametrize("key", ["conversation", "task"])
@@ -36,16 +37,19 @@ async def test_return_binds_owner_conversation_and_exact_request(db, monkeypatch
             a, _ = await add(repo, sid)
             b, _ = await add(repo, sid)
             foreign, _ = await add(repo, other)
-        owner = SimpleNamespace(actor_id=UUID(OWNER))
+        owner = Visitor(UUID(OWNER), "iss", "self")
         page = f"workbench/projects/{project}/c/{sid}"
 
         async def read(iid, where=page):
             pos = Position(locale="en", page=where, selectors={"interaction": iid})
-            return await location.revision(owner, pos.page, pos.selectors)
+            return await location.inspect_position(owner, pos.page, pos.selectors)
 
         first = await read(a)
         second = await read(b)
-        assert first != second
+        assert (
+            first.item and first.item.kind == "interaction" and str(first.item.key) == a
+        )
+        assert first.revision != second.revision
         for wrong in (foreign, str(uuid4()), "not-an-id"):
             with pytest.raises(NotFoundError):
                 await read(wrong)
@@ -57,7 +61,7 @@ async def test_return_binds_owner_conversation_and_exact_request(db, monkeypatch
             with pytest.raises(NotFoundError):
                 await read(a, wrong)
         with pytest.raises(NotFoundError):
-            await location.revision(
+            await location.inspect_position(
                 owner, page, {"interaction": a, "commission": str(uuid4())}
             )
         async with repo.transaction():
@@ -87,7 +91,7 @@ async def test_return_to_commission_checks_exact_project_and_upload_ref_is_scope
         location, "get_postgres", lambda: SimpleNamespace(session_factory=db)
     )
     _, _, sid = await seed(db, kind="expert")
-    owner = SimpleNamespace(actor_id=UUID(OWNER))
+    owner = Visitor(UUID(OWNER), "iss", "self")
     async with db() as session:
         repo = WorkbenchRepository(session)
         task = (await Ledger(repo).handover(handover(sid), owner_actor_id=OWNER))[
@@ -97,15 +101,15 @@ async def test_return_to_commission_checks_exact_project_and_upload_ref_is_scope
     page = f"workbench/projects/{project}/c/{sid}"
     selector = {"commission": str(task)}
     Position(locale="zh-CN", page=page, selectors=selector)
-    assert await location.revision(owner, page, selector)
-    assert await location.revision(owner, "workbench", {"ref": str(task)})
+    assert await location.inspect_position(owner, page, selector)
+    assert await location.inspect_position(owner, "workbench", {"ref": str(task)})
     for wrong in (
         {"commission": str(uuid4())},
         {**selector, "resource": str(uuid4())},
         {"ref": str(task)},
     ):
         with pytest.raises(NotFoundError):
-            await location.revision(owner, page, wrong)
+            await location.inspect_position(owner, page, wrong)
 
     async with db.begin() as session:
         locator = await session.scalar(
@@ -116,7 +120,7 @@ async def test_return_to_commission_checks_exact_project_and_upload_ref_is_scope
             dict(owner=OWNER, pid=project, sid=sid, task=task),
         )
     resource = {**selector, "resource": str(locator)}
-    assert await location.revision(owner, page, resource)
+    assert await location.inspect_position(owner, page, resource)
     async with db.begin() as session:
         await session.execute(
             text(
@@ -125,21 +129,21 @@ async def test_return_to_commission_checks_exact_project_and_upload_ref_is_scope
             dict(id=locator),
         )
     with pytest.raises(NotFoundError):
-        await location.revision(owner, page, resource)
+        await location.inspect_position(owner, page, resource)
 
     intake = f"workbench/projects/{project}/expert/new"
     match = {"formalMatch": str(task)}
     with pytest.raises(NotFoundError):
-        await location.revision(owner, intake, match)
+        await location.inspect_position(owner, intake, match)
     async with db.begin() as session:
         await session.execute(
             text("""UPDATE workbench_tasks SET profile_id='FIND_EXPERT',
             profile_version='5' WHERE id=:id"""),
             dict(id=task),
         )
-    assert await location.revision(owner, intake, match)
+    assert await location.inspect_position(owner, intake, match)
     with pytest.raises(NotFoundError):
-        await location.revision(owner, intake, {**match, "from": sid})
+        await location.inspect_position(owner, intake, {**match, "from": sid})
 
 
 async def test_return_to_history_or_expert_input_only_sees_own_objects(db, monkeypatch):
@@ -158,24 +162,26 @@ async def test_return_to_history_or_expert_input_only_sees_own_objects(db, monke
             '{"oauth":{"protocol":"a2a"}}','check','test') RETURNING id"""),
             dict(owner=OWNER),
         )
-    p = SimpleNamespace(actor_id=UUID(OWNER))
+    p = Visitor(UUID(OWNER), "iss", "self")
     intake = f"workbench/projects/{project}/expert/new"
-    assert await location.revision(p, intake, {"from": sid})
+    assert await location.inspect_position(p, intake, {"from": sid})
     history = "workbench/agents"
     selected = {"tab": "external", "connection": str(account)}
-    assert await location.revision(p, history, selected) == "3"
+    assert (await location.inspect_position(p, history, selected)).revision == "3"
     for page, values in ((history, selected), (intake, {"from": sid})):
         with pytest.raises(NotFoundError):
-            await location.revision(SimpleNamespace(actor_id=UUID(OTHER)), page, values)
+            await location.inspect_position(
+                Visitor(UUID(OTHER), "iss", "other"), page, values
+            )
     with pytest.raises(NotFoundError):
-        await location.revision(p, history, {**selected, "tab": "mine"})
+        await location.inspect_position(p, history, {**selected, "tab": "mine"})
 
 
 def test_empty_draft_keeps_visit_fingerprint_and_draft_marker_is_local():
     import hashlib
     import time
 
-    from app.interfaces.http.web.visits import Bookmark, OpenVisit
+    from app.infrastructure.repositories.visit_bookmarks import Bookmark, OpenVisit
 
     receipt = Bookmark(
         request=OpenVisit(

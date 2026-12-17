@@ -31,7 +31,7 @@ async def owner(
     session: Database,
     authorization: str = Header(default=""),
     x_owner_digest: str = Header(default=""),
-) -> UUID | None:
+) -> AuthUser | None:
     response.headers["Cache-Control"] = "private, no-store"
     scheme, _, token = authorization.partition(" ")
     if scheme.lower() != "bearer" or not token or len(token) > 16384 or " " in token:
@@ -71,7 +71,14 @@ async def owner(
         or user.issuer != issuer
     ):
         raise ForbiddenError()
-    return user.id
+    return user
 
 
-Owner = Annotated[UUID | None, Depends(owner)]
+OwnerBinding = Annotated[AuthUser | None, Depends(owner)]
+
+
+def actor_id(user: OwnerBinding) -> UUID | None:
+    return user.id if user else None
+
+
+Owner = Annotated[UUID | None, Depends(actor_id)]

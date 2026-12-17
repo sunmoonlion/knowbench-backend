@@ -5,6 +5,8 @@ from uuid import UUID
 
 from sqlalchemy import text
 
+from app.application.dto.topic_contract import Kind
+from app.application.dto.visit_snapshot import Snapshot, Visitor, selected
 from app.application.errors.exceptions import NotFoundError
 from app.domain.security import Principal
 from app.domain.workbench.packs import FIND_EXPERT
@@ -125,10 +127,12 @@ def _position(page: str, selectors: dict[str, str]) -> dict[str, UUID]:
         raise NotFoundError() from None
 
 
-async def revision(p: Principal, page: str, selectors: dict[str, str]) -> str:
+async def inspect_position(
+    p: Principal | Visitor, page: str, selectors: dict[str, str]
+) -> Snapshot:
     ids = _position(page, selectors)
     if not ids:
-        return "home"
+        return Snapshot("home")
     if "duty" in ids:
         if not p.actor_id:
             raise NotFoundError()
@@ -136,13 +140,13 @@ async def revision(p: Principal, page: str, selectors: dict[str, str]) -> str:
             duty = await project_duty(db, p.actor_id, ids["project"], ids["duty"])
         if duty is None:
             raise NotFoundError()
-        return duty.revision
+        return selected(duty.revision, "duty", ids["duty"], duty.name)
     if "connection" in ids:
-        query = """SELECT revision FROM workbench_capability_assets
+        query = """SELECT revision, name FROM workbench_capability_assets
            WHERE id=:connection AND owner_actor_id=:owner AND kind='connection'
            AND detail#>>'{oauth,protocol}'='a2a'"""
     elif "thread" not in ids and "task" not in ids and "source" not in ids:
-        query = """SELECT updated_at FROM workbench_projects
+        query = """SELECT updated_at, title FROM workbench_projects
             WHERE id=:project AND owner_actor_id=:owner AND purpose='user'"""
     else:
         conditions = [
@@ -200,18 +204,32 @@ async def revision(p: Principal, page: str, selectors: dict[str, str]) -> str:
                     AND r.project_id=s.project_id AND r.session_id=s.id
                     AND r.commission_id=t.id AND r.expires_at>statement_timestamp())""")
             version += ",t.id,t.state_version,t.state"
-        query = f"""SELECT concat_ws('/',{version})
+        query = f"""SELECT concat_ws('/',{version}), s.title
             FROM workbench_sessions s {joins} WHERE {" AND ".join(conditions)}"""
     async with get_postgres().session_factory() as db:
-        value = await db.scalar(
-            text(query),
-            dict(
-                ids,
-                owner=p.actor_id,
-                profile=FIND_EXPERT.profile_id,
-                profile_version=FIND_EXPERT.version,
-            ),
-        )
-        if value is None:
+        row = (
+            await db.execute(
+                text(query),
+                dict(
+                    ids,
+                    owner=p.actor_id,
+                    profile=FIND_EXPERT.profile_id,
+                    profile_version=FIND_EXPERT.version,
+                ),
+            )
+        ).one_or_none()
+        if row is None:
             raise NotFoundError()
-        return str(value)
+        version, name = row
+        kinds: dict[str, Kind] = {
+            "interaction": "interaction",
+            "task": "task",
+            "thread": "conversation",
+            "source": "conversation",
+            "connection": "connection",
+            "project": "project",
+        }
+        for field, kind in kinds.items():
+            if field in ids:
+                return selected(version, kind, ids[field], name)
+        raise NotFoundError()
