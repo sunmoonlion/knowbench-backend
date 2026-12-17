@@ -145,6 +145,7 @@ async def test_prepare_from_browser_rechecks_version_connection_budget_and_revis
                 "expected_revision": 0,
                 "accounts": {key: option["pin"]},
                 "materials": {"to": pin},
+                "model_choices": {},
                 "budget_limit": "10",
             }
             for guessed in (
@@ -213,6 +214,7 @@ async def test_prepare_from_browser_rechecks_version_connection_budget_and_revis
                 **body,
                 "values": {"to": "test@example.test"},
                 "expected_revision": 1,
+                "model_choices": {},
                 "budget_limit": None,
             }
             assert (await client.put(prep, json=edited)).json()["revision"] == 2
@@ -360,6 +362,7 @@ async def test_edit_boolean_to_number_and_read_back(db, monkeypatch):
                 "expected_revision": 0,
                 "accounts": {},
                 "materials": {},
+                "model_choices": {},
                 "budget_limit": "5",
                 "values": {"to": True},
             }

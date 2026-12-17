@@ -38,7 +38,6 @@ class ReviewerChoices:
         sandbox=None,
         producer_route=None,
     ):
-        preference = await repo.reviewer_preference(owner)
         try:
             default = RouteKey(provider=self.default_provider, model=self.default_model)
             producer = default
@@ -129,7 +128,6 @@ class ReviewerChoices:
             if producer
             else None,
             "options": options,
-            "preference": preference,
             "gap": preview.catalog_gap
             or (None if options else "connection_unavailable"),
         }

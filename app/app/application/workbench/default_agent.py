@@ -17,7 +17,7 @@ from app.domain.workbench.ai_roles import (
     instruction_role,
     resolve_role,
 )
-from app.domain.workbench.capabilities import CapabilityError
+from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.collaboration_rules import CollaborationRules
 from app.domain.workbench.review_routes import ModelConnection, RouteKey
 
@@ -38,7 +38,7 @@ class Assignment(BaseModel):
     model_connection: ModelConnection | None = None
     planned_model: RouteKey | None = None
 
-    model_source: Literal["default", "personal", "turn"] | None = None
+    model_source: Literal["default", "personal", "turn", "task"] | None = None
     credential_revision: int | None = Field(default=None, ge=1)
     sandbox_revision: str | None = None
     model_basis: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
@@ -68,7 +68,31 @@ class Assignment(BaseModel):
             }
         )
 
-    def bind(self, prefs: dict, *, quote: dict | None = None) -> Assignment:
+    def bind_instruction(self, quote: dict) -> Assignment:
+        role = self.require_role()
+        if (
+            not isinstance(quote, dict)
+            or quote.get("role_version") != role.version
+            or quote.get("model_source") not in ("default", "personal", "task")
+            or type(quote.get("credential_revision")) is not int
+            or quote["credential_revision"] < 1
+            or not {"provider", "model", "credential_id"} <= quote.keys()
+        ):
+            raise RoleUnavailable()
+        pin = ModelConnection.model_validate(
+            {key: quote[key] for key in ("provider", "model", "credential_id")}
+        )
+        return self.model_copy(
+            update={
+                "model_connection": pin,
+                "planned_model": RouteKey(provider=pin.provider, model=pin.model),
+                "model_source": quote["model_source"],
+                "credential_revision": quote["credential_revision"],
+                "model_basis": digest(quote),
+            }
+        )
+
+    def bind(self, prefs: dict) -> Assignment:
         role = self.require_role()
         pin = (
             prefs.get("reviewer")
@@ -77,13 +101,7 @@ class Assignment(BaseModel):
         )
         connection = ModelConnection.model_validate(pin) if pin else None
         route = DEFAULT_MODEL
-        if quote is not None:
-            route = RouteKey(provider=quote["provider"], model=quote["model"])
-            if connection and any(
-                quote.get(k) != v for k, v in connection.model_dump(mode="json").items()
-            ):
-                raise RoleUnavailable()
-        elif connection:
+        if connection:
             route = RouteKey(provider=connection.provider, model=connection.model)
         return self.model_copy(
             update={"model_connection": connection, "planned_model": route}
@@ -134,6 +152,9 @@ def verify_instruction_duty(refs: dict, job: dict) -> None:
     phase = job["input"].get("phase")
     try:
         assigned = Assignment.model_validate(refs.get("agent_dispatch"))
+        quote = refs["instruction_quote"]
+        if assigned.bind_instruction(quote) != assigned:
+            raise RoleUnavailable()
         if (
             assigned.require_role() == instruction_role(phase)
             and assigned.human_role == "not_required"

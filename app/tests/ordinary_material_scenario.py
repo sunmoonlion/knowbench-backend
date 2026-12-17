@@ -35,6 +35,7 @@ async def ordinary_read(db, monkeypatch, factory, chain, library, *, changed_rec
         body = {
             "expected_revision": 0,
             "review_digest": selected["review_digest"],
+            "model_choices": {},
             "budget_limit": "1",
             "values": {},
             "materials": {material_slot: pin},

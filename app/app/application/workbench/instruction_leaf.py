@@ -109,7 +109,7 @@ async def leaf_input(svc, owner, task, attempt, snapshot, frozen, child, argumen
 
 async def leaf_quote(svc, owner, task, snapshot):
     ordinary = isinstance(snapshot, ConsumerPlan)
-    from app.application.workbench.ordinary_local_tools import graph_route
+    from app.application.workbench.instruction_models import resolve_models
     from app.domain.workbench.formal_method_plan_generated import review_group
 
     slot = execution_slot(snapshot, int(task["current_step"]))
@@ -120,32 +120,33 @@ async def leaf_quote(svc, owner, task, snapshot):
     active_step = expanded_plan(snapshot).leaf_nodes[int(task["current_step"])].step
     role = active_step.role if isinstance(active_step, ReviewPhaseStep) else slot
     caller = ORDINARY_SOURCE if ordinary else "knowlab"
-    quote = await svc.route_quote(owner, task, caller)
+    session = await svc.controlled_session(owner, task)
+    frozen = None
+    if ordinary:
+        frozen = {k: v.model_dump(mode="json") for k, v in snapshot.task_models.items()}
+        if isinstance(active_step, ReviewPhaseStep) and active_step.iteration:
+            frozen = snapshot._review_rounds[active_step.iteration - 1].get(
+                "task_models", {}
+            )
+    currency = task["budget"]["currency"]
+    models = await resolve_models(
+        svc,
+        owner,
+        session,
+        currency,
+        requirement=edge.requirement if edge else None,
+        frozen=frozen,
+    )
+    requirement = edge.requirement if edge and role == edge.reviewer else None
+    route = models.route(bool(requirement))
+    svc.check_case_budget(task, route)
     if edge and procedure.kind == "orchestration" and procedure.collaboration:
-        session = await svc.repo.get_session(
-            str(task["session_id"]), owner_actor_id=owner
-        )
-        requirement = edge.requirement if role == edge.reviewer else None
-        route = await graph_route(
-            svc,
-            owner,
-            session,
-            task["budget"]["currency"],
-            requirement=requirement,
-            producer=role in edge.producers,
-        )
         if (
             ordinary
             and isinstance(active_step, ReviewPhaseStep)
             and active_step.phase == "revision"
         ):
-            reviewer = await graph_route(
-                svc,
-                owner,
-                session,
-                task["budget"]["currency"],
-                requirement=edge.requirement,
-            )
+            reviewer = models.route(True)
             policies = snapshot._review_rounds[active_step.iteration - 1]["policies"]
             if policies.get(edge.reviewer) != digest(reviewer):
                 raise CapabilityError(
@@ -181,7 +182,7 @@ async def leaf_quote(svc, owner, task, snapshot):
                     raise CapabilityError(
                         "The producer model family has no matching supplier receipt"
                     )
-        quote = {**route, "caller": caller, "snapshot_digest": task["pack_digest"]}
+    quote = {**route, "caller": caller, "snapshot_digest": task["pack_digest"]}
     if ordinary and not snapshot.matches_route(slot, active_step, quote):
         raise CapabilityError(
             "Instruction account, route or price changed since confirmation"

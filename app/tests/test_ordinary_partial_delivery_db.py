@@ -60,6 +60,7 @@ async def test_partial_receipt_after_interrupted_join(db, monkeypatch, failure):
             json={
                 "expected_revision": 0,
                 "review_digest": selected["review_digest"],
+                "model_choices": {},
                 "budget_limit": "1",
                 "values": {"to": "test@example.test"},
                 "materials": {},

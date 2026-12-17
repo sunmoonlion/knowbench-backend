@@ -47,11 +47,13 @@ class InstructionRunner:
         issuer,
         *,
         routes,
+        provider,
         model,
         prices,
         default_url,
         credential_cipher=None,
     ):
+        self.provider = provider
         self.credential_cipher = credential_cipher
         self.stores, self.formal, self.units, self.connector, self.issuer = (
             stores,
@@ -76,6 +78,7 @@ class InstructionRunner:
             self.formal(repo),
             owner,
             routes=self.routes,
+            provider=self.provider,
             model=self.model,
             prices=self.prices,
             default_url=self.default_url,
@@ -211,7 +214,11 @@ class InstructionRunner:
             quote = refs["instruction_quote"]
             model = quote["model"]
             route_binding = {}
-            if quote.get("review_connection") or quote.get("family"):
+            if (
+                quote.get("review_connection")
+                or quote.get("family")
+                or quote.get("model_source") in ("task", "personal")
+            ):
                 from app.domain.workbench.provider_url import validate_provider_base_url
 
                 credential = await repo.instruction_credential(
@@ -222,6 +229,7 @@ class InstructionRunner:
                 if (
                     not self.credential_cipher
                     or not credential
+                    or credential["revision"] != quote["credential_revision"]
                     or credential["provider"] != quote["provider"]
                     or model not in credential["model_names"]
                     or validate_provider_base_url(
@@ -230,7 +238,7 @@ class InstructionRunner:
                     != quote["base_url"]
                 ):
                     raise CapabilityError(
-                        "The approved reviewer connection cannot be loaded"
+                        "The approved instruction connection cannot be loaded"
                     )
                 route_binding["review_provider"] = {
                     "credential_id": quote["credential_id"],

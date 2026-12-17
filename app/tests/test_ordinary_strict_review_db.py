@@ -10,7 +10,7 @@ from uuid import uuid4
 import pytest
 from cryptography.fernet import Fernet
 from formal_plan_support import freeze, plan_request
-from model_connection_fixture import register_model, set_reviewer
+from model_connection_fixture import disable_model, register_model, set_reviewer
 from sqlalchemy import text
 from test_capabilities_db import Remote, approval
 from test_formal_execution_db import approve, settle, status
@@ -103,6 +103,7 @@ async def setup_review(db, *, max_reworks=0, dual=False):
     route = partial(
         InstructionRequests.for_account,
         routes=(ROUTE, alternate, replacement),
+        provider=ROUTE.provider,
         model=ROUTE.model,
         prices=PRICES,
         default_url=ROUTE.base_url,
@@ -271,6 +272,8 @@ async def wire(
     "scenario",
     [
         "pass",
+        "reviewer_only",
+        "revoked_before_dispatch",
         "wrong_model",
         "changed_route",
         "two_reworks",
@@ -322,27 +325,59 @@ async def test_author_strict_then_ordinary_cross_family(
         client, path, selected, runner, scoped, _ = match
         runner.instructions = s.driver
         s.driver.formal = lambda repo: scoped(repo).formal_sources
-        prep = await client.put(
-            path + "/preparation",
-            json={
-                "expected_revision": 0,
-                "review_digest": selected["review_digest"],
-                "budget_limit": "0.15" if scenario == "budget" else "2",
-                "values": {
-                    "status": "approved source",
-                    **({"other": "separate source"} if dual else {}),
-                },
-                "accounts": {},
-                "materials": {},
+        previous = len(s.provider_requests)
+        preparation = {
+            "expected_revision": 0,
+            "review_digest": selected["review_digest"],
+            "model_choices": {},
+            "budget_limit": "0.15" if scenario == "budget" else "2",
+            "values": {
+                "status": "approved source",
+                **({"other": "separate source"} if dual else {}),
             },
-        )
+            "accounts": {},
+            "materials": {},
+        }
+        override = scenario in ("reviewer_only", "revoked_before_dispatch")
+        if override:
+            async with db() as session:
+                prefs = await WorkbenchRepository(session).get_prefs(OWNER)
+            drop = {k: v for k, v in preparation.items() if k != "model_choices"}
+            assert (
+                await client.put(path + "/preparation", json=drop)
+            ).status_code == 422
+            same_family = {"credential_id": str(s.cred["id"]), "model": ROUTE.model}
+            bad = {**preparation, "model_choices": {"reviewer": same_family}}
+            assert (
+                await client.put(path + "/preparation", json=bad)
+            ).status_code == 409
+            assert (await client.get(path + "/preparation")).json()["revision"] == 0
+            preparation["model_choices"] = {
+                "reviewer": {
+                    "model": "review-replacement",
+                    "credential_id": prefs["reviewer"]["credential_id"],
+                }
+            }
+        prep = await client.put(path + "/preparation", json=preparation)
         assert prep.status_code == 200, prep.text
         preview = (await client.get(path + "/execution-preview?revision=1")).json()
+        assert len(s.provider_requests) == previous
+        review_model = "review-replacement" if override else "review-model"
+        if override:
+            assert [r["role"] for r in preview["model_rows"]] == [
+                "executor",
+                "reviewer",
+            ]
+            assert [r["source"] for r in preview["model_rows"]] == ["default", "task"]
+            assert preview["model_rows"][1]["inherited"]["model"] == "review-model"
+            assert "fixture-primary" not in str(preview) and "fixture-b" not in str(
+                preview
+            )
         assert not preview["issues"], preview
         assert [step["quote"]["model"] for step in preview["steps"]] == [
             ROUTE.model,
-            ROUTE.model if dual else "review-model",
-            "review-model",
+            ROUTE.model if dual else review_model,
+            review_model,
         ]
         confirmed = await client.put(
             path + "/execution",
@@ -354,6 +389,29 @@ async def test_author_strict_then_ordinary_cross_family(
         )
         assert confirmed.status_code == 200, confirmed.text
         task = confirmed.json()["task_id"]
+        if override:
+            async with db() as session, session.begin():
+                repo = WorkbenchRepository(session)
+                from uuid import UUID
+
+                from app.application.workbench.expert_desk import ExpertDesk
+
+                sheet = (await ExpertDesk(repo).steps(task, owner_actor_id=OWNER))[
+                    "task"
+                ]
+                rows = {r["role"]: r for r in sheet["confirmed_models"]}
+                assert (
+                    rows["reviewer"]["source"] == "task"
+                    and rows["reviewer"]["model"] == "review-replacement"
+                )
+                assert all("credential_id" not in r for r in rows.values())
+                for pin in preview["task_models"].values():
+                    impact = await repo.connection_impact(
+                        OWNER, UUID(pin["credential_id"])
+                    )
+                    assert [str(k) for k in impact["tasks"]] == [task]
+                assert (await repo.get_prefs(OWNER)) == prefs
+                await set_reviewer(repo, OWNER, None)
 
         async def inspect_attempts():
             async with db() as session:
@@ -382,6 +440,20 @@ async def test_author_strict_then_ordinary_cross_family(
                 return rows
 
         initial = len(s.provider_requests)
+        if scenario == "revoked_before_dispatch":
+            async with db() as session, session.begin():
+                repo = WorkbenchRepository(session)
+                await disable_model(
+                    repo, OWNER, preview["task_models"]["reviewer"]["credential_id"]
+                )
+            await drive(runner)
+            async with db() as session:
+                repo = WorkbenchRepository(session)
+                assert (await repo.get_task(task))["state"] == "FAILED"
+                assert not await repo.list_attempts(task)
+                assert [e["entry"] for e in await repo.ledger_list(task)] == ["topup"]
+                assert len(s.provider_requests) == initial
+            return
         phases = initial_phases.copy()
         if rework and scenario not in ("budget", "no_route"):
             phases += ["revision", "blind", "comparison"] * (
@@ -501,7 +573,7 @@ async def test_author_strict_then_ordinary_cross_family(
             if scenario == "changed_route" and index == 2:
                 async with db() as session, session.begin():
                     repo = WorkbenchRepository(session)
-                    old = await repo.reviewer_preference(OWNER)
+                    old = (await repo.get_prefs(OWNER))["reviewer"]
                     await set_reviewer(
                         repo, OWNER, {**old, "model": "review-replacement"}
                     )
@@ -511,7 +583,7 @@ async def test_author_strict_then_ordinary_cross_family(
             if scenario == "no_route" and index == 2:
                 async with db() as session, session.begin():
                     repo = WorkbenchRepository(session)
-                    old = await repo.reviewer_preference(OWNER)
+                    old = (await repo.get_prefs(OWNER))["reviewer"]
                     await set_reviewer(repo, OWNER, {**old, "model": "unavailable"})
             if bad_receipt or (scenario == "bad_blind" and phase == "blind"):
                 await drive(runner)
@@ -573,7 +645,13 @@ async def test_author_strict_then_ordinary_cross_family(
                     for r in c["rounds"]
                 )
 
-        if scenario in ("pass", "two_sources", "changed_route", "two_reworks"):
+        if scenario in (
+            "pass",
+            "two_sources",
+            "changed_route",
+            "two_reworks",
+            "reviewer_only",
+        ):
             before = len(s.provider_requests)
             records = await inspect_attempts()
             assert len(records) == len(phases)
@@ -587,7 +665,7 @@ async def test_author_strict_then_ordinary_cross_family(
                 if reviewer:
                     assert record.reported_model == (
                         "review-replacement"
-                        if scenario == "changed_route" and index > 2
+                        if override or (scenario == "changed_route" and index > 2)
                         else "review-model"
                     )
             if scenario == "pass":

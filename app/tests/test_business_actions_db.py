@@ -17,6 +17,7 @@ async def prepare_review(client, path, selected):
     prep = (await client.get(path + "/preparation")).json()
     bindings = {
         "expected_revision": 0,
+        "model_choices": {},
         "budget_limit": "2",
         "review_digest": selected["review_digest"],
         "values": {"to": "test@example.test"},

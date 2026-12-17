@@ -2,7 +2,7 @@
 
 from decimal import Decimal
 
-from app.application.workbench.ordinary_local_tools import graph_route
+from app.application.workbench.instruction_models import resolve_models
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.errors import InteractionRejected, WorkbenchError
 from app.domain.workbench.formal_execution import host_snapshot, invocation_definition
@@ -67,11 +67,12 @@ async def after_comparison(
                         str(task["session_id"]), owner_actor_id=owner
                     )
                     currency = task["budget"]["currency"]
-                    producer = await graph_route(
-                        svc, owner, session, currency, producer=True
-                    )
-                    reviewer = await graph_route(
+                    next_models = await resolve_models(
                         svc, owner, session, currency, requirement=requirement
+                    )
+                    producer, reviewer = (
+                        next_models.route(False),
+                        next_models.route(True),
                     )
                     maximum = Decimal(producer["maximum"]) + 2 * Decimal(
                         reviewer["maximum"]
@@ -120,10 +121,20 @@ async def after_comparison(
                 str(task["session_id"]), owner_actor_id=owner
             )
             currency = task["budget"]["currency"]
-            producer = await graph_route(svc, owner, session, currency, producer=True)
-            reviewer = await graph_route(
-                svc, owner, session, currency, requirement=requirement
+            specified = {
+                k: v.model_dump(mode="json")
+                for k, v in snapshot.task_models.items()
+                if v.source == "task"
+            }
+            next_models = await resolve_models(
+                svc,
+                owner,
+                session,
+                currency,
+                requirement=requirement,
+                selections=specified,
             )
+            producer, reviewer = next_models.route(False), next_models.route(True)
             maximum = Decimal(producer["maximum"]) + 2 * Decimal(reviewer["maximum"])
             if maximum > Budget.model_validate(task["budget"]).available:
                 reason = "剩余预算不足以覆盖完整的一轮返工与复核。"
@@ -134,6 +145,7 @@ async def after_comparison(
                     review_stage_id(step.role, "blind"): digest(reviewer),
                 }
                 decision = {
+                    "task_models": next_models.pins,
                     "iteration": iteration,
                     "comparison": artifacts[-1],
                     "policies": policies,

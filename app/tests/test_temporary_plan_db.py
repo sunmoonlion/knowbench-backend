@@ -102,6 +102,7 @@ async def test_empty_intake_temporary_plan_runs_only_after_confirmation(
         bindings = {
             **review,
             "expected_revision": 0,
+            "model_choices": {},
             "budget_limit": "1",
             "values": {"to": "test@example.test"},
             "accounts": {k: v[0]["pin"] for k, v in prep["account_options"].items()},
@@ -779,3 +780,74 @@ async def test_focused_replan_carries_old_tree_across_revocation_and_only_offers
                         previous=tid, clarification="[n1] Replace the withdrawn method."
                     )
         assert receipt["selection"]["steps"][0]["method"] == alias
+
+
+async def test_adopted_instruction_plan_has_one_executor_and_its_own_approval(
+    db, monkeypatch
+):
+    from test_formal_instruction_trial_db import fixed_instruction_plan
+    from test_workbench_ledger_db import OWNER
+
+    stack, factory, _, leaf, _, _ = await fixed_instruction_plan(
+        db, "complete", registered=True
+    )
+    request = receipt_proposal()
+    request["step"].update(
+        task="Check status", inputs={"status": {"source": "caller", "name": "status"}}
+    )
+    async with selected_match(
+        db, monkeypatch, leaf, {leaf.reference}, OWNER, factory, planning_choice=request
+    ) as match:
+        client, path, selection, runner, scoped, model = match
+        stack.driver.formal = lambda repo: scoped(repo).formal_sources
+        runner.instructions = stack.driver
+        p = path + "/temporary-plan"
+        review = {"review_digest": selection["review_digest"]}
+        started = await client.put(p, json=review)
+        assert started.status_code == 200, started.text
+        await drive(runner)
+        sketch = (await client.get(p)).json()
+        assert sketch["outcome"] == "plan", sketch
+        accepted = await client.put(
+            p + "/adoption",
+            json={
+                **review,
+                "sketch_digest": sketch["sketch_digest"],
+                "review": {**confirmed_receipt(), "step_text": {"n1": "Check status"}},
+            },
+        )
+        assert accepted.status_code == 200, accepted.text
+        sent = len(stack.provider_requests)
+        body = {
+            **review,
+            "model_choices": {},
+            "accounts": {},
+            "materials": {},
+            "budget_limit": "1",
+            "expected_revision": 0,
+            "values": {"status": "awaiting review"},
+        }
+        saved = await client.put(path + "/preparation", json=body)
+        assert saved.status_code == 200, saved.text
+        view = (await client.get(path + "/execution-preview?revision=1")).json()
+        assert not view["issues"] and not view["dispatch_gap"], view
+        [executor] = view["model_rows"]
+        assert executor["role"] == "executor" and executor["source"] == "default"
+        assert len(model.turn_inputs) == 1 and len(stack.provider_requests) == sent
+        command = {
+            "revision": 1,
+            "resources": [{"scope_id": s["resource_id"]} for s in view["steps"]],
+            "preview_digest": view["preview_digest"],
+        }
+        confirmed = await client.put(path + "/execution", json=command)
+        assert confirmed.status_code == 200, confirmed.text
+        await drive(runner)
+        async with db() as session:
+            repo = WorkbenchRepository(session)
+            [attempt] = await repo.list_attempts(confirmed.json()["task_id"])
+            quote = attempt["refs"]["instruction_quote"]
+            assert (
+                quote["credential_id"] == executor["selected"]["credential_id"]
+                and quote["model_source"] == "default"
+            )
+            assert len(stack.provider_requests) == sent

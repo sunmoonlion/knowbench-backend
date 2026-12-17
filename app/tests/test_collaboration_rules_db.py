@@ -160,7 +160,14 @@ async def test_either_original_or_current_solo_prevents_a_separate_member(
                 task,
                 AttemptRole.execute,
                 {
-                    "instruction_quote": {"provider": "kimi", "model": "kimi-k3"},
+                    "instruction_quote": {
+                        "provider": "kimi",
+                        "model": "kimi-k3",
+                        "role_version": REVIEWER.version,
+                        "credential_id": str(uuid4()),
+                        "credential_revision": 1,
+                        "model_source": "task",
+                    },
                     "review_member": "independent",
                     "review_phase": "blind",
                 },

@@ -214,14 +214,21 @@ class FormalExecutions:
                             raise CapabilityError(
                                 "Isolated instruction execution is disabled"
                             )
-                        await self.capabilities.instruction_service(self.formal, owner)
+                        service = await self.capabilities.instruction_service(
+                            self.formal, owner
+                        )
+                        await service.trial_quote(
+                            owner, request.execution.budget.currency
+                        )
                 elif request.draft.source and request.draft.source.is_instruction:
                     if self.instruction_service is None:
                         raise CapabilityError(
                             "Dedicated instruction execution is disabled"
                         )
                     service = await self.instruction_service(self.formal, owner)
-                    quote = service.route.quote(service.prices)
+                    quote = await service.trial_quote(
+                        owner, request.execution.budget.currency
+                    )
                     minimum = Decimal(quote["maximum"]) * len(expanded(request))
                     if (
                         request.execution.budget.currency != quote["currency"]

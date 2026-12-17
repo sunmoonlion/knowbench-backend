@@ -379,12 +379,13 @@ class CollaborationRuntime:
             or prior.role_version is not None
         ):
             raise RoleUnavailable()
-        assignment = prior.for_role(
-            ai_role, human_role="not_required", phase=phase
-        ).bind(
-            await repo.get_prefs(str(task["owner_actor_id"])),
-            quote=meta.get("instruction_quote"),
-        )
+        assignment = prior.for_role(ai_role, human_role="not_required", phase=phase)
+        if "instruction_quote" in meta:
+            assignment = assignment.bind_instruction(meta["instruction_quote"])
+        else:
+            assignment = assignment.bind(
+                await repo.get_prefs(str(task["owner_actor_id"]))
+            )
         if "instruction_quote" in meta and (member := meta.get("review_member")):
             require_separate_member(
                 prior.collaboration,

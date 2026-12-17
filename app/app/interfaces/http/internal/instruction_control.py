@@ -91,34 +91,22 @@ async def claim(binding: Binding, form: Claim, formal: FormalService):
             or form.endpoint != quote["base_url"] + "/responses"
         ):
             raise Forbidden("Loaded credential differs from the instruction ticket")
-        route = next(
-            (
-                r
-                for r in settings.workbench_instruction_routes
-                if (r.provider, r.model, r.base_url)
-                == (quote["provider"], quote["model"], quote["base_url"])
-            ),
-            None,
-        )
-        if route is None:
+        if not any(
+            (route.provider, route.model, route.base_url)
+            == (quote["provider"], quote["model"], quote["base_url"])
+            for route in settings.workbench_instruction_routes
+        ):
             raise Forbidden("Instruction route is not enabled")
-        svc = InstructionRequests(
+        svc = await InstructionRequests.for_account(
             formal,
-            route,
-            settings.workbench_model_prices(),
-            default_base_url=settings.workbench_sandbox_provider_base_url,
+            str(binding.owner),
+            routes=settings.workbench_instruction_routes,
+            provider=settings.workbench_sandbox_model_provider
+            or DEFAULT_MODEL.provider,
+            model=settings.workbench_sandbox_model or DEFAULT_MODEL.model,
+            prices=settings.workbench_model_prices(),
+            default_url=settings.workbench_sandbox_provider_base_url,
         )
-        if quote.get("review_connection") or quote.get("family"):
-            svc = await InstructionRequests.for_account(
-                formal,
-                str(binding.owner),
-                routes=settings.workbench_instruction_routes,
-                model=settings.workbench_sandbox_model or DEFAULT_MODEL.model,
-                prices=settings.workbench_model_prices(),
-                default_url=settings.workbench_sandbox_provider_base_url,
-            )
-        else:
-            svc.credential_id = str(binding.credential)
         url, body = await svc.claim(
             str(binding.owner),
             str(binding.task),

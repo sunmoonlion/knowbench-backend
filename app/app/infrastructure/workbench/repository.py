@@ -3547,12 +3547,6 @@ class WorkbenchRepository(
         )
 
     # ---------- user prefs / credentials（设置面） ----------
-    async def reviewer_preference(self, owner: str):
-        return await self.session.scalar(
-            text("select reviewer from workbench_user_prefs where owner_actor_id=:o"),
-            {"o": owner},
-        )
-
     async def collaboration_rules(self, owner_actor_id: str) -> CollaborationRules:
         return await active_rules(self.session, owner_actor_id)
 
@@ -4121,7 +4115,7 @@ class WorkbenchRepository(
     async def instruction_credential(self, owner, credential_id, sandbox_id):
         row = await self.session.execute(
             text("""
-            SELECT id, provider, base_url, model_names, ciphertext FROM workbench_credentials
+            SELECT id, provider, base_url, model_names, revision, ciphertext FROM workbench_credentials
             WHERE id=:id AND owner_actor_id=:owner AND status='active'
               AND (sandbox_id IS NULL OR sandbox_id=:sandbox) FOR SHARE
             """),
@@ -4136,7 +4130,7 @@ class WorkbenchRepository(
         # Lock against revocation until the request claim commits. Model secrets
         # stay in the sandbox and are never needed for a metering decision.
         result = await self.session.execute(
-            text("""select id, provider, sandbox_id, base_url, model_names from workbench_credentials
+            text("""select id, provider, sandbox_id, base_url, model_names, revision from workbench_credentials
                     where owner_actor_id=:owner and status='active'
                     and id=cast(:cid as uuid) for share"""),
             {"owner": owner, "cid": credential_id},

@@ -64,60 +64,73 @@ class InstructionRequests:
     def __init__(
         self,
         formal,
-        route: InstructionRoute,
+        owner,
+        routes: tuple[InstructionRoute, ...],
+        provider: str,
+        model: str,
         prices: PriceList,
-        *,
-        default_base_url: str = "",
+        default_url: str,
+        credentials,
     ):
         self.formal, self.repo = formal, formal.repo
-        self.route, self.prices = route, prices
-        self.default_base_url = default_base_url
-        self.credential_id: str | None = None
-        self.account_candidates: list[tuple[InstructionRoute, str, str | None]] = []
+        self.owner, self.routes = str(owner), routes
+        self.provider, self.model = provider, model
+        self.prices, self.default_base_url = prices, default_url
+        self.credentials = {
+            str(c["id"]): c for c in credentials if c["status"] == "active"
+        }
 
     @classmethod
-    async def for_account(cls, formal, owner, *, routes, model, prices, default_url):
-        candidates = []
-        selected = (await formal.repo.get_prefs(owner))["role_bindings"].get(
-            EXECUTOR.id
+    async def for_account(
+        cls, formal, owner, *, routes, provider, model, prices, default_url
+    ):
+        # Do not narrow the catalog to a personal preference. The same host
+        # must be able to recheck an earlier decision after preferences change.
+        return cls(
+            formal,
+            owner,
+            routes,
+            provider,
+            model,
+            prices,
+            default_url,
+            await formal.repo.list_credentials(owner),
         )
-        for credential in await formal.repo.list_credentials(owner):
-            if selected:
-                if (
-                    str(credential["id"]) != selected["credential_id"]
-                    or credential["provider"] != selected["provider"]
-                    or selected["model"] not in credential["model_names"]
-                ):
-                    continue
-                model = selected["model"]
-            if (
-                credential["status"] != "active"
-                or model not in credential["model_names"]
-            ):
+
+    def is_default(self, quote):
+        return (quote["provider"], quote["model"]) == (self.provider, self.model)
+
+    def account_options(self, owner, session, currency):
+        """No secrets or locks. The selected physical row is locked again at claim."""
+        if str(owner) != self.owner:
+            raise CapabilityError("Instruction account owner changed")
+        options = []
+        for key, credential in self.credentials.items():
+            scope = credential["sandbox_id"]
+            if scope and str(scope) != str(session["sandbox_id"]):
                 continue
-            url = credential.get("base_url") or default_url
+            if not credential["base_url"] and credential["provider"] != self.provider:
+                continue
             try:
-                endpoint = validate_provider_base_url(url) if url else None
+                endpoint = validate_provider_base_url(
+                    credential["base_url"] or self.default_base_url
+                )
             except ValueError:
                 continue
-            for route in routes:
-                if (route.provider, route.model, route.base_url) == (
-                    credential["provider"],
-                    model,
-                    endpoint,
+            for route in self.routes:
+                if (
+                    route.provider != credential["provider"]
+                    or route.model not in credential["model_names"]
+                    or route.base_url != endpoint
                 ):
-                    scope = credential.get("sandbox_id")
-                    candidates.append(
-                        (route, str(credential["id"]), str(scope) if scope else None)
-                    )
-                    break
-        if candidates:
-            service = cls(
-                formal, candidates[0][0], prices, default_base_url=default_url
-            )
-            service.account_candidates = candidates
-            return service
-        raise CapabilityError("No authorized instruction model route")
+                    continue
+                try:
+                    quote = route.quote(self.prices)
+                except (ValueError, CapabilityError):
+                    continue
+                if quote["currency"] == currency:
+                    options.append({**quote, "credential_id": key})
+        return options
 
     async def authority(self, owner, task, caller, *, grants=None):
         if task.get("pack_source") == "registry-source":
@@ -125,7 +138,10 @@ class InstructionRequests:
             from app.domain.workbench.source_tasks import instruction_input
 
             snap, content = await active_source(self.repo, owner, task)
-            quote = await self.route_quote(owner, task, caller)
+            if snap.quote.get("model_source") not in ("default", "personal", "task"):
+                raise CapabilityError("A current source approval is required")
+            pin = {**snap.quote, "source": snap.quote["model_source"]}
+            quote = await self.route_quote(owner, task, caller, pin=pin)
             if (
                 caller != "registry-source"
                 or snap.source.kind != "instruction"
@@ -161,7 +177,13 @@ class InstructionRequests:
             request, entry, snapshot.arguments
         )
 
-    async def route_quote(self, owner, task, caller):
+    async def trial_quote(self, owner, currency):
+        sandbox = await self.repo.current_sandbox(owner)
+        if not sandbox:
+            raise CapabilityError("No current sandbox for instruction trial")
+        return await self.account_quote(owner, {"sandbox_id": sandbox["id"]}, currency)
+
+    async def controlled_session(self, owner, task):
         session = await self.repo.get_session(
             str(task["session_id"]), owner_actor_id=owner
         )
@@ -169,65 +191,71 @@ class InstructionRequests:
             task["id"]
         ):
             raise CapabilityError("Instruction task does not control its session")
-        quote = await self.account_quote(owner, session, task["budget"]["currency"])
+        return session
+
+    async def route_quote(self, owner, task, caller, *, pin=None):
+        session = await self.controlled_session(owner, task)
+        quote = await self.account_quote(
+            owner, session, task["budget"]["currency"], pin=pin
+        )
+        self.check_case_budget(task, quote)
+        return {**quote, "caller": caller, "snapshot_digest": task["pack_digest"]}
+
+    @staticmethod
+    def check_case_budget(task, quote):
         context = (task.get("original_input") or {}).get("client_context") or {}
         if context.get("entry") == "formal-method-execution" and Decimal(
             quote["maximum"]
         ) > Decimal(task["budget"]["limit"]):
             raise CapabilityError("Instruction route exceeds the frozen case budget")
-        return {**quote, "caller": caller, "snapshot_digest": task["pack_digest"]}
 
-    async def account_quote(self, owner, session, currency):
-        selected = (await self.repo.get_prefs(owner))["role_bindings"].get(EXECUTOR.id)
-        candidates = self.account_candidates
-        if not candidates:
-            candidates = [
-                (
-                    self.route,
-                    str(c["id"]),
-                    str(c["sandbox_id"]) if c["sandbox_id"] else None,
-                )
-                for c in await self.repo.list_credentials(owner)
-                if not self.credential_id or str(c["id"]) == self.credential_id
-            ]
-        matching = []
-        for route, credential_id, scope in candidates:
-            if selected:
-                if (route.provider, route.model) != (
-                    selected["provider"],
-                    selected["model"],
-                ):
-                    continue
-                if credential_id != selected["credential_id"]:
-                    continue
-            if scope is not None and scope != str(session["sandbox_id"]):
-                continue
-            credential = await self.repo.model_request_credential(owner, credential_id)
+    async def account_quote(self, owner, session, currency, *, pin=None):
+        if pin is None:
+            pin = (await self.repo.get_prefs(owner))["role_bindings"].get(EXECUTOR.id)
+            source = "personal" if pin else "default"
+        else:
+            source = pin.get("source", "task")
+        matching = [
+            q
+            for q in self.account_options(owner, session, currency)
             if (
-                not credential
-                or credential["provider"] != route.provider
-                or route.model not in credential["model_names"]
-            ):
-                continue
-            if credential["sandbox_id"] and str(credential["sandbox_id"]) != str(
-                session["sandbox_id"]
-            ):
-                continue
-            base_url = credential.get("base_url") or self.default_base_url
-            quote = route.quote(self.prices)
-            if (
-                base_url
-                and validate_provider_base_url(base_url) == quote["base_url"]
-                and currency == quote["currency"]
-            ):
-                matching.append({**quote, "credential_id": str(credential["id"])})
-        if len(matching) == 1:
-            return matching[0]
-        if len(matching) > 1:
-            raise CapabilityError("Select an explicit model account")
-        raise CapabilityError(
-            "No active credential and tariff for this instruction route"
+                all(q[k] == pin[k] for k in ("provider", "model", "credential_id"))
+                if pin
+                else self.is_default(q)
+            )
+        ]
+        if len(matching) != 1:
+            if matching:
+                raise CapabilityError("Select an explicit model account")
+            raise CapabilityError(
+                "No active credential and tariff for this instruction route"
+            )
+        quote = matching[0]
+        credential = await self.repo.model_request_credential(
+            owner, quote["credential_id"]
         )
+        if (
+            not credential
+            or credential["revision"]
+            != self.credentials[quote["credential_id"]]["revision"]
+            or credential["provider"] != quote["provider"]
+            or quote["model"] not in credential["model_names"]
+            or (
+                credential["sandbox_id"]
+                and str(credential["sandbox_id"]) != str(session["sandbox_id"])
+            )
+            or validate_provider_base_url(
+                credential["base_url"] or self.default_base_url
+            )
+            != quote["base_url"]
+        ):
+            raise CapabilityError("Instruction account changed")
+        return {
+            **quote,
+            "model_source": source,
+            "credential_revision": credential["revision"],
+            "role_version": EXECUTOR.version,
+        }
 
     async def open(
         self, owner, task_id, *, caller, gateway_uid: UUID | None = None, managed=False

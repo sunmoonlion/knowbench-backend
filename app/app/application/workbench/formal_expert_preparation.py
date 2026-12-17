@@ -1,7 +1,7 @@
 """Editable bindings on a selected ordinary expert match. No grants or calls are issued."""
 
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
@@ -14,6 +14,7 @@ from app.application.workbench.formal_expert_intake import (
     selected_definition,
 )
 from app.application.workbench.preparation_accounts import account_choices
+from app.application.workbench.turn_models import ChangedChoice, Selection
 from app.domain.workbench.errors import NotFound, StaleStateVersion
 from app.domain.workbench.match_requirements import digest
 from app.domain.workbench.ordinary_expert import CONFIRMED, ExecutionScope, MaterialPin
@@ -78,6 +79,7 @@ class AccountProbe(Strict):
 
 
 class Preparation(AccountProbe):
+    model_choices: dict[Literal["executor", "reviewer"], Selection]
     materials: dict[str, MaterialPin] = Field(max_length=64)
     accounts: dict[Digest, AccountPin] = Field(max_length=1000)
     # Explicit null carries the user's existing uncapped-budget choice.
@@ -86,6 +88,9 @@ class Preparation(AccountProbe):
     def bindings(self):
         return {
             "values": self.values,
+            "model_choices": {
+                k: v.model_dump(mode="json") for k, v in self.model_choices.items()
+            },
             "materials": {
                 k: v.model_dump(mode="json") for k, v in self.materials.items()
             },
@@ -212,7 +217,13 @@ async def prepare(
         if body
         else saved["bindings"]
         if saved
-        else {"values": {}, "materials": {}, "accounts": {}, "budget": None}
+        else {
+            "values": {},
+            "materials": {},
+            "accounts": {},
+            "model_choices": {},
+            "budget": None,
+        }
     )
     is_temp = bool(temporary and temporary["local_root"])
     if preview_revision is not None and (
@@ -291,6 +302,10 @@ async def prepare(
         revision = current["revision"] if current else 0
         # Lock only assets the user is saving. Other owners' installations never enter the choices.
         if body or submission:
+            from app.application.workbench.instruction_models import uses_instructions
+
+            if uses_instructions(graph):
+                await repo.lock_preferences(owner)
             for asset_id in sorted(
                 {p["asset_id"] for p in bindings["accounts"].values()}
             ):
@@ -305,6 +320,18 @@ async def prepare(
             if not any(o["pin"] == p for o in options.get(k, ()))
         ]
         if body:
+            if body.model_choices:
+                from app.application.workbench.instruction_models import (
+                    models_for_graph,
+                )
+
+                models = await models_for_graph(
+                    service, owner, task, definition, graph, bindings["model_choices"]
+                )
+                if not body.model_choices.keys() <= models.pins.keys():
+                    raise ChangedChoice(
+                        "Check the current model, account and review requirements"
+                    )
             if invalid_materials or invalid_accounts:
                 raise StaleStateVersion(
                     "A material version or execution account is unavailable",
@@ -341,6 +368,10 @@ async def prepare(
                 execution_preview,
             )
 
+            if "model_choices" not in bindings:
+                raise ChangedChoice(
+                    "Review and save model selections before requesting approval"
+                )
             subject = await repo.subject_of_actor(owner)
             preview, local_sources = await execution_preview(
                 task,
@@ -370,6 +401,14 @@ async def prepare(
                 unavailable = "driver_unavailable"
             from app.application.workbench.business_actions import offer_actions
 
+            if not unavailable:
+                from app.domain.workbench.projects import link_online
+
+                environment = await repo.get_environment(
+                    str(task["environment_id"]), owner_actor_id=owner
+                )
+                if not link_online(environment):
+                    unavailable = "environment_offline"
             preview["dispatch_gap"] = unavailable
             from app.application.workbench.execution_permissions import offer_scopes
 

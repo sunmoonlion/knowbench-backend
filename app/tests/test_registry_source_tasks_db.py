@@ -59,6 +59,7 @@ async def setup(db, kind, script="print(1)"):
         svc.instruction_service = partial(
             InstructionRequests.for_account,
             routes=(ROUTE,),
+            provider=ROUTE.provider,
             model=ROUTE.model,
             prices=PRICES,
             default_url="",

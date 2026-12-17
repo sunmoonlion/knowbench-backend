@@ -88,6 +88,7 @@ async def test_confirmed_metered_leaf(
         prep = (await client.get(path + "/preparation")).json()
         bindings = {
             "expected_revision": 0,
+            "model_choices": {},
             "budget_limit": "0.01",
             "review_digest": selected["review_digest"],
             "values": values,
@@ -177,8 +178,8 @@ async def test_confirmed_metered_leaf(
         if instruction:
             current_quote = InstructionRequests.account_quote
 
-            async def changed_quote(service, owner, session, currency):
-                route = await current_quote(service, owner, session, currency)
+            async def changed_quote(service, owner, session, currency, **kwargs):
+                route = await current_quote(service, owner, session, currency, **kwargs)
                 return {**route, "as_of": "different tariff revision"}
 
             with monkeypatch.context() as changed:

@@ -40,19 +40,36 @@ def test_registry_has_no_legacy_alias_or_unavailable_model():
 
 
 def test_role_phase_and_version_are_checked_together():
+    quote = {
+        "provider": "kimi",
+        "model": "kimi-k3",
+        "credential_id": "b134b88a-8f24-4d0f-9b92-44741d3a6e78",
+        "role_version": REVIEWER.version,
+        "credential_revision": 1,
+        "model_source": "task",
+    }
     dispatch = (
         runtime.admit_conversation("knowbench.default", ai_role=INTERACTOR)
         .for_role(REVIEWER, human_role="not_required", phase="blind")
-        .bind({})
+        .bind_instruction(quote)
         .record()
     )
     job = {"input": {"phase": "blind"}}
-    quote = {"provider": "kimi", "model": "kimi-k3"}
+    with pytest.raises(CapabilityError):
+        verify_instruction_duty(
+            {
+                "agent_dispatch": dispatch,
+                "instruction_quote": {"provider": "kimi", "model": "kimi-k3"},
+            },
+            job,
+        )
     verify_instruction_duty(
         {"agent_dispatch": dispatch, "instruction_quote": quote}, job
     )
     for change in (
         {"role_phase": "comparison"},
+        {"credential_revision": 2},
+        {"model_source": "personal"},
         {"ai_role": "executor"},
         {"role_version": "0"},
         {"ai_role": None},

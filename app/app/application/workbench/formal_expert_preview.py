@@ -217,6 +217,13 @@ async def execution_preview(
         if isinstance(definition.procedure, Orchestration)
         else None
     )
+    from app.application.workbench.instruction_models import models_for_graph
+
+    models = await models_for_graph(
+        service, owner, task, definition, graph, bindings["model_choices"]
+    )
+    if not bindings["model_choices"].keys() <= models.pins.keys():
+        issue("model_selection_changed")
     if review_edge:
         from app.application.workbench.collaboration_runtime import check_review_rules
         from app.domain.workbench.collaboration_rules import CollaborationConflict
@@ -283,6 +290,11 @@ async def execution_preview(
                 kind.endswith("_instruction") and not service.instruction_service
             ):
                 issue("driver_unavailable", node.path)
+            elif (
+                kind.endswith("_instruction")
+                and ("reviewer" if reviewing else "executor") not in models.pins
+            ):
+                issue("model_unresolved", node.path)
             else:
                 try:
                     local_sources[node.path], quote = await local_tool_quote(
@@ -294,10 +306,7 @@ async def execution_preview(
                         values,
                         pending,
                         reviewer=reviewing,
-                        requirement=review_edge.requirement
-                        if reviewing and review_edge
-                        else None,
-                        producer=bool(review_edge and role in review_edge.producers),
+                        models=models,
                         root_ref=root_ref,
                         temporary=temporary,
                     )
@@ -423,6 +432,8 @@ async def execution_preview(
         "reference": selected,
         "review_digest": review_digest,
         "bindings": bindings,
+        "model_rows": models.rows,
+        "task_models": models.pins,
         "steps": steps,
         "issues": issues,
         "estimated_maximum": format(total, "f") if priced else None,

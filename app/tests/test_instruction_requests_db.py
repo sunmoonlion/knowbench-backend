@@ -47,7 +47,7 @@ async def setup(
     db,
     *,
     budget="1",
-    credential_url=ROUTE.base_url,
+    credential_url: str | None = ROUTE.base_url,
     route=ROUTE,
     prices=PRICES,
     author_trial=None,
@@ -98,11 +98,14 @@ async def setup(
     async def host(route=route, licenses=(license,) if license else (), default_url=""):
         async with db() as session:
             repo = WorkbenchRepository(session)
-            yield InstructionRequests(
+            yield await InstructionRequests.for_account(
                 FormalMethods(repo, source_licenses=licenses),
-                route,
-                prices,
-                default_base_url=default_url,
+                OWNER,
+                routes=(route,),
+                provider=route.provider,
+                model=route.model,
+                prices=prices,
+                default_url=default_url,
             )
 
     job = instruction_job(req, ENTRY, ARGS)
@@ -427,6 +430,7 @@ async def test_quote_uses_credential_authorized_for_the_requested_sandbox(db):
             base.formal,
             OWNER,
             routes=[ROUTE],
+            provider=ROUTE.provider,
             model=ROUTE.model,
             prices=PRICES,
             default_url="",
@@ -437,3 +441,99 @@ async def test_quote_uses_credential_authorized_for_the_requested_sandbox(db):
         assert (await service.account_quote(OWNER, {"sandbox_id": second}, "CNY"))[
             "credential_id"
         ] == str(newer["id"])
+
+
+async def test_approved_executor_uses_only_its_own_priced_connection(db):
+    from model_connection_fixture import set_roles
+
+    host, task_id, original, _ = await setup(db)
+    async with host() as svc:
+        repo = svc.repo
+        task = await repo.get_task(task_id)
+        session = await repo.get_session(str(task["session_id"]), owner_actor_id=OWNER)
+        async with repo.transaction():
+            other = await register_model(
+                repo,
+                owner_actor_id=OWNER,
+                provider=ROUTE.provider,
+                sandbox_id=session["sandbox_id"],
+                model_names=[ROUTE.model],
+                base_url=ROUTE.base_url,
+            )
+            await set_roles(
+                repo,
+                OWNER,
+                role_bindings={
+                    "executor": {
+                        "provider": ROUTE.provider,
+                        "credential_id": str(other["id"]),
+                        "model": ROUTE.model,
+                    }
+                },
+            )
+        service = await InstructionRequests.for_account(
+            svc.formal,
+            OWNER,
+            routes=[ROUTE],
+            provider=ROUTE.provider,
+            model=ROUTE.model,
+            prices=PRICES,
+            default_url="",
+        )
+        assert (await service.account_quote(OWNER, session, "CNY"))[
+            "credential_id"
+        ] == str(other["id"])
+        target = {
+            "provider": ROUTE.provider,
+            "credential_id": str(original["id"]),
+            "model": ROUTE.model,
+        }
+        quote = await service.account_quote(OWNER, session, "CNY", pin=target)
+        assert quote["credential_id"] == str(original["id"])
+        assert (await repo.get_prefs(OWNER))["role_bindings"]["executor"][
+            "credential_id"
+        ] == str(other["id"])
+        with pytest.raises(CapabilityError):
+            await service.account_quote(
+                OWNER, session, "CNY", pin={**target, "model": "not-listed"}
+            )
+        async with repo.transaction():
+            await disable_model(repo, OWNER, original["id"])
+        with pytest.raises(CapabilityError):
+            await service.account_quote(OWNER, session, "CNY", pin=target)
+
+
+async def test_same_model_name_never_inherits_another_provider_or_its_endpoint(db):
+    host, task_id, original, _ = await setup(db, credential_url=None)
+    async with host() as svc:
+        repo = svc.repo
+        task = await repo.get_task(task_id)
+        session = await repo.get_session(str(task["session_id"]), owner_actor_id=OWNER)
+        alternate = replace(ROUTE, provider="other")
+        async with repo.transaction():
+            for url in (None, ROUTE.base_url):
+                extra = await register_model(
+                    repo,
+                    owner_actor_id=OWNER,
+                    provider=alternate.provider,
+                    model_names=[alternate.model],
+                    sandbox_id=session["sandbox_id"],
+                    base_url=url,
+                )
+        service = await InstructionRequests.for_account(
+            svc.formal,
+            OWNER,
+            routes=(ROUTE, alternate),
+            provider=ROUTE.provider,
+            model=ROUTE.model,
+            prices=PRICES,
+            default_url=ROUTE.base_url,
+        )
+        assert {
+            q["credential_id"] for q in service.account_options(OWNER, session, "CNY")
+        } == {original["id"], extra["id"]}
+        quote = await service.account_quote(OWNER, session, "CNY")
+        assert (
+            quote["credential_id"] == original["id"]
+            and quote["model_source"] == "default"
+        )

@@ -1302,6 +1302,7 @@ async def test_cross_account_buyer_executes_supply_variant_with_interrupt_resume
             prep_body = {
                 "expected_revision": 0,
                 "review_digest": review_digest,
+                "model_choices": {},
                 "budget_limit": "2.00",
                 "values": {},
                 "materials": {"report_material": pin},

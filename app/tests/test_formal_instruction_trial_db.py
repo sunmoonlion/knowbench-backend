@@ -87,6 +87,7 @@ class AuthorTrial:
         route = partial(
             InstructionRequests.for_account,
             routes=(ROUTE,),
+            provider=ROUTE.provider,
             model=ROUTE.model,
             prices=PRICES,
             default_url=ROUTE.base_url,
@@ -346,6 +347,7 @@ async def fixed_instruction_plan(db, decision, *, registered=False, independent=
     route = partial(
         InstructionRequests.for_account,
         routes=(ROUTE,),
+        provider=ROUTE.provider,
         model=ROUTE.model,
         prices=PRICES,
         default_url=ROUTE.base_url,

@@ -19,6 +19,7 @@ from app.domain.workbench.formal_method_generated import (
     Strict,
     ToolProcedure,
 )
+from app.domain.workbench.review_routes import ModelConnection
 
 ORDINARY_SOURCE = "formal-expert"
 CONFIRMED = "task/formal_expert_execution_confirmed"
@@ -89,7 +90,18 @@ class ExecutionScope(Strict):
         return min(cap, self.until) if self.until is not None else cap
 
 
+class TaskModel(ModelConnection):
+    connection_name: str = Field(min_length=1)
+    revision: int = Field(strict=True, gt=0)
+    role_version: str = Field(min_length=1)
+    source: Literal["default", "personal", "task"]
+
+
 class ConsumerPlan(Strict):
+    task_models: dict[Literal["executor", "reviewer"], TaskModel] = Field(
+        default_factory=dict, exclude_if=lambda value: not value
+    )
+
     runtime_contract: Literal["knowbench/formal-expert/v1"] = (
         "knowbench/formal-expert/v1"
     )

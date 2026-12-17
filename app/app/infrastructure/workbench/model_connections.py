@@ -36,6 +36,11 @@ IMPACT = """
     LEFT JOIN workbench_sessions s ON s.id=t.session_id
      WHERE t.owner_actor_id=:o AND t.state<>ALL(:finished)
        AND (s.sandbox_id IN (SELECT id FROM mine) OR
+         (t.pack_source='formal-expert' AND jsonb_path_exists(
+           t.pack_snapshot,'$.task_models.*.credential_id ? (@ == $cid)',
+           jsonb_build_object('cid',CAST(CAST(:id AS uuid) AS text)))) OR
+         (t.pack_source='registry-source' AND
+           t.pack_snapshot->'quote'->>'credential_id'=CAST(CAST(:id AS uuid) AS text)) OR
          jsonb_path_exists(t.execution_policy, '$.**.credential_id ? (@ == $cid)',
              jsonb_build_object('cid',CAST(CAST(:id AS uuid) AS text))) OR
          EXISTS(SELECT FROM workbench_attempts a WHERE a.task_id=t.id AND

@@ -90,6 +90,8 @@ async def gateway_app(db, app, monkeypatch, *, route=ROUTE, prices=PRICES, budge
     app.dependency_overrides[token_issuer] = lambda: issuer
     settings = SimpleNamespace(
         workbench_instruction_routes=(route,),
+        workbench_sandbox_model_provider=route.provider,
+        workbench_sandbox_model=route.model,
         workbench_model_prices=lambda: prices,
         workbench_sandbox_provider_base_url=route.base_url,
     )

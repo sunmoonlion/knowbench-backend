@@ -285,7 +285,33 @@ class ExpertDesk:
         started = task.get("created_at")
         until = ended or datetime.now(UTC)
         data = data_seen(steps)
+        from app.domain.workbench.formal_execution import host_snapshot
+        from app.domain.workbench.ordinary_expert import ORDINARY_SOURCE, ConsumerPlan
+
+        # Display only the initial, sealed choice. Later attempts can have
+        # separately approved revisions and independently verified receipts.
+        planned = []
+        if task.get("pack_source") == ORDINARY_SOURCE and (
+            task.get("pack_snapshot") or {}
+        ).get("task_models"):
+            plan = host_snapshot(task)
+            if not isinstance(plan, ConsumerPlan):
+                raise ValueError("Invalid expert task snapshot")
+            for role, pin in plan.task_models.items():
+                planned.append(
+                    dict(
+                        role=role,
+                        role_version=pin.role_version,
+                        model=pin.model,
+                        provider=pin.provider,
+                        connection_name=pin.connection_name,
+                        account_suffix=str(pin.credential_id)[-6:],
+                        revision=pin.revision,
+                        source=pin.source,
+                    )
+                )
         return {
+            **({"confirmed_models": planned} if planned else {}),
             "task_id": str(task["id"]),
             "session_id": str(task["session_id"]),
             "project_id": str(task["project_id"]) if task.get("project_id") else None,

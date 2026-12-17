@@ -97,6 +97,7 @@ async def test_normal_execution_uses_confirmed_revision_and_per_step_approval(
             bindings = {
                 "expected_revision": 0,
                 "review_digest": selected["review_digest"],
+                "model_choices": {},
                 "budget_limit": "1",
                 "values": {"to": "test@example.test"},
                 "accounts": {
@@ -109,6 +110,34 @@ async def test_normal_execution_uses_confirmed_revision_and_per_step_approval(
             ).status_code == 200
             view = (await client.get(path + "/execution-preview?revision=1")).json()
             assert not view["dispatch_gap"] and not view["issues"], view
+            assert not view["model_rows"] and not view["task_models"]
+            if not nested and not revoke:
+                async with db() as session, session.begin():
+                    repo = WorkbenchRepository(session)
+                    match_task = await repo.get_task(view["task_id"])
+                    eid = str(match_task["environment_id"])
+                    await repo.set_environment_status(eid, "offline")
+                offline = (
+                    await client.get(path + "/execution-preview?revision=1")
+                ).json()
+                assert offline["dispatch_gap"] == "environment_offline"
+                rejected = await client.put(
+                    path + "/execution",
+                    json={
+                        "revision": 1,
+                        "preview_digest": view["preview_digest"],
+                        "resources": [
+                            {"scope_id": s["resource_id"]} for s in view["steps"]
+                        ],
+                    },
+                )
+                assert rejected.status_code == 409 and not ctx.remote.calls
+                async with db() as session, session.begin():
+                    repo = WorkbenchRepository(session)
+                    assert not await repo.latest_task_payload(
+                        view["task_id"], "task/formal_expert_execution_confirmed"
+                    )
+                    await repo.set_environment_status(eid, "online")
             assert view["steps"][1]["from_outputs"]["to"] == {
                 "step": ["first", "first"] if nested else ["first"],
                 "output": "receipt",

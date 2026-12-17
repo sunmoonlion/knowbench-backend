@@ -145,6 +145,7 @@ async def test_fixed_list_and_missing_object(db, monkeypatch, policy, expire):
                 json={
                     **payload,
                     "materials": {},
+                    "model_choices": {},
                     "budget_limit": "1",
                     "accounts": {second["key"]: pin},
                 },
@@ -156,6 +157,7 @@ async def test_fixed_list_and_missing_object(db, monkeypatch, policy, expire):
             json={
                 "expected_revision": 0,
                 "review_digest": selected["review_digest"],
+                "model_choices": {},
                 "budget_limit": "1",
                 "accounts": {
                     k: v[0]["pin"] for k, v in prep["account_options"].items()

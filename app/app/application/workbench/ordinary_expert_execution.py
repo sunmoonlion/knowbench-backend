@@ -83,6 +83,7 @@ async def confirm_execution(
     from app.application.workbench.execution_permissions import confirm_scopes
 
     plan = ConsumerPlan(
+        task_models=preview["task_models"],
         temporary=temporary,
         match_task_id=task["id"],
         preparation_revision=preview["revision"],

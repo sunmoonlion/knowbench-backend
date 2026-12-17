@@ -89,6 +89,8 @@ async def isolated_round(
         "get_settings",
         lambda: SimpleNamespace(
             workbench_instruction_routes=(ROUTE,),
+            workbench_sandbox_model_provider=ROUTE.provider,
+            workbench_sandbox_model=ROUTE.model,
             workbench_model_prices=lambda: PRICES,
             workbench_sandbox_provider_base_url=ROUTE.base_url,
         ),

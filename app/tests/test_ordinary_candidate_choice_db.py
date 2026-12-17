@@ -69,6 +69,7 @@ async def test_frozen_input_selects_one_nested_expert(db, monkeypatch):
         bindings = {
             "expected_revision": 0,
             "review_digest": selected["review_digest"],
+            "model_choices": {},
             "budget_limit": "1",
             "materials": {},
         }
