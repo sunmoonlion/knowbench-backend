@@ -72,6 +72,40 @@ async def verify_period(
     assert created.json()["config"]["reference"] == reference.model_dump(mode="json")
     period = datetime.fromisoformat(created.json()["next_at"])
 
+    async def summary(view, state):
+        from uuid import UUID
+
+        from app.infrastructure.repositories.subscription_index import (
+            read_subscriptions,
+        )
+
+        async with db() as session:
+            pin = UUID(origin)
+            other = OTHER if owner == OWNER else OWNER
+            hidden = await read_subscriptions(session, UUID(str(other)), None, 1, pin)
+            assert not hidden.items
+            [item] = (
+                await read_subscriptions(session, UUID(str(owner)), view, 5, pin)
+            ).items
+            assert (
+                item.item_id == pin and item.state == state and item.kind == "project"
+            )
+            assert (item.next_at == period) == (state == "active")
+            assert body["instruction"] not in item.model_dump_json()
+            detail = await client.get(
+                path + "/duty", params={"project": str(item.project_id)}
+            )
+            detail.raise_for_status()
+            assert detail.json()["origin"] == origin
+            assert detail.json()["state"] == state
+            mismatch = await client.get(
+                path + "/duty", params={"project": str(uuid4())}
+            )
+            assert mismatch.status_code == 404
+            return item.revision
+
+    before = await summary("attention", "awaiting_output")
+
     async def trigger(actor=owner):
         async with db() as session:
             svc = routes.find_expert_service(session)
@@ -100,7 +134,10 @@ async def verify_period(
     )
     assert a.status_code == b.status_code == 200, (a.text, b.text)
     assert a.json() == b.json() and len(area.writes) == 1
+    active = await summary("active", "active")
+    assert active != before
     (await client.put(path + "/duty/state", json={"paused": True})).raise_for_status()
+    assert (await summary("attention", "paused")) != active
     assert await trigger() is None
     (await client.put(path + "/duty/state", json={"paused": False})).raise_for_status()
     (await client.put(path + "/duty/withdrawal", json=release)).raise_for_status()

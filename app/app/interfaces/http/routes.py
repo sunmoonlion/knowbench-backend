@@ -27,6 +27,9 @@ from app.interfaces.http.internal.delivery_metrics import (
 from app.interfaces.http.internal.instruction_control import (
     router as instruction_control_router,
 )
+from app.interfaces.http.internal.owner_subscriptions import (
+    router as subscriptions_router,
+)
 from app.interfaces.http.internal.service_functions import (
     router as service_function_router,
 )
@@ -76,3 +79,4 @@ router.include_router(special_router)
 router.include_router(reports_router)
 router.include_router(personal_agents_router)
 router.include_router(collaboration_router)
+router.include_router(subscriptions_router)

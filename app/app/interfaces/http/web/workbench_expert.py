@@ -52,6 +52,7 @@ from app.domain.workbench.errors import (
 from app.domain.workbench.formal_method_generated import MethodRef
 from app.domain.workbench.ordinary_expert import MaterialPin
 from app.domain.workbench.supply_prematch import eta_of
+from app.infrastructure.repositories.subscription_index import project_duty
 from app.infrastructure.storage.postgres import get_db_session
 from app.interfaces.endpoints.commands_wakeup import publish_commands_wakeup
 from app.interfaces.endpoints.workbench_routes import (
@@ -909,14 +910,23 @@ class DutyState(Strict):
 async def read_duty(
     task_id: UUID,
     response: Response,
+    project: UUID | None = None,
     principal: Principal = Depends(get_web_current_user),
     session: AsyncSession = Depends(get_db_session),
 ):
     repo = workbench_store(session)
     response.headers["Cache-Control"] = "private, no-store"
     try:
-        await repo.get_task(str(task_id), owner_actor_id=_actor(principal))
-        return expert_duties.view(await repo.duty(str(task_id)))
+        owner = _actor(principal)
+        await repo.get_task(str(task_id), owner_actor_id=owner)
+        record = expert_duties.view(await repo.duty(str(task_id)))
+        if project is None:
+            return record
+        # The project page opens the original duty from the personal center.
+        duty = await project_duty(session, UUID(str(owner)), project, task_id)
+        if not record or not duty:
+            raise NotFound("Unknown project duty")
+        return {**record, "state": duty.state, "project_id": project}
     except WorkbenchError as exc:
         raise _http(exc) from exc
 

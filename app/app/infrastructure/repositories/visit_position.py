@@ -8,6 +8,7 @@ from sqlalchemy import text
 from app.application.errors.exceptions import NotFoundError
 from app.domain.security import Principal
 from app.domain.workbench.packs import FIND_EXPERT
+from app.infrastructure.repositories.subscription_index import project_duty
 from app.infrastructure.storage.postgres import get_postgres
 from app.infrastructure.workbench.repository import (
     _ACTIONABLE,
@@ -31,6 +32,7 @@ SELECTORS = {
     "resource",
     "from",
     "formalMatch",
+    "duty",
     "tab",
     "connection",
 }
@@ -68,7 +70,9 @@ def _position(page: str, selectors: dict[str, str]) -> dict[str, UUID]:
     else:
         if len(parts) >= 3 and parts[1] == "projects":
             fields["project"] = parts[2]
-        if parts[-2] in ("chat", "c"):
+        if len(parts) == 3 and "project" in fields and chosen == {"duty"}:
+            fields["duty"] = selectors["duty"]
+        elif parts[-2] in ("chat", "c"):
             fields["thread"] = parts[-1]
             if chosen == {"interaction"}:
                 fields["interaction"] = selectors["interaction"]
@@ -98,6 +102,14 @@ async def revision(p: Principal, page: str, selectors: dict[str, str]) -> str:
     ids = _position(page, selectors)
     if not ids:
         return "home"
+    if "duty" in ids:
+        if not p.actor_id:
+            raise NotFoundError()
+        async with get_postgres().session_factory() as db:
+            duty = await project_duty(db, p.actor_id, ids["project"], ids["duty"])
+        if duty is None:
+            raise NotFoundError()
+        return duty.revision
     if "connection" in ids:
         query = """SELECT revision FROM workbench_capability_assets
            WHERE id=:connection AND owner_actor_id=:owner AND kind='connection'
