@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Protocol
 
 from app.domain.workbench.errors import WorkbenchError
@@ -118,6 +119,12 @@ REJECT_REASONS: dict[str, type[WorkbenchError]] = {
     "agent has no service channel": AgentOutdated,
     "too many service streams": AgentBusy,
 }
+
+
+def validate_file_revision(value: object) -> str:
+    if not isinstance(value, str) or not re.fullmatch("[a-f0-9]{64}", value):
+        raise AgentServiceFailed("invalid file revision")
+    return value
 
 
 def validate_path(path: str) -> str:

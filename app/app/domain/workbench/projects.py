@@ -169,12 +169,6 @@ def default_title(first_message: str) -> str:
     return text[:DEFAULT_TITLE_CHARS].rstrip() + "…"
 
 
-def default_project_title(relative: str, workspace_root: str) -> str:
-    source = relative or workspace_root.rstrip("\\/")
-    name = re.split(r"[\\/]", source)[-1] or source
-    return name[:MAX_TITLE_CHARS]
-
-
 class Mode(StrEnum):
     """这一轮是在哪种情形下发的。四样设置与给模型的说明都由它定。"""
 

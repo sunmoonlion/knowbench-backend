@@ -34,6 +34,7 @@ from app.application.workbench.agent_service import (
     AgentService,
     AgentServiceFailed,
     AgentServiceUnconfigured,
+    validate_file_revision,
     validate_path,
 )
 from app.application.workbench.commission_control import (
@@ -93,7 +94,7 @@ from app.interfaces.http.middleware.auth import (
 from app.interfaces.http.web.activity_pages import ActivityPages
 from core.config import get_settings
 
-# 2：项目、对话的种类（PRD/apps/investment.md）。旧的建会话入参仍然接受。
+# 2：项目、对话的种类（PRD/apps/investment.md）。
 CONTRACT_VERSION = 2
 
 
@@ -497,8 +498,6 @@ class RemoteCloneAuth(BaseModel):
     model_config = ConfigDict(extra="forbid")
     username: str | None = Field(default=None, max_length=256)
     token: str = Field(min_length=1, max_length=4096)
-    # 旧网页还会带，收下但不转：远程的令牌「只用这一次、不落盘」（Fable 评审 P1-4）
-    remember: bool | None = None
 
 
 class RemoteClone(RemoteFolder):
@@ -576,11 +575,10 @@ async def remote_file(
         raise AppException(
             code="file_changed", status_code=409, msg="File revision changed"
         )
-    if observed is not None and (
-        not isinstance(observed, str) or not re.fullmatch("[a-f0-9]{64}", observed)
-    ):
-        raise _http(AgentServiceFailed("invalid file revision"))
-    # A legacy Link may still serve its first block. Never continue it.
+    try:
+        validate_file_revision(observed)
+    except AgentServiceFailed as exc:
+        raise _http(exc) from exc
     return {
         k: block[k]
         for k in ("size", "mtime", "eof", "content", "version")
@@ -632,9 +630,7 @@ async def _directory_operation(
         if isinstance(body, RemoteClone):
             params["url"] = body.url
             if body.auth is not None:
-                params["auth"] = body.auth.model_dump(
-                    exclude_none=True, exclude={"remember"}
-                )
+                params["auth"] = body.auth.model_dump(exclude_none=True)
         result = await service.call(
             relay,
             "projects/" + action,

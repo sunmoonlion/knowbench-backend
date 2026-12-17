@@ -10,7 +10,6 @@ from app.domain.workbench.projects import (
     approval_policy,
     clean_relative_path,
     clean_title,
-    default_project_title,
     default_title,
     is_windows_root,
     mode_note,
@@ -134,9 +133,6 @@ def test_titles():
     long = "恒瑞医药 2023 到 2025 年的盈利能力怎么样，和同行比呢，请给出数据与出处"
     assert default_title(long) == long[:30].rstrip() + "…"
     assert default_title("第一行\n第二行") == "第一行 第二行"
-    assert default_project_title("a/恒瑞医药", "/home/me") == "恒瑞医药"
-    assert default_project_title("", "/home/me/research/") == "research"
-    assert default_project_title("", "C:\\Users\\me\\research") == "research"
 
 
 READ_ONLY = {"type": "readOnly", "networkAccess": False}

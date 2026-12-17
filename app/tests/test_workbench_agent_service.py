@@ -7,8 +7,10 @@ import base64
 import json
 import uuid
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
+from pydantic import ValidationError
 from sqlalchemy import text
 from test_workbench_ledger_db import db as db  # noqa: F401
 from test_workbench_routes import make_client as make_client  # noqa: F401
@@ -26,6 +28,7 @@ from app.application.workbench.tokens import TokenIssuer
 from app.bootstrap.workbench import workbench_store
 from app.domain.workbench.errors import WorkbenchError
 from app.infrastructure.workbench.agent_service_ws import WsAgentService
+from app.interfaces.endpoints import workbench_routes as routes
 from app.interfaces.endpoints.workbench_routes import agent_service
 
 A = "11111111-1111-1111-1111-111111111111"
@@ -148,6 +151,34 @@ async def test_unreachable_relay_is_a_502():
         await WsAgentService("ws://127.0.0.1:9", issuer()).call(
             "u-abc", "service/hello"
         )
+
+
+def test_remote_clone_only_accepts_one_time_credentials():
+    assert routes.RemoteCloneAuth(token="once").model_dump(exclude_none=True) == {
+        "token": "once"
+    }
+    for remember in (True, False, None):
+        with pytest.raises(ValidationError, match="extra_forbidden"):
+            routes.RemoteCloneAuth.model_validate(
+                {"token": "once", "remember": remember}
+            )
+
+
+async def test_remote_file_requires_a_version_even_for_a_single_block(monkeypatch):
+    block = {"content": "YQ==", "size": 1, "eof": True}
+    ask = AsyncMock(return_value=block)
+    monkeypatch.setattr(routes, "_ask_agent", ask)
+    for revision in (None, "bad"):
+        if revision is not None:
+            block["version"] = revision
+        with pytest.raises(routes.AppException) as err:
+            await routes.remote_file(A, "file", 0, 1, None)
+        assert err.value.status_code == 502
+    block["version"] = "a" * 64
+    assert await routes.remote_file(A, "file", 0, 1, None) == block
+    with pytest.raises(routes.AppException) as changed:
+        await routes.remote_file(A, "file", 0, 1, "b" * 64)
+    assert changed.value.status_code == 409
 
 
 def test_path_validation():
@@ -312,6 +343,9 @@ async def test_remote_files_pass_through_for_the_owner_only(make_client, db):  #
         for bad in ({"offset": 5}, {"offset": 5, "version": "x"}):
             r = await http.get(f"{base}/fs/file", params={**source, **bad})
             assert r.status_code == 422 and len(fake.calls) == prior
+        fake.result = {"content": "YWI=", "eof": True, "size": 2}
+        r = await http.get(f"{base}/fs/file", params=source)
+        assert r.status_code == 502 and "content" not in r.json()
         fake.result = {
             "content": "YWI=",
             "eof": False,
@@ -434,6 +468,16 @@ async def test_remote_projects_folder_and_clone(make_client, db):  # noqa: F811
                 **clone,
                 "url": "https://github.com/a/b",
                 "auth": {"token": "ghp_secret", "remember": True},
+            },
+        )
+        assert r.status_code == 422 and "ghp_secret" not in r.text
+        assert not fake.calls
+        r = await http.post(
+            f"{base}/clone",
+            json={
+                **clone,
+                "url": "https://github.com/a/b",
+                "auth": {"token": "ghp_secret"},
             },
         )
         assert r.status_code == 200 and "ghp_secret" not in r.text

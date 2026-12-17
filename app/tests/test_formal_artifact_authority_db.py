@@ -2,6 +2,9 @@
 
 import asyncio
 import json
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from formal_plan_support import advance
@@ -15,7 +18,13 @@ from test_workbench_ledger_db import OTHER
 from test_workbench_ledger_db import db as db
 from test_workbench_routes import principal
 
-from app.application.workbench.artifact_read_authority import EVENT
+from app.application.workbench.artifact_read_authority import (
+    EVENT,
+    authorize_dispatch,
+    grant_state,
+    verify_approval,
+)
+from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.errors import Forbidden
 from app.infrastructure.workbench.repository import WorkbenchRepository
 from app.interfaces.http.middleware import auth
@@ -196,7 +205,94 @@ async def test_sealing_rejects_a_replaced_resource_consent(db):
     assert "artifact_read_approval_mismatch" in str(broken["errors"])
 
 
-async def test_legacy_pending_action_requires_explicit_supplement(db):
+async def test_missing_artifact_digest_never_changes_the_new_intent(monkeypatch):
+    from app.application.workbench.formal_host_calls import FormalHostCalls, HostContext
+    from app.domain.workbench.formal_host import host_intent_digest
+
+    host = {"task_id": "task", "attempt_id": "attempt"}
+    binding = {"fields": {"to": {}}}
+    detail = {
+        "formal_host": host,
+        "execution_kind": "formal_instruction",
+        "source_asset_id": None,
+        "connection_id": None,
+    }
+    exact = {**detail, "artifact_read_digest": digest(binding)}
+    context = HostContext(
+        task={},
+        attempt={},
+        asset={},
+        access={},
+        operation={},
+        intent=exact.copy(),
+        registration=SimpleNamespace(tool_id="tool", descriptor_digest="spec"),
+        artifact_read=binding,
+    )
+    repo = AsyncMock()
+    repo.get_interaction.return_value = {"prompt": {"subject": {}}}
+    handler = FormalHostCalls(SimpleNamespace(repo=repo))
+    monkeypatch.setattr(handler, "context", AsyncMock(return_value=context))
+    call = {
+        "source_asset_id": None,
+        "connection_id": None,
+        "interaction_id": "ask",
+        "registration_id": "tool",
+        "registration_digest": "spec",
+        "detail": detail,
+        "digest": host_intent_digest(detail),
+    }
+    with pytest.raises(CapabilityError, match="Formal action changed"):
+        await handler.approval_context("owner", call, host)
+    assert context.intent == exact
+    call.update(detail=exact, digest=host_intent_digest(exact))
+    assert await handler.approval_context("owner", call, host) is context
+
+
+async def test_prior_grant_cannot_replace_the_displayed_scope():
+    now = datetime.now(UTC)
+    expiry = now + timedelta(minutes=3)
+    binding = {"fields": {"to": {}}, "path": [{"call_id": "child"}]}
+    call = {
+        "id": "child",
+        "digest": "original",
+        "interaction_id": "ask",
+        "task_id": "task",
+        "attempt_id": "step",
+        "detail": {"artifact_read_digest": digest(binding)},
+    }
+    interaction = {
+        "expires_at": expiry,
+        "consumed_at": now,
+        "prompt": {"subject": {"artifact_read": binding}},
+    }
+    grant = grant_state(call, binding, expiry)
+    confirmation = {"cursor": 4, "payload": {"artifact_read_digest": digest(grant)}}
+    repo = AsyncMock()
+    repo.latest_call_event.return_value = grant
+    repo.get_interaction.return_value = interaction
+    task, attempt = {"id": "task"}, {"id": "step"}
+    assert await authorize_dispatch(repo, task, call, binding, []) == grant
+    verified = await verify_approval(
+        repo, task, attempt, call, binding, interaction, confirmation
+    )
+    assert verified["binding"] == binding
+    for missing_digest, missing_scope in [(True, True), (False, True), (True, False)]:
+        call["detail"] = (
+            {} if missing_digest else {"artifact_read_digest": digest(binding)}
+        )
+        interaction["prompt"]["subject"] = (
+            {} if missing_scope else {"artifact_read": binding}
+        )
+        with pytest.raises(Forbidden):
+            await authorize_dispatch(repo, task, call, binding, [])
+        with pytest.raises(ValueError, match="artifact_read_approval_mismatch"):
+            await verify_approval(
+                repo, task, attempt, call, binding, interaction, confirmation
+            )
+    repo.append_event.assert_not_awaited()
+
+
+async def test_incomplete_pending_action_cannot_be_reauthorized(db):
     from app.domain.workbench.formal_host import host_intent_digest
 
     ctx, pending = await artifact_action(db)
@@ -223,22 +319,14 @@ async def test_legacy_pending_action_requires_explicit_supplement(db):
     app = application(db, ctx.factory)
     url = "/api/workbench/capability-calls/" + call_id + "/artifact-read"
     pending["actions"][0]["subject_digest"] = old_digest
-    with pytest.raises(Forbidden):
+    with pytest.raises(CapabilityError, match="Formal action changed"):
         await approve(db, ctx.request, ctx.factory, pending)
-    assert len(ctx.remote.calls) == 1
     async with AsyncClient(
         transport=ASGITransport(app), base_url="http://testserver"
     ) as http:
         shown = await http.get(url)
-        assert shown.status_code == 200, shown.text
-        scope = shown.json()
-        allowed = await http.post(
-            url,
-            json={
-                "scope_digest": scope["scope_digest"],
-                "expires_at": scope["expires_at"],
-            },
-        )
-        assert allowed.status_code == 200, allowed.text
-    await approve(db, ctx.request, ctx.factory, pending)
-    assert len(ctx.remote.calls) == 2
+        assert shown.status_code == 409, shown.text
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        assert await repo.latest_call_event(call, EVENT) is None
+    assert len(ctx.remote.calls) == 1

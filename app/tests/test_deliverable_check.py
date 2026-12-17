@@ -138,6 +138,7 @@ async def test_reading_the_deliverable_decodes_one_read_and_refuses_bigger_files
             "content": base64.b64encode(text.encode("utf-8")).decode(),
             "size": len(text.encode("utf-8")),
             "mtime": 1,
+            "version": "a" * 64,
             "eof": True,
         }
     )
@@ -175,7 +176,13 @@ async def test_the_raw_bytes_come_back_unchanged():
     验收那边的文字读法照旧（坏字节换成替代符）。"""
     raw = b"\xff\xfe\x00%PDF\x81"
     service = FakeService(
-        {"content": base64.b64encode(raw).decode(), "size": len(raw), "mtime": 2}
+        {
+            "content": base64.b64encode(raw).decode(),
+            "size": len(raw),
+            "mtime": 2,
+            "version": "a" * 64,
+            "eof": True,
+        }
     )
     reader = AgentDeliverableCheck(service, stores_with({"relay_user": "u-abc"}))
     found = await reader.read_bytes(owner="o", directory="/w", path="a.pdf")
@@ -187,6 +194,7 @@ async def test_the_raw_bytes_come_back_unchanged():
 @pytest.mark.parametrize(
     "response",
     [
+        {"content": "YQ==", "size": 1},
         {"content": "YQ==", "size": 2, "eof": False},
         {"content": "YQ==", "size": 2, "eof": True},
         {"content": "YQ==", "size": 0, "eof": True},
@@ -205,16 +213,25 @@ async def test_partial_or_malformed_bytes_are_not_delivered_as_a_complete_file(
     response,
 ):
     reader = AgentDeliverableCheck(
-        FakeService(response), stores_with({"relay_user": "u"})
+        FakeService({"version": "a" * 64, **response}), stores_with({"relay_user": "u"})
     )
     with pytest.raises(AgentServiceFailed):
         await reader.read_bytes(owner="o", directory="/w", path="report.md")
 
 
-@pytest.mark.parametrize("eof", [{}, {"eof": True}])
-async def test_complete_empty_file_is_preserved_including_legacy_responses(eof):
+@pytest.mark.parametrize("fields", [{}, {"version": None}, {"version": "wrong"}])
+async def test_read_requires_a_file_revision(fields):
     reader = AgentDeliverableCheck(
-        FakeService({"content": "", "size": 0, **eof}),
+        FakeService({"content": "", "size": 0, "eof": True, **fields}),
+        stores_with({"relay_user": "u"}),
+    )
+    with pytest.raises(AgentServiceFailed, match="revision"):
+        await reader.read_bytes(owner="o", directory="/w", path="report.md")
+
+
+async def test_complete_empty_file_is_preserved():
+    reader = AgentDeliverableCheck(
+        FakeService({"content": "", "size": 0, "eof": True, "version": "a" * 64}),
         stores_with({"relay_user": "u"}),
     )
     result = await reader.read_bytes(owner="o", directory="/w", path="report.md")
@@ -235,43 +252,20 @@ class Methods:
         return answer
 
 
-async def test_old_link_digest_never_hashes_a_partial_read():
-    service = Methods(
-        {
-            "fs/digest": AgentRefused(-32601, "Method not found"),
-            "fs/readFile": {"content": "YQ==", "size": 9, "eof": False},
-        }
-    )
+async def test_missing_digest_support_does_not_authorize_a_file_read():
+    service = Methods({"fs/digest": AgentRefused(-32601, "Method not found")})
     reader = AgentDeliverableCheck(service, stores_with({"relay_user": "u"}))
     assert await reader.digest(owner="o", directory="/w", path="report.md") is None
+    assert service.calls == ["fs/digest"]
 
 
-async def test_the_digest_is_asked_on_the_computer_and_falls_back_to_reading():
-    """第 3 条：验收认下时记 sha256：先问 link 算（fs/digest），老的 link 没有就读回来算；
-    问不到回 None、不挡验收。"""
-    import hashlib
-
+async def test_the_digest_is_asked_on_the_computer():
     sha = "ab" * 32
     check = AgentDeliverableCheck(
         Methods({"fs/digest": {"size": 3, "mtime": 1, "sha256": sha}}),
         stores_with({"relay_user": "u"}),
     )
     assert await check.digest(owner="o", directory="/w", path="a.md") == sha
-    raw = "成稿".encode()
-    old = Methods(
-        {
-            "fs/digest": AgentRefused(-32601, "Method not found"),
-            "fs/readFile": {
-                "content": base64.b64encode(raw).decode(),
-                "size": len(raw),
-            },
-        }
-    )
-    check = AgentDeliverableCheck(old, stores_with({"relay_user": "u"}))
-    assert await check.digest(owner="o", directory="/w", path="a.md") == (
-        hashlib.sha256(raw).hexdigest()
-    )
-    assert old.calls == ["fs/digest", "fs/readFile"]
     offline = AgentDeliverableCheck(
         Methods({"fs/digest": AgentOffline("off")}), stores_with({"relay_user": "u"})
     )

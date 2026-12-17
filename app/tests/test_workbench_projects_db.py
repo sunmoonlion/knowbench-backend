@@ -124,9 +124,9 @@ async def test_workspaces_come_from_the_machines_whitelist(db):
 
 async def test_legacy_project_retains_its_original_directory_and_title(db):
     env, _ = await machine(db)
-    created = await project(db, env, "2025/恒瑞医药")
+    created = await project(db, env, "2025/恒瑞医药", title="医药研究")
     assert created["directory"] == "/home/u/research/2025/恒瑞医药"
-    assert created["title"] == "恒瑞医药" and created["archived"] is False
+    assert created["title"] == "医药研究" and created["archived"] is False
     assert created["environment_name"] == "laptop"
     whole = await project(db, env, "", title=" 整个 工作区 ")
     assert whole["directory"] == WORKSPACE and whole["title"] == "整个 工作区"
@@ -659,7 +659,7 @@ async def test_bound_sessions_distinguish_owner_devices_and_enforce_allowed_root
     assert (made["workspace_root"], made["path"], made["title"]) == (
         WORKSPACE,
         "proj",
-        "proj",
+        "Fixture project",
     )
     assert str(again["environment_id"]) != str(first["environment_id"])
     async with db() as s:

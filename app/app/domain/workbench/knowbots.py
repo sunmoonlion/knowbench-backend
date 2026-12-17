@@ -40,7 +40,7 @@ _FROZEN = r"^expert:[A-Za-z0-9._-]{1,64}@[0-9][0-9.]{0,31}$"
 
 
 class FrozenBinding(BaseModel):
-    """清单 v2 里作者挑选、交付时冻结的一份（契约 knowbot-manifest/v2）。"""
+    """作者清单内的一份冻结资料绑定。"""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -63,7 +63,7 @@ def consumer_of(knowbot_id: str, version: str) -> str:
 
 
 def frozen_bindings(manifest: object, *, knowbot_id: str) -> tuple[FrozenBinding, ...]:
-    """清单 v2 冻结的作者绑定；都要是这位专家这一版的（knowmart 交付时核过，这里再核）。"""
+    """核对每份冻结绑定所指的专家和版本。"""
     raw = manifest.get("bindings") if isinstance(manifest, dict) else None
     if raw is None:
         return ()
@@ -110,11 +110,7 @@ def _no_looser_than_platform(policy: ToolPolicy) -> list[str]:
 def catalog_from_manifest(
     manifest: object, *, knowbot_id: str, version: str
 ) -> MethodCatalog:
-    """Validate a frozen catalog without admitting it to the fixed-step runner.
-
-    The execution entry point stays fail-closed until planning attempts, artifact
-    bindings, final checks and all runtime views use the accepted task plan.
-    """
+    """Validate the frozen method catalog and permissions of an author trial."""
     if not isinstance(manifest, dict):
         raise KnowbotInvalid("the knowbot manifest is not an object")
     if manifest.get("schema") == MANIFEST_SCHEMA_V2:
@@ -153,7 +149,6 @@ def catalog_from_manifest(
             raise KnowbotInvalid(
                 "method uses tools a knowbot cannot use", knowbot=knowbot_id
             )
-        # Reuse the same effective platform policy as fixed experts.
         from app.domain.workbench.tool_policy import merge_policy
 
         try:

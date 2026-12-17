@@ -190,20 +190,22 @@ def deadline_for(interaction, scopes):
     return min([interaction["expires_at"], *(s.expires_at for s in scopes or ())])
 
 
+def _matches_scope(call, interaction, binding):
+    return (
+        call["detail"].get("artifact_read_digest") == digest(binding)
+        and interaction["prompt"].get("subject", {}).get("artifact_read") == binding
+    )
+
+
 async def authorize_dispatch(repo, task, call, binding, scopes):
     if not binding:
         return None
     interaction = await repo.get_interaction(str(call["interaction_id"]))
+    if not _matches_scope(call, interaction, binding):
+        raise Forbidden("Confirm the exact artifact read before approving the action")
     deadline = deadline_for(interaction, scopes)
     state = await repo.latest_call_event(call, EVENT)
     if state is None:
-        displayed = interaction["prompt"].get("subject", {}).get("artifact_read")
-        if displayed != binding or call["detail"].get("artifact_read_digest") != digest(
-            binding
-        ):
-            raise Forbidden(
-                "Confirm the exact artifact read before approving the action"
-            )
         state = grant_state(call, binding, deadline)
         await record(repo, task, call, state)
     check(state, call, binding, deadline)
@@ -218,20 +220,11 @@ async def verify_approval(
     ):
         raise ValueError("artifact_read_invocation_mismatch")
     state = await repo.latest_call_event(call, EVENT, before=confirmation["cursor"])
-    intent = call["detail"]
-    subject = interaction["prompt"]["subject"]
-    legacy = "artifact_read_digest" not in intent and "artifact_read" not in subject
     if (
         not binding
         or not state
         or digest(state) != confirmation["payload"].get("artifact_read_digest")
-        or (
-            not legacy
-            and (
-                intent.get("artifact_read_digest") != digest(binding)
-                or subject.get("artifact_read") != binding
-            )
-        )
+        or not _matches_scope(call, interaction, binding)
     ):
         raise ValueError("artifact_read_approval_mismatch")
     check(
@@ -277,6 +270,8 @@ async def manage(
         if not binding:
             raise CapabilityError("This action has no planned artifact read")
         interaction = await repo.get_interaction(str(call["interaction_id"]))
+        if not _matches_scope(call, interaction, binding):
+            raise Forbidden("Artifact read differs from the displayed scope")
         deadline = deadline_for(interaction, ctx.scopes)
         scope_digest = digest(binding)
         state = await repo.latest_call_event(call, EVENT)

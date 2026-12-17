@@ -951,12 +951,6 @@ class FormalHostCalls:
             caller="model" if is_model else "host",
             grants=grants,
         )
-        if context.artifact_read and "artifact_read_digest" not in call["detail"]:
-            # Pending actions created before resource consent require explicit
-            # approval on the resource endpoint. Preserve their action identity.
-            interaction = await self.repo.get_interaction(str(call["interaction_id"]))
-            if "artifact_read" not in interaction["prompt"].get("subject", {}):
-                context.intent.pop("artifact_read_digest", None)
         if is_model:
             from app.application.workbench.formal_model_calls import (
                 FormalModelCalls,

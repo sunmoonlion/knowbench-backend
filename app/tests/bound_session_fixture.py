@@ -8,7 +8,6 @@ from app.domain.workbench.errors import NotFound, RootOutsideWhitelist
 from app.domain.workbench.projects import (
     clean_relative_path,
     clean_title,
-    default_project_title,
     split_under_roots,
 )
 
@@ -35,7 +34,7 @@ async def seed_bound_project(
             environment_id=environment_id,
             workspace_root=workspace_root,
             path=relative,
-            title=clean_title(title) or default_project_title(relative, workspace_root),
+            title=clean_title(title) or "Fixture project",
         )
         return ProjectService(repo)._describe(await repo.get_project(pid), env)
 
@@ -72,7 +71,7 @@ async def _fixture_project(
         environment_id=environment_id,
         workspace_root=root,
         path=relative,
-        title=default_project_title(relative, root),
+        title="Fixture project",
     )
     return await repo.get_project(project_id)
 

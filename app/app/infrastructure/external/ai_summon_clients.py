@@ -1,13 +1,7 @@
-"""AI 请专家要调的三条服务关系（请专家方案设计第 4.9 节；decisions 10-29「AI 请专家」）。
+"""工作台按本人确认向市场发布需求或向工坊提交孵化申请。
 
-- `knowmart:catalog`：替用户「找专家」，取这个用户请得动、运行方是 knowbench 的专家的公开信息
-  （名称、一句话、接什么 / 不接什么 / 不接的去哪问、版本、价格、免不免费请）；
-- `knowmart:demand`：用户看过描述、点了「发布」后，替他在 knowmart 挂需求；
-- `knowlab:incubation-request`：用户点了「孵化一个专家」，knowlab 以他的名义建一份「问题」申请。
-
-环境变量见 service_client.py：`KNOWMART_INTERNAL_URL`（带内部前缀 `…/api/internal/v1/knowmart`）
-与 `KNOWMART_CATALOG_SERVICE_*`、`KNOWMART_DEMAND_SERVICE_*`；`KNOWLAB_INTERNAL_URL`（带内部前缀
-`…/api/internal/v1/knowlab`）与 `KNOWLAB_INCUBATION_REQUEST_SERVICE_*`。没配就是没开。
+需求使用 knowmart:demand，孵化申请使用 knowlab:incubation-request。
+正式方法与资格核验由 knowmart_client 负责。
 """
 
 from __future__ import annotations

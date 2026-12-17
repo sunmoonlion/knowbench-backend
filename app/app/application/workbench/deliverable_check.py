@@ -8,7 +8,7 @@
 放进这条用例的产出；读不到不影响结论。
 
 验收认下成稿时还问一下那份文件的 sha256（link 的 `fs/digest`，在用户电脑上算整份，不经会合点
-搬文件；老的 link 没有这一问就读回来算）。交付后替用户写进 knowbase 产出区之前，按原始字节
+搬文件）。交付后替用户写进 knowbase 产出区之前，按原始字节
 （`read_bytes`，不转文字）再算一遍比对：对不上就是交付后改过（0043 第 2.6 节「出处照实」）。
 """
 
@@ -28,6 +28,7 @@ from app.application.workbench.agent_service import (
     AgentRefused,
     AgentService,
     AgentServiceFailed,
+    validate_file_revision,
 )
 from app.domain.workbench.errors import WorkbenchError
 
@@ -141,17 +142,6 @@ class AgentDeliverableCheck:
             result = await self.service.call(
                 relay_user, "fs/digest", {"path": join_path(directory, path)}
             )
-        except AgentRefused as exc:
-            if exc.code != "method_not_found":
-                return None
-            # 老的 link 没有 fs/digest：读回来算（成稿一次读得完的才行）
-            try:
-                found = await self.read_bytes(
-                    owner=owner, directory=directory, path=path
-                )
-            except WorkbenchError:
-                return None
-            return hashlib.sha256(found.content).hexdigest() if found else None
         except WorkbenchError:
             return None
         sha = str(result.get("sha256") or "")
@@ -194,10 +184,8 @@ class AgentDeliverableCheck:
             raw = base64.b64decode(content, validate=True)
         except (binascii.Error, ValueError) as exc:
             raise AgentServiceFailed("invalid deliverable encoding") from exc
-        # This is a whole-file read at offset zero. A partial response must not
-        # become an evidence copy or the old-link digest of a complete report.
-        # Older responses may omit eof; their byte length must still match.
-        if len(raw) != size or ("eof" in result and result["eof"] is not True):
+        validate_file_revision(result.get("version"))
+        if len(raw) != size or result.get("eof") is not True:
             raise AgentServiceFailed("incomplete deliverable read")
         mtime = result.get("mtime")
         return RawFile(
