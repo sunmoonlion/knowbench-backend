@@ -366,7 +366,7 @@ KnowBench 在登记簿中按作者、来源 ID、版本和摘要读取脚本。�
 | `WORKBENCH_REVIEW_MODEL_GRANTS` | 对额外模型、其他供应商或其他地址，运营核定后配置 JSON 数组。每项包含 `credential_id`、`provider`、`model`、`base_url`。同一供应商的第二模型也须核定。凭据由用户连接服务保管。 |
 | `WORKBENCH_INSTRUCTION_ROUTES` 与模型价目表 | 确认时按供应商、模型、地址与价目键取得运行边界和 CNY 单价。每轮上限按整段上下文的最高输入价及最大输出计；严格双轮展示两轮合计，返工另行核对。 |
 
-本人偏好读写使用 `GET / PUT /api/workbench/prefs/reviewer`。本次交接使用 `POST /api/workbench/reviews/{run_id}/route-preview` 和 `PUT /api/workbench/reviews/{run_id}/route`。确认提交预览选项摘要和上一修订号，服务重新检验 V0、当前连接、计划主笔、家族和报价后追加修订。相同确认重放返回原修订。产物、自评可见阶段、已选连接或报价变化需重新核对。迁移 `20261122_0057` 保存本人偏好和每次交接选择。保存选择后，允许同模型的单轮和严格双轮均可在同页派发。强制跨家族时，工作台将确切产物的供应商模型回执与当前家族目录一起核验。
+本人在模型设置通过 `GET / PUT /api/workbench/prefs` 一并核对普通角色、复核者和新对话的原生审批策略。保存提供操作号、预期修订和候选摘要，结果待核时按 `GET /api/workbench/prefs/receipts/{operation}` 查询。复核者只可选本人可用且已核报价的连接，派工时另核独立性。本次交接使用 `POST /api/workbench/reviews/{run_id}/route-preview` 和 `PUT /api/workbench/reviews/{run_id}/route`。确认提交预览选项摘要和上一修订号，服务重新检验 V0、当前连接、计划主笔、家族和报价后追加修订。相同确认重放返回原修订。产物、自评可见阶段、已选连接或报价变化需重新核对。迁移 `20261122_0057` 保存本人偏好和每次交接选择。保存选择后，允许同模型的单轮和严格双轮均可在同页派发。强制跨家族时，工作台将确切产物的供应商模型回执与当前家族目录一起核验。
 
 ### 从已确认的交接派发单轮复核
 

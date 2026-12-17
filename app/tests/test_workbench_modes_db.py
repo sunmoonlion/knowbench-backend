@@ -10,6 +10,7 @@ from decimal import Decimal
 
 import pytest
 from bound_session_fixture import seed_bound_project, seed_bound_session
+from model_connection_fixture import set_roles
 from sqlalchemy import text
 from test_workbench_ledger_db import OWNER
 from test_workbench_ledger_db import db as db
@@ -60,7 +61,7 @@ async def setup(db, fake, *, approval="untrusted"):
                 token_ref=f"inline:{TOKEN}",
                 codex_version="0.155.1",
             )
-            await repo.put_prefs(OWNER, model="kimi-k3", approval_policy=approval)
+            await set_roles(repo, OWNER, approval_policy=approval)
         project = await seed_bound_project(
             repo,
             owner_actor_id=OWNER,
@@ -255,12 +256,18 @@ async def test_work_starts_writable_with_the_users_approval_policy(db):
             db, publisher=RedisPublisher(None, "t"), runner_id="r1", poll_seconds=0.05
         )
         sid = await open_conversation(db, sandbox, "work", project_id)
+        # Changing the setting before the worker sees the original command
+        # must not change the policy of an already-created session.
+        async with db() as session, session.begin():
+            await set_roles(
+                WorkbenchRepository(session), OWNER, approval_policy="never"
+            )
         assert await runner.run_once() == 1
         assert sent(fake, "thread/start")[0] == {
             "environments": ENVIRONMENT,
             "cwd": DIRECTORY,
             "sandbox": "workspace-write",
-            # 设置页里的 on-failure，Codex 0.155.1 已经不认：按 on-request 发
+            # 迁移前的 on-failure 按 on-request 处理
             "approvalPolicy": "on-request",
             "config": {**NO_SIDE_THREADS, **disabled_mcp_config()},
             "model": "kimi-k3",

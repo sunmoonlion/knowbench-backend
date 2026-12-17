@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from commission_client import cancel_commission
 from httpx import ASGITransport, AsyncClient
+from model_connection_fixture import preference_request
 from sqlalchemy import text
 from test_workbench_ledger_db import db as db  # noqa: F401
 
@@ -383,15 +384,20 @@ async def test_prefs_flow_into_new_sessions(make_client):
     for bad in ({"model": "not-enabled"}, {"role_models": bindings}):
         assert (await http.put("/api/workbench/prefs", json=bad)).status_code == 422
     r = await http.put(
-        "/api/workbench/prefs", json={"model": "kimi-k3", "approval_policy": "never"}
+        "/api/workbench/prefs",
+        json=preference_request(r.json(), approval_policy="never"),
     )
-    assert r.status_code == 200 and r.json()["model"] == "kimi-k3"
+    assert r.status_code == 200 and r.json()["preferences"]["model"] == "kimi-k3"
+    saved = r.json()["preferences"]
     for policy in ("on-failure", "yolo"):
-        r = await http.put("/api/workbench/prefs", json={"approval_policy": policy})
+        r = await http.put(
+            "/api/workbench/prefs",
+            json=preference_request(saved, approval_policy=policy),
+        )
         assert r.status_code == 422
     _env, _sb, sid = await bootstrap(http)
     view = (await http.get(f"/api/workbench/sessions/{sid}")).json()
-    # New sessions use the runner's live preference lookup. They must not
+    # New sessions freeze the native policy on the server. They must not
     # inherit a legacy set of settings supplied by the browser.
     assert "thread_settings" not in view["session"]
     prefs = (await http.get("/api/workbench/prefs")).json()
@@ -537,25 +543,56 @@ async def test_credentials_take_a_public_https_base_url_only(make_client, db):  
     ] is None
 
 
-async def test_prefs_carry_mcp_source_switches(make_client):
+async def test_parallel_preference_saves_have_one_owner_receipt(make_client):
+    import asyncio
+
     http = make_client(A)
-    r = await http.get("/api/workbench/prefs")
-    assert r.json()["mcp_sources"] == {}  # knowbase 撤了（数据拓扑）
-    # 旧页面还会送 knowbase 的开关：收下但不起作用
-    r = await http.put(
-        "/api/workbench/prefs",
-        json={"approval_policy": "on-request", "mcp_sources": {"knowbase": False}},
-    )
-    assert r.status_code == 200 and r.json()["mcp_sources"] == {}
-    r = await http.put(
-        "/api/workbench/prefs", json={"model": "kimi-k3", "approval_policy": "never"}
-    )
-    assert r.json()["mcp_sources"] == {} and r.json()["model"] == "kimi-k3"
-    r = await http.put(
-        "/api/workbench/prefs",
-        json={"approval_policy": "on-request", "mcp_sources": {"records": True}},
-    )
-    assert r.status_code == 422
+    url = "/api/workbench/prefs"
+    initial = (await http.get(url)).json()
+    changes = [
+        preference_request(initial, approval_policy=p) for p in ("never", "untrusted")
+    ]
+    results = await asyncio.gather(*(http.put(url, json=c) for c in changes))
+    assert sorted(r.status_code for r in results) == [200, 409]
+    current = (await http.get(url)).json()
+    assert current["revision"] == initial["revision"] + 1
+    for change, response in zip(changes, results, strict=True):
+        receipt = await http.get(url + "/receipts/" + change["operation"])
+        if response.status_code == 200:
+            assert receipt.json() == response.json()["receipt"]
+            assert (
+                current["approval_policy"]
+                == change["approval_policy"]
+                == receipt.json()["approval_policy"]
+            )
+        else:
+            assert receipt.status_code == 404
+    other = make_client(B)
+    for change in changes:
+        assert (
+            await other.get(url + "/receipts/" + change["operation"])
+        ).status_code == 404
+
+
+async def test_retired_settings_cannot_be_written(make_client):
+    http = make_client(A)
+    path = "/api/workbench/prefs"
+    original = (await http.get(path)).json()
+    assert "mcp_sources" not in original
+    for old in (
+        {"mcp_sources": {"knowbase": True}},
+        {"mcp_sources": {"records": False}},
+        {"model": "kimi-k3"},
+    ):
+        request = preference_request(original, approval_policy="never", **old)
+        assert (await http.put(path, json=request)).status_code == 422
+    assert (await http.put(path, json={"approval_policy": "never"})).status_code == 422
+    assert (await http.get(path)).json() == original
+    for r in (
+        await http.get(path + "/reviewer"),
+        await http.put(path + "/reviewer", json={"reviewer": None}),
+    ):
+        assert r.status_code in (404, 405)
 
 
 async def test_local_link_reports_the_assigned_link_and_token_expiry(make_client, db):  # noqa: F811
@@ -675,20 +712,42 @@ async def test_role_binding_is_scoped_to_one_named_connection_and_model(make_cli
     view = (await http.get(url)).json()
     assert len(view["model_options"]) == 4
     pin = pins[1]
-    change = {"role_bindings": {"executor": pin}, "approval_policy": "never"}
+    change = preference_request(
+        view, role_bindings={"executor": pin}, approval_policy="never"
+    )
     saved = await http.put(url, json=change)
     assert saved.status_code == 200
     assert "secret-for" not in saved.text and "https://" not in saved.text
-    roles = {b["ai_role"]: b for b in saved.json()["role_models"]}
+    current = saved.json()["preferences"]
+    roles = {b["ai_role"]: b for b in current["role_models"]}
+    assert (
+        await http.get(url + "/receipts/" + change["operation"])
+    ).json() == saved.json()["receipt"]
+    assert (await http.put(url, json=change)).status_code == 409
+    conflict = preference_request(
+        current, role_bindings={"planner": pins[0]}, approval_policy="untrusted"
+    )
+    denied = await http.put(url, json=conflict)
+    assert (
+        denied.status_code == 409 and denied.json()["code"] == "role_account_conflict"
+    )
+    assert (await http.get(url)).json() == current
+    assert (
+        await http.get(url + "/receipts/" + conflict["operation"])
+    ).status_code == 404
     assert roles["executor"]["credential_id"] == pin["credential_id"]
     assert roles["executor"]["connection_name"] == "project"
     assert "credential_id" not in roles["planner"]
     assert (
-        await http.put(url, json={"role_bindings": {"script_author": pin}})
+        await http.put(
+            url, json=preference_request(current, role_bindings={"script_author": pin})
+        )
     ).status_code == 422
     for bad in ({**pin, "model": "unlisted"}, {**pin, "provider": "other"}):
         assert (
-            await http.put(url, json={"role_bindings": {"executor": bad}})
+            await http.put(
+                url, json=preference_request(current, role_bindings={"executor": bad})
+            )
         ).status_code == 409
     other = make_client(B)
     assert (await other.put(url, json=change)).status_code == 409
@@ -712,9 +771,13 @@ async def test_role_binding_is_scoped_to_one_named_connection_and_model(make_cli
         ]
         == pin["credential_id"]
     )
-    reset = await http.put(url, json={"role_bindings": {"executor": None}})
-    assert reset.json()["approval_policy"] == "never"
-    assert all("credential_id" not in b for b in reset.json()["role_models"])
+    reset = await http.put(
+        url, json=preference_request(view, role_bindings={"executor": None})
+    )
+    assert reset.json()["preferences"]["approval_policy"] == "never"
+    assert all(
+        "credential_id" not in b for b in reset.json()["preferences"]["role_models"]
+    )
 
 
 async def test_first_question_owned_receipt_survives_lost_reply_and_host_acceptance(

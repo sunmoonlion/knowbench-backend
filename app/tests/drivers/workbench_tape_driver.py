@@ -28,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bound_session_fixture import seed_bound_project  # noqa: E402
+from model_connection_fixture import set_roles  # noqa: E402
 from workbench_chain_driver import events_of, link_device, migrate, pump  # noqa: E402
 
 from app.application.workbench.interactions import answer_interaction  # noqa: E402
@@ -283,9 +284,7 @@ async def main() -> int:
                         token_ref=f"inline:{token}",
                         codex_version=CODEX_VERSION,
                     )
-                    await repo.put_prefs(
-                        OWNER, model=None, approval_policy="on-request"
-                    )
+                    await set_roles(repo, OWNER, approval_policy="on-request")
                 project = await seed_bound_project(
                     repo,
                     owner_actor_id=OWNER,

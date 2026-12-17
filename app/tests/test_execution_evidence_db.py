@@ -4,6 +4,7 @@ from decimal import Decimal
 from uuid import uuid4
 
 import pytest
+from model_connection_fixture import set_roles
 from sqlalchemy import text
 from test_workbench_ledger_db import OTHER, OWNER, handover, seed
 from test_workbench_ledger_db import db as db
@@ -57,9 +58,7 @@ async def test_evidence_uses_only_its_own_host_events_and_never_prices_from_pref
                     "turn": {"id": "two", "model": "not-this-turn"},
                 },
             )
-            await repo.put_prefs(
-                OWNER, model="other", approval_policy="never", role_bindings={}
-            )
+            await set_roles(repo, OWNER, approval_policy="never", role_bindings={})
     path = url(sid, receipt["id"])
     async with make_client(OWNER) as client:
         response = await client.get(path)

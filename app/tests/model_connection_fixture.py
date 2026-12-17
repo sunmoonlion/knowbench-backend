@@ -48,3 +48,34 @@ async def disable_model(repo, owner, credential):
         Revision(operation=uuid4(), revision=impact["revision"], basis=impact["basis"]),
         key=key,
     )
+
+
+def preference_request(view, **change):
+    return dict(
+        revision=view["revision"], basis=view["basis"], operation=str(uuid4()), **change
+    )
+
+
+async def set_roles(repo, owner, *, approval_policy=None, role_bindings=None):
+    current = await repo.get_prefs(owner)
+    roles = dict(current["role_bindings"])
+    reviewer = current["reviewer"]
+    for role, value in (role_bindings or {}).items():
+        if role == "reviewer":
+            reviewer = value
+        elif value is None:
+            roles.pop(role, None)
+        else:
+            roles[role] = value
+    await repo.record_preferences(
+        owner,
+        operation=uuid4(),
+        expected_revision=current["revision"],
+        policy=approval_policy or current["approval_policy"],
+        bindings=roles,
+        reviewer=reviewer,
+    )
+
+
+async def set_reviewer(repo, owner, pin):
+    await set_roles(repo, owner, role_bindings={"reviewer": pin})

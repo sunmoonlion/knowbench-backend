@@ -5,7 +5,6 @@ from typing import Literal
 
 from pydantic import ValidationError
 
-from app.domain.workbench.errors import StaleStateVersion
 from app.domain.workbench.instruction_requests import InstructionRoute
 from app.domain.workbench.pricing import PriceList
 from app.domain.workbench.provider_url import validate_provider_base_url
@@ -134,17 +133,3 @@ class ReviewerChoices:
             "gap": preview.catalog_gap
             or (None if options else "connection_unavailable"),
         }
-
-    async def save(self, repo, owner, choice):
-        async with repo.transaction():
-            view = await self.choices(repo, owner)
-            pin = choice.model_dump(mode="json") if choice else None
-            if pin and (
-                not any(option["pin"] == pin for option in view["options"])
-                or not await repo.lock_active_credential(owner, pin["credential_id"])
-            ):
-                raise StaleStateVersion(
-                    "This review route is unavailable for this account"
-                )
-            await repo.save_reviewer_preference(owner, pin)
-            return {**view, "preference": pin}

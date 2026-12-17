@@ -1124,9 +1124,11 @@ class WorkbenchRepository(
         await self.session.execute(
             text("""insert into workbench_sessions
                         (id, owner_actor_id, environment_id, sandbox_id, project_root,
-                         kind, project_id, title, origin, agent_target)
+                         kind, project_id, title, origin, agent_target,native_approval)
                     values (:id, :owner, :env, :sb, :root, :kind, :project, :title,
-                            :origin, :agent_target)"""),
+                            :origin, :agent_target, coalesce((SELECT approval_policy
+                               FROM workbench_user_prefs WHERE owner_actor_id=:owner
+                               AND approval_policy IN ('untrusted','on-request','never')),'on-request'))"""),
             {
                 "id": sid,
                 "owner": owner_actor_id,
@@ -3551,31 +3553,21 @@ class WorkbenchRepository(
             {"o": owner},
         )
 
-    async def save_reviewer_preference(self, owner: str, reviewer: dict | None):
-        await self.session.execute(
-            text("""insert into workbench_user_prefs(owner_actor_id, reviewer)
-                    values (:o, cast(:reviewer as jsonb))
-                    on conflict(owner_actor_id) do update set reviewer=excluded.reviewer,
-                    updated_at=now()"""),
-            {"o": owner, "reviewer": _j(reviewer) if reviewer else None},
-        )
-
     async def collaboration_rules(self, owner_actor_id: str) -> CollaborationRules:
         return await active_rules(self.session, owner_actor_id)
 
     async def get_prefs(self, owner_actor_id: str) -> dict[str, Any]:
         r = await self.session.execute(
             text(
-                "select model, approval_policy, mcp_sources, role_bindings, reviewer, updated_at from workbench_user_prefs where owner_actor_id = :o"
+                "select revision, approval_policy, role_bindings, reviewer, updated_at from workbench_user_prefs where owner_actor_id = :o"
             ),
             {"o": owner_actor_id},
         )
         row = r.mappings().first()
         if row is None:
             return {
-                "model": None,
+                "revision": 0,
                 "approval_policy": "on-request",
-                "mcp_sources": None,
                 "role_bindings": {},
                 "reviewer": None,
                 "updated_at": None,
@@ -3656,33 +3648,81 @@ class WorkbenchRepository(
         )
         return int(cast(CursorResult[Any], r).rowcount or 0)
 
-    async def put_prefs(
-        self,
-        owner_actor_id: str,
-        *,
-        model: str | None,
-        approval_policy: str | None,
-        mcp_sources: dict[str, bool] | None = None,
-        role_bindings: dict[str, Any] | None = None,
+    async def lock_preferences(self, owner: str) -> None:
+        await lock_model_identity(self.session, owner)
+
+    async def preference_receipt(
+        self, owner: str, operation: uuid.UUID
     ) -> dict[str, Any]:
-        await self.session.execute(
-            text(
-                """insert into workbench_user_prefs (owner_actor_id, model, approval_policy, mcp_sources, role_bindings, updated_at)
-                   values (:o, :m, coalesce(:a, 'on-request'), cast(:s as jsonb), jsonb_strip_nulls(cast(:bindings as jsonb)), now())
-                   on conflict (owner_actor_id) do update set model = excluded.model,
-                     approval_policy = coalesce(:a, workbench_user_prefs.approval_policy),
-                     role_bindings = jsonb_strip_nulls(workbench_user_prefs.role_bindings || cast(:bindings as jsonb)),
-                     mcp_sources = excluded.mcp_sources, updated_at = now()"""
-            ),
-            {
-                "o": owner_actor_id,
-                "m": model,
-                "a": approval_policy,
-                "s": json.dumps(mcp_sources) if mcp_sources is not None else None,
-                "bindings": _j(role_bindings or {}),
-            },
+        result = (
+            (
+                await self.session.execute(
+                    text("""
+            SELECT operation,revision,at,role_bindings,approval_policy,reviewer
+            FROM workbench_preference_receipts WHERE owner_actor_id=:o AND operation=:op
+        """),
+                    dict(o=owner, op=operation),
+                )
+            )
+            .mappings()
+            .one_or_none()
         )
-        return await self.get_prefs(owner_actor_id)
+        if not result:
+            raise NotFound("Preference receipt unavailable")
+        return dict(result)
+
+    async def record_preferences(
+        self,
+        owner: str,
+        *,
+        operation: uuid.UUID,
+        expected_revision: int,
+        policy: str,
+        bindings: dict[str, Any],
+        reviewer: dict | None,
+    ) -> dict[str, Any]:
+        await self.lock_preferences(owner)
+        args = dict(
+            o=owner,
+            op=operation,
+            rev=expected_revision,
+            policy=policy,
+            roles=_j(bindings),
+            reviewer=_j(reviewer) if reviewer else None,
+        )
+        if await self.session.scalar(
+            text(
+                "SELECT 1 FROM workbench_preference_receipts WHERE owner_actor_id=:o AND operation=:op"
+            ),
+            args,
+        ):
+            raise StaleStateVersion("Check the original preference receipt")
+        # Save the complete, validated set. A cleared role must not reappear from an earlier patch.
+        await self.session.execute(
+            text("""
+            INSERT INTO workbench_user_prefs(owner_actor_id) VALUES(:o)
+            ON CONFLICT(owner_actor_id) DO NOTHING
+        """),
+            args,
+        )
+        result = await self.session.scalar(
+            text("""
+          WITH saved AS (
+            UPDATE workbench_user_prefs SET approval_policy=:policy,
+                role_bindings=CAST(:roles AS jsonb), reviewer=CAST(:reviewer AS jsonb),
+                revision=revision+1,updated_at=clock_timestamp()
+            WHERE owner_actor_id=:o AND revision=:rev
+            RETURNING owner_actor_id,approval_policy,role_bindings,reviewer,revision,updated_at
+          )
+          INSERT INTO workbench_preference_receipts
+            (owner_actor_id,approval_policy,role_bindings,reviewer,revision,at,operation)
+          SELECT saved.*,:op FROM saved RETURNING revision
+        """),
+            args,
+        )
+        if result is None:
+            raise StaleStateVersion("Preferences changed")
+        return await self.preference_receipt(owner, operation)
 
     async def lock_active_credential(
         self, owner_actor_id: str, credential_id: str

@@ -21,6 +21,7 @@ from unittest.mock import patch
 import httpx
 import pytest
 from commission_client import cancel_body
+from model_connection_fixture import preference_request
 from preview_agent_download import preview_download
 from preview_recorder import Recorder
 from preview_replay import HANG, Plan, ReplayAppServer
@@ -276,7 +277,11 @@ class World:
             self.http,
             "PUT",
             "/api/workbench/prefs",
-            json_body={"model": "kimi-k3", "approval_policy": "on-request"},
+            json_body=preference_request(
+                (await self.http.get("/api/workbench/prefs")).json(),
+                approval_policy="on-request",
+            ),
+            expect=200,
         )
 
     async def project(self, name: str, *, title: str | None = None) -> str:

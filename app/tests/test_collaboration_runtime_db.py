@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
-from model_connection_fixture import disable_model, register_model
+from model_connection_fixture import disable_model, register_model, set_roles
 from sqlalchemy import text
 from test_workbench_ledger_db import OTHER, OWNER, handover, seed
 from test_workbench_ledger_db import db as db
@@ -405,9 +405,9 @@ async def test_conversation_uses_the_accepted_model_and_checks_its_connection(
                     "credential_id": row["id"],
                     "model": "test-model",
                 }
-                await repo.put_prefs(
+                await set_roles(
+                    repo,
                     OWNER,
-                    model="kimi-k3",
                     approval_policy="never",
                     role_bindings={"interactor": pin},
                 )
@@ -415,9 +415,9 @@ async def test_conversation_uses_the_accepted_model_and_checks_its_connection(
         async with db() as s:
             repo = WorkbenchRepository(s)
             async with repo.transaction():
-                await repo.put_prefs(
+                await set_roles(
+                    repo,
                     OWNER,
-                    model="kimi-k3",
                     approval_policy="never",
                     role_bindings={"interactor": None},
                 )
@@ -428,9 +428,9 @@ async def test_conversation_uses_the_accepted_model_and_checks_its_connection(
         async with db() as s:
             repo = WorkbenchRepository(s)
             async with repo.transaction():
-                await repo.put_prefs(
+                await set_roles(
+                    repo,
                     OWNER,
-                    model="kimi-k3",
                     approval_policy="never",
                     role_bindings={"interactor": pin},
                 )

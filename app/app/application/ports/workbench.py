@@ -792,9 +792,6 @@ class WorkbenchStore(Protocol):
         ...
 
     async def reviewer_preference(self, owner: str) -> dict | None: ...
-    async def save_reviewer_preference(
-        self, owner: str, reviewer: dict | None
-    ) -> None: ...
 
     async def collaboration_rules(self, owner_actor_id: str) -> CollaborationRules: ...
 
@@ -822,14 +819,20 @@ class WorkbenchStore(Protocol):
 
     async def clear_memories(self, owner_actor_id: str) -> int: ...
 
-    async def put_prefs(
+    async def lock_preferences(self, owner: str) -> None: ...
+    async def preference_receipt(
+        self, owner: str, operation: UUID
+    ) -> dict[str, Any]: ...
+
+    async def record_preferences(
         self,
-        owner_actor_id: str,
+        owner: str,
         *,
-        model: str | None,
-        approval_policy: str | None,
-        mcp_sources: dict[str, bool] | None = None,
-        role_bindings: dict[str, Any] | None = None,
+        operation: UUID,
+        expected_revision: int,
+        policy: str,
+        bindings: dict[str, Any],
+        reviewer: dict | None,
     ) -> dict[str, Any]: ...
 
     async def lock_active_credential(

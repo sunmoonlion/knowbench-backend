@@ -10,7 +10,7 @@ from uuid import uuid4
 import pytest
 from cryptography.fernet import Fernet
 from formal_plan_support import freeze, plan_request
-from model_connection_fixture import register_model
+from model_connection_fixture import register_model, set_reviewer
 from sqlalchemy import text
 from test_capabilities_db import Remote, approval
 from test_formal_execution_db import approve, settle, status
@@ -75,7 +75,7 @@ async def setup_review(db, *, max_reworks=0, dual=False):
             "model": alternate.model,
             "credential_id": str(cred["id"]),
         }
-        await repo.save_reviewer_preference(OWNER, pin)
+        await set_reviewer(repo, OWNER, pin)
     replacement = replace(alternate, model="review-replacement")
     policy = ReviewerChoices(
         tuple(
@@ -502,8 +502,8 @@ async def test_author_strict_then_ordinary_cross_family(
                 async with db() as session, session.begin():
                     repo = WorkbenchRepository(session)
                     old = await repo.reviewer_preference(OWNER)
-                    await repo.save_reviewer_preference(
-                        OWNER, {**old, "model": "review-replacement"}
+                    await set_reviewer(
+                        repo, OWNER, {**old, "model": "review-replacement"}
                     )
                 await drive(runner)
                 assert len(s.provider_requests) == initial + 3
@@ -512,9 +512,7 @@ async def test_author_strict_then_ordinary_cross_family(
                 async with db() as session, session.begin():
                     repo = WorkbenchRepository(session)
                     old = await repo.reviewer_preference(OWNER)
-                    await repo.save_reviewer_preference(
-                        OWNER, {**old, "model": "unavailable"}
-                    )
+                    await set_reviewer(repo, OWNER, {**old, "model": "unavailable"})
             if bad_receipt or (scenario == "bad_blind" and phase == "blind"):
                 await drive(runner)
                 async with db() as session:

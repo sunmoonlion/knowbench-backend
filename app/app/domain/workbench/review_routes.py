@@ -19,11 +19,11 @@ class RouteKey(BaseModel):
     model: Identifier
 
 
-class ReviewConnection(RouteKey):
+class ModelConnection(RouteKey):
     credential_id: UUID
 
 
-class ReviewGrant(ReviewConnection):
+class ReviewGrant(ModelConnection):
     """Operator-verified model entitlement for this exact BYOK account and endpoint."""
 
     base_url: str

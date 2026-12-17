@@ -7,6 +7,7 @@ import uuid
 
 import httpx
 from cryptography.fernet import Fernet
+from model_connection_fixture import preference_request
 from sqlalchemy import text
 from test_workbench_ledger_db import db as db  # noqa: F401
 from test_workbench_routes import A  # noqa: F401
@@ -155,13 +156,14 @@ async def test_provision_flow(make_client, db, monkeypatch):  # noqa: F811
         await http.put(
             "/api/workbench/prefs",
             json={
+                **preference_request((await http.get("/api/workbench/prefs")).json()),
                 "role_bindings": {
                     "interactor": {
                         "credential_id": selected,
                         "provider": "kimi",
                         "model": "kimi-k3",
                     }
-                }
+                },
             },
         )
     ).status_code == 200

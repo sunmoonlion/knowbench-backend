@@ -26,7 +26,7 @@ _WINDOWS_RESERVED = re.compile(
 )
 
 
-# Codex 0.155.1 认的审批策略。设置页里还能选 on-failure，它已经不认了：按 on-request 发。
+# 仅允许当前原生策略。历史未知值沿用 on-request。
 APPROVAL_POLICIES = frozenset({"untrusted", "on-request", "never"})
 DEFAULT_APPROVAL_POLICY = "on-request"
 

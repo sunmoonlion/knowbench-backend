@@ -50,6 +50,11 @@ from app.application.workbench.expert_data import ensure_data_session
 from app.application.workbench.file_versions import FileVersions, read_file_versions
 from app.application.workbench.interactions import answer_interaction
 from app.application.workbench.ledger import Ledger, task_summary
+from app.application.workbench.model_preferences import (
+    PreferenceChange,
+    apply_preferences,
+    model_settings,
+)
 from app.application.workbench.native_grants import native_permissions
 from app.application.workbench.project_service import ProjectService
 from app.application.workbench.provisioning import (
@@ -71,7 +76,6 @@ from app.bootstrap.workbench import (
     web_workbench_store as workbench_store,
 )
 from app.domain.security import Principal
-from app.domain.workbench.ai_roles import DEFAULT_MODEL, REVIEWER, ROLES, role_models
 from app.domain.workbench.errors import (
     MachineNotConnected,
     StaleStateVersion,
@@ -89,11 +93,6 @@ from app.domain.workbench.model_connections import (
 from app.domain.workbench.model_connections import (
     State as ConnectionState,
 )
-from app.domain.workbench.projects import approval_policy
-from app.domain.workbench.provider_url import (
-    normalize_mcp_sources,
-)
-from app.domain.workbench.review_routes import ReviewConnection
 from app.infrastructure.storage.postgres import get_db_session, get_postgres
 from app.infrastructure.storage.redis import get_redis
 from app.interfaces.endpoints.commands_wakeup import publish_commands_wakeup
@@ -210,18 +209,6 @@ class RespondInteraction(Strict):
     answer: dict[str, Any] | None = None
     amount: str | None = None
     subject_digest: str | None = None
-
-
-class Prefs(Strict):
-    role_bindings: dict[str, ReviewConnection | None] = Field(
-        default_factory=dict, max_length=len(ROLES)
-    )
-    model: str | None = Field(default=None, max_length=128)
-    approval_policy: str = Field(
-        default="on-request", pattern=r"^(untrusted|on-request|never)$"
-    )
-    # Codex 在云端能用哪些数据源（0021 §二之 2）；不给 = 不改/全开
-    mcp_sources: dict[str, bool] | None = None
 
 
 def credential_cipher():
@@ -1467,164 +1454,48 @@ async def deprovision_sandbox(
 
 
 # ---------------- settings: prefs & credentials ----------------
-class ReviewerPreference(Strict):
-    reviewer: ReviewConnection | None
-
-
-@router.get("/prefs/reviewer")
-async def get_reviewer_preference(
+@router.get("/prefs")
+async def get_prefs(
     response: Response,
     principal: Principal = Depends(get_web_current_user),
     session: AsyncSession = Depends(get_db_session),
 ):
     response.headers["Cache-Control"] = "private, no-store"
-    repo = workbench_store(session)
-    async with repo.transaction():
-        return await reviewer_choices().choices(repo, _actor(principal))
+    return await model_settings(
+        workbench_store(session), _actor(principal), reviewer_choices()
+    )
 
 
-@router.put("/prefs/reviewer")
-async def save_reviewer_preference(
-    body: ReviewerPreference,
+@router.put("/prefs")
+async def put_prefs(
+    body: PreferenceChange,
     response: Response,
     principal: Principal = Depends(get_web_current_user),
     session: AsyncSession = Depends(get_db_session),
 ):
     response.headers["Cache-Control"] = "private, no-store"
     try:
-        return await reviewer_choices().save(
-            workbench_store(session), _actor(principal), body.reviewer
+        return await apply_preferences(
+            workbench_store(session), _actor(principal), reviewer_choices(), body
         )
     except WorkbenchError as exc:
         raise _http(exc) from exc
 
 
-@router.get("/prefs")
-async def get_prefs(
+@router.get("/prefs/receipts/{operation}")
+async def preference_receipt(
+    operation: uuid.UUID,
+    response: Response,
     principal: Principal = Depends(get_web_current_user),
     session: AsyncSession = Depends(get_db_session),
 ):
-    return await _settings_view(workbench_store(session), _actor(principal))
-
-
-async def _settings_view(repo, owner):
-    prefs = await repo.get_prefs(owner)
-    pins = prefs.pop("role_bindings")
-    reviewer = prefs.pop("reviewer")
-    if reviewer:
-        pins[REVIEWER.id] = reviewer
-    rows = await repo.list_credentials(owner)
-    names = {str(c["id"]): c["connection_name"] or c["provider"] for c in rows}
-    sandbox = await repo.current_sandbox(owner)
-    mounted = str(sandbox["model_credential_id"]) if sandbox else None
-    review = await reviewer_choices().choices(repo, owner) if rows else {"options": []}
-    reviewers = [o["pin"] for o in review["options"] if o["quote"]]
-    options = []
-    for c in rows:
-        if c["status"] != "active":
-            continue
-        cid = str(c["id"])
-        for model in c["model_names"]:
-            pin = {"credential_id": cid, "provider": c["provider"], "model": model}
-            # A Codex thread can switch model names on its mounted connection only.
-            ready = c["provider"] == DEFAULT_MODEL.provider and (
-                not sandbox or mounted == cid
-            )
-            if c["sandbox_id"] and str(c["sandbox_id"]) != str(
-                (sandbox or {}).get("id")
-            ):
-                ready = False
-            if ready or pin in reviewers:
-                options.append(
-                    {
-                        **pin,
-                        "connection_name": names[cid],
-                        "sandbox": ready,
-                        "review": pin in reviewers,
-                    }
-                )
-    bindings = role_models()
-    for binding in bindings:
-        key = binding["ai_role"]
-        pin = pins.get(key)
-        if pin:
-            binding.update(
-                pin, connection_name=names.get(pin["credential_id"], pin["provider"])
-            )
-    return {
-        "contract_version": CONTRACT_VERSION,
-        **_plain(
-            {
-                **prefs,
-                "model": DEFAULT_MODEL.model,
-                "role_models": bindings,
-                "model_options": options,
-                "approval_policy": approval_policy(prefs.get("approval_policy")),
-                "mcp_sources": normalize_mcp_sources(prefs.get("mcp_sources")),
-            }
-        ),
-    }
-
-
-@router.put("/prefs")
-async def put_prefs(
-    body: Prefs,
-    principal: Principal = Depends(get_web_current_user),
-    session: AsyncSession = Depends(get_db_session),
-):
-    if body.model not in (None, DEFAULT_MODEL.model):
-        raise HTTPException(
-            status_code=422, detail="Model is not enabled for this deployment"
-        )
-    repo = workbench_store(session)
+    response.headers["Cache-Control"] = "private, no-store"
     try:
-        sources = (
-            normalize_mcp_sources(body.mcp_sources)
-            if body.mcp_sources is not None
-            else None
+        return await workbench_store(session).preference_receipt(
+            _actor(principal), operation
         )
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from None
-    async with repo.transaction():
-        if sources is None:
-            current = await repo.get_prefs(_actor(principal))
-            sources = current.get("mcp_sources")
-        owner = _actor(principal)
-        changes = {}
-        if body.role_bindings:
-            choices = (await _settings_view(repo, owner))["model_options"]
-            for role_id, selection in body.role_bindings.items():
-                if role_id not in ROLES:
-                    raise HTTPException(status_code=422, detail="Unknown AI role")
-                pin = selection.model_dump(mode="json") if selection else None
-                kind = "review" if role_id == REVIEWER.id else "sandbox"
-                if pin and (
-                    not any(
-                        o[kind] and all(o[k] == v for k, v in pin.items())
-                        for o in choices
-                    )
-                    or not await repo.lock_active_credential(
-                        owner, pin["credential_id"]
-                    )
-                ):
-                    raise HTTPException(
-                        status_code=409,
-                        detail="Model connection unavailable for this role",
-                    )
-                if role_id == REVIEWER.id:
-                    await repo.save_reviewer_preference(owner, pin)
-                else:
-                    changes[role_id] = pin
-        await repo.put_prefs(
-            owner,
-            role_bindings=changes,
-            model=DEFAULT_MODEL.model,
-            approval_policy=body.approval_policy
-            if "approval_policy" in body.model_fields_set
-            else None,
-            mcp_sources=sources,
-        )
-    return await _settings_view(repo, owner)
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
 
 
 MemoryText = Annotated[

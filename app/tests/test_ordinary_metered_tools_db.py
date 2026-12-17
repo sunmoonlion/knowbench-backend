@@ -7,6 +7,7 @@ from decimal import Decimal
 from uuid import uuid4
 
 import pytest
+from model_connection_fixture import set_reviewer
 from test_capabilities_db import OWNER, approval
 from test_formal_instruction_trial_db import fixed_instruction_plan
 from test_formal_script_execution_db import (
@@ -136,7 +137,8 @@ async def test_confirmed_metered_leaf(
             }
         if review_case == "pass":
             async with db() as session, session.begin():
-                await WorkbenchRepository(session).save_reviewer_preference(
+                await set_reviewer(
+                    WorkbenchRepository(session),
                     OWNER,
                     {
                         "provider": quote["provider"],
@@ -161,7 +163,7 @@ async def test_confirmed_metered_leaf(
                 )
             ).status_code == 409
             async with db() as session, session.begin():
-                await WorkbenchRepository(session).save_reviewer_preference(OWNER, None)
+                await set_reviewer(WorkbenchRepository(session), OWNER, None)
         body = {
             "revision": 2,
             "resources": [{"scope_id": s["resource_id"]} for s in view["steps"]],

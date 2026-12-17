@@ -4101,7 +4101,6 @@ class Runner:
                 session = await repo.get_session_by_thread(thread_id)
             if session is None:
                 return TurnPlan()
-            prefs = await repo.get_prefs(str(session["owner_actor_id"]))
             task = (
                 await repo.get_task(str(session["active_task_id"]))
                 if session.get("active_task_id")
@@ -4172,7 +4171,7 @@ class Runner:
         return TurnPlan(
             settings=turn_settings(
                 kind,
-                approval=prefs.get("approval_policy"),
+                approval=session.get("native_approval"),
                 test_round=test_round,
                 **facts,
             ),
@@ -4363,15 +4362,13 @@ class Runner:
                 model=DEFAULT_MODEL.model,
             )
         else:
-            async with self.stores() as repo:
-                prefs = await repo.get_prefs(str(session["owner_actor_id"]))
             params = thread_settings(
                 session["kind"],
                 directory=session.get("project_root"),
                 environment_key=self.environment_key
                 if session.get("project_root")
                 else None,
-                approval=prefs.get("approval_policy"),
+                approval=session.get("native_approval"),
                 model=DEFAULT_MODEL.model,
             )
         params.update(

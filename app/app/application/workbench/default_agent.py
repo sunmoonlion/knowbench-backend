@@ -19,7 +19,7 @@ from app.domain.workbench.ai_roles import (
 )
 from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.collaboration_rules import CollaborationRules
-from app.domain.workbench.review_routes import ReviewConnection, RouteKey
+from app.domain.workbench.review_routes import ModelConnection, RouteKey
 
 
 class Assignment(BaseModel):
@@ -35,7 +35,7 @@ class Assignment(BaseModel):
     ai_role: str | None = None
     role_version: str | None = None
     role_phase: str | None = None
-    model_connection: ReviewConnection | None = None
+    model_connection: ModelConnection | None = None
     planned_model: RouteKey | None = None
 
     def bind(self, prefs: dict, *, quote: dict | None = None) -> Assignment:
@@ -45,7 +45,7 @@ class Assignment(BaseModel):
             if role == REVIEWER
             else prefs["role_bindings"].get(role.id)
         )
-        connection = ReviewConnection.model_validate(pin) if pin else None
+        connection = ModelConnection.model_validate(pin) if pin else None
         route = DEFAULT_MODEL
         if quote is not None:
             route = RouteKey(provider=quote["provider"], model=quote["model"])
