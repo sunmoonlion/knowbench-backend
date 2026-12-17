@@ -749,14 +749,20 @@ async def _write(db, row, actor, body, digest, *, check=None):
 async def reply(db: AsyncSession, owner: UUID, key: UUID, body: Reply) -> Change:
     digest = fingerprint("reply", key, body.model_dump())
     async with db.begin():
-        await issues._serialize(db, owner, body.operation_id)
-        row, available = await _owner_issue(db, owner, key, lock=True)
-        prior = await _prior(db, owner, body.operation_id, key, digest)
-        if prior:
-            return prior
-        if not available:
-            raise ForbiddenError()
-        return await _write(db, row, owner, body, digest)
+        return await record_reply(db, owner, key, body, digest)
+
+
+async def record_reply(
+    db: AsyncSession, owner: UUID, key: UUID, body: Reply, digest: str
+) -> Change:
+    await issues._serialize(db, owner, body.operation_id)
+    row, available = await _owner_issue(db, owner, key, lock=True)
+    prior = await _prior(db, owner, body.operation_id, key, digest)
+    if prior:
+        return prior
+    if not available:
+        raise ForbiddenError()
+    return await _write(db, row, owner, body, digest)
 
 
 async def disposition(

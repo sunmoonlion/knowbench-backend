@@ -1,18 +1,28 @@
 """Accept one bounded question. There is no work execution path in this receiver."""
 
 from datetime import UTC, datetime
+from hashlib import sha256
 from hmac import compare_digest
 from uuid import UUID, uuid4, uuid5
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.application.dto.service_handoff import Address, Receipt, Referral, Update
+from app.application.dto.runtime_issue import Reply
+from app.application.dto.service_handoff import (
+    Address,
+    EvidenceReply,
+    Receipt,
+    Referral,
+    Update,
+    proof,
+)
 from app.application.dto.shared_preferences import identity_digest
 from app.application.dto.visit_snapshot import Visitor
 from app.application.errors.exceptions import ConcurrencyConflictError, NotFoundError
 from app.infrastructure.repositories.visit_position import check_followup
 from app.infrastructure.workbench import runtime_issues as issues
+from app.infrastructure.workbench.issue_evidence import record_reply
 
 # Only these four references can enter the runtime queue. Neither a contact
 # number nor a service identity grants access to the original or its attachments.
@@ -32,7 +42,7 @@ ORIGINS = {
 }
 
 
-async def _origin(db: AsyncSession, req: Referral):
+async def _origin(db: AsyncSession, req: Referral | EvidenceReply):
     link = req.link
     source, tables, active = ORIGINS[link.kind]
     ref = tables[0]
@@ -208,6 +218,40 @@ async def receive(db: AsyncSession, req: Referral) -> Receipt:
     return await read(db, req.work, req.revision, 0)
 
 
+async def respond(db: AsyncSession, body: EvidenceReply) -> Receipt:
+    row = await issues._one(
+        db,
+        """
+        SELECT r.address,r.digest,r.start_revision FROM runtime_service r
+          JOIN runtime_issue_event e ON e.issue_id=r.issue_id
+          JOIN runtime_issue_feedback f ON f.issue_id=e.issue_id AND f.revision=e.revision
+        WHERE r.source='knowservice' AND r.work=:work AND r.revision=:rev
+          AND r.issue_id=:issue AND e.revision>r.start_revision AND e.revision<=:seen
+          AND f.evidence_id=:evidence AND e.action='ask' AND f.piece IS NULL
+        """,
+        work=body.work,
+        rev=body.revision,
+        issue=body.issue,
+        seen=body.observed,
+        evidence=body.evidence,
+    )
+    if not compare_digest(row.digest, body.digest) or row.address != body.model_dump(
+        mode="json", include=set(Address.model_fields)
+    ):
+        raise NotFoundError()
+    owner = await _origin(db, body)
+    reply = Reply(
+        operation_id=body.operation,
+        evidence_id=body.evidence,
+        revision=body.observed,
+        message=body.message,
+        unavailable=body.unavailable,
+    )
+    digest = sha256(body.model_dump_json().encode()).hexdigest()
+    await record_reply(db, owner.actor_id, body.issue, reply, digest)
+    return await read(db, body.work, body.revision, body.observed)
+
+
 async def read(db: AsyncSession, work: UUID, revision: int, after: int) -> Receipt:
     row = await issues._one(
         db,
@@ -224,28 +268,46 @@ async def read(db: AsyncSession, work: UUID, revision: int, after: int) -> Recei
     if row.issue_id:
         result = await db.execute(
             text("""
-            SELECT e.id,e.revision,e.action,e.created_at,f.message,f.next_step,f.evidence_id
+            SELECT e.id,e.revision,e.action,e.created_at,e.operation_id,f.message,f.next_step,f.evidence_id,prior.pending
             FROM runtime_issue_event e LEFT JOIN runtime_issue_feedback f USING(issue_id,revision)
+            LEFT JOIN LATERAL (
+              SELECT CASE WHEN p.action='ask' THEN q.evidence_id END AS pending
+              FROM runtime_issue_event p JOIN runtime_issue_feedback q USING(issue_id,revision)
+              WHERE p.issue_id=e.issue_id AND p.assignment_id=e.prior_assignment
+                 AND p.revision>:start AND p.revision<e.revision
+                 AND p.action IN ('ask','answer','withdraw')
+              ORDER BY p.revision DESC LIMIT 1
+            ) prior ON e.prior_assignment IS NOT NULL
             WHERE e.issue_id=:issue AND e.revision>:after AND e.revision<=:current
             ORDER BY e.revision LIMIT 30
         """),
             dict(
                 issue=row.issue_id,
                 after=max(after, row.start_revision),
+                start=row.start_revision,
                 current=row.current,
             ),
         )
         for item in result.mappings():
             public = item.action in {"ask", "withdraw", "finding", "close", "decline"}
+            action = item.action if public else "tracked"
+            evidence = item.evidence_id if public else None
+            confirmation = None
+            if item.action == "answer":
+                action, evidence = "answered", item.evidence_id
+                confirmation = proof(work, evidence, item.operation_id)
+            elif item.pending:
+                action, evidence = "released", item.pending
             events.append(
                 Update(
                     event=item.id,
                     revision=item.revision,
                     at=item.created_at,
-                    action=item.action if public else "tracked",
+                    action=action,
+                    confirmation=confirmation,
                     message=item.message if public else None,
                     next_step=item.next_step if public else None,
-                    evidence=item.evidence_id if public else None,
+                    evidence=evidence,
                 )
             )
     return Receipt(

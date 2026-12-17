@@ -9,8 +9,13 @@ from sqlalchemy import text
 from test_runtime_issues_db import OWNER, call, setup
 from test_workbench_ledger_db import db as db
 
-from app.application.dto.runtime_issue import Claim, Disposition, OriginalReport
-from app.application.dto.service_handoff import Referral
+from app.application.dto.runtime_issue import (
+    Claim,
+    Disposition,
+    Handover,
+    OriginalReport,
+)
+from app.application.dto.service_handoff import EvidenceReply, Referral, proof
 from app.application.dto.shared_preferences import identity_digest
 from app.application.dto.visit_snapshot import Visitor
 from app.application.errors.exceptions import AppException
@@ -18,7 +23,7 @@ from app.infrastructure.repositories.visit_position import check_followup
 from app.infrastructure.security.relation_auth import relation_bindings
 from app.infrastructure.workbench import issue_evidence as evidence
 from app.infrastructure.workbench import runtime_issues as issues
-from app.infrastructure.workbench.service_handoffs import read, receive
+from app.infrastructure.workbench.service_handoffs import read, receive, respond
 
 USER = Visitor(UUID(OWNER), "https://example.test", OWNER)
 
@@ -180,3 +185,105 @@ def test_handoff_only_from_service():
     assert [x.caller for x in relation_bindings("service-handoff", env)] == [
         "knowservice"
     ]
+
+
+@pytest.mark.parametrize("mode", ["answer", "release", "withdraw", "unavailable"])
+async def test_original_ticket_answers_only_its_own_live_request(db, monkeypatch, mode):
+    staff, other, task, _ = await setup(db, monkeypatch)
+    req = await request(db, "task", task)
+    receipt = await send(db, req)
+    key = receipt.issue
+    await call(db, issues.assign, staff, key, Claim(operation_id=uuid4(), revision=1))
+    current = await call(db, issues.inspect_issue, staff, key)
+    ask = Disposition(
+        operation_id=uuid4(),
+        assignment_id=current.assignment_id,
+        revision=2,
+        basis_revision=1,
+        action="ask",
+        message="需说明入口",
+        next_step="仅核对入口",
+    )
+    await call(db, evidence.disposition, staff, key, ask)
+    pending = (await call(db, read, req.work, 1, 2)).events[0].evidence
+    assert key and other.actor_id
+    body = EvidenceReply(
+        **req.address().model_dump(),
+        issue=key,
+        owner_digest=req.owner_digest,
+        digest=receipt.digest,
+        operation=uuid4(),
+        observed=3,
+        evidence=pending,
+        message="本人给经办的答复",
+        unavailable=mode == "unavailable",
+    )
+
+    async def post(**change):
+        async with db.begin() as s:
+            return await respond(s, body.model_copy(update=change))
+
+    for change in (
+        dict(work=uuid4()),
+        dict(ticket=uuid4()),
+        dict(owner_digest="0" * 64),
+        dict(digest="0" * 64),
+        dict(issue=uuid4()),
+        dict(evidence=uuid4()),
+        dict(observed=2),
+    ):
+        with pytest.raises(AppException):
+            await post(**change)
+    if mode in ("answer", "unavailable"):
+        left, right = await asyncio.gather(post(), post())
+        assert left == right and left.current == 4
+        event = left.events[-1]
+        assert event.action == "answered" and event.evidence == pending
+        assert event.confirmation == proof(req.work, pending, body.operation)
+        assert body.message not in left.model_dump_json()
+        assert str(body.operation) not in left.model_dump_json()
+        view = await call(db, issues.inspect_issue, staff, key)
+        assert view.feedback[-1].unavailable == body.unavailable
+        assert view.feedback[-1].message == body.message
+        with pytest.raises(AppException):
+            await post(message="同号更改")
+    if mode == "withdraw":
+        await call(
+            db,
+            evidence.disposition,
+            staff,
+            key,
+            ask.model_copy(
+                update=dict(
+                    operation_id=uuid4(),
+                    action="withdraw",
+                    revision=3,
+                    evidence_id=pending,
+                )
+            ),
+        )
+    else:
+        await call(
+            db,
+            issues.assign,
+            staff,
+            key,
+            Handover(
+                operation_id=uuid4(),
+                revision=3 if mode == "release" else 4,
+                assignment_id=current.assignment_id,
+                target=other.actor_id,
+                reason="shift",
+            ),
+            target=other,
+        )
+        new = await call(db, issues.inspect_issue, other, key)
+        assert not new.pending and body.message not in new.model_dump_json()
+    with pytest.raises(AppException):
+        await post(operation=uuid4())
+    progress = await call(db, read, req.work, 1, 3)
+    assert progress.events[-1].action == {
+        "withdraw": "withdraw",
+        "release": "released",
+    }.get(mode, "tracked")
+    assert body.message not in progress.model_dump_json()

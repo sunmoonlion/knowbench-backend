@@ -6,10 +6,10 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Path, Query, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.application.dto.service_handoff import Receipt, Referral
+from app.application.dto.service_handoff import EvidenceReply, Receipt, Referral
 from app.infrastructure.security.relation_auth import require_service_handoff
 from app.infrastructure.storage.postgres import get_db_session
-from app.infrastructure.workbench.service_handoffs import read, receive
+from app.infrastructure.workbench.service_handoffs import read, receive, respond
 from app.interfaces.http.internal.host_guard import internal_host_only
 
 
@@ -32,6 +32,12 @@ Database = Annotated[AsyncSession, Depends(get_db_session)]
 async def handoff(db: Database, body: Referral) -> Receipt:
     async with db.begin():
         return await receive(db, body)
+
+
+@router.post("/evidence")
+async def submit_evidence(db: Database, body: EvidenceReply) -> Receipt:
+    async with db.begin():
+        return await respond(db, body)
 
 
 @router.get("/{work}/{revision}")

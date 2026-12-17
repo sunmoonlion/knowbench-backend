@@ -55,21 +55,49 @@ class Referral(Address):
         )
 
 
+class EvidenceReply(Address):
+    issue: UUID
+    owner_digest: Digest
+    digest: Digest
+    evidence: UUID
+    observed: Version
+    operation: UUID
+    message: Note
+    unavailable: bool = Field(strict=True)
+
+
+def proof(work: UUID, evidence: UUID, operation: UUID) -> str:
+    return sha256(f"{work}/{evidence}/{operation}".encode()).hexdigest()
+
+
 class Update(Strict):
     event: UUID
     revision: Version
     at: AwareDatetime
-    action: Literal["tracked", "ask", "withdraw", "finding", "close", "decline"]
+    action: Literal[
+        "tracked",
+        "ask",
+        "withdraw",
+        "finding",
+        "close",
+        "decline",
+        "answered",
+        "released",
+    ]
     message: Note | None
     next_step: Note | None
     evidence: UUID | None
+    confirmation: Digest | None = None
 
     @model_validator(mode="after")
     def visible(self):
         if (
-            (self.action == "tracked") != (self.message is None)
+            (self.action in ("tracked", "answered", "released"))
+            != (self.message is None)
             or ((self.message is None) != (self.next_step is None))
-            or (self.action in ("ask", "withdraw")) != (self.evidence is not None)
+            or (self.action in ("ask", "withdraw", "answered", "released"))
+            != (self.evidence is not None)
+            or (self.action == "answered") != (self.confirmation is not None)
         ):
             raise ValueError("Incomplete public response")
         return self
