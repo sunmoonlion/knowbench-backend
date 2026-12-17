@@ -50,6 +50,13 @@ async def test_return_binds_owner_conversation_and_exact_request(db, monkeypatch
             first.item and first.item.kind == "interaction" and str(first.item.key) == a
         )
         assert first.revision != second.revision
+        assert first == await location.linked_position(owner, "interaction", UUID(a))
+        assert (await location.linked_position(owner, "conversation", UUID(sid))).item
+        assert (await location.linked_position(owner, "project", UUID(project))).item
+        with pytest.raises(NotFoundError):
+            await location.linked_position(owner, "interaction", UUID(foreign))
+        with pytest.raises(NotFoundError):
+            await location.linked_position(owner, "material", UUID(a))
         for wrong in (foreign, str(uuid4()), "not-an-id"):
             with pytest.raises(NotFoundError):
                 await read(wrong)
@@ -82,6 +89,8 @@ async def test_return_binds_owner_conversation_and_exact_request(db, monkeypatch
             )
         with pytest.raises(NotFoundError):
             await read(a)
+        with pytest.raises(NotFoundError):
+            await location.linked_position(owner, "interaction", UUID(a))
 
 
 async def test_return_to_commission_checks_exact_project_and_upload_ref_is_scoped(
@@ -101,7 +110,8 @@ async def test_return_to_commission_checks_exact_project_and_upload_ref_is_scope
     page = f"workbench/projects/{project}/c/{sid}"
     selector = {"commission": str(task)}
     Position(locale="zh-CN", page=page, selectors=selector)
-    assert await location.inspect_position(owner, page, selector)
+    original = await location.inspect_position(owner, page, selector)
+    assert original == await location.linked_position(owner, "task", UUID(str(task)))
     assert await location.inspect_position(owner, "workbench", {"ref": str(task)})
     for wrong in (
         {"commission": str(uuid4())},

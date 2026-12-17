@@ -24,6 +24,7 @@ from app.interfaces.http.internal.center_pending import router as center_pending
 from app.interfaces.http.internal.delivery_metrics import (
     router as delivery_metrics_router,
 )
+from app.interfaces.http.internal.followup import router as followup_router
 from app.interfaces.http.internal.instruction_control import (
     router as instruction_control_router,
 )
@@ -74,6 +75,7 @@ router.include_router(knowfeed_status_router)
 
 router.include_router(capability_router)
 router.include_router(preferences_router)
+router.include_router(followup_router)
 router.include_router(visit_topics_router)
 router.include_router(visits_router)
 router.include_router(issues_router)

@@ -112,9 +112,9 @@ async def read_subscriptions(
 
 
 async def project_duty(
-    session: AsyncSession, actor: UUID, project: UUID, origin: UUID
+    session: AsyncSession, actor: UUID, project: UUID | None, origin: UUID
 ) -> Subscription | None:
     page = await read_subscriptions(session, actor, None, 1, origin)
-    if page.items and page.items[0].project_id == project:
+    if page.items and (project is None or page.items[0].project_id == project):
         return page.items[0]
     return None

@@ -133,11 +133,36 @@ async def inspect_position(
     ids = _position(page, selectors)
     if not ids:
         return Snapshot("home")
+    return await _inspect(p, ids, selectors, standalone=False)
+
+
+async def linked_position(p: Visitor, kind: Kind, key: UUID) -> Snapshot:
+    """Use the saved object id only. Reapply all current owner and visibility checks."""
+    field = {
+        "conversation": "thread",
+        "duty": "duty",
+        "project": "project",
+        "interaction": "interaction",
+        "task": "task",
+        "connection": "connection",
+    }.get(kind)
+    if not field:
+        raise NotFoundError()
+    return await _inspect(p, {field: key}, {}, standalone=True)
+
+
+async def _inspect(
+    p: Principal | Visitor,
+    ids: dict[str, UUID],
+    selectors: dict[str, str],
+    *,
+    standalone: bool,
+) -> Snapshot:
     if "duty" in ids:
         if not p.actor_id:
             raise NotFoundError()
         async with get_postgres().session_factory() as db:
-            duty = await project_duty(db, p.actor_id, ids["project"], ids["duty"])
+            duty = await project_duty(db, p.actor_id, ids.get("project"), ids["duty"])
         if duty is None:
             raise NotFoundError()
         return selected(duty.revision, "duty", ids["duty"], duty.name)
@@ -145,7 +170,7 @@ async def inspect_position(
         query = """SELECT revision, name FROM workbench_capability_assets
            WHERE id=:connection AND owner_actor_id=:owner AND kind='connection'
            AND detail#>>'{oauth,protocol}'='a2a'"""
-    elif "thread" not in ids and "task" not in ids and "source" not in ids:
+    elif not ids.keys() & {"thread", "task", "source", "interaction"}:
         query = """SELECT updated_at, title FROM workbench_projects
             WHERE id=:project AND owner_actor_id=:owner AND purpose='user'"""
     else:
@@ -167,7 +192,7 @@ async def inspect_position(
             conditions.append("s.id=:source")
         elif "project" in ids:
             conditions.append("s.project_id=:project")
-        elif "thread" in ids:
+        elif "thread" in ids and not standalone:
             conditions.append("s.project_id IS NULL")
         if "thread" in ids:
             conditions.append("s.id=:thread")
