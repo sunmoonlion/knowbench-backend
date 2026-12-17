@@ -186,13 +186,14 @@ class FormalExecutions:
                 if isinstance(request.draft.definition.procedure, Orchestration)
                 else ()
             )
-            return await review_models(
+            preview, _ = await review_models(
                 self,
                 owner,
                 request,
                 body.model_dump(mode="json", include={"choices"})["choices"],
                 dependencies,
             )
+            return preview
 
     async def accept(self, request, *, caller):
         self.formal.require_supported_graph(request.draft)

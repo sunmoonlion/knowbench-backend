@@ -125,11 +125,33 @@ def _budget(row: dict[str, Any]) -> Budget:
     )
 
 
-def _revoked_usage(attempt: dict[str, Any]) -> dict[str, Any]:
+def _unresolved_usage(
+    attempt: dict[str, Any], observed: TurnResult | None = None
+) -> dict[str, Any]:
     refs = attempt.get("refs") or {}
     probe = refs.get("formal_model_probe") or {}
-    if not refs.get("permission_revocation") and not (
-        probe and not probe.get("not_started")
+    if observed is not None:
+        if observed.not_started:
+            return {}
+        if refs.get("runtime_turn_id") and observed.turn_id != refs["runtime_turn_id"]:
+            raise IdempotencyConflict("Observation belongs to another model turn")
+        if observed.usage_final and observed.cost is not None:
+            return {
+                "consumed": observed.cost,
+                "turn_id": observed.turn_id,
+                "tokens": observed.tokens,
+            }
+        return {
+            "usage_pending": True,
+            "turn_id": observed.turn_id,
+            "tokens": observed.tokens,
+            "pending_cost": observed.cost,
+        }
+    if (
+        not refs.get("runtime_turn_id")
+        and "native_dispatch_revision" not in refs
+        and not refs.get("permission_revocation")
+        and not (probe and not probe.get("not_started"))
     ):
         return {}
     reported = (refs.get("usage_observed") or {}).get("estimated_cost")
@@ -511,6 +533,34 @@ class Ledger:
                 first = first or started
             return first
 
+    async def hold_unpriced_turn(
+        self, task: dict[str, Any], attempt_id: str, result: TurnResult
+    ) -> str:
+        """An observed call without a price must not close for zero or trigger rework."""
+        if str(task.get("active_attempt_id")) != attempt_id or result.not_started:
+            raise IdempotencyConflict("Missing original dispatch for unpriced usage")
+        tid = str(task["id"])
+        code = "model_cost_unverified"
+        await self.attempt_transition(
+            attempt_id,
+            AttemptState.FAILED,
+            tokens=result.tokens,
+            turn_id=result.turn_id,
+            failure_code=code,
+            usage_pending=True,
+            retryable=False,
+        )
+        return (
+            await self.transition(
+                tid,
+                TaskState.FAILED,
+                reason={"code": code, "cost": "unknown", "platform": True},
+                original_input=None
+                if result.completion_confirmed
+                else _turn_open(task, attempt_id),
+            )
+        )["state"]
+
     async def hold_file_retry(
         self, task: dict[str, Any], attempt_id: str, result: TurnResult
     ) -> str:
@@ -582,6 +632,7 @@ class Ledger:
         expected_version: int,
         reason: dict,
         stopped: bool,
+        observed: TurnResult | None = None,
     ) -> str | None:
         """没人推的委托收尾（0034 §三.2）：记着取消的收成「已取消」，否则「失败」（平台）；开着的尝试一起关。
 
@@ -622,7 +673,7 @@ class Ledger:
                     target,
                     failure_code="cancelled" if cancelled else PLATFORM_FAILURE,
                     retryable=False,
-                    **_revoked_usage(attempt),
+                    **_unresolved_usage(attempt, observed),
                 )
             done = await self.transition(
                 task_id,
@@ -1025,7 +1076,7 @@ class Ledger:
                     str(attempt["id"]),
                     AttemptState.CANCELLED,
                     failure_code="cancelled",
-                    **_revoked_usage(attempt),
+                    **_unresolved_usage(attempt),
                 )
             closed = await commission_control.close_unsent(self.repo, task)
             done = await self.transition(
@@ -1619,6 +1670,7 @@ class Ledger:
                         "usage_pending": {
                             "turn_id": turn_id,
                             "reserved": str(held),
+                            **({"tokens": tokens} if tokens else {}),
                             **(
                                 {"reported_cost": str(pending_cost)}
                                 if pending_cost is not None
@@ -1885,6 +1937,16 @@ class Ledger:
             ):
                 raise InteractionRejected(
                     "subject digest mismatch", interaction_id=interaction_id
+                )
+            if (
+                it["kind"] == "input"
+                and ((it.get("prompt") or {}).get("subject") or {}).get("block_code")
+                == "model_cost_unverified"
+                and response.get("decision") != "stop"
+            ):
+                raise InteractionRejected(
+                    "Unsettled model usage cannot be dispatched again",
+                    interaction_id=interaction_id,
                 )
             if (
                 it["kind"] == "input"

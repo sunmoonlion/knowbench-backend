@@ -373,7 +373,7 @@ async def prepare(
                     "Review and save model selections before requesting approval"
                 )
             subject = await repo.subject_of_actor(owner)
-            preview, local_sources = await execution_preview(
+            preview, local_sources, model_quotes = await execution_preview(
                 task,
                 revision,
                 selected,
@@ -424,6 +424,9 @@ async def prepare(
                     or submission.preview_digest != preview["preview_digest"]
                 ):
                     raise StaleStateVersion("Execution scope changed or is incomplete")
+                from app.application.workbench.instruction_models import retain_rates
+
+                await retain_rates(repo, owner, model_quotes.values())
                 root_ref = MethodRef.model_validate(selected)
                 expected = {node.reference: node.definition for node in graph.nodes}
                 if not is_temp:

@@ -129,6 +129,8 @@ async def test_service_interactor_dispatch(db, mode):
         result={"suggestion": "2" if mode == "invalid" else "1"},
     )
     s.driver.credential_cipher = cipher
+    # The original service authorization remains priced if the catalog disappears.
+    s.driver.prices = type(PRICES)("", "CNY", {})
     s.units.ready = True
     if mode == "disabled":
         async with s.host() as svc, svc.repo.transaction():

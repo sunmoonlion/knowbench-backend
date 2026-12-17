@@ -38,7 +38,6 @@ class ReviewRoute(RouteKey):
     family: (
         Annotated[str, Field(max_length=128, pattern=r"^[a-z0-9][a-z0-9._-]*$")] | None
     ) = None
-    price_key: Identifier | None = None
 
 
 class ReviewRouteQuery(BaseModel):
@@ -114,15 +113,7 @@ def preview_routes(
                 }
             )
         options = eligible
-    providers_by_model: dict[str, set[str]] = {}
-    for route in catalog.values():
-        providers_by_model.setdefault(route.model, set()).add(route.provider)
-    priced = [
-        r.model_copy(update={"price_key": r.price_key or r.model})
-        for r in options
-        if (r.price_key or len(providers_by_model[r.model]) == 1)
-        and prices.of(r.price_key or r.model) is not None
-    ]
+    priced = [r for r in options if prices.of(r.provider, r.model) is not None]
     return reply.model_copy(
         update={
             "candidates": priced,

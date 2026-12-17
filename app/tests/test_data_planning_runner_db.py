@@ -2,24 +2,55 @@
 
 import asyncio
 import json
+from decimal import Decimal
 
 import pytest
 from sqlalchemy import text
 from test_workbench_ledger_db import db as db  # noqa: F401
 from test_workbench_runner_db import FakeAppServer, _close, _started, _task
 
+from app.application.workbench.ledger import Ledger
 from app.domain.workbench.ai_roles import EXECUTOR, PLANNER
+from app.domain.workbench.states import AttemptState
+from app.infrastructure.workbench.repository import WorkbenchRepository
+
+
+async def next_stage(db, tid, aid, result):
+    assert not result.error and result.cost is not None
+    async with db() as session:
+        led = Ledger(WorkbenchRepository(session))
+        await led.attempt_transition(
+            aid,
+            AttemptState.COMPLETED,
+            consumed=result.cost,
+            tokens=result.tokens,
+            turn_id=result.turn_id,
+        )
+        opened = await led.open_attempt(
+            tid,
+            step_id="s1",
+            step_version="1",
+            reserve=Decimal("0.5"),
+            human_role="not_required",
+            ai_role=EXECUTOR,
+        )
+        await led.attempt_transition(opened["attempt_id"], AttemptState.RUNNING)
 
 
 class PlanningServer(FakeAppServer):
     def __init__(self, *, complete=False, quiet=False):
         super().__init__()
         self.complete, self.quiet = complete, quiet
+        self.turns = 0
 
     async def handle(self, ws, msg):
         method, p = msg["method"], msg.get("params") or {}
         if method == "turn/start":
-            tid, turn = p["threadId"], "planning-turn"
+            self.turns += 1
+            tid, turn = (
+                p["threadId"],
+                "planning-turn" if self.turns == 1 else f"next-{self.turns}",
+            )
             self.in_progress[tid] = turn
             await ws.send(
                 json.dumps({"id": msg["id"], "result": {"turn": {"id": turn}}})
@@ -164,7 +195,9 @@ async def test_native_search_restores_for_analysis_and_does_not_change_other_thr
     runner = None
     try:
         runner, sb, sid, thread = await _started(db, fake, kind="expert")
-        _, attempt = await _task(db, sid, "scope-tools", attempt=True, ai_role=PLANNER)
+        tid, attempt = await _task(
+            db, sid, "scope-tools", attempt=True, ai_role=PLANNER
+        )
         async with db() as session:
             await session.execute(
                 text("update workbench_attempts set step_id='data-plan' where id=:id"),
@@ -172,14 +205,9 @@ async def test_native_search_restores_for_analysis_and_does_not_change_other_thr
             )
             await session.commit()
         link = runner.links[sb]
-        assert not (await link.run_turn(thread, "propose data")).error
+        first = await link.run_turn(thread, "propose data")
         assert link.search_scopes[thread] == (True, False)
-        async with db() as session:
-            await session.execute(
-                text("update workbench_attempts set step_id='s1' where id=:id"),
-                {"id": attempt},
-            )
-            await session.commit()
+        await next_stage(db, tid, attempt, first)
         assert not (await link.run_turn(thread, "perform analysis")).error
         assert link.search_scopes[thread] == (False, False)
         resumes = [r["params"] for r in fake.requests if r["method"] == "thread/resume"]
@@ -262,10 +290,11 @@ async def test_supplied_directory_hides_lookup_and_restores_it_for_ordinary_stag
     runner = None
     try:
         runner, sb, sid, thread = await _started(db, fake, kind="expert")
-        tid, _ = await _task(
+        tid, attempt = await _task(
             db, sid, "directory-snapshot", attempt=True, ai_role=PLANNER
         )
         link = runner.links[sb]
+        first = None
         for stage, revision, supplied in (
             (profile, version, True),
             ("SMOKE", "1", False),
@@ -278,7 +307,11 @@ async def test_supplied_directory_hides_lookup_and_restores_it_for_ordinary_stag
                     {"p": stage, "v": revision, "t": tid},
                 )
                 await session.commit()
-            assert not (await link.run_turn(thread, "compare declarations")).error
+            if not supplied:
+                assert first is not None
+                await next_stage(db, tid, attempt, first)
+            first = await link.run_turn(thread, "compare declarations")
+            assert not first.error
             config = [
                 r["params"]["config"]
                 for r in fake.requests

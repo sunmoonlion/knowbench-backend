@@ -5,12 +5,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
 from commission_client import cancel_commission
 from preview_replay import HANG, Plan, ReplayAppServer
 from preview_samples import HENGRUI, fin_review_tools
+from pricing_fixture import SAMPLE_PRICES
 from sqlalchemy import text
 from test_preview_fixtures import fin_review
 from test_workbench_ledger_db import db as db  # noqa: F401
@@ -20,7 +22,7 @@ from test_workbench_routes import make_client as make_client  # noqa: F401
 from turn_model_fixture import turn_body, turn_preview
 
 from app.bootstrap.workbench import build_runner
-from app.domain.workbench.pricing import parse_prices
+from app.domain.workbench.pricing import PriceList
 from app.infrastructure.workbench.publisher import RedisPublisher
 
 pytestmark = pytest.mark.usefixtures("builtin_packs_on_offer")
@@ -81,7 +83,7 @@ class Desk:
         return await self.until(there, 40)
 
 
-async def desk(make_client, db, *, prices=None):  # noqa: F811
+async def desk(make_client, db, *, prices=SAMPLE_PRICES):  # noqa: F811
     fake = ReplayAppServer()
     await fake.start()
     runner = build_runner(
@@ -177,27 +179,25 @@ async def test_a_model_without_a_price_shows_tokens_and_no_amount(make_client, d
     d = await desk(
         make_client,
         db,
-        prices=parse_prices(
-            '{"models": {"another-model": {"input": "1", "cached_input": "1",'
-            ' "cache_write": "1", "output": "1"}}}'
-        ),
+        prices=PriceList("", "CNY", {}),
     )
     try:
         made = await d.delegate(
             Plan(expert=fin_review(HENGRUI), tools=fin_review_tools(HENGRUI))
         )
-        assert await d.state(made["task_id"], "SUCCEEDED")
+        assert await d.state(made["task_id"], "FAILED")
         events = await d.events(made["session_id"])
         costs = [
             e["payload"]["cost"]
             for e in events
             if e["type"] == "thread/tokenUsage/updated"
         ]
-        assert len(costs) == 7
+        assert len(costs) == 1
         assert all(c["priced"] is False and c["call"] is None for c in costs)
         assert all(c["call_tokens"]["total"] > 0 for c in costs)
         sheet = await d.sheet(made["task_id"])
-        assert sheet["budget"]["spent"] == "0.00"
+        assert sheet["budget"]["spent"] is None
+        assert Decimal(sheet["budget"]["reserved"]) > 0
         usage = (
             await d.http.get(f"/api/workbench/sessions/{made['session_id']}/usage")
         ).json()
@@ -333,17 +333,38 @@ async def test_stopping_the_expert_in_the_middle_of_a_step(make_client, db):  # 
             and stopped["payload"]["attempt_id"]
         )
 
-        # 0034: cancellation is immediate; the interrupted sandbox reply settles
-        # separately. Wait for its receipt, not merely the task's terminal state.
-        async def interrupted_cost_settled() -> bool:
+        # The interrupted sandbox can report an estimate, not a final receipt.
+        async def estimate_observed() -> bool:
             return any(
-                e["type"] == "attempt/late_cost"
+                e["type"] == "attempt/usage_pending"
                 and e["payload"].get("turn_id") == d.fake.interrupted[0]
                 for e in await d.events(session)
             )
 
-        assert await d.until(interrupted_cost_settled)
-        # 被停下的那一步，已经花的照记；金额断言仍检查完整结算。
+        assert await d.until(estimate_observed)
+        partial = (await d.http.get(f"/api/workbench/tasks/{task_id}/steps")).json()
+        assert partial["control"]["cancellation"]["fees_pending"]
+        assert partial["task"]["budget"]["used"] == "0.10"
+        assert partial["task"]["budget"]["spent"] is None
+        assert Decimal(partial["task"]["budget"]["reserved"]) >= Decimal("0.05")
+        assert partial["steps"][2]["spent"] is None
+        from app.application.workbench.ledger import Ledger
+        from app.infrastructure.workbench.repository import WorkbenchRepository
+
+        async with db() as s:
+            repo = WorkbenchRepository(s)
+            aid = stopped["payload"]["attempt_id"]
+            refs = (await repo.get_attempt(aid))["refs"]
+            observation = refs["usage_observed"]
+            assert Decimal(observation["estimated_cost"]) == Decimal("0.05")
+            for _ in range(2):
+                await Ledger(repo).record_late_cost(
+                    task_id,
+                    attempt_id=aid,
+                    turn_id=d.fake.interrupted[0],
+                    consumed=Decimal("0.05"),
+                    tokens=observation["tokens"],
+                )
         after = (await d.http.get(f"/api/workbench/tasks/{task_id}/steps")).json()
         assert after["control"]["revision"] == 1
         assert after["control"]["snapshot"] == shown["control"]["snapshot"]

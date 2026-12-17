@@ -19,6 +19,7 @@ from uuid import UUID, uuid4
 import httpx
 import pytest
 import uvicorn
+from pricing_fixture import SAMPLE_PRICES
 from test_formal_instruction_db import PROBES
 from test_instruction_requests_db import PRICES, ROUTE, setup
 from test_workbench_ledger_db import OWNER
@@ -32,7 +33,6 @@ from app.application.workbench.instruction_requests import (
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.tokens import TokenIssuer, generate_private_key_pem
 from app.domain.workbench.errors import Forbidden
-from app.domain.workbench.pricing import DEFAULT_PRICES
 from app.domain.workbench.states import AttemptState
 from app.interfaces.endpoints.knowbot_runtime_routes import formal_methods
 from app.interfaces.endpoints.workbench_routes import token_issuer
@@ -92,9 +92,9 @@ async def gateway_app(db, app, monkeypatch, *, route=ROUTE, prices=PRICES, budge
         workbench_instruction_routes=(route,),
         workbench_sandbox_model_provider=route.provider,
         workbench_sandbox_model=route.model,
-        workbench_model_prices=lambda: prices,
         workbench_sandbox_provider_base_url=route.base_url,
     )
+    monkeypatch.setattr(instruction_control, "model_prices", prices)
     monkeypatch.setattr(instruction_control, "get_settings", lambda: settings)
     yield host, binding, issuer, body, settings
 
@@ -209,7 +209,6 @@ async def test_kimi_receipt_reconciles_with_root_budget(
         ROUTE,
         provider="kimi",
         model="kimi-k3",
-        price_key="kimi-k3",
         base_url="https://api.moonshot.cn/v1",
         context_tokens=1048576,
         output_tokens=64,
@@ -218,7 +217,7 @@ async def test_kimi_receipt_reconciles_with_root_budget(
     prefix = "/api/internal/v1/instruction-control/"
     async with (
         gateway_app(
-            db, app, monkeypatch, route=route, prices=DEFAULT_PRICES, budget="22"
+            db, app, monkeypatch, route=route, prices=SAMPLE_PRICES, budget="22"
         ) as (host, binding, issuer, body, settings),
         httpx.AsyncClient(
             base_url="https://localhost", transport=httpx.ASGITransport(app=app)
@@ -246,9 +245,7 @@ async def test_kimi_receipt_reconciles_with_root_budget(
         async with host() as svc:
             reserved = (await svc.repo.get_task(task))["budget"]["reserved"]
             assert Decimal(reserved) == Decimal("20.977920")
-        settings.workbench_model_prices = lambda: (
-            PRICES
-        )  # settlement uses the original quote
+        monkeypatch.setattr(instruction_control, "model_prices", PRICES)
         bill = {
             "turn_id": "replay",
             "response_id": "local-replay",

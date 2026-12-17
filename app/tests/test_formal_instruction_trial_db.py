@@ -294,7 +294,16 @@ async def test_author_cancels_before_dispatch(db):
         assert not await svc.repo.list_attempts(s.task)
 
 
-async def test_tariff_increase_cannot_expand_author_budget(db):
+async def test_accepted_trial_uses_original_rate_without_a_current_offer(db):
+    trial = AuthorTrial()
+    s = await stack(db, author_trial=trial.start)
+    s.driver.prices = replace(PRICES, models={})
+    s.units.ready = True
+    await drive(s)
+    await trial.finish(db)
+
+
+async def test_larger_context_cannot_expand_author_budget(db):
     trial = AuthorTrial()
     s = await stack(db, author_trial=trial.start)
     s.driver.routes = (replace(ROUTE, context_tokens=1_000_000),)

@@ -33,12 +33,21 @@ ROUTE = InstructionRoute(
     "local",
     "instruction-test",
     "https://instruction.example.test/v1",
-    "local-test",
     16000,
     500,
 )
 PRICES = PriceList(
-    "fixture", "CNY", {"local-test": Price(*(Decimal(s) for s in ("2", "1", "3", "4")))}
+    "fixture",
+    "CNY",
+    {
+        pair: Price(*(Decimal(s) for s in ("2", "1", "3", "4")))
+        for pair in [
+            (ROUTE.provider, ROUTE.model),
+            ("other", ROUTE.model),
+            ("alternate", "review-model"),
+            ("alternate", "review-replacement"),
+        ]
+    },
 )
 BILL = Usage(input=1, output=1)
 

@@ -82,12 +82,29 @@ async def test_unseeded_data_phase_never_looks_like_scope_or_retries_itself(
                 "data-plan",
             ]
             if failure:
-                assert Decimal(str(task["budget"]["used"])) == Decimal(
-                    "0.02"
-                ) + Decimal("0.05")
                 if failure == "stop_unconfirmed":
                     assert task["original_input"]["client_context"]["turn_open"]
+                    assert Decimal(str(task["budget"]["used"])) == Decimal("0.02")
+                    (data,) = [
+                        a
+                        for a in await repo.list_attempts(task_id)
+                        if a["step_id"] == "data-plan"
+                    ]
+                    held = data["refs"]["usage_pending"]
+                    assert (
+                        held["turn_id"] == "guard-turn"
+                        and held["reported_cost"] == "0.05"
+                    )
+                    assert (
+                        Decimal(task["budget"]["reserved"])
+                        == Decimal(held["reserved"])
+                        >= Decimal("0.05")
+                    )
+                    assert run["task"]["budget"]["spent"] is None
                 else:
+                    assert Decimal(str(task["budget"]["used"])) == Decimal(
+                        "0.02"
+                    ) + Decimal("0.05")
                     assert task["waiting_reason"] == "INPUT"
                     review = await ExpertDesk(repo).review(
                         str(task["active_interaction_id"]), owner_actor_id=A

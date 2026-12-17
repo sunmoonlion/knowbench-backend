@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
+from pricing_fixture import SAMPLE_PRICES
 from sqlalchemy import text
 from test_dynamic_method_catalog import manifest as catalog_manifest
 from test_workbench_ledger_db import OWNER
@@ -238,6 +239,7 @@ def runner_for(db, records=False):
         publisher=RedisPublisher(None, "t"),
         runner_id="r",
         poll_seconds=0.05,
+        prices=SAMPLE_PRICES,
         records=records,
     )
 

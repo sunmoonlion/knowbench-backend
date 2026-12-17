@@ -963,7 +963,6 @@ async def session_usage(
         usage = await SessionService(workbench_store(session)).usage(
             session_id,
             owner_actor_id=_actor(principal),
-            prices=get_settings().workbench_model_prices(),
         )
     except WorkbenchError as exc:
         raise _http(exc) from exc

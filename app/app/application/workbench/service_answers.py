@@ -81,7 +81,7 @@ async def approved_job(engine, owner, task, caller):
         or str(snap.owner) != owner
     ):
         raise CapabilityError("Wrong service session")
-    quote = await engine.account_quote(
+    quote = await engine.at_rates([snap.quote]).account_quote(
         owner, session, "CNY", pin={**snap.quote, "source": "task"}, role=INTERACTOR
     )
     if quote != snap.quote or Decimal(task["budget"]["limit"]) != Decimal(

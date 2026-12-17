@@ -1662,13 +1662,14 @@ class WorkbenchRepository(
                 WITH reports AS NOT MATERIALIZED (
                     SELECT cursor, payload->>'turnId' AS turn_id,
                            coalesce(payload->'tokenUsage',payload->'usage') AS report,
-                           payload#>'{cost,call_tokens}' AS call_tokens
+                           payload#>'{cost,call_tokens}' AS call_tokens,
+                           payload#>'{cost,price}' AS price
                     FROM workbench_session_events
                     WHERE session_id=:session AND event_type='thread/tokenUsage/updated'
                       AND coalesce(payload->>'threadId',payload#>>'{thread,id}',
                                    payload#>>'{turn,threadId}',payload#>>'{item,threadId}')=:thread
                 )
-                SELECT turn_id,report,call_tokens FROM reports
+                SELECT turn_id,report,call_tokens,price FROM reports
                 WHERE turn_id IS NOT DISTINCT FROM CAST(:turn AS text)
                    OR cursor=(SELECT max(cursor) FROM reports
                               WHERE jsonb_typeof(report->'total')='object')
@@ -2019,6 +2020,8 @@ class WorkbenchRepository(
               greatest(t.created_at, evidence.activity_at, delivery.created_at) as activity_at,
               delivery.created_at as delivered_at, delivery.name as delivery_name,
               delivery.version as delivery_version, delivery.digest as delivery_digest,
+              exists(select 1 from workbench_attempts a where a.task_id=t.id
+                     and a.refs->'usage_pending' is not null) as cost_pending,
               (select coalesce(sum(b.amount),0) from workbench_budget_ledger b
                  where b.task_id=t.id and b.entry='consume') as consumed,
               array(select i.id::text from workbench_interactions i
@@ -2651,6 +2654,26 @@ class WorkbenchRepository(
             {"s": session_id, "i": interaction_id},
         )
         return r.scalar_one_or_none()
+
+    async def record_instruction_rate(
+        self, owner: str, policy: str, tariff: dict[str, Any]
+    ) -> None:
+        await self.session.execute(
+            text("""INSERT INTO workbench_instruction_rates (owner_actor_id, policy, tariff)
+              VALUES (:owner, :policy, cast(:tariff as jsonb))
+              ON CONFLICT (owner_actor_id, policy) DO NOTHING"""),
+            {"owner": owner, "policy": policy, "tariff": _j(tariff)},
+        )
+
+    async def instruction_rates(
+        self, owner: str, policies: list[str]
+    ) -> list[dict[str, Any]]:
+        result = await self.session.execute(
+            text("""SELECT tariff FROM workbench_instruction_rates
+                    WHERE owner_actor_id = :owner AND policy = ANY(:policies)"""),
+            {"owner": owner, "policies": policies},
+        )
+        return list(result.scalars())
 
     async def insert_test_run(
         self, run: dict[str, Any], cases: list[dict[str, Any]]

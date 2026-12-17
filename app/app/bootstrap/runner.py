@@ -53,7 +53,6 @@ async def main() -> None:
         environment_key=settings.workbench_environment_key,
         poll_seconds=settings.workbench_poll_seconds,
         records=settings.workbench_records_mcp_enabled,
-        prices=settings.workbench_model_prices(),
         deliverables=deliverables,
         fixed_as_plan_owners=frozenset(settings.workbench_fixed_as_plan_owners),
     )

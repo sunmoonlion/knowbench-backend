@@ -159,11 +159,13 @@ async def test_missing_turn_and_unknown_read_are_not_terminal(reply, monkeypatch
         ),
     ],
 )
-def test_only_explicit_exact_turn_zero_usage_is_known(last, turn_id, thread_id, known):
+async def test_only_explicit_exact_turn_zero_usage_is_known(
+    last, turn_id, thread_id, known
+):
     link = SandboxLink(SimpleNamespace(), {"id": "sandbox"})
     waiter = {"thread_id": "thread", "reported": False}
     link.turn_waiters["thread", "turn"] = waiter
-    link.priced(
+    await link.priced(
         "thread/tokenUsage/updated",
         {
             "threadId": thread_id,

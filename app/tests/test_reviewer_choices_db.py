@@ -4,12 +4,14 @@ from uuid import uuid4
 
 import httpx
 from model_connection_fixture import disable_model, preference_request, register_model
+from pricing_fixture import SAMPLE_RATE
 from test_formal_method_use_routes_db import application
 from test_workbench_ledger_db import OTHER, OWNER
 from test_workbench_ledger_db import db as db
 from test_workbench_routes import principal
 
 from app.bootstrap.workbench import reviewer_choices
+from app.domain.workbench.pricing import PriceList
 from app.domain.workbench.review_routes import ReviewGrant
 from app.infrastructure.workbench.repository import WorkbenchRepository
 from app.interfaces.endpoints import workbench_routes as routes
@@ -34,11 +36,10 @@ async def configured(db, patch):
             )
     credential = str(row["id"])
     base = {"provider": "one", "model": "kimi-k3", "family": "first"}
-    alternate = {**base, "model": "second", "family": "second", "price_key": "kimi-k3"}
+    alternate = {**base, "model": "second", "family": "second"}
     tariff = {
         "provider": "one",
         "base_url": url,
-        "price_key": "kimi-k3",
         "context_tokens": 1000,
         "output_tokens": 100,
     }
@@ -52,6 +53,13 @@ async def configured(db, patch):
         ],
     )
     patch.setattr(bootstrap, "get_settings", lambda: settings)
+    patch.setattr(
+        bootstrap,
+        "model_prices",
+        PriceList(
+            "test", "CNY", {("one", v): SAMPLE_RATE for v in ("kimi-k3", "second")}
+        ),
+    )
     return reviewer_choices(), credential, url
 
 

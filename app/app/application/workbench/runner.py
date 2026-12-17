@@ -90,10 +90,13 @@ from app.domain.workbench.native_target import (
 )
 from app.domain.workbench.packs import SEALED_INPUT
 from app.domain.workbench.pricing import (
-    DEFAULT_PRICES,
+    Price,
     PriceList,
+    PriceSource,
     Usage,
     cost_of,
+    price_view,
+    resolve_prices,
     usage_since_receipts,
 )
 from app.domain.workbench.projects import (
@@ -693,7 +696,7 @@ class SandboxLink:
             return None
         return self.turn_waiters.get((thread_id, turn_id))
 
-    def priced(
+    async def priced(
         self, method: str, params: dict[str, Any], *, history: list[dict[str, Any]]
     ) -> dict[str, Any] | None:
         """Price only a new notification, using committed receipts under the session lock."""
@@ -718,9 +721,32 @@ class SandboxLink:
                 waiter["reported"] = True
             return None
         so_far = previous + usage
-        prices = self.runner.prices
         model = self.models.get(thread_id or "") or None
-        price = prices.of(model)
+        provider = self.provider
+        # Reconnects reuse this turn's recorded rate. A gap in the original
+        # evidence must not be filled with a later tariff.
+        previous_report = next(
+            (r for r in history if r.get("turn_id") == params.get("turnId")), None
+        )
+        if previous_report is None:
+            prices = await resolve_prices(self.runner.prices)
+        else:
+            earlier = previous_report.get("price") or {}
+            units = earlier.get("per_million")
+            rows = {}
+            if (
+                model
+                and units
+                and earlier.get("provider") == provider
+                and earlier.get("model") == model
+            ):
+                rows[(provider, model)] = Price(
+                    **{k: Decimal(v) for k, v in units.items()},
+                    source=earlier["source"],
+                    as_of=earlier["as_of"],
+                )
+            prices = PriceList("", earlier.get("currency", "CNY"), rows)
+        price = prices.of(provider, model)
         turn, prior = cost_of(so_far, price), cost_of(previous, price)
         call = turn - prior if turn is not None and prior is not None else None
         return {
@@ -729,6 +755,7 @@ class SandboxLink:
                 "currency": prices.currency,
                 "model": model,
                 "priced": price is not None,
+                "price": {**price_view(prices, provider, model), "provider": provider},
                 "call": None if call is None else str(call),
                 "turn": None if turn is None else str(turn),
                 "call_tokens": usage.as_json(),
@@ -963,7 +990,7 @@ class SandboxLink:
                         return
                     await self.recall_model(thread_id, session_id, repo)
                     history = await repo.usage_history(session_id, thread_id, turn_id)
-                    priced = self.priced(method, params, history=history)
+                    priced = await self.priced(method, params, history=history)
                     if priced is None:
                         return
                     params = priced
@@ -1002,6 +1029,9 @@ class SandboxLink:
                     so_far = Usage.from_json(params["cost"]["turn_tokens"])
                     assert so_far is not None
                     self.turn_usage[thread_id, turn_id] = so_far
+                    if waiter := self._turn_waiter(thread_id, turn_id):
+                        amount = params["cost"]["turn"]
+                        waiter["cost"] = Decimal(amount) if amount is not None else None
             await self.runner.publisher.publish(
                 self.runner.publisher.session_channel(session_id), event
             )
@@ -1540,14 +1570,9 @@ class SandboxLink:
             usage_known=waiter["reported"],
             error=waiter["error"],
             environment_lost=waiter["env_lost"],
-            cost=cost_of(
-                used, self.runner.prices.of(self.models.get(thread_id) or None)
-            )
-            if waiter["reported"]
-            or not (
-                waiter["permission_failure"] or waiter["permission_stop_unconfirmed"]
-            )
-            else None,
+            cost=waiter.get(
+                "cost", Decimal(0) if waiter["reported"] and not used.total else None
+            ),
             interrupted=waiter["interrupted"] or stop is not None,
             stopped_by_user=stop is not None,
             stop_note=(stop or {}).get("note"),
@@ -3058,7 +3083,7 @@ class Runner:
         environment_key: str = "user-pc",
         poll_seconds: float = 1.0,
         records: bool = False,
-        prices: PriceList | None = None,
+        prices: PriceSource | None = None,
         model_families: dict[tuple[str, str], str] | None = None,
         deliverables: DeliverableCheck | None = None,
         reader: Any = None,
@@ -3080,7 +3105,7 @@ class Runner:
         self.deliverables = deliverables
         # 第四版：数值验收回查事实编号、资料页码（run_reader.RunReader）
         self.reader = reader
-        self.prices = prices or DEFAULT_PRICES
+        self.prices = prices or PriceList("", "CNY", {})
         self.stores = stores
         self.connector = connector
         self.publisher = publisher

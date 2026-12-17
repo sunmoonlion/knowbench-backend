@@ -91,10 +91,10 @@ async def isolated_round(
             workbench_instruction_routes=(ROUTE,),
             workbench_sandbox_model_provider=ROUTE.provider,
             workbench_sandbox_model=ROUTE.model,
-            workbench_model_prices=lambda: PRICES,
             workbench_sandbox_provider_base_url=ROUTE.base_url,
         ),
     )
+    monkeypatch.setattr(instruction_control, "model_prices", PRICES)
     s.driver.connector = AppServerClient.instruction_worker
     account = {
         "provider": ROUTE.provider,

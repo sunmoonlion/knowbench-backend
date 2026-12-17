@@ -2,7 +2,7 @@
 
 from decimal import ROUND_DOWN, Decimal
 
-from app.application.workbench.instruction_models import resolve_models
+from app.application.workbench.instruction_models import resolve_models, retain_rates
 from app.application.workbench.turn_models import turn_models
 from app.domain.workbench.ai_roles import EXECUTOR, REVIEWER
 from app.domain.workbench.capabilities import CapabilityError
@@ -124,6 +124,7 @@ async def review_models(service, owner, request, choices, dependencies):
     issues = []
     rows: list[dict] = []
     policies = {}
+    quotes = {}
     approved = None
     maximum = None
     required = set()
@@ -161,7 +162,8 @@ async def review_models(service, owner, request, choices, dependencies):
                 selections=choices,
             )
             rows = models.rows
-            policies = {key: fingerprint(q) for key, q in models.quotes.items()}
+            quotes = models.quotes
+            policies = {key: fingerprint(q) for key, q in quotes.items()}
         if required != {row["role"] for row in rows} or any(
             row["issue"] for row in rows
         ):
@@ -209,12 +211,12 @@ async def review_models(service, owner, request, choices, dependencies):
             issues=issues,
             maximum=maximum,
         )
-    )
+    ), quotes
 
 
 async def check_models(service, owner, request, dependencies):
     supplied = request.execution.models
-    review = await review_models(
+    review, quotes = await review_models(
         service, owner, request, supplied.choices() if supplied else {}, dependencies
     )
     if "budget_exceeded" in review.issues:
@@ -223,14 +225,15 @@ async def check_models(service, owner, request, dependencies):
         raise CapabilityError(
             "Review the original case, model account and price before starting"
         )
+    await retain_rates(service.repo, owner, quotes.values())
 
 
-def pins(approval, session):
+async def approved_trial(svc, approval, session):
     if approval is None or str(approval.sandbox_id) != str(session["sandbox_id"]):
         raise CapabilityError(
             "Trial model approval is missing or belongs to another sandbox"
         )
-    return {
+    return await svc.at_policies([r.policy for r in approval.roles.values()]), {
         key: role.model_dump(
             mode="json",
             include={

@@ -59,6 +59,7 @@ from app.domain.workbench.test_runs import (
     RunRequest,
     TrialPermissionDecision,
 )
+from app.infrastructure.external.model_rates import model_prices
 from app.infrastructure.security.relation_auth import (
     ServiceCaller,
     require_incubate_service,
@@ -170,7 +171,7 @@ async def formal_review_route_preview(_: FormalCaller, body: ReviewRouteQuery):
         body,
         settings.workbench_review_routes,
         default,
-        settings.workbench_model_prices(),
+        await model_prices(),
     )
     return _out(result.model_dump(mode="json"))
 

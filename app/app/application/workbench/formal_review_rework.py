@@ -3,7 +3,7 @@
 from decimal import Decimal
 
 from app.application.workbench.instruction_models import resolve_models
-from app.application.workbench.trial_models import check_route, pins
+from app.application.workbench.trial_models import approved_trial, check_route
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.errors import InteractionRejected, WorkbenchError
 from app.domain.workbench.formal_execution import host_snapshot, invocation_definition
@@ -68,13 +68,14 @@ async def after_comparison(
                         str(task["session_id"]), owner_actor_id=owner
                     )
                     currency = task["budget"]["currency"]
+                    svc, frozen = await approved_trial(svc, snapshot.models, session)
                     next_models = await resolve_models(
                         svc,
                         owner,
                         session,
                         currency,
                         requirement=requirement,
-                        frozen=pins(snapshot.models, session),
+                        frozen=frozen,
                     )
                     producer, reviewer = (
                         next_models.route(False),
@@ -235,6 +236,11 @@ async def resolve_decision(led, task, interaction, response):
             tid, TaskState.CANCELLED, active_interaction_id=None, reason=reason
         )
     if interaction["kind"] == CHANGE_ROUTE:
+        from app.application.workbench.instruction_models import retain_rates
+
+        await retain_rates(
+            repo, task["owner_actor_id"], (subject["producer"], subject["reviewer"])
+        )
         await append_round(repo, task, subject["next_round"])
         return await led.transition(
             tid, TaskState.QUEUED, active_interaction_id=None, reason=reason

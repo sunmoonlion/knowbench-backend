@@ -11,7 +11,7 @@ from app.application.workbench.formal_orchestration_execution import (
 )
 from app.application.workbench.instruction_evidence import settled_instruction_model
 from app.application.workbench.review_route_evidence import review_route
-from app.application.workbench.trial_models import check_route, pins
+from app.application.workbench.trial_models import approved_trial, check_route
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.formal_execution import (
     dependency_for_step,
@@ -128,8 +128,12 @@ async def leaf_quote(svc, owner, task, snapshot):
             frozen = snapshot._review_rounds[active_step.iteration - 1].get(
                 "task_models", {}
             )
+        policies = snapshot.policies
+        if isinstance(active_step, ReviewPhaseStep) and active_step.iteration:
+            policies = snapshot._review_rounds[active_step.iteration - 1]["policies"]
+        svc = await svc.at_policies(policies.values())
     else:
-        frozen = pins(snapshot.models, session)
+        svc, frozen = await approved_trial(svc, snapshot.models, session)
     currency = task["budget"]["currency"]
     models = await resolve_models(
         svc,

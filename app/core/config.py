@@ -21,7 +21,6 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from app.domain.cross_app import APP, Source, Target, parse_sources, parse_targets
 from app.domain.workbench.connection_oauth import OAuthProvider
 from app.domain.workbench.instruction_requests import InstructionRoute
-from app.domain.workbench.pricing import DEFAULT_PRICES_JSON, PriceList, parse_prices
 from app.domain.workbench.provider_url import validate_provider_base_url
 from app.domain.workbench.resource_delegation import (
     ResourceDelegation,
@@ -365,14 +364,11 @@ class Settings(BaseSettings):
             replace(r, base_url=validate_provider_base_url(r.base_url)) for r in routes
         )
         if any(
-            not r.provider
-            or not r.model
-            or not r.price_key
-            or not 0 < r.output_tokens <= r.context_tokens
+            not r.provider or not r.model or not 0 < r.output_tokens <= r.context_tokens
             for r in routes
         ):
             raise ValueError(
-                "Instruction route requires a provider, model, tariff and token bounds"
+                "Instruction route requires a provider, model and token bounds"
             )
         keys = {(r.provider, r.model, r.base_url) for r in routes}
         if len(keys) != len(routes):
@@ -485,22 +481,6 @@ class Settings(BaseSettings):
 
     def cross_app_targets(self) -> dict[str, Target]:
         return parse_targets(self.cross_app_targets_json)
-
-    # 模型的价目表：每百万 token 多少钱（输入、命中缓存的输入、写进缓存的输入、输出）。
-    # 页面上实时显示的金额按它估算。不配就用 app/domain/workbench/pricing.py 里那一份
-    # （Kimi 开放平台 2026-10-04 的公开价）。模型调价、换模型，改这一项，不用改代码。
-    workbench_model_prices_json: str = Field(
-        default=DEFAULT_PRICES_JSON, validation_alias="WORKBENCH_MODEL_PRICES_JSON"
-    )
-
-    @field_validator("workbench_model_prices_json")
-    @classmethod
-    def _validate_model_prices(cls, value: str) -> str:
-        parse_prices(value)
-        return value
-
-    def workbench_model_prices(self) -> PriceList:
-        return parse_prices(self.workbench_model_prices_json)
 
     @field_validator("database_url", "migration_database_url", mode="before")
     @classmethod

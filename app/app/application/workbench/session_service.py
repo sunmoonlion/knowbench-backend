@@ -24,7 +24,7 @@ from app.domain.workbench.errors import (
     StaleStateVersion,
     WheelHeldByOther,
 )
-from app.domain.workbench.pricing import PriceList, conversation_usage
+from app.domain.workbench.pricing import conversation_usage
 from app.domain.workbench.projects import (
     HANDS_ON,
     ConversationKind,
@@ -622,15 +622,13 @@ class SessionService:
             await self.repo.record_turn_request(record)
             return session, self._turn_receipt(record)
 
-    async def usage(
-        self, session_id: str, *, owner_actor_id: str, prices: PriceList
-    ) -> dict[str, Any]:
+    async def usage(self, session_id: str, *, owner_actor_id: str) -> dict[str, Any]:
         """这段对话到现在用了多少、花了多少（估算）。"""
         await self.repo.get_session(session_id, owner_actor_id=owner_actor_id)
         events = await self.repo.list_record_events(
             session_id=session_id, types=("thread/tokenUsage/updated",)
         )
-        return conversation_usage(events, prices)
+        return conversation_usage(events)
 
     async def view(self, session_id: str, *, owner_actor_id: str) -> dict[str, Any]:
         s = await self.repo.get_session(session_id, owner_actor_id=owner_actor_id)

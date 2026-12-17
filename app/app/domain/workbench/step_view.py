@@ -41,6 +41,8 @@ def reason_text(state: str, reason: dict[str, Any] | None) -> str:
     reason = reason or {}
     if state == TaskState.SUCCEEDED:
         return ""
+    if reason.get("code") == "model_cost_unverified":
+        return "本轮费用待核对，已保留预算占用。请查原用量，勿重复执行。"
     if reason.get("code") == "expert_lookup_failed":
         return LOOKUP_STOP_REASONS.get(str(reason.get("error") or ""), "查找未完成")
     if reason.get("code") == "expert_lookup_stop_unconfirmed":
@@ -92,7 +94,9 @@ def money(value: Any) -> str:
     return f"{whole}.{decimals.ljust(2, '0')}"
 
 
-def budget_view(budget: dict[str, Any], *, running: Any = None) -> dict[str, Any]:
+def budget_view(
+    budget: dict[str, Any], *, running: Any = None, pending: bool = False
+) -> dict[str, Any]:
     """花了多少。`used` 是做完的各步记下的；`running` 是正在做的这一步到现在花的；
     `spent` 是两样相加，页面上跳动的就是它。上限可以没有：没有就不显示上限与剩余。
     """
@@ -108,7 +112,7 @@ def budget_view(budget: dict[str, Any], *, running: Any = None) -> dict[str, Any
         "reserved": money(reserved),
         "left": money(limit - used - reserved) if capped else None,
         "running": money(now),
-        "spent": money(used + now),
+        "spent": None if pending else money(used + now),
         "estimated": True,
     }
 
@@ -226,7 +230,9 @@ def attempts_view(
             "n": n,
             "outcome": outcome,
             "failure": attempt.get("failure_code"),
-            "spent": money(attempt.get("budget_consumed")),
+            "spent": None
+            if (attempt.get("refs") or {}).get("usage_pending")
+            else money(attempt.get("budget_consumed")),
             "started_at": attempt.get("started_at") or attempt.get("created_at"),
             "ended_at": attempt.get("ended_at"),
             "checks": check_lines(verdict.get("checks"), step)
@@ -330,7 +336,9 @@ def steps_view(
                 "attempts": tries,
                 "times": len(tries),
                 "rejected": rejected,
-                "spent": money(sum((Decimal(t["spent"]) for t in tries), Decimal("0"))),
+                "spent": None
+                if any(t["spent"] is None for t in tries)
+                else money(sum((Decimal(t["spent"]) for t in tries), Decimal("0"))),
                 "data": data,
             }
         )

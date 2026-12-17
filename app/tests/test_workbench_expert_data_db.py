@@ -284,7 +284,18 @@ class StepZero:
                 await request_data(
                     repo, self.kb, await repo.get_task(task_id), self.propose
                 )
-        return TurnResult(turn_id="turn-0", final_text="提了两样", tokens={}, cost=None)
+        from pricing_fixture import SAMPLE_RATE
+
+        from app.domain.workbench.pricing import Usage, cost_of
+
+        tokens = Usage(input=400, output=20)
+        return TurnResult(
+            turn_id="turn-0",
+            final_text="提了两样",
+            tokens=tokens.as_json(),
+            cost=cost_of(tokens, SAMPLE_RATE),
+            usage_known=True,
+        )
 
 
 class DataPreparationDriver:

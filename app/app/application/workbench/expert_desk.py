@@ -278,6 +278,7 @@ class ExpertDesk:
         task: dict[str, Any],
         pack: ExpertPack | None,
         steps: list[dict[str, Any]],
+        attempts: list[dict[str, Any]],
     ) -> dict[str, Any]:
         """委托单：问题、预算、数据、时间。"""
         state = task["state"]
@@ -328,7 +329,11 @@ class ExpertDesk:
             "reason": (reason := await self._reason(task)),
             "reason_text": reason_text(state, reason) if state in TASK_TERMINAL else "",
             "budget": budget_view(
-                task["budget"], running=await self._running_cost(task)
+                task["budget"],
+                running=await self._running_cost(task),
+                pending=any(
+                    (a.get("refs") or {}).get("usage_pending") for a in attempts
+                ),
             ),
             "data": data,  # 第 2 步做完之前是 None：还不知道
             # 请专家时选的、钉进这件委托的数据（SDD 0042）：哪一样、名字、从哪来
@@ -357,7 +362,7 @@ class ExpertDesk:
             return {
                 "file_origins": origins,
                 "control": control,
-                "task": await self._sheet(task, None, []),
+                "task": await self._sheet(task, None, [], attempts),
                 "now": None,
                 "position": None,
                 "steps": [],
@@ -367,7 +372,7 @@ class ExpertDesk:
         return {
             "file_origins": origins,
             "control": control,
-            "task": await self._sheet(task, pack, steps),
+            "task": await self._sheet(task, pack, steps, attempts),
             "now": await self._now(task, steps, preparing=preparing),
             "position": None
             if preparing
@@ -391,7 +396,7 @@ class ExpertDesk:
         """底稿：进行中也能看，只有做完的部分。"""
         task, pack, attempts = await self._load(task_id, owner_actor_id)
         if pack is None:
-            sheet = await self._sheet(task, None, [])
+            sheet = await self._sheet(task, None, [], attempts)
             return {
                 "task": sheet,
                 "head": {"kind": "refused", "text": "专家没有接"},
@@ -416,7 +421,7 @@ class ExpertDesk:
                 finals = view.final_artifacts
         return dossier_view(
             pack,
-            await self._sheet(task, pack, steps),
+            await self._sheet(task, pack, steps, attempts),
             task,
             steps,
             None if task["state"] == TaskState.REJECTED else position(pack, task),

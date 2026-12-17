@@ -4,6 +4,7 @@ Used by the authorized execution host. The outbound transport owns the provider 
 and forwards only after the claim transaction has committed.
 """
 
+from copy import copy
 from decimal import Decimal
 from uuid import UUID
 
@@ -12,7 +13,7 @@ from app.application.workbench.default_agent import verify_instruction_duty
 from app.application.workbench.instruction_models import resolve_models
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.tokens import InstructionGateway
-from app.application.workbench.trial_models import check_route, pins
+from app.application.workbench.trial_models import approved_trial, check_route
 from app.domain.workbench.ai_roles import EXECUTOR, INTERACTOR
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.errors import Forbidden, IdempotencyConflict
@@ -22,11 +23,12 @@ from app.domain.workbench.instruction_requests import (
     instruction_job,
     instruction_usage_cost,
     leaf_responses_body,
+    quoted_prices,
     receipt_reused,
     verify_instruction_body,
 )
 from app.domain.workbench.ordinary_expert import ORDINARY_SOURCE
-from app.domain.workbench.pricing import PriceList, Usage
+from app.domain.workbench.pricing import PriceList, Usage, resolve_prices
 from app.domain.workbench.provider_url import validate_provider_base_url
 from app.domain.workbench.states import ATTEMPT_TERMINAL, AttemptState, TaskState
 
@@ -94,10 +96,23 @@ class InstructionRequests:
             routes,
             provider,
             model,
-            prices,
+            await resolve_prices(prices),
             default_url,
             await formal.repo.list_credentials(owner),
         )
+
+    def at_rates(self, quotes):
+        locked = copy(self)
+        locked.prices = quoted_prices(quotes)
+        return locked
+
+    async def at_policies(self, policies):
+        rates = await self.repo.instruction_rates(
+            self.owner, [p.removeprefix("sha256:") for p in set(policies)]
+        )
+        # Historical plans without stored units can proceed only when the full
+        # quote still matches their signed policy. Never replace a missing part.
+        return self.at_rates(rates) if rates else self
 
     def is_default(self, quote):
         return (quote["provider"], quote["model"]) == (self.provider, self.model)
@@ -147,7 +162,9 @@ class InstructionRequests:
             if snap.quote.get("model_source") not in ("default", "personal", "task"):
                 raise CapabilityError("A current source approval is required")
             pin = {**snap.quote, "source": snap.quote["model_source"]}
-            quote = await self.route_quote(owner, task, caller, pin=pin)
+            quote = await self.at_rates([snap.quote]).route_quote(
+                owner, task, caller, pin=pin
+            )
             if (
                 caller != "registry-source"
                 or snap.source.kind != "instruction"
@@ -180,12 +197,13 @@ class InstructionRequests:
         ):
             raise CapabilityError("Instruction task differs from its validated draft")
         session = await self.controlled_session(owner, task)
+        svc, frozen = await approved_trial(self, snapshot.models, session)
         models = await resolve_models(
-            self,
+            svc,
             owner,
             session,
             task["budget"]["currency"],
-            frozen=pins(snapshot.models, session),
+            frozen=frozen,
         )
         quote = models.route(False)
         check_route(snapshot.models, EXECUTOR.id, quote)

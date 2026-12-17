@@ -9,6 +9,7 @@ import uuid
 
 import pytest
 from bound_session_fixture import seed_bound_session
+from pricing_fixture import SAMPLE_PRICES
 from sqlalchemy import text
 from test_workbench_ledger_db import OWNER  # noqa: F401  (fixture)
 from test_workbench_ledger_db import db as db
@@ -952,7 +953,11 @@ async def _started(db, fake, runner_id="r1", *, kind="work"):
     """起线（租约归 runner_id），返回 (runner, sandbox, session, thread)。"""
     _, sb, sid = await seed(db, fake, kind=kind)
     runner = build_runner(
-        db, publisher=RedisPublisher(None, "t"), runner_id=runner_id, poll_seconds=0.05
+        db,
+        publisher=RedisPublisher(None, "t"),
+        runner_id=runner_id,
+        poll_seconds=0.05,
+        prices=SAMPLE_PRICES,
     )
     assert await runner.run_once() == 1
     async with db() as s:
@@ -1656,6 +1661,7 @@ async def test_time_spent_waiting_for_an_answer_does_not_count_against_the_step(
         runner = build_runner(
             db, publisher=RedisPublisher(None, "t"), runner_id="r1", poll_seconds=0.05
         )
+        runner.prices = SAMPLE_PRICES
         await runner.run_once()
         task_id = await _task_runtime_task(db, sid, "NEED_APPROVAL", "slow-answer-1")
         async with db() as s:
@@ -2331,6 +2337,8 @@ async def test_stop_interrupts_the_turn_and_parks_the_step_for_the_user(db):
         )
         inputs = await _pending(db, sid, "input")
         assert len(inputs) == 1 and "停下" in inputs[0]["prompt"]["title"]
+        assert inputs[0]["prompt"]["subject"]["block_code"] == "model_cost_unverified"
+        assert [o["id"] for o in inputs[0]["prompt"]["options"]] == ["stop"]
         assert inputs[0]["prompt"]["subject"]["note"] == "先别碰 x，改用只读的方式"
         async with db() as s:
             events = await WorkbenchRepository(s).list_events(session_id=sid)

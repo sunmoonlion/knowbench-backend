@@ -34,6 +34,7 @@ from app.application.workbench.test_runs import (
 from app.domain.workbench.ai_roles import DEFAULT_MODEL
 from app.domain.workbench.pricing import PriceList
 from app.infrastructure.external.knowmart_client import KnowmartSummonClient
+from app.infrastructure.external.model_rates import model_prices
 from app.infrastructure.workbench.agent_release import S3ReleaseStore
 from app.infrastructure.workbench.app_server_client import (
     AppServerClient,
@@ -109,7 +110,7 @@ def reviewer_choices():
         settings.workbench_review_routes,
         settings.workbench_review_model_grants,
         settings.workbench_instruction_routes,
-        settings.workbench_model_prices(),
+        model_prices,
         settings.workbench_sandbox_model_provider or DEFAULT_MODEL.provider,
         settings.workbench_sandbox_model or DEFAULT_MODEL.model,
         settings.workbench_sandbox_provider_base_url,
@@ -287,7 +288,7 @@ def build_runner(
         routes=settings.workbench_instruction_routes,
         provider=settings.workbench_sandbox_model_provider or DEFAULT_MODEL.provider,
         model=settings.workbench_sandbox_model or DEFAULT_MODEL.model,
-        prices=prices or settings.workbench_model_prices(),
+        prices=prices or model_prices,
         default_url=settings.workbench_sandbox_provider_base_url,
         credential_cipher=Fernet(settings.workbench_credential_key.encode())
         if settings.workbench_credential_key
@@ -302,7 +303,7 @@ def build_runner(
         environment_key=environment_key,
         poll_seconds=poll_seconds,
         records=records,
-        prices=prices,
+        prices=prices or model_prices,
         model_families={
             (r.provider, r.model): r.family
             for r in settings.workbench_review_routes
@@ -540,7 +541,7 @@ def capability_service(repo):
             provider=settings.workbench_sandbox_model_provider
             or DEFAULT_MODEL.provider,
             model=settings.workbench_sandbox_model or DEFAULT_MODEL.model,
-            prices=settings.workbench_model_prices(),
+            prices=model_prices,
             default_url=settings.workbench_sandbox_provider_base_url,
         )
     return Capabilities(

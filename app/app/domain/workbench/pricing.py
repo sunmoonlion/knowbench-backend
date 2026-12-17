@@ -5,58 +5,66 @@
 算得越多：第一期联调里两步的烟测记了 1.02，就是这个错。
 
 这里算出来的是估算：用的是用户自己的模型 key，真正的账单在模型厂商那边。
-单价来自配置里的价目表；不认识的模型不猜单价，只给用量。
+只用计费服务核实的服务商和模型价格。查不到单价时只记用量。
 """
 
 from __future__ import annotations
 
-import json
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
+from app.domain.model_rates import Catalog
+
 MILLION = Decimal(1_000_000)
 CENT = Decimal("0.000001")  # 账里存六位小数
-
-# Kimi 开放平台的公开价目表，2026-10-04 查的。每百万 token，人民币元。
-# 缓存写入按 5 分钟那一档算（Codex 不告诉我们用的是哪一档；1 小时档是 40 元）。
-DEFAULT_PRICES_JSON = json.dumps(
-    {
-        "as_of": "2026-10-04",
-        "currency": "CNY",
-        "models": {
-            "kimi-k3": {
-                "input": "20",
-                "cached_input": "2",
-                "cache_write": "20",
-                "output": "100",
-                "source": "https://platform.kimi.com/docs/pricing/chat-k3",
-            }
-        },
-    },
-    ensure_ascii=False,
-)
 
 
 @dataclass(frozen=True)
 class Price:
-    """一个模型的单价，每百万 token。"""
-
-    input: Decimal  # 没有命中缓存的输入
-    cached_input: Decimal  # 命中缓存的输入
-    cache_write: Decimal  # 写进缓存的输入
-    output: Decimal  # 输出，含思考
+    input: Decimal
+    cached_input: Decimal
+    cache_write: Decimal
+    output: Decimal
     source: str = ""
+    as_of: str = ""
 
 
 @dataclass(frozen=True)
 class PriceList:
     as_of: str
     currency: str
-    models: dict[str, Price]
+    models: dict[tuple[str, str], Price]
 
-    def of(self, model: str | None) -> Price | None:
-        return self.models.get(model or "")
+    def of(self, provider: str, model: str | None) -> Price | None:
+        return self.models.get((provider, model or ""))
+
+
+PriceSource = PriceList | Callable[[], Awaitable[PriceList]]
+
+
+async def resolve_prices(source: PriceSource) -> PriceList:
+    return source if isinstance(source, PriceList) else await source()
+
+
+def from_catalog(catalog: Catalog) -> PriceList:
+    rows = {}
+    for item in catalog.prices:
+        if item is None:
+            continue
+        r = item.rates
+        rows[(item.key.provider, item.key.model)] = Price(
+            Decimal(r.input),
+            Decimal(r.cached_input),
+            Decimal(r.cache_write),
+            Decimal(r.output),
+            str(item.id),
+            f"{item.starts_at.isoformat()} · v{item.version} · {item.id}",
+        )
+    return PriceList(
+        max((p.as_of for p in rows.values()), default=""), catalog.query.currency, rows
+    )
 
 
 @dataclass(frozen=True)
@@ -263,50 +271,14 @@ def cost_of(usage: Usage, price: Price | None) -> Decimal | None:
     return amount.quantize(CENT)
 
 
-def _price(entry: Any, *, model: str) -> Price:
-    if not isinstance(entry, dict):
-        raise ValueError(f"model prices: entry of {model} must be an object")
-    values = {}
-    for name in ("input", "cached_input", "cache_write", "output"):
-        try:
-            values[name] = Decimal(str(entry[name]))
-        except (KeyError, ArithmeticError) as exc:
-            raise ValueError(
-                f"model prices: {model} needs a number for {name}"
-            ) from exc
-        if not values[name].is_finite() or values[name] < 0:
-            raise ValueError(f"model prices: {name} of {model} must not be negative")
-    return Price(source=str(entry.get("source") or ""), **values)
-
-
-def parse_prices(text: str) -> PriceList:
-    try:
-        parsed = json.loads(text or "{}")
-    except json.JSONDecodeError as exc:
-        raise ValueError("model prices: not JSON") from exc
-    if not isinstance(parsed, dict) or not isinstance(parsed.get("models", {}), dict):
-        raise ValueError("model prices: must be an object with `models`")
-    return PriceList(
-        as_of=str(parsed.get("as_of") or ""),
-        currency=str(parsed.get("currency") or "CNY"),
-        models={
-            str(model): _price(entry, model=str(model))
-            for model, entry in (parsed.get("models") or {}).items()
-        },
-    )
-
-
-DEFAULT_PRICES = parse_prices(DEFAULT_PRICES_JSON)
-
-
-def price_view(prices: PriceList, model: str | None) -> dict[str, Any]:
+def price_view(prices: PriceList, provider: str, model: str | None) -> dict[str, Any]:
     """给页面看的：这段对话按什么单价算的。"""
-    price = prices.of(model)
+    price = prices.of(provider, model)
     return {
         "model": model,
         "priced": price is not None,
         "currency": prices.currency,
-        "as_of": prices.as_of,
+        "as_of": price.as_of if price else "",
         "per_million": None
         if price is None
         else {
@@ -329,9 +301,7 @@ def _recorded(amount: Any) -> Decimal | None:
     return value if value.is_finite() and value >= 0 else None
 
 
-def conversation_usage(
-    events: list[dict[str, Any]], prices: PriceList
-) -> dict[str, Any]:
+def conversation_usage(events: list[dict[str, Any]]) -> dict[str, Any]:
     """一段对话到现在用了多少、花了多少：按轮次列出，再合计。
 
     events 是这段对话的用量事件，按先后。金额由「每一次调用」相加，
@@ -342,18 +312,22 @@ def conversation_usage(
     turns: dict[str, dict[str, Any]] = {}
     everything = Usage()
     total: Decimal | None = Decimal("0")
-    currencies: set[str] = set()
+    currencies: set[str | None] = set()
     model = None
+    original = None
     for event in events:
         payload = event.get("payload") or {}
         noted = payload.get("cost") or {}
         model = noted.get("model") or model
+        original = noted.get("price")
         # 用量也用当时记下的：重复报的那几条当时就没有算
         usage = Usage.from_json(noted.get("call_tokens")) or call_of(
             payload.get("tokenUsage") or payload.get("usage")
         )
         spent = _recorded(noted.get("call")) if noted.get("priced") else None
-        currency = noted.get("currency") or prices.currency
+        currency = noted.get("currency")
+        if not currency:
+            spent = None
         currencies.add(currency)
         turn_id = str(payload.get("turnId") or "")
         turn = turns.setdefault(
@@ -398,7 +372,7 @@ def conversation_usage(
                 total += spent
     return {
         "currency": next(iter(currencies)) if len(currencies) == 1 else None,
-        "price": price_view(prices, model),
+        "price": original or price_view(PriceList("", "", {}), "", model),
         "cost": None if total is None else str(total),
         "tokens": everything.as_json(),
         "calls": sum(t["calls"] for t in turns.values()),

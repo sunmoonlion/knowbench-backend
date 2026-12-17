@@ -955,7 +955,10 @@ class TaskRuntime:
                         estimated_cost=result.cost,
                         tokens=result.tokens,
                     )
-                if not (attempt.get("refs") or {}).get("usage_pending") or cost_known:
+                if cost_known or (
+                    result.cost is not None
+                    and not (attempt.get("refs") or {}).get("usage_pending")
+                ):
                     await led.record_late_cost(
                         task_id,
                         attempt_id=attempt_id,
@@ -980,12 +983,12 @@ class TaskRuntime:
                 await led.attempt_transition(
                     attempt_id,
                     AttemptState.CANCELLED,
-                    consumed=consumed if not revoked or cost_known else Decimal("0"),
+                    consumed=consumed if cost_known else Decimal("0"),
                     tokens=result.tokens,
                     turn_id=result.turn_id,
                     failure_code="cancelled",
-                    usage_pending=revoked and not cost_known,
-                    pending_cost=result.cost if revoked and not cost_known else None,
+                    usage_pending=not cost_known,
+                    pending_cost=result.cost if not cost_known else None,
                 )
                 if task["state"] in TASK_TERMINAL:
                     # 停在等人批准、等人回答时取消的：委托已经收成「已取消」，这里只把这一步记完
@@ -1024,15 +1027,8 @@ class TaskRuntime:
                         else "expert_lookup_stop_unconfirmed",
                     },
                     stopped=False,
+                    observed=result,
                 )
-                if not revoked or cost_known:
-                    await led.record_late_cost(
-                        task_id,
-                        attempt_id=attempt_id,
-                        consumed=consumed,
-                        tokens=result.tokens,
-                        turn_id=result.turn_id,
-                    )
                 return (await repo.get_task(task_id))["state"]
             if revoked:
                 from app.application.workbench.method_permission_recovery import (
@@ -1058,6 +1054,13 @@ class TaskRuntime:
                 )
             if result.file_retry_blocked:
                 return await led.hold_file_retry(task, attempt_id, result)
+            if (
+                result.cost is None
+                and not result.not_started
+                and (result.turn_id or result.usage_known)
+                and not result.stopped_by_user
+            ):
+                return await led.hold_unpriced_turn(task, attempt_id, result)
             if result.idle_failure:
                 await led.attempt_transition(
                     attempt_id,
@@ -1175,16 +1178,17 @@ class TaskRuntime:
                     )
                 )["state"]
             if result.stopped_by_user:
-                # 用户在审批面点了「停下」或等不到人：这一步停在这里等用户决定（approval.md：WAITING(USER)，
-                # 这里用现成的 input 待办表达：带着要求重做，或停止）
+                # 停下以后保留用户原说明。仅在上次费用已核清时提供重做。
                 await led.attempt_transition(
                     attempt_id,
                     AttemptState.FAILED,
-                    consumed=consumed,
+                    consumed=consumed if cost_known else Decimal("0"),
                     tokens=result.tokens,
                     turn_id=result.turn_id,
                     failure_code="stopped",
-                    retryable=True,
+                    retryable=cost_known,
+                    usage_pending=not cost_known,
+                    pending_cost=None if cost_known else result.cost,
                 )
                 await repo.append_event(
                     session_id=str(task["session_id"]),
@@ -1203,16 +1207,27 @@ class TaskRuntime:
                     kind="input",
                     prompt=InteractionPrompt(
                         title=f"你停下了第「{step.title}」步",
-                        question="带着你的要求重做这一步，还是停止？"
+                        question="本轮费用待核对，已保留原占用。可停止委托，请勿重做。"
+                        if not cost_known
+                        else "带着你的要求重做这一步，还是停止？"
                         if result.stop_note
                         else "重做这一步，还是停止？",
                         options=[
-                            {"id": "rework", "label": "重做这一步"},
+                            *(
+                                [{"id": "rework", "label": "重做这一步"}]
+                                if cost_known
+                                else []
+                            ),
                             {"id": "stop", "label": "停止"},
                         ],
                         subject={
                             "step_id": step.step_id,
                             "stopped": True,
+                            **(
+                                {"block_code": "model_cost_unverified"}
+                                if not cost_known
+                                else {}
+                            ),
                             "note": result.stop_note,
                             "last_output": (result.final_text or "")[:2000],
                         },
@@ -1571,18 +1586,32 @@ class TaskRuntime:
             led = Ledger(repo)
             consumed = result.cost or Decimal("0")
             await led.end_turn_waits(task_id, attempt_id=attempt_id)
-            status = (await repo.get_attempt(attempt_id))["status"]
-            settled = status in ATTEMPT_TERMINAL
+            attempt = await repo.get_attempt(attempt_id)
+            status = attempt["status"]
+            known = result.not_started or (
+                result.usage_final and result.cost is not None
+            )
             if status in (AttemptState.CREATED, AttemptState.SUSPENDED):
                 await led.attempt_transition(attempt_id, AttemptState.RUNNING)
-            if settled:
-                await led.record_late_cost(
-                    task_id,
-                    attempt_id=attempt_id,
-                    consumed=consumed,
-                    tokens=result.tokens,
-                    turn_id=result.turn_id,
-                )
+            if status in ATTEMPT_TERMINAL:
+                if (attempt.get("refs") or {}).get("usage_pending") and not known:
+                    if result.turn_id:
+                        await led.observe_pending_usage(
+                            task_id,
+                            attempt_id=attempt_id,
+                            turn_id=result.turn_id,
+                            estimated_cost=result.cost,
+                            tokens=result.tokens,
+                        )
+                elif known or result.cost is not None:
+                    await led.record_late_cost(
+                        task_id,
+                        attempt_id=attempt_id,
+                        consumed=consumed,
+                        tokens=result.tokens,
+                        turn_id=result.turn_id,
+                        not_started=result.not_started,
+                    )
                 await led.release_turn(task_id, attempt_id=attempt_id)
                 return (await repo.get_task(task_id))["state"]
             task = await repo.get_task(task_id)
@@ -1590,10 +1619,12 @@ class TaskRuntime:
                 await led.attempt_transition(
                     attempt_id,
                     AttemptState.CANCELLED,
-                    consumed=consumed,
+                    consumed=consumed if known else Decimal("0"),
                     tokens=result.tokens,
                     turn_id=result.turn_id,
                     failure_code="cancelled",
+                    usage_pending=not known,
+                    pending_cost=None if known else result.cost,
                 )
                 if task["state"] in TASK_TERMINAL:
                     return task["state"]
@@ -1614,15 +1645,15 @@ class TaskRuntime:
                         "code": "data_planning_stop_unconfirmed",
                     },
                     stopped=False,
-                )
-                await led.record_late_cost(
-                    task_id,
-                    attempt_id=attempt_id,
-                    consumed=consumed,
-                    tokens=result.tokens,
-                    turn_id=result.turn_id,
+                    observed=result,
                 )
                 return (await repo.get_task(task_id))["state"]
+            if (
+                result.cost is None
+                and not result.not_started
+                and (result.turn_id or result.usage_known)
+            ):
+                return await led.hold_unpriced_turn(task, attempt_id, result)
             # 进度文字或已经提出的部分需求都不是“定数据成功”。
             # 失败、超时和中断不得把解析状态改为 ready，更不能推进第 1 步。
             if (

@@ -8,6 +8,7 @@ import uuid
 from decimal import Decimal
 
 from bound_session_fixture import seed_bound_session
+from pricing_fixture import SAMPLE_PRICES
 from sample_packs import FIN_FORECAST
 from test_workbench_ledger_db import OWNER  # noqa: F401
 from test_workbench_ledger_db import db as db
@@ -190,7 +191,11 @@ async def seed(db, fake, *, profile="SMOKE", budget="10", version=None):
                 session_id=sid, sandbox_id=sb, kind="session.start_thread", payload={}
             )
     runner = build_runner(
-        db, publisher=RedisPublisher(None, "t"), runner_id="r", poll_seconds=0.05
+        db,
+        publisher=RedisPublisher(None, "t"),
+        runner_id="r",
+        poll_seconds=0.05,
+        prices=SAMPLE_PRICES,
     )
     await runner.run_once()
     async with db() as s:
@@ -224,6 +229,43 @@ async def close(runner):
     for link in runner.links.values():
         if link.client:
             await link.client.close()
+
+
+async def test_unpriced_usage_keeps_reservation_and_never_looks_free(db):
+    from app.application.workbench.commission_view import summary, visible
+    from app.domain.workbench.pricing import PriceList
+
+    fake = ScriptedAppServer([PLAN, ANSWER])
+    await fake.start()
+    try:
+        runner, sid, sb, tid = await seed(db, fake)
+        runner.prices = PriceList("", "CNY", {})
+        await drive(runner)
+        async with db() as s:
+            repo = WorkbenchRepository(s)
+            task = await repo.get_task(tid)
+            (attempt,) = await repo.list_attempts(tid)
+            assert task["state"] == TaskState.FAILED
+            assert attempt["failure_code"] == "model_cost_unverified"
+            held = Decimal(attempt["refs"]["usage_pending"]["reserved"])
+            assert held == Decimal(task["budget"]["reserved"]) > 0
+            assert not [
+                row
+                for row in await repo.ledger_list(tid)
+                if row["entry"] in ("consume", "release")
+            ]
+            (item,) = await visible(repo, OWNER)
+            dto = summary(item)
+            assert not dto["cost_verified"] and dto["costs"] == []
+            from app.application.workbench.expert_desk import ExpertDesk
+
+            detail = await ExpertDesk(repo).steps(tid, owner_actor_id=OWNER)
+            assert detail["task"]["budget"]["spent"] is None
+            assert detail["steps"][0]["spent"] is None
+            assert detail["steps"][0]["attempts"][0]["spent"] is None
+    finally:
+        await close(runner)
+        await fake.close()
 
 
 async def test_happy_path_two_steps(db):

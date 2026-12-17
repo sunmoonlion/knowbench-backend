@@ -3,9 +3,20 @@
 from dataclasses import dataclass, field
 
 from app.domain.workbench.ai_roles import EXECUTOR, REVIEWER
-from app.domain.workbench.capabilities import CapabilityError
+from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.ordinary_expert import TaskModel
 from app.domain.workbench.review_routes import RouteKey
+
+
+async def retain_rates(repo, owner, quotes):
+    # Keep only the server-approved rate and policy hash. No key, destination
+    # or account label is copied into the shared price evidence.
+    for quote in quotes:
+        await repo.record_instruction_rate(
+            str(owner),
+            digest(quote),
+            {k: quote[k] for k in ("provider", "model", "currency", "as_of", "rates")},
+        )
 
 
 def matches(option, selection):
@@ -187,6 +198,7 @@ async def resolve_models(
             requirement or "isolated_reviewer",
             sandbox=session["sandbox_id"],
             producer_route=RouteKey(provider=base["provider"], model=base["model"]),
+            prices=svc.prices,
         )
         family = catalog["producer"]["family"] if catalog["producer"] else None
         gap = catalog["gap"]

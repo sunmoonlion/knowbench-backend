@@ -4,9 +4,11 @@ import json
 
 import httpx
 import pytest
+from pricing_fixture import SAMPLE_RATE
 from pydantic import ValidationError
 
 from app.bootstrap.api import create_app
+from app.domain.workbench.pricing import PriceList
 from app.domain.workbench.review_routes import (
     ReviewRouteQuery,
     RouteKey,
@@ -17,6 +19,14 @@ from app.interfaces.endpoints import knowbot_runtime_routes as routes
 from core.config import Settings
 
 PRIMARY = {"provider": "one", "model": "kimi-k3"}
+PRICED = PriceList(
+    "test",
+    "CNY",
+    {
+        k: SAMPLE_RATE
+        for k in [("one", "kimi-k3"), ("two", "kimi-k3"), ("one", "other")]
+    },
+)
 STRICT = "different_model_family"
 ISOLATED = "isolated_reviewer"
 
@@ -30,7 +40,7 @@ def entry(provider="one", model="kimi-k3", family="first", **extra):
     [
         ([], ISOLATED, None, [PRIMARY], None),
         (
-            [entry(), entry(provider="two", family="second", price_key="kimi-k3")],
+            [entry(), entry(provider="two", family="second")],
             STRICT,
             None,
             [{"provider": "two", "model": "kimi-k3"}],
@@ -46,7 +56,7 @@ def entry(provider="one", model="kimi-k3", family="first", **extra):
             "different_family_unavailable",
         ),
         (
-            [entry(), entry(model="other", family="second", price_key="kimi-k3")],
+            [entry(), entry(model="other", family="second")],
             STRICT,
             None,
             [{"provider": "one", "model": "other"}],
@@ -60,14 +70,14 @@ def entry(provider="one", model="kimi-k3", family="first", **extra):
             "different_family_unavailable",
         ),
         (
-            [entry(), entry(provider="two", family="second")],
+            [entry(), entry(provider="unpriced", family="second")],
             STRICT,
             None,
             [],
             "price_missing",
         ),
         (
-            [entry(), entry(model="other", family="second")],
+            [entry(), entry(model="unpriced", family="second")],
             STRICT,
             None,
             [],
@@ -89,7 +99,7 @@ def test_route_matrix(catalog, policy, reviewer, expected, gap, monkeypatch):
         ReviewRouteQuery(requirement=policy, reviewer=reviewer),
         settings.workbench_review_routes,
         RouteKey(**PRIMARY),
-        settings.workbench_model_prices(),
+        PRICED,
     )
     assert [
         r.model_dump(include={"provider", "model"}) for r in result.candidates
@@ -98,6 +108,8 @@ def test_route_matrix(catalog, policy, reviewer, expected, gap, monkeypatch):
 
 
 def test_configuration_rejects_duplicate_route_metadata():
+    with pytest.raises(ValidationError):
+        Settings(WORKBENCH_REVIEW_ROUTES=[entry(price_key="other")])
     with pytest.raises(ValidationError, match="Duplicate review"):
         Settings(WORKBENCH_REVIEW_ROUTES=[entry(), entry(family="other")])
 
@@ -106,6 +118,11 @@ async def test_internal_route_preview_has_no_dispatch_authority(monkeypatch):
     settings = Settings(
         WORKBENCH_SANDBOX_MODEL_PROVIDER="one", WORKBENCH_SANDBOX_MODEL="kimi-k3"
     )
+
+    async def rates():
+        return PRICED
+
+    monkeypatch.setattr(routes, "model_prices", rates)
     app = create_app(settings)
     monkeypatch.setattr(routes, "get_settings", lambda: settings)
     async with httpx.AsyncClient(
@@ -123,7 +140,7 @@ async def test_internal_route_preview_has_no_dispatch_authority(monkeypatch):
         )
         resp = await client.post(url, json={"requirement": ISOLATED})
         assert resp.status_code == 200 and resp.json()["candidates"] == [
-            {**PRIMARY, "family": None, "price_key": "kimi-k3"}
+            {**PRIMARY, "family": None}
         ]
         assert resp.json()["isolated_execution_available"] is False
         assert (

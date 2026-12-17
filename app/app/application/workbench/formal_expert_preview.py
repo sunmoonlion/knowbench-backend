@@ -400,42 +400,46 @@ async def execution_preview(
                 if priced
                 else None,
             }
-    return {
-        **({"review_budget": review_budget} if review_budget else {}),
-        **({"choices": choices} if choices else {}),
-        **(
-            {
-                "object_batch": {
-                    "maximum": definition.procedure.object_batch.max_objects,
-                    "on_missing": definition.procedure.object_batch.on_missing,
-                    "members": [
-                        {"step": n.step.id, "object_id": port.binding.object_id}
-                        for n in graph.nodes
-                        if not n.parent_path
-                        for port in n.step.inputs.values()
-                        if isinstance(port.binding, BatchItem)
-                    ],
+    return (
+        {
+            **({"review_budget": review_budget} if review_budget else {}),
+            **({"choices": choices} if choices else {}),
+            **(
+                {
+                    "object_batch": {
+                        "maximum": definition.procedure.object_batch.max_objects,
+                        "on_missing": definition.procedure.object_batch.on_missing,
+                        "members": [
+                            {"step": n.step.id, "object_id": port.binding.object_id}
+                            for n in graph.nodes
+                            if not n.parent_path
+                            for port in n.step.inputs.values()
+                            if isinstance(port.binding, BatchItem)
+                        ],
+                    }
                 }
-            }
-            if graph
-            and isinstance(definition.procedure, Orchestration)
-            and definition.procedure.object_batch
-            else {}
-        ),
-        **(
-            {"subexperts": experts, "scope_hours": METHOD_SCOPE_HOURS}
-            if experts
-            else {}
-        ),
-        "task_id": str(task["id"]),
-        "revision": revision,
-        "reference": selected,
-        "review_digest": review_digest,
-        "bindings": bindings,
-        "model_rows": models.rows,
-        "task_models": models.pins,
-        "steps": steps,
-        "issues": issues,
-        "estimated_maximum": format(total, "f") if priced else None,
-        "currency": "CNY",
-    }, local_sources
+                if graph
+                and isinstance(definition.procedure, Orchestration)
+                and definition.procedure.object_batch
+                else {}
+            ),
+            **(
+                {"subexperts": experts, "scope_hours": METHOD_SCOPE_HOURS}
+                if experts
+                else {}
+            ),
+            "task_id": str(task["id"]),
+            "revision": revision,
+            "reference": selected,
+            "review_digest": review_digest,
+            "bindings": bindings,
+            "model_rows": models.rows,
+            "task_models": models.pins,
+            "steps": steps,
+            "issues": issues,
+            "estimated_maximum": format(total, "f") if priced else None,
+            "currency": "CNY",
+        },
+        local_sources,
+        models.quotes,
+    )

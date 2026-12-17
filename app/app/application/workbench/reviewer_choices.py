@@ -6,7 +6,7 @@ from typing import Literal
 from pydantic import ValidationError
 
 from app.domain.workbench.instruction_requests import InstructionRoute
-from app.domain.workbench.pricing import PriceList
+from app.domain.workbench.pricing import PriceSource, resolve_prices
 from app.domain.workbench.provider_url import validate_provider_base_url
 from app.domain.workbench.review_routes import (
     ReviewGrant,
@@ -22,7 +22,7 @@ class ReviewerChoices:
     routes: tuple[ReviewRoute, ...]
     grants: tuple[ReviewGrant, ...]
     tariffs: tuple[InstructionRoute, ...]
-    prices: PriceList
+    prices: PriceSource
     default_provider: str
     default_model: str
     default_url: str
@@ -37,6 +37,7 @@ class ReviewerChoices:
         *,
         sandbox=None,
         producer_route=None,
+        prices=None,
     ):
         try:
             default = RouteKey(provider=self.default_provider, model=self.default_model)
@@ -45,11 +46,13 @@ class ReviewerChoices:
             default = producer = None
         if producer_route is not None:
             producer = producer_route
+        if prices is None:
+            prices = await resolve_prices(self.prices)
         preview = preview_routes(
             ReviewRouteQuery(requirement=requirement, producer=producer),
             self.routes,
             default,
-            self.prices,
+            prices,
         )
         grants = {
             (str(g.credential_id), g.provider, g.model, g.base_url) for g in self.grants
@@ -97,19 +100,18 @@ class ReviewerChoices:
                     (
                         t
                         for t in self.tariffs
-                        if (t.provider, t.model, t.base_url, t.price_key)
-                        == (route.provider, route.model, url, route.price_key)
+                        if (t.provider, t.model, t.base_url)
+                        == (route.provider, route.model, url)
                     ),
                     None,
                 )
-                quote = tariff.quote(self.prices) if tariff else None
+                quote = tariff.quote(prices) if tariff else None
                 options.append(
                     {
                         "pin": pin,
                         "family": route.family,
                         "destination": url + "/responses",
-                        "price_key": route.price_key,
-                        "price_as_of": preview.price_as_of,
+                        "price_as_of": quote["as_of"] if quote else preview.price_as_of,
                         "currency": preview.currency,
                         "quote": quote,
                     }

@@ -79,9 +79,7 @@ async def setup_review(db, *, max_reworks=0, dual=False):
     replacement = replace(alternate, model="review-replacement")
     policy = ReviewerChoices(
         tuple(
-            ReviewRoute(
-                provider=r.provider, model=r.model, price_key=r.price_key, family=f
-            )
+            ReviewRoute(provider=r.provider, model=r.model, family=f)
             for r, f in (
                 (ROUTE, "primary"),
                 (alternate, "review"),

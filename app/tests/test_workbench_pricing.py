@@ -5,19 +5,19 @@ from __future__ import annotations
 from decimal import Decimal
 
 import pytest
+from pricing_fixture import SAMPLE_PRICES
 
 from app.domain.workbench.pricing import (
-    DEFAULT_PRICES,
+    Price,
+    PriceList,
     Usage,
     call_of,
     cost_of,
-    parse_prices,
     price_view,
     usage_of,
 )
-from core.config import Settings
 
-KIMI = DEFAULT_PRICES.of("kimi-k3")
+KIMI = SAMPLE_PRICES.of("kimi", "kimi-k3")
 # 真的 Codex 0.155.1 报的一条用量（磁带里录下来的）
 REAL = {
     "total": {
@@ -40,7 +40,7 @@ REAL = {
 }
 
 
-def test_the_published_price_of_kimi_k3():
+def test_archived_kimi_sample():
     assert KIMI is not None
     assert (KIMI.input, KIMI.cached_input, KIMI.cache_write, KIMI.output) == (
         Decimal("20"),
@@ -48,7 +48,7 @@ def test_the_published_price_of_kimi_k3():
         Decimal("20"),
         Decimal("100"),
     )
-    assert DEFAULT_PRICES.currency == "CNY" and DEFAULT_PRICES.as_of == "2026-10-04"
+    assert SAMPLE_PRICES.currency == "CNY" and SAMPLE_PRICES.as_of == "2026-10-04"
     assert "platform.kimi.com" in KIMI.source
 
 
@@ -77,11 +77,11 @@ def test_calls_add_up():
 
 
 def test_a_model_without_a_price_gets_no_amount():
-    assert cost_of(call_of(REAL), DEFAULT_PRICES.of("some-new-model")) is None
-    assert cost_of(call_of(REAL), DEFAULT_PRICES.of(None)) is None
-    shown = price_view(DEFAULT_PRICES, "some-new-model")
+    assert cost_of(call_of(REAL), SAMPLE_PRICES.of("kimi", "some-new-model")) is None
+    assert cost_of(call_of(REAL), SAMPLE_PRICES.of("kimi", None)) is None
+    shown = price_view(SAMPLE_PRICES, "kimi", "some-new-model")
     assert shown["priced"] is False and shown["per_million"] is None
-    assert price_view(DEFAULT_PRICES, "kimi-k3") == {
+    assert price_view(SAMPLE_PRICES, "kimi", "kimi-k3") == {
         "model": "kimi-k3",
         "priced": True,
         "currency": "CNY",
@@ -119,40 +119,9 @@ def test_odd_reports(reported, expected):
     assert call_of(reported) == expected
 
 
-def test_the_price_list_comes_from_configuration():
-    custom = parse_prices(
-        '{"as_of": "2027-01-01", "currency": "CNY", "models": {"m": '
-        '{"input": "1", "cached_input": "0.1", "cache_write": "1.25", "output": "4"}}}'
-    )
-    assert cost_of(
-        Usage(1_000_000, 1_000_000, 1_000_000, 1_000_000), custom.of("m")
-    ) == (Decimal("6.350000"))
-    assert Settings(_env_file=None).workbench_model_prices().of("kimi-k3") == KIMI
-    changed = Settings(
-        _env_file=None,
-        WORKBENCH_MODEL_PRICES_JSON='{"models": {"kimi-k3": {"input": "1",'
-        ' "cached_input": "1", "cache_write": "1", "output": "1"}}}',
-    )
-    assert changed.workbench_model_prices().of("kimi-k3").output == Decimal("1")
-
-
-@pytest.mark.parametrize(
-    "bad",
-    [
-        "not json",
-        "[]",
-        '{"models": []}',
-        '{"models": {"m": {"input": "1"}}}',
-        '{"models": {"m": {"input": "x", "cached_input": "1", "cache_write": "1", "output": "1"}}}',
-        '{"models": {"m": {"input": "-1", "cached_input": "1", "cache_write": "1", "output": "1"}}}',
-        '{"models": {"m": "20"}}',
-    ],
-)
-def test_a_wrong_price_list_stops_the_start(bad):
-    with pytest.raises(ValueError):
-        parse_prices(bad)
-    with pytest.raises(ValueError):
-        Settings(_env_file=None, WORKBENCH_MODEL_PRICES_JSON=bad)
+def test_no_default_price_for_another_provider():
+    assert SAMPLE_PRICES.of("other", "kimi-k3") is None
+    assert price_view(SAMPLE_PRICES, "other", "kimi-k3")["per_million"] is None
 
 
 # ---------------- 一条通知带来多少新用量 ----------------
@@ -224,22 +193,28 @@ def test_totals_keep_call_currency_and_count_unpriced_old_token_events():
         return {"payload": payload}
 
     events = [event(1, "USD"), event(2, "CNY")]
-    mixed = conversation_usage(events, DEFAULT_PRICES)
+    mixed = conversation_usage(events)
     assert mixed["cost"] is None
     assert [(t["currency"], t["cost"]) for t in mixed["turns"]] == [
         ("USD", "1.00"),
         ("CNY", "1.00"),
     ]
-    old = conversation_usage([*events, event(3, None)], DEFAULT_PRICES)
+    old = conversation_usage([*events, event(3, None)])
     assert (old["calls"], old["tokens"]["total"], old["cost"]) == (3, 36, None)
 
 
-def test_small_usage_rounds_once_per_turn_and_session():
+async def test_small_usage_rounds_once_per_turn_and_session():
     from app.application.workbench.runner import Runner, SandboxLink
     from app.domain.workbench.pricing import conversation_usage
 
-    prices = parse_prices(
-        '{"models":{"example":{"input":"0.1","output":"4","cached_input":"0.1","cache_write":"1.25"}}}'
+    prices = PriceList(
+        "test",
+        "CNY",
+        {
+            ("kimi", "example"): Price(
+                *(Decimal(q) for q in ("0.1", "0.1", "1.25", "4"))
+            )
+        },
     )
     link = SandboxLink(
         Runner(None, connector=None, runner_id="r", publisher=None, prices=prices),
@@ -249,7 +224,7 @@ def test_small_usage_rounds_once_per_turn_and_session():
     events = []
     history = []
     for count in range(1, 11):
-        event = link.priced(
+        event = await link.priced(
             "thread/tokenUsage/updated",
             {
                 "threadId": "thread",
@@ -268,14 +243,15 @@ def test_small_usage_rounds_once_per_turn_and_session():
                 "turn_id": "round",
                 "report": event["tokenUsage"],
                 "call_tokens": event["cost"]["call_tokens"],
+                "price": event["cost"]["price"],
             },
         )
     expected = Decimal("0.000001")
     assert sum(Decimal(e["payload"]["cost"]["call"]) for e in events) == expected
-    assert Decimal(conversation_usage(events, prices)["cost"]) == expected
+    assert Decimal(conversation_usage(events)["cost"]) == expected
     for e in events:
         e["payload"]["cost"]["call"] = "0.000000"
-    assert Decimal(conversation_usage(events, prices)["cost"]) == expected
+    assert Decimal(conversation_usage(events)["cost"]) == expected
 
 
 def test_replay_needs_matching_thread_history_turn_and_each_token_bucket():

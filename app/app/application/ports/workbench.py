@@ -1328,6 +1328,14 @@ class WorkbenchStore(Protocol):
         """交互的令牌只在 interaction/opened 事件里出现一次：测试代答时从那里取。"""
         ...
 
+    async def record_instruction_rate(
+        self, owner: str, policy: str, tariff: dict[str, Any]
+    ) -> None: ...
+
+    async def instruction_rates(
+        self, owner: str, policies: list[str]
+    ) -> list[dict[str, Any]]: ...
+
     async def insert_test_run(
         self, run: dict[str, Any], cases: list[dict[str, Any]]
     ) -> None: ...

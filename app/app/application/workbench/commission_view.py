@@ -46,7 +46,10 @@ def summary(item: Commission) -> Task:
     settled = True
     for row in item.tasks:
         budget = row.get("budget") or {}
-        totals[budget.get("currency") or "CNY"] += row["consumed"]
+        if row.get("cost_pending"):
+            settled = False
+        if not row.get("cost_pending") or row["consumed"]:
+            totals[budget.get("currency") or "CNY"] += row["consumed"]
         settled &= amount(budget.get("used")) == row["consumed"]
         pending.extend(row["pending_ids"])
     return {

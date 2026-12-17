@@ -38,12 +38,11 @@ class InstructionRoute:
     provider: str
     model: str
     base_url: str
-    price_key: str
     context_tokens: StrictInt
     output_tokens: StrictInt
 
     def quote(self, prices: PriceList):
-        price = prices.of(self.price_key)
+        price = prices.of(self.provider, self.model)
         if (
             not self.provider
             or not self.model
@@ -64,10 +63,40 @@ class InstructionRoute:
             **asdict(self),
             "base_url": validate_provider_base_url(self.base_url),
             "currency": prices.currency,
-            "as_of": prices.as_of,
+            "as_of": price.as_of or prices.as_of,
             "rates": {k: str(v) for k, v in asdict(price).items()},
             "maximum": str(maximum),
         }
+
+
+def quoted_prices(quotes) -> PriceList:
+    """Only pass server snapshots. The full route digest is rechecked before use."""
+    models = {}
+    currency = None
+    as_of = None
+    try:
+        for quote in quotes:
+            if currency is not None and currency != quote["currency"]:
+                raise ValueError
+            currency = quote["currency"]
+            as_of = quote["as_of"]
+            key = (quote["provider"], quote["model"])
+            rates = quote["rates"]
+            units = [
+                Decimal(rates[k])
+                for k in ("input", "cached_input", "cache_write", "output")
+            ]
+            if any(not u.is_finite() or u < 0 for u in units):
+                raise ValueError
+            row = Price(*units, source=rates["source"], as_of=rates["as_of"])
+            if key in models and models[key] != row:
+                raise ValueError
+            models[key] = row
+    except (KeyError, TypeError, ArithmeticError, ValueError) as e:
+        raise CapabilityError("Incomplete or contradictory confirmed model rate") from e
+    if not models or not currency:
+        raise CapabilityError("No confirmed model rate")
+    return PriceList(as_of or "", currency, models)
 
 
 def receipt_reused(attempts, current, response_id: str) -> bool:
