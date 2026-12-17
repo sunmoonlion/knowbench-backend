@@ -31,6 +31,7 @@ from app.interfaces.http.internal.instruction_control import (
 from app.interfaces.http.internal.owner_subscriptions import (
     router as subscriptions_router,
 )
+from app.interfaces.http.internal.service_answers import router as answer_router
 from app.interfaces.http.internal.service_functions import (
     router as service_function_router,
 )
@@ -78,6 +79,7 @@ router.include_router(capability_router)
 router.include_router(preferences_router)
 router.include_router(followup_router)
 router.include_router(handoff_router)
+router.include_router(answer_router)
 router.include_router(visit_topics_router)
 router.include_router(visits_router)
 router.include_router(issues_router)

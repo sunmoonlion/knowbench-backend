@@ -87,7 +87,11 @@ def role_models() -> list[dict[str, str]]:
     ]
 
 
-def instruction_role(phase: str | None) -> Role:
+def instruction_role(phase: str | None, *, purpose: str | None = None) -> Role:
+    if purpose == "service-answer":
+        if phase is not None:
+            raise RoleUnavailable()
+        return INTERACTOR
     if phase in ("blind", "comparison", "review"):
         return REVIEWER
     if phase in (None, "revision"):

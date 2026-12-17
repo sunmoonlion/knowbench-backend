@@ -157,7 +157,10 @@ def is_formal_host(task: dict) -> bool:
 
 
 def uses_host_driver(task: dict) -> bool:
-    return task.get("pack_source") == "registry-source" or is_formal_host(task)
+    return task.get("pack_source") in (
+        "registry-source",
+        "service-answer",
+    ) or is_formal_host(task)
 
 
 def recursive_plan(snapshot: FormalTaskSnapshot | ConsumerPlan) -> bool:

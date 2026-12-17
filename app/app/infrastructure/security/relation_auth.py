@@ -34,6 +34,7 @@ from core.config import Settings, get_settings
 
 Relation = Literal[
     "service-handoff",
+    "service-receipt",
     "testrun",
     "incubate",
     "supply-status",
@@ -46,6 +47,7 @@ RELATION_CALLERS: dict[str, frozenset[str]] = {
         {"knowbase", "knowbench", "knowfeed", "knowlab", "knowmart"}
     ),
     "service-handoff": frozenset({"knowservice"}),
+    "service-receipt": frozenset({"knowservice"}),
     "method-delivery": frozenset({"knowmart"}),
     "incubate": frozenset({"knowlab"}),
     "supply-status": frozenset({"knowfeed"}),
@@ -266,3 +268,9 @@ async def require_service_handoff(
     authorization: str | None = Header(default=None, alias="Authorization"),
 ) -> ServiceCaller:
     return await relation_verifier("service-handoff").verify(_bearer(authorization))
+
+
+async def require_answer_receipt(
+    authorization: str | None = Header(default=None, alias="Authorization"),
+) -> ServiceCaller:
+    return await relation_verifier("service-receipt").verify(_bearer(authorization))

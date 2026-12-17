@@ -44,10 +44,13 @@ class FormalExecution:
                 (task.get("pack_snapshot") or {}).get("draft", {}).get("definition", {})
             )
             procedure = definition.get("procedure", {})
-        if task.get("pack_source") == "registry-source":
+        if task.get("pack_source") in ("registry-source", "service-answer"):
             from app.application.workbench.source_tasks import drive_script
 
-            if task["pack_snapshot"]["source"]["kind"] == "instruction":
+            if (
+                task["pack_source"] == "service-answer"
+                or task["pack_snapshot"]["source"]["kind"] == "instruction"
+            ):
                 if self.instructions is not None:
                     await self.instructions.drive(task_id)
             elif self.capabilities is not None:

@@ -42,7 +42,7 @@ IMPACT = """
          (t.pack_source='formal-test' AND jsonb_path_exists(
            t.pack_snapshot,'$.models.roles.*.credential_id ? (@ == $cid)',
            jsonb_build_object('cid',CAST(CAST(:id AS uuid) AS text)))) OR
-         (t.pack_source='registry-source' AND
+         (t.pack_source in ('registry-source','service-answer') AND
            t.pack_snapshot->'quote'->>'credential_id'=CAST(CAST(:id AS uuid) AS text)) OR
          jsonb_path_exists(t.execution_policy, '$.**.credential_id ? (@ == $cid)',
              jsonb_build_object('cid',CAST(CAST(:id AS uuid) AS text))) OR

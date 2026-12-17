@@ -1,6 +1,6 @@
 """One paid Responses request per isolated instruction Attempt.
 
-Called by the trusted trial host. The outbound transport owns the provider key
+Used by the authorized execution host. The outbound transport owns the provider key
 and forwards only after the claim transaction has committed.
 """
 
@@ -13,7 +13,7 @@ from app.application.workbench.instruction_models import resolve_models
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.tokens import InstructionGateway
 from app.application.workbench.trial_models import check_route, pins
-from app.domain.workbench.ai_roles import EXECUTOR
+from app.domain.workbench.ai_roles import EXECUTOR, INTERACTOR
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.errors import Forbidden, IdempotencyConflict
 from app.domain.workbench.formal_execution import FormalTaskSnapshot, host_snapshot
@@ -135,6 +135,10 @@ class InstructionRequests:
         return options
 
     async def authority(self, owner, task, caller, *, grants=None):
+        if task.get("pack_source") == "service-answer":
+            from app.application.workbench.service_answers import approved_job
+
+            return await approved_job(self, owner, task, caller)
         if task.get("pack_source") == "registry-source":
             from app.application.workbench.source_tasks import active_source
             from app.domain.workbench.source_tasks import instruction_input
@@ -218,9 +222,9 @@ class InstructionRequests:
         ) > Decimal(task["budget"]["limit"]):
             raise CapabilityError("Instruction route exceeds the frozen case budget")
 
-    async def account_quote(self, owner, session, currency, *, pin=None):
+    async def account_quote(self, owner, session, currency, *, pin=None, role=EXECUTOR):
         if pin is None:
-            pin = (await self.repo.get_prefs(owner))["role_bindings"].get(EXECUTOR.id)
+            pin = (await self.repo.get_prefs(owner))["role_bindings"].get(role.id)
             source = "personal" if pin else "default"
         else:
             source = pin.get("source", "task")
@@ -263,7 +267,7 @@ class InstructionRequests:
             **quote,
             "model_source": source,
             "credential_revision": credential["revision"],
-            "role_version": EXECUTOR.version,
+            "role_version": role.version,
         }
 
     async def open(
@@ -274,7 +278,7 @@ class InstructionRequests:
                 task_id, owner_actor_id=owner, for_update=True
             )
             if (
-                task.get("pack_source") != "registry-source"
+                task.get("pack_source") not in ("registry-source", "service-answer")
                 and host_snapshot(task).dependencies
             ):
                 raise CapabilityError(
@@ -303,7 +307,9 @@ class InstructionRequests:
                 task_id,
                 step_id="direct",
                 human_role="not_required",
-                ai_role=EXECUTOR,
+                ai_role=INTERACTOR
+                if task.get("pack_source") == "service-answer"
+                else EXECUTOR,
                 step_version=task["pack_digest"],
                 reserve=Decimal(quote["maximum"]),
                 meta={
@@ -378,7 +384,8 @@ class InstructionRequests:
             leaf = refs.get("kind") == "formal_orchestration_step"
             outgoing = (
                 leaf_responses_body(job, quote["model"], limit)
-                if leaf or task.get("pack_source") == "registry-source"
+                if leaf
+                or task.get("pack_source") in ("registry-source", "service-answer")
                 else {**body, "max_output_tokens": limit}
             )
             await self.repo.update_attempt(

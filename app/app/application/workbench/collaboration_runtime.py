@@ -346,7 +346,11 @@ class CollaborationRuntime:
             raise RoleUnavailable()
         phase = meta.get("review_phase")
         if "instruction_quote" in meta:
-            if ai_role != instruction_role(phase):
+            if (task.get("pack_source") == "service-answer") != (
+                meta["instruction_quote"].get("caller") == "service-answer"
+            ):
+                raise RoleUnavailable()
+            if ai_role != instruction_role(phase, purpose=task.get("pack_source")):
                 raise RoleUnavailable()
         elif phase is not None or "review_member" in meta:
             raise RoleUnavailable()

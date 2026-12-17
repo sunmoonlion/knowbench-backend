@@ -33,7 +33,7 @@ class FormalMethodRepositoryMixin:
         rows = await self.session.scalars(
             text("""SELECT t.id FROM workbench_tasks t JOIN workbench_sessions s
             ON s.id=t.session_id AND s.active_task_id=t.id
-            WHERE t.pack_source='registry-source' AND s.sandbox_id=ANY(CAST(:sandboxes AS uuid[]))
+            WHERE t.pack_source in ('registry-source','service-answer') AND s.sandbox_id=ANY(CAST(:sandboxes AS uuid[]))
             AND s.agent_target=ANY(:targets)
             AND t.state IN ('RECEIVED','VALIDATING','QUEUED','RUNNING')
             AND NOT ((t.original_input->'client_context') ? 'queued_behind')"""),

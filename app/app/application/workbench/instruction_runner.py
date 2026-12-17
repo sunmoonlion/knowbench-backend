@@ -120,8 +120,8 @@ class InstructionRunner:
             attempt = await svc.open(
                 owner,
                 task_id,
-                caller="registry-source"
-                if task.get("pack_source") == "registry-source"
+                caller=task["pack_source"]
+                if task.get("pack_source") in ("registry-source", "service-answer")
                 else "knowlab",
                 managed=True,
             )
@@ -336,7 +336,11 @@ class InstructionRunner:
                         raise CapabilityError(
                             "Instruction output lacks its authorized usage receipt"
                         )
-                    if task.get("pack_source") == "registry-source":
+                    if task.get("pack_source") == "service-answer":
+                        from app.domain.workbench.service_answer import ServiceAnswer
+
+                        ServiceAnswer.load(task).suggestion(outputs)
+                    elif task.get("pack_source") == "registry-source":
                         from app.application.workbench.source_tasks import active_source
                         from app.domain.workbench.formal_method_execution_generated import (
                             bounded_json,
@@ -414,7 +418,11 @@ class InstructionRunner:
                         )
                     return
                 versions = []
-                if outputs is not None and code is None:
+                if (
+                    outputs is not None
+                    and code is None
+                    and task.get("pack_source") != "service-answer"
+                ):
                     from app.application.workbench.formal_orchestration_execution import (
                         save_step_output,
                     )

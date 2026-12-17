@@ -152,9 +152,9 @@ class TaskRuntime:
                     retired_reason=reason,
                 )
                 return stopped["state"]
-            formal = (
-                is_formal(formal_task)
-                or formal_task.get("pack_source") == "registry-source"
+            formal = is_formal(formal_task) or formal_task.get("pack_source") in (
+                "registry-source",
+                "service-answer",
             )
         if is_formal_model(formal_task):
             from app.application.workbench.formal_model_execution import (

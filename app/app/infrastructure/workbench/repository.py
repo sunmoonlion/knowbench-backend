@@ -303,7 +303,7 @@ def _trial_task(alias: str) -> str:
 
 
 def _test_task(alias: str) -> str:
-    return f"({_trial_task(alias)} or {_retired_task(alias)})"
+    return f"({_trial_task(alias)} or {_retired_task(alias)} or {alias}.pack_source='service-answer')"
 
 
 def _trial_session(alias: str) -> str:
@@ -312,7 +312,7 @@ def _trial_session(alias: str) -> str:
 
 
 def _test_session(alias: str) -> str:
-    return f"({_trial_session(alias)} or {_retired_session(alias)})"
+    return f"({_trial_session(alias)} or {_retired_session(alias)} or {alias}.origin is not distinct from 'service-answer')"
 
 
 # Match the execution lane used by SessionService at submission. A task
@@ -1251,6 +1251,8 @@ class WorkbenchRepository(
         ):
             raise NotFound("session not found", session_id=session_id)
         if self.browser_view or visible_only:
+            if row["origin"] == "service-answer":
+                raise NotFound("session not found", session_id=session_id)
             retired, trial = (
                 await self.session.execute(
                     text(
@@ -1969,6 +1971,8 @@ class WorkbenchRepository(
         ):
             raise NotFound("task not found", task_id=task_id)
         if self.browser_view:
+            if row["pack_source"] == "service-answer":
+                raise NotFound("task not found", task_id=task_id)
             retired, trial = (
                 await self.session.execute(
                     text(

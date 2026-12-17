@@ -156,7 +156,10 @@ def verify_instruction_duty(refs: dict, job: dict) -> None:
         if assigned.bind_instruction(quote) != assigned:
             raise RoleUnavailable()
         if (
-            assigned.require_role() == instruction_role(phase)
+            assigned.require_role()
+            == instruction_role(phase, purpose=job.get("purpose"))
+            and (quote.get("caller") == "service-answer")
+            == (job.get("purpose") == "service-answer")
             and assigned.human_role == "not_required"
             and assigned.role_phase == phase
             and assigned.planned_model is not None

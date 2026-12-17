@@ -58,6 +58,7 @@ from app.domain.workbench.projects import (
     workspace_allowed,
 )
 from app.domain.workbench.scheduling import ProjectLane, lane_of
+from app.domain.workbench.service_answer import SERVICE_ANSWER, ServiceAnswer
 from app.domain.workbench.source_tasks import PACK_SOURCE, SourceTask
 from app.domain.workbench.states import (
     ATTEMPT_TERMINAL,
@@ -141,7 +142,7 @@ def _revoked_usage(attempt: dict[str, Any]) -> dict[str, Any]:
 
 def writes_files(task: dict[str, Any]) -> bool:
     """这件委托的专家会不会往项目里写成稿文件（0015 §3.3）。认不出专家包时按会写算，照旧指向底稿。"""
-    if is_formal(task) or task.get("pack_source") == PACK_SOURCE:
+    if is_formal(task) or task.get("pack_source") in (PACK_SOURCE, SERVICE_ANSWER):
         return False
     if task.get("pack_source") in SNAPSHOT_SOURCES:
         # Dynamic catalogs select the actual deliverables during execution.
@@ -220,6 +221,7 @@ class Ledger:
         | ConsumerPlan
         | PinnedFormalMethod
         | SourceTask
+        | ServiceAnswer
         | None = None,
         pins: list[dict[str, Any]] | None = None,
         resolution: dict[str, Any] | None = None,
@@ -245,7 +247,13 @@ class Ledger:
             if prior is not None:
                 if isinstance(
                     snapshot,
-                    (PinnedFormalMethod, SourceTask, ConsumerPlan, PinnedTestCatalog),
+                    (
+                        PinnedFormalMethod,
+                        SourceTask,
+                        ServiceAnswer,
+                        ConsumerPlan,
+                        PinnedTestCatalog,
+                    ),
                 ) and (
                     prior.get("pack_digest") != snapshot.task_columns()["pack_digest"]
                     or prior.get("pack_source")
@@ -281,7 +289,29 @@ class Ledger:
             session = await self.repo.get_session(
                 req.session_id, owner_actor_id=owner_actor_id, for_update=True
             )
-            if session["kind"] != "expert" or session["archived_at"] is not None:
+            service_answer = isinstance(snapshot, ServiceAnswer)
+            if service_answer and (
+                session.get("origin") != SERVICE_ANSWER
+                or str(snapshot.owner) != owner_actor_id
+                or str(snapshot.sandbox) != str(session["sandbox_id"])
+                or req.profile_id != SERVICE_ANSWER
+                or req.idempotency_key != str(snapshot.request.question.target.message)
+                or req.budget_limit != Decimal(snapshot.quote["maximum"])
+                or req.budget_currency != snapshot.quote["currency"]
+                or pins
+                or resolution
+                or continuation_of
+                or task_requirements
+                or req.attachments
+                or req.client_context
+            ):
+                raise ConversationChangeRefused(
+                    "Service answer authority does not match"
+                )
+            if (
+                session["kind"] != ("chat" if service_answer else "expert")
+                or session["archived_at"] is not None
+            ):
                 raise ConversationChangeRefused(
                     "start an independent expert conversation"
                 )
@@ -290,41 +320,43 @@ class Ledger:
                     "the task runtime already holds the wheel of this session",
                     session_id=req.session_id,
                 )
-            if session["project_id"] is None:
-                raise ProjectRequired(
-                    "put this conversation into a project before asking the expert",
-                    session_id=req.session_id,
+            queued_behind = None
+            if not service_answer:
+                if session["project_id"] is None:
+                    raise ProjectRequired(
+                        "put this conversation into a project before asking the expert",
+                        session_id=req.session_id,
+                    )
+                if session["environment_id"] is None:
+                    raise ProjectDirectoryMissing("choose a working directory first")
+                # 项目内分析串行；只读目录查找用独立队列，同队列后到者等待。
+                project = await self.repo.get_project(
+                    str(session["project_id"]),
+                    owner_actor_id=owner_actor_id,
+                    for_update=True,
                 )
-            if session["environment_id"] is None:
-                raise ProjectDirectoryMissing("choose a working directory first")
-            # 项目内分析串行；只读目录查找用独立队列，同队列后到者等待。
-            project = await self.repo.get_project(
-                str(session["project_id"]),
-                owner_actor_id=owner_actor_id,
-                for_update=True,
-            )
-            if project.get("archived_at") or not matches_project_directory(
-                session, project
-            ):
-                raise ConversationChangeRefused(
-                    "restore and verify the original expert project"
+                if project.get("archived_at") or not matches_project_directory(
+                    session, project
+                ):
+                    raise ConversationChangeRefused(
+                        "restore and verify the original expert project"
+                    )
+                environment = await self.repo.get_environment(
+                    str(session["environment_id"]),
+                    owner_actor_id=owner_actor_id,
+                    for_update=True,
                 )
-            environment = await self.repo.get_environment(
-                str(session["environment_id"]),
-                owner_actor_id=owner_actor_id,
-                for_update=True,
-            )
-            if not link_online(environment):
-                raise EnvironmentOffline(
-                    "the machine of this project is offline; the expert works on it",
-                    environment_id=str(session["environment_id"]),
+                if not link_online(environment):
+                    raise EnvironmentOffline(
+                        "the machine of this project is offline; the expert works on it",
+                        environment_id=str(session["environment_id"]),
+                    )
+                if not workspace_allowed(environment, project["workspace_root"]):
+                    raise RootOutsideWhitelist("verify the original workspace")
+                busy = await self.repo.active_task_of_project(
+                    str(session["project_id"]), lane=lane_of(req.profile_id)
                 )
-            if not workspace_allowed(environment, project["workspace_root"]):
-                raise RootOutsideWhitelist("verify the original workspace")
-            busy = await self.repo.active_task_of_project(
-                str(session["project_id"]), lane=lane_of(req.profile_id)
-            )
-            queued_behind = str(busy["id"]) if busy is not None else None
+                queued_behind = str(busy["id"]) if busy is not None else None
             author_request = False
             if isinstance(snapshot, PinnedTestCatalog) and isinstance(
                 snapshot.pack, CapabilityMethodCatalog
@@ -362,7 +394,10 @@ class Ledger:
                 "request_digest": digest,
                 "profile_id": req.profile_id,
                 "profile_version": snapshot.version
-                if isinstance(snapshot, (PinnedFormalMethod, SourceTask, ConsumerPlan))
+                if isinstance(
+                    snapshot,
+                    (PinnedFormalMethod, SourceTask, ServiceAnswer, ConsumerPlan),
+                )
                 else snapshot.pack.version
                 if snapshot
                 else (
@@ -388,9 +423,11 @@ class Ledger:
                     ),
                 },
                 "thread_id": session["thread_id"],
-                "environment_id": str(session["environment_id"]),
+                "environment_id": None
+                if service_answer
+                else str(session["environment_id"]),
                 "project_root": session["project_root"],
-                "project_id": str(session["project_id"]),
+                "project_id": None if service_answer else str(session["project_id"]),
                 "state": TaskState.RECEIVED,
                 "budget": budget.as_json(),
             }
@@ -1401,7 +1438,9 @@ class Ledger:
                     "task_id": task_id,
                     "session_id": str(task["session_id"]),
                     "thread_id": task["thread_id"],
-                    "environment_id": str(task["environment_id"]),
+                    "environment_id": str(task["environment_id"])
+                    if task["environment_id"]
+                    else None,
                     "role": role,
                     "arm": 0,
                     "step_id": step_id,
