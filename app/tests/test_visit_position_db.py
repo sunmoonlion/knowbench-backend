@@ -195,3 +195,28 @@ def test_empty_draft_keeps_visit_fingerprint_and_draft_marker_is_local():
     changed = other.proof("knowbench")
     assert changed.fingerprint != proof.fingerprint
     assert str(nonce) not in changed.model_dump_json()
+
+
+def test_only_expert_pages_preserve_one_complete_method_version():
+    project = uuid4()
+    intake = f"workbench/projects/{project}/expert/new"
+    method = {
+        "methodId": str(uuid4()),
+        "methodVersion": "12",
+        "methodDigest": "sha256:" + "a" * 64,
+    }
+    assert location._position(intake, method) == {"project": project}
+    home = {**method, "mode": "expert"}
+    assert location._position("workbench", home) == {}
+    for page, params in [
+        ("workbench", method),
+        ("workbench", {**home, "mode": "chat"}),
+        ("workbench/agents", method),
+        (intake, {"methodId": method["methodId"]}),
+        (intake, {**method, "methodVersion": "01"}),
+        (intake, {**method, "methodVersion": "9007199254740992"}),
+        (intake, {**method, "methodId": "invalid"}),
+        (intake, {**method, "methodDigest": "invalid"}),
+    ]:
+        with pytest.raises(NotFoundError):
+            location._position(page, params)

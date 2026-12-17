@@ -32,6 +32,9 @@ SELECTORS = {
     "resource",
     "from",
     "formalMatch",
+    "methodId",
+    "methodVersion",
+    "methodDigest",
     "duty",
     "tab",
     "connection",
@@ -43,6 +46,30 @@ def _position(page: str, selectors: dict[str, str]) -> dict[str, UUID]:
         raise NotFoundError()
     parts = page.split("/")
     chosen = set(selectors)
+    # These three values identify a requested version only. Matching still
+    # checks the current catalog and the actor when the user chooses to send.
+    method = {"methodId", "methodVersion", "methodDigest"}
+    if chosen & method:
+        if not method <= chosen or not (
+            (
+                page == "workbench"
+                and selectors.get("mode") == "expert"
+                and "ref" not in chosen
+            )
+            or parts[-2:] == ["expert", "new"]
+        ):
+            raise NotFoundError()
+        if (
+            not re.fullmatch(
+                r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}",
+                selectors["methodId"],
+            )
+            or not re.fullmatch(r"[1-9][0-9]{0,15}", selectors["methodVersion"])
+            or int(selectors["methodVersion"]) > 9007199254740991
+            or not re.fullmatch("sha256:[0-9a-f]{64}", selectors["methodDigest"])
+        ):
+            raise NotFoundError()
+        chosen -= method
     fields: dict[str, str] = {}
     if page == "workbench/agents":
         tab = selectors.get("tab", "external" if "connection" in chosen else "mine")
