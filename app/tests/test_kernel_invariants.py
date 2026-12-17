@@ -144,6 +144,7 @@ def test_one_linear_canonical_migration_chain() -> None:
         "20261216_0100_usage_preferences.py",
         "20261216_0101_resource_returns.py",
         "20261216_0102_retire_market_pins.py",
+        "20261217_0103_service_handoff.py",
     ]
     contents = [path.read_text() for path in revisions]
     for path, content in zip(revisions, contents, strict=True):
@@ -184,7 +185,9 @@ def test_package_version_matches_the_formal_release() -> None:
     assert "dev0" not in project
 
     # uv.lock 与 pyproject 必须同步，否则 Dockerfile 的 `uv sync --frozen` 会失败
-    name = re.search(r'^name = "(.+?)"', project, re.M).group(1)
+    match = re.search(r'^name = "(.+?)"', project, re.M)
+    assert match is not None
+    name = match.group(1)
     lock = (ROOT / "uv.lock").read_text()
     assert re.search(rf'name = "{re.escape(name)}"\nversion = "2\.0\.0"\n', lock)
 

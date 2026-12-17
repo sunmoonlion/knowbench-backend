@@ -1,18 +1,19 @@
 """Public issue responses contain no original prompt, attachment or account data."""
 
-import re
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Literal
 from uuid import UUID
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from app.application.dto.service_handoff import Category as Category
+from app.application.dto.service_handoff import Note
 
 
 class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-Category = Literal["decision", "progress", "receipt"]
 Reason = Literal["shift", "expertise", "availability"]
 Queue = Literal["available", "mine"]
 
@@ -77,28 +78,14 @@ class History(Strict):
         "answer",
         "finding",
         "close",
+        "decline",
     ]
     revision: int
     at: datetime
 
 
 Piece = Literal["status", "receipt"]
-Decision = Literal["ask", "withdraw", "finding", "close"]
-
-
-def _plain_note(value: str) -> str:
-    # User-written explanations only. Never accept pasted paths, credentials,
-    # opaque IDs, addresses, URLs or structured payloads as status fragments.
-    value = value.strip()
-    if not value or re.search(
-        r"(?i)://|[/\\@=]|\b(?:bearer|password|token|cookie|secret|api[ _-]?key)\b|凭据|密码|密钥|口令|[0-9]{7,}|[a-zA-Z0-9_-]{28,}|[\x00-\x1f<>]",
-        value,
-    ):
-        raise ValueError("Provide a short explanation without private data")
-    return value
-
-
-Note = Annotated[str, Field(min_length=1, max_length=360), AfterValidator(_plain_note)]
+Decision = Literal["ask", "withdraw", "finding", "close", "decline"]
 
 
 class ReportedAttempt(Strict):
@@ -249,7 +236,7 @@ class Reply(Claim):
 
 class Feedback(Strict):
     revision: int
-    action: Literal["ask", "answer", "withdraw", "finding", "close"]
+    action: Literal["ask", "answer", "withdraw", "finding", "close", "decline"]
     at: datetime
     evidence_id: UUID | None
     message: str | None
@@ -335,7 +322,16 @@ class ContinuationCheck(Strict):
     claims: ClaimHistory | None = None
 
 
+class ServiceOrigin(Strict):
+    kind: Literal["task", "project", "conversation", "interaction"]
+    key: UUID
+    can_decline: bool
+
+
 class Inspection(Strict):
+    service: ServiceOrigin | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     approval_check: ApprovalCheck | None = Field(
         default=None, exclude_if=lambda value: value is None
     )

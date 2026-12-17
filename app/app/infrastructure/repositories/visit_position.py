@@ -1,10 +1,14 @@
 """Read the exact location selected by the owner. Never start or answer work."""
 
 import re
+from contextlib import nullcontext
+from hashlib import sha256
 from uuid import UUID
 
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.application.dto.center_followup import Followup
 from app.application.dto.topic_contract import Kind
 from app.application.dto.visit_snapshot import Snapshot, Visitor, selected
 from app.application.errors.exceptions import NotFoundError
@@ -136,7 +140,20 @@ async def inspect_position(
     return await _inspect(p, ids, selectors, standalone=False)
 
 
-async def linked_position(p: Visitor, kind: Kind, key: UUID) -> Snapshot:
+async def check_followup(
+    p: Visitor, kind: Kind, key: UUID, *, db: AsyncSession | None = None
+) -> Followup:
+    current = await linked_position(p, kind, key, session=db)
+    if not current.item or current.item.kind != kind or current.item.key != key:
+        raise NotFoundError()
+    return Followup(
+        kind=kind, key=key, revision=sha256(current.revision.encode()).hexdigest()
+    )
+
+
+async def linked_position(
+    p: Visitor, kind: Kind, key: UUID, *, session: AsyncSession | None = None
+) -> Snapshot:
     """Use the saved object id only. Reapply all current owner and visibility checks."""
     field = {
         "conversation": "thread",
@@ -148,7 +165,7 @@ async def linked_position(p: Visitor, kind: Kind, key: UUID) -> Snapshot:
     }.get(kind)
     if not field:
         raise NotFoundError()
-    return await _inspect(p, {field: key}, {}, standalone=True)
+    return await _inspect(p, {field: key}, {}, standalone=True, session=session)
 
 
 async def _inspect(
@@ -157,11 +174,16 @@ async def _inspect(
     selectors: dict[str, str],
     *,
     standalone: bool,
+    session: AsyncSession | None = None,
 ) -> Snapshot:
     if "duty" in ids:
         if not p.actor_id:
             raise NotFoundError()
-        async with get_postgres().session_factory() as db:
+        async with (
+            nullcontext(session)
+            if session is not None
+            else get_postgres().session_factory()
+        ) as db:
             duty = await project_duty(db, p.actor_id, ids.get("project"), ids["duty"])
         if duty is None:
             raise NotFoundError()
@@ -231,7 +253,11 @@ async def _inspect(
             version += ",t.id,t.state_version,t.state"
         query = f"""SELECT concat_ws('/',{version}), s.title
             FROM workbench_sessions s {joins} WHERE {" AND ".join(conditions)}"""
-    async with get_postgres().session_factory() as db:
+    async with (
+        nullcontext(session)
+        if session is not None
+        else get_postgres().session_factory()
+    ) as db:
         row = (
             await db.execute(
                 text(query),

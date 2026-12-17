@@ -34,6 +34,7 @@ from app.interfaces.http.internal.owner_subscriptions import (
 from app.interfaces.http.internal.service_functions import (
     router as service_function_router,
 )
+from app.interfaces.http.internal.service_handoffs import router as handoff_router
 from app.interfaces.http.internal.visit_topics import router as visit_topics_router
 from app.interfaces.http.web.auth import router as web_auth_router
 from app.interfaces.http.web.collaboration_rules import router as collaboration_router
@@ -76,6 +77,7 @@ router.include_router(knowfeed_status_router)
 router.include_router(capability_router)
 router.include_router(preferences_router)
 router.include_router(followup_router)
+router.include_router(handoff_router)
 router.include_router(visit_topics_router)
 router.include_router(visits_router)
 router.include_router(issues_router)

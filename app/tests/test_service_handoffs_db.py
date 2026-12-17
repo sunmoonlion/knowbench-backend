@@ -1,0 +1,182 @@
+"""A service referral reuses the exact issue and never runs the underlying task."""
+
+import asyncio
+from uuid import UUID, uuid4
+
+import pytest
+from pydantic import ValidationError
+from sqlalchemy import text
+from test_runtime_issues_db import OWNER, call, setup
+from test_workbench_ledger_db import db as db
+
+from app.application.dto.runtime_issue import Claim, Disposition, OriginalReport
+from app.application.dto.service_handoff import Referral
+from app.application.dto.shared_preferences import identity_digest
+from app.application.dto.visit_snapshot import Visitor
+from app.application.errors.exceptions import AppException
+from app.infrastructure.repositories.visit_position import check_followup
+from app.infrastructure.security.relation_auth import relation_bindings
+from app.infrastructure.workbench import issue_evidence as evidence
+from app.infrastructure.workbench import runtime_issues as issues
+from app.infrastructure.workbench.service_handoffs import read, receive
+
+USER = Visitor(UUID(OWNER), "https://example.test", OWNER)
+
+
+async def request(db, kind, key):
+    async with db() as s:
+        link = await check_followup(USER, kind, key, db=s)
+    return Referral(
+        source="knowservice",
+        ticket=uuid4(),
+        work=uuid4(),
+        revision=1,
+        link=link,
+        category="decision",
+        question="请查原状态",
+        owner_digest=identity_digest(USER.issuer, USER.subject),
+    )
+
+
+async def send(db, r):
+    async with db.begin() as s:
+        return await receive(s, r)
+
+
+async def test_one_issue_per_original_and_no_new_action(db, monkeypatch):
+    op, _, task, _ = await setup(db, monkeypatch)
+    req = await request(db, "task", task)
+    current = await call(db, evidence.preview, USER.actor_id, task, None)
+    source = await call(
+        db,
+        evidence.original_report,
+        USER.actor_id,
+        task,
+        None,
+        OriginalReport(
+            operation_id=uuid4(),
+            snapshot=current.snapshot,
+            category=req.category,
+            explanation="保留原说明",
+        ),
+    )
+    left, right = await asyncio.gather(send(db, req), send(db, req))
+    assert left == right and left.issue == source.issue_id and left.start == 2
+    assert left == await call(db, read, req.work, 1, 0)
+    for change in [dict(question="换内容"), dict(revision=2), dict(ticket=uuid4())]:
+        with pytest.raises(AppException):
+            await send(db, req.model_copy(update=change))
+    with pytest.raises(ValidationError):
+        Referral.model_validate(req.model_dump() | {"question": "secret=abc"})
+    await call(
+        db, issues.assign, op, left.issue, Claim(operation_id=uuid4(), revision=2)
+    )
+    data = await call(db, issues.inspect_issue, op, left.issue)
+    assert data.service.key == task and not data.service.can_decline
+    assert data.explanations == ["保留原说明", "请查原状态"]
+    cmd = Disposition(
+        operation_id=uuid4(),
+        assignment_id=data.assignment_id,
+        revision=3,
+        basis_revision=2,
+        action="decline",
+        message="已核对",
+        next_step="回原委托",
+    )
+    with pytest.raises(AppException):
+        await call(db, evidence.disposition, op, left.issue, cmd)
+    await call(
+        db,
+        evidence.disposition,
+        op,
+        left.issue,
+        cmd.model_copy(update={"action": "close", "operation_id": uuid4()}),
+    )
+    result = await call(db, read, req.work, 1, 0)
+    assert [e.action for e in result.events] == ["tracked", "close"]
+    assert result.current == 4 and result.events[-1].message == "已核对"
+    assert (
+        "保留原说明" not in result.model_dump_json()
+        and str(op.actor_id) not in result.model_dump_json()
+    )
+    assert (await call(db, read, req.work, 1, 3)).events == result.events[-1:]
+    assert (await send(db, req.model_copy(update={"work": uuid4()}))).refusal == "ended"
+    assert (await request(db, "task", task)).link == req.link
+    async with db() as s:
+        assert await s.scalar(text("select count(*) from runtime_issue_source")) == 2
+        assert await s.scalar(text("select count(*) from runtime_issue")) == 1
+
+
+async def test_project_refusal_and_revocation(db, monkeypatch):
+    op, _, task, _ = await setup(db, monkeypatch)
+    async with db() as s:
+        project = await s.scalar(
+            text("select project_id from workbench_tasks where id=:task"),
+            dict(task=task),
+        )
+    req = await request(db, "project", project)
+    denied = req.model_copy(update={"owner_digest": "0" * 64})
+    assert (await send(db, denied)).refusal == "changed"
+    assert (await send(db, denied)).issue is None
+    req = req.model_copy(update={"revision": 2})
+    ok = await send(db, req)
+    assert ok.issue and ok.start == 1
+    await call(db, issues.assign, op, ok.issue, Claim(operation_id=uuid4(), revision=1))
+    data = await call(db, issues.inspect_issue, op, ok.issue)
+    assert (
+        data.service.key == project
+        and data.service.can_decline
+        and not data.continuation
+    )
+    cmd = Disposition(
+        operation_id=uuid4(),
+        assignment_id=data.assignment_id,
+        revision=2,
+        basis_revision=1,
+        action="decline",
+        message="需定位到实际委托",
+        next_step="请补充步骤",
+    )
+    await call(db, evidence.disposition, op, ok.issue, cmd)
+    assert (await call(db, read, req.work, 2, 2)).events[0].action == "decline"
+    with pytest.raises(AppException):
+        await send(db, req.model_copy(update={"revision": 3}))
+    fixed = req.model_copy(update={"revision": 3, "question": "请按新的事项说明查步骤"})
+    corrected = await send(db, fixed)
+    assert corrected.issue == ok.issue and corrected.start == 4 and not corrected.events
+    with pytest.raises(AppException):
+        await call(db, issues.inspect_issue, op, ok.issue)
+    await call(db, issues.assign, op, ok.issue, Claim(operation_id=uuid4(), revision=4))
+    assert (await call(db, issues.inspect_issue, op, ok.issue)).service.can_decline
+    original = await call(db, read, req.work, 2, 0)
+    assert original.current == 3 and original.events[-1].action == "decline"
+    assert len((await call(db, read, req.work, 3, 0)).events) == 1
+    async with db.begin() as s:
+        await s.execute(
+            text("update workbench_projects set archived_at=now() where id=:key"),
+            dict(key=project),
+        )
+    with pytest.raises(AppException):
+        await call(db, issues.inspect_issue, op, ok.issue)
+    assert (
+        await send(db, req.model_copy(update={"work": uuid4(), "revision": 1}))
+    ).refusal == "changed"
+
+
+def test_handoff_only_from_service():
+    p = "SERVICE_AUTH_SERVICE_HANDOFF_"
+    env = {p + "CALLERS": "knowservice,knowmart"}
+    for caller in ("KNOWSERVICE", "KNOWMART"):
+        env.update(
+            {
+                p + caller + "_" + k: v
+                for k, v in dict(
+                    AUDIENCE="example",
+                    SUBJECT_ALLOWLIST="sender",
+                    REQUIRED_SCOPE="knowbench:service-handoff",
+                ).items()
+            }
+        )
+    assert [x.caller for x in relation_bindings("service-handoff", env)] == [
+        "knowservice"
+    ]

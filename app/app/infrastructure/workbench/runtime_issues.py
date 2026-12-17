@@ -28,6 +28,7 @@ from app.application.dto.runtime_issue import (
     Overview,
     Page,
     Queue,
+    ServiceOrigin,
 )
 from app.application.errors.exceptions import (
     ConcurrencyConflictError,
@@ -60,6 +61,17 @@ BINDING = f"""
                 AND NOT {_test_session("s")} AND NOT {_test_task("t")} AND s.archived_at IS NULL
                 AND (s.project_id IS NULL OR EXISTS (SELECT FROM workbench_projects p
                     WHERE p.id=s.project_id AND p.owner_actor_id=i.owner_id)))
+        OR (i.location_kind='project' AND EXISTS (
+            SELECT FROM workbench_projects p WHERE p.id=i.location_id
+            AND p.owner_actor_id=i.owner_id AND p.purpose='user' AND p.archived_at IS NULL))
+        OR (i.location_kind IN ('conversation','interaction') AND EXISTS (
+            SELECT FROM workbench_sessions s
+            WHERE ((i.location_kind='conversation' AND s.id=i.location_id) OR
+                (i.location_kind='interaction' AND EXISTS (
+                    SELECT FROM workbench_interactions a WHERE a.id=i.location_id AND a.session_id=s.id)))
+            AND s.owner_actor_id=i.owner_id AND s.archived_at IS NULL AND NOT {_test_session("s")}
+            AND (s.project_id IS NULL OR EXISTS (SELECT FROM workbench_projects p
+              WHERE p.id=s.project_id AND p.owner_actor_id=i.owner_id AND p.purpose='user' AND p.archived_at IS NULL))))
         OR (i.turn_request_id IS NOT NULL AND (i.source_session IS NULL OR EXISTS (
                 SELECT 1 FROM workbench_turn_requests r JOIN workbench_sessions s ON s.id=r.session_id
                 WHERE r.owner_actor_id=i.owner_id AND r.request_id=i.turn_request_id::text
@@ -537,6 +549,37 @@ async def _continuation(
     return result("version_hold", "unavailable")
 
 
+async def service_origin(db, row) -> ServiceOrigin | None:
+    sources = (
+        (
+            await db.execute(
+                text("""
+      SELECT source FROM runtime_issue_source WHERE issue_id=:id AND actor_id=:owner
+    """),
+                dict(id=row.id, owner=row.owner_id),
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if "knowservice" not in sources:
+        return None
+    return ServiceOrigin(
+        kind=row.location_kind or "task",
+        key=row.location_id or row.task_id,
+        can_decline=all(s == "knowservice" for s in sources)
+        and not row.closed_at
+        and not await db.scalar(
+            text("""
+           SELECT 1 WHERE (SELECT count(DISTINCT work) FROM runtime_service WHERE issue_id=:id)>1
+           OR EXISTS (SELECT FROM runtime_issue_feedback WHERE issue_id=:id AND revision>
+              (SELECT max(start_revision) FROM runtime_service WHERE issue_id=:id))
+         """),
+            dict(id=row.id),
+        ),
+    )
+
+
 async def inspect_issue(
     db: AsyncSession,
     staff: Principal,
@@ -588,18 +631,19 @@ async def inspect_issue(
         )
         continuation = (
             await _continuation(db, row, before_claim)
-            if action == "inspect" and assignment is None
+            if action == "inspect" and assignment is None and row.location_id is None
             else None
         )
         approval_check = (
             await check_reported_approvals(db, row)
-            if action == "inspect" and assignment is None
+            if action == "inspect" and assignment is None and row.location_id is None
             else None
         )
         _runtime(staff)
         if row.assigned_until <= datetime.now(UTC):
             raise NotFoundError()
         return Inspection(
+            service=await service_origin(db, row),
             approval_check=approval_check,
             continuation=continuation,
             source_session=row.source_session,

@@ -1,6 +1,7 @@
 """按关系校验其他应用的服务令牌（SDD 0027 §3.4；机制同 knowmart 的 relation_auth）。
 
-knowbench 作为运行方接受两种关系：knowlab 来跑分身测试（testrun）、来跑孵化的一轮
+KnowService 以 service-handoff 转交本人获准核对的问题。
+KnowBench 作为运行方还接收knowlab 来跑分身测试（testrun）、来跑孵化的一轮
 （incubate，专家孵化方案第八节）；还收 knowfeed 推来的需求状态（supply-status，契约
 knowfeed-supply-status/v1，SDD 0045 第 2.5 节）。一种关系可以有多个调用方：`SERVICE_AUTH_<关系>_CALLERS` 列出调用方，每个调用方一组
 `SERVICE_AUTH_<关系>_<调用方>_AUDIENCE`（调用方的 client_id）、`_SUBJECT_ALLOWLIST`
@@ -32,13 +33,19 @@ from app.infrastructure.security.oidc import OidcProviderClient
 from core.config import Settings, get_settings
 
 Relation = Literal[
-    "testrun", "incubate", "supply-status", "method-delivery", "function-publish"
+    "service-handoff",
+    "testrun",
+    "incubate",
+    "supply-status",
+    "method-delivery",
+    "function-publish",
 ]
 # 只许这些调用方的关系；没列的照部署配的调用方
 RELATION_CALLERS: dict[str, frozenset[str]] = {
     "function-publish": frozenset(
         {"knowbase", "knowbench", "knowfeed", "knowlab", "knowmart"}
     ),
+    "service-handoff": frozenset({"knowservice"}),
     "method-delivery": frozenset({"knowmart"}),
     "incubate": frozenset({"knowlab"}),
     "supply-status": frozenset({"knowfeed"}),
@@ -253,3 +260,9 @@ async def require_function_publisher(
     authorization: str | None = Header(default=None, alias="Authorization"),
 ) -> ServiceCaller:
     return await relation_verifier("function-publish").verify(_bearer(authorization))
+
+
+async def require_service_handoff(
+    authorization: str | None = Header(default=None, alias="Authorization"),
+) -> ServiceCaller:
+    return await relation_verifier("service-handoff").verify(_bearer(authorization))

@@ -677,6 +677,10 @@ async def _write(db, row, actor, body, digest, *, check=None):
     if row.closed_at or row.revision != body.revision or not row.assignment_id:
         raise ConcurrencyConflictError(code="issue_changed")
     notes, pending = await issues.feedback(db, row)
+    if action == "decline":
+        source = await issues.service_origin(db, row)
+        if not source or not source.can_decline:
+            raise ForbiddenError(code="invalid_refusal")
     if action in ("answer", "withdraw"):
         if not pending or pending != body.evidence_id:
             raise ConcurrencyConflictError(code="evidence_changed")
@@ -697,7 +701,9 @@ async def _write(db, row, actor, body, digest, *, check=None):
             dict(id=row.id, rev=body.basis_revision, assignment=row.assignment_id),
         ):
             raise ForbiddenError(code="invalid_basis")
-        if body.piece and not _piece(row, body.piece):
+        if body.piece and (
+            await issues.service_origin(db, row) or not _piece(row, body.piece)
+        ):
             raise ValidationError(code="piece_unavailable")
     updated = await issues._one(
         db,
@@ -706,7 +712,7 @@ async def _write(db, row, actor, body, digest, *, check=None):
         WHERE id=:key AND revision=:rev AND assignment_id=:assignment AND assigned_until>clock_timestamp()
             AND closed_at IS NULL RETURNING *
     """,
-        closing=action == "close",
+        closing=action in ("close", "decline"),
         key=row.id,
         rev=body.revision,
         assignment=row.assignment_id,
