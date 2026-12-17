@@ -61,7 +61,10 @@ class FormalModelExecution:
             if not run:
                 raise CapabilityError("Model probe has no execution request")
             request = FormalMethodExecutionRequest.model_validate(run["request"])
-            if request.fingerprint() != snapshot.request_digest:
+            if (
+                request.fingerprint() != snapshot.request_digest
+                or request.execution.models != snapshot.models
+            ):
                 raise CapabilityError("Model probe execution request changed")
             if task["state"] == TaskState.RECEIVED:
                 await led.transition(task_id, TaskState.VALIDATING)

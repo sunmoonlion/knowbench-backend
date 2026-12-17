@@ -12,6 +12,7 @@ from test_instruction_requests_db import PRICES, ROUTE
 from test_instruction_runner_db import drive, stack
 from test_workbench_ledger_db import OWNER
 from test_workbench_ledger_db import db as db
+from trial_model_fixture import approve_models
 
 from app.application.workbench.formal_method_catalog import FormalMethodCatalog
 from app.application.workbench.formal_methods import FormalMethods
@@ -105,6 +106,9 @@ class AuthorTrial:
                     caller="knowlab",
                 )
             assert await repo.get_test_run(str(self.request.run_id)) is None
+            with pytest.raises(CapabilityError, match="Review"):
+                await svc.accept(self.request, caller="knowlab")
+            self.request = await approve_models(svc, self.request)
             result = await svc.accept(self.request, caller="knowlab")
             assert result["status"] == "pending"
             assert await svc.accept(self.request, caller="knowlab") == result
@@ -224,6 +228,57 @@ async def test_author_instruction_suite(db, expected):
     s.units.ready = True
     await drive(s)
     await trial.finish(db)
+
+
+@pytest.mark.parametrize("disable", [False, True])
+async def test_trial_never_switches_to_the_new_preference(db, disable):
+    from uuid import UUID
+
+    from model_connection_fixture import disable_model, register_model, set_roles
+
+    trial = AuthorTrial()
+    s = await stack(db, author_trial=trial.start)
+    async with s.host() as svc, svc.repo.transaction():
+        repo = svc.repo
+        original = UUID(str(s.cred["id"]))
+        impact = await repo.connection_impact(OWNER, original)
+        assert str(trial.request.run_id) in impact["trials"]
+        assert str(s.task) in [str(x) for x in impact["tasks"]]
+        account = await register_model(
+            repo,
+            owner_actor_id=OWNER,
+            provider=ROUTE.provider,
+            model_names=[ROUTE.model],
+            sandbox_id=s.cred["sandbox_id"],
+            base_url=ROUTE.base_url,
+        )
+        await set_roles(
+            repo,
+            OWNER,
+            role_bindings={
+                "executor": {
+                    "credential_id": account["id"],
+                    "provider": ROUTE.provider,
+                    "model": ROUTE.model,
+                }
+            },
+        )
+        if disable:
+            await disable_model(repo, OWNER, original)
+    s.units.ready = True
+    await drive(s)
+    await settle(trial.conductor, trial.request)
+    result = await status(db, trial.request, trial.factory)
+    assert result["models"]["roles"]["executor"]["credential_id"] == str(original)
+    if disable:
+        assert result["status"] == "failed" and not s.units.bindings and not s.turns
+    else:
+        assert result["status"] == "passed"
+        async with s.host() as svc:
+            attempts = await svc.repo.list_attempts(s.task)
+            assert attempts[0]["refs"]["instruction_quote"]["credential_id"] == str(
+                original
+            )
 
 
 async def test_author_cancels_before_dispatch(db):
@@ -381,9 +436,9 @@ async def fixed_instruction_plan(db, decision, *, registered=False, independent=
         }
         request = type(request).model_validate(document)
     async with s.host() as svc:
-        await FormalExecutions(svc.repo, factory(svc.repo)).accept(
-            request, caller="knowlab"
-        )
+        service = FormalExecutions(svc.repo, factory(svc.repo))
+        request = await approve_models(service, request)
+        await service.accept(request, caller="knowlab")
     await conductor.advance(str(request.run_id))
     result = await status(db, request, factory)
     task = result["cases"][0]["task_id"]

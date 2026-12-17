@@ -230,6 +230,104 @@ class FormalTestSuite(FormalTestSuiteDraft):
         return self
 
 
+TrialDuty = Literal["executor", "reviewer"]
+TrialOrigin = Literal["default", "personal", "task"]
+ModelName = Annotated[str, Field(min_length=1, max_length=512)]
+
+
+class TrialChoice(Strict):
+    credential_id: UUID
+    model: ModelName
+
+
+class TrialSelection(Strict):
+    basis: Digest
+    choices: dict[TrialDuty, TrialChoice] = Field(max_length=2)
+
+
+class TrialOption(Strict):
+    credential_id: UUID | None
+    provider: ModelName
+    model: ModelName
+    revision: int | None = Field(gt=0, strict=True)
+    connection_name: ModelName | None
+    maximum: str | None = Field(pattern=r"^[0-9]+(?:\.[0-9]+)?$")
+    currency: Literal["CNY"]
+    destination: str | None = Field(max_length=4096)
+    price_as_of: str | None = Field(max_length=512)
+    family: ModelName | None
+
+    @model_validator(mode="after")
+    def connected(self):
+        if (self.credential_id is None) != (self.revision is None) or (
+            (self.credential_id is None) != (self.connection_name is None)
+        ):
+            raise ValueError("Connection identity and revision must agree")
+        return self
+
+
+class TrialRole(TrialOption):
+    role_version: ModelName
+    source: TrialOrigin
+    policy: Digest
+
+
+class TrialModels(Strict):
+    """Execution evidence only, outside the test suite and the method definition."""
+
+    basis: Digest
+    sandbox_id: UUID
+    roles: dict[TrialDuty, TrialRole] = Field(min_length=1, max_length=2)
+
+    def choices(self) -> dict:
+        return {
+            key: {"credential_id": str(value.credential_id), "model": value.model}
+            for key, value in self.roles.items()
+            if value.source == "task"
+        }
+
+
+class TrialModelRow(Strict):
+    role: TrialDuty
+    role_version: ModelName
+    options: tuple[TrialOption, ...]
+    selected: TrialOption | None
+    inherited: TrialOption | None
+    inherited_source: Literal["default", "personal"]
+    source: TrialOrigin | None
+    issue: ModelName | None
+
+
+class TrialModelPreview(Strict):
+    request_digest: Digest
+    rows: tuple[TrialModelRow, ...] = Field(max_length=2)
+    approval: TrialModels | None
+    issues: tuple[ModelName, ...]
+    maximum: str | None = Field(pattern=r"^[0-9]+(?:\.[0-9]+)?$")
+
+    @model_validator(mode="after")
+    def complete(self):
+        if bool(self.approval) != (bool(self.rows) and not self.issues):
+            raise ValueError("The model review does not authorize this execution")
+        if self.approval and (
+            len(self.approval.roles) != len(self.rows)
+            or any(
+                r.role not in self.approval.roles
+                or not r.selected
+                or r.issue
+                or self.approval.roles[r.role].model_dump(
+                    exclude={"source", "role_version", "policy"}
+                )
+                != r.selected.model_dump()
+                or self.approval.roles[r.role].source != r.source
+                or self.approval.roles[r.role].role_version != r.role_version
+                for r in self.rows
+            )
+        ):
+            raise ValueError("Reviewed trial models differ from the approved roles")
+        return self
+
+
 class ModelProbeLimits(Strict):
     """Outer caller limits, independent of the method's zero internal model turns.
 
@@ -241,6 +339,9 @@ class ModelProbeLimits(Strict):
 
 
 class FormalExecutionSpec(Strict):
+    models: TrialModels | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     suite: FormalTestSuite
     runner: Runner
     budget: Budget
@@ -446,7 +547,29 @@ class FormalMethodExecutionRequest(Strict):
         return self
 
 
+class ReviewFormalModels(Strict):
+    request_id: UUID
+    revision: int = Field(strict=True, ge=1)
+    run_id: UUID
+    execution: FormalExecutionInput
+    choices: dict[TrialDuty, TrialChoice] = Field(max_length=2)
+
+
+class TrialModelReview(Strict):
+    request: FormalMethodExecutionRequest
+    choices: dict[TrialDuty, TrialChoice] = Field(max_length=2)
+
+    @model_validator(mode="after")
+    def unapproved(self):
+        if self.request.execution.models is not None:
+            raise ValueError("A preview must start from the proposed execution")
+        return self
+
+
 class ExecuteFormalMethod(Strict):
+    selection: TrialSelection | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     request_id: UUID
     revision: int = Field(strict=True, ge=1)
     run_id: UUID
@@ -718,6 +841,9 @@ class FormalExecutionCaseResult(Strict):
 
 
 class FormalMethodExecutionResult(Strict):
+    models: TrialModels | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     contract: Literal["knowlab/formal-method-execution/v1"]
     run_id: UUID
     request_id: UUID

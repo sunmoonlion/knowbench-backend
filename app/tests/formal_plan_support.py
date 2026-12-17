@@ -194,5 +194,6 @@ def plan_request(
         draft={"definition": definition, "source": None, "allowed_callers": ["host"]},
         dependencies=[leaf.reference.model_dump(mode="json")],
     )
+    document["execution"].pop("models", None)
     document["execution"]["suite"] = suite.model_dump(mode="json")
     return FormalMethodExecutionRequest.model_validate(document)

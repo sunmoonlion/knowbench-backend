@@ -41,6 +41,7 @@ from app.domain.workbench.formal_method_execution_generated import (
     FormalMethodExecutionRequest,
     PrepareBranchReview,
     ReceiveBranch,
+    TrialModelReview,
 )
 from app.domain.workbench.formal_method_generated import MethodRef, Strict
 from app.domain.workbench.incubations import INCUBATION_ID, IncubationRequest
@@ -268,6 +269,21 @@ async def market_delivery(
                 market=True,
                 skill=body.skill,
                 include_kind=include_kind,
+            )
+        )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.post("/formal-method-executions/model-review")
+async def formal_trial_models(
+    caller: FormalCaller, body: TrialModelReview, svc: FormalExecutionService
+):
+    """KnowLab prices the current author draft without starting or registering a run."""
+    try:
+        return _out(
+            (await svc.preview_models(body, caller=caller.caller)).model_dump(
+                mode="json"
             )
         )
     except WorkbenchError as exc:

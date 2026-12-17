@@ -20,7 +20,6 @@ from app.application.workbench.formal_method_catalog import FormalMethodCatalog
 from app.application.workbench.formal_orchestration_admission import verify_sealed_plan
 from app.application.workbench.formal_test_runs import FormalExecutions
 from app.bootstrap.workbench import workbench_stores
-from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.errors import IdempotencyConflict
 from app.domain.workbench.formal_method_execution_generated import FormalTestSuiteDraft
 
@@ -49,6 +48,9 @@ async def test_nested_instruction_graph(db, scenario):
             )
         }
     )
+    req = req.model_copy(
+        update={"execution": req.execution.model_copy(update={"models": None})}
+    )
     if scenario == "budget":
         budget = req.execution.budget.model_copy(
             update={"limit": str(Decimal(ROUTE.quote(PRICES)["maximum"]).normalize())}
@@ -57,9 +59,20 @@ async def test_nested_instruction_graph(db, scenario):
             update={"execution": req.execution.model_copy(update={"budget": budget})}
         )
     async with s.host() as svc:
-        await FormalExecutions(svc.repo, factory(svc.repo)).accept(
-            req, caller="knowlab"
-        )
+        from trial_model_fixture import approve_models
+
+        from app.domain.workbench.capabilities import CapabilityError
+
+        service = FormalExecutions(svc.repo, factory(svc.repo))
+        if scenario == "budget":
+            initial = len(s.provider_requests)
+            with pytest.raises(CapabilityError, match="budget"):
+                await service.accept(req, caller="knowlab")
+            assert await svc.repo.get_test_run(str(req.run_id)) is None
+            assert len(s.provider_requests) == initial
+            return
+        req = await approve_models(service, req)
+        await service.accept(req, caller="knowlab")
     await conductor.advance(str(req.run_id))
     run = await status(db, req, factory)
     task = run["cases"][0]["task_id"]
@@ -150,28 +163,6 @@ async def test_nested_instruction_graph(db, scenario):
         # The provider replied; a fresh graph driver resumes before the method return.
         await driver.drive(task)
         assert len(s.provider_requests) == initial + i + 1
-        if scenario == "budget":
-            async with s.host() as svc:
-                current = await svc.repo.get_task(task)
-                assert current["state"] == "FAILED" and not Decimal(
-                    current["budget"]["reserved"]
-                )
-                calls = await svc.repo.list_task_calls(OWNER, task)
-                assert all(c["status"] in ("failed", "succeeded") for c in calls)
-                assert any(
-                    "Insufficient remaining" in c["detail"].get("error", "")
-                    for c in calls
-                )
-                charges = [
-                    c
-                    for c in await svc.repo.ledger_list(task)
-                    if c["entry"] == "consume"
-                ]
-                assert (
-                    len(charges) == 1
-                    and charges[0]["amount"] == Decimal(current["budget"]["used"]) > 0
-                )
-            return
         run = await status(db, req, factory)
     await settle(conductor, req)
     run = await status(db, req, factory)
@@ -217,7 +208,9 @@ async def test_nested_instruction_graph(db, scenario):
         node = next(n for n in case["nodes"] if n["path"] == ["second", "first"])
         step = case["steps"][node["step_index"]]
         assert step["path"] == node["path"]
-        step["governance"]["artifact_read"]["binding"]["fields"]["status"]["version"] = 42
+        step["governance"]["artifact_read"]["binding"]["fields"]["status"][
+            "version"
+        ] = 42
         with pytest.raises(CapabilityError, match="input versions"):
             verify_sealed_plan(
                 OWNER, version, req, bad, deps, operations=caps.operations

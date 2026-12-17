@@ -1,0 +1,295 @@
+"""Read-only trial model review. Bind the author's exact execution, never a method version."""
+
+from decimal import ROUND_DOWN, Decimal
+
+from app.application.workbench.instruction_models import resolve_models
+from app.application.workbench.turn_models import turn_models
+from app.domain.workbench.ai_roles import EXECUTOR, REVIEWER
+from app.domain.workbench.capabilities import CapabilityError
+from app.domain.workbench.formal_method_compiler_generated import FrozenMethod
+from app.domain.workbench.formal_method_execution_generated import (
+    TrialModelPreview,
+    fingerprint,
+)
+from app.domain.workbench.formal_method_generated import (
+    Orchestration,
+    ReviewPhaseStep,
+    ToolProcedure,
+)
+from app.domain.workbench.formal_method_plan_generated import (
+    expand_unique_plan,
+    review_group,
+    select_plan,
+)
+
+
+def activity(request, dependencies):
+    """Outer model cases and model-backed methods are separate execution paths."""
+    cases = request.execution.suite.cases
+    procedure = request.draft.definition.procedure
+    if isinstance(procedure, ToolProcedure):
+        instruction = procedure.implementation.kind in (
+            "skill_instruction",
+            "registered_instruction",
+        )
+        return [
+            (int(instruction or c.caller == "model"), 0, c.repetitions) for c in cases
+        ]
+    definitions = {
+        (f.reference.method_id, f.reference.version): FrozenMethod(
+            f.reference, f.draft.definition
+        )
+        for f in dependencies
+    }
+    edge = review_group(procedure)
+    counts = []
+    for case in cases:
+        selected = select_plan(request.draft.definition, case.input.values)
+        graph = expand_unique_plan(request.method_id, selected, definitions)
+        execute = review = 0
+        for node in graph.leaf_nodes:
+            impl = node.definition.procedure
+            if not isinstance(impl, ToolProcedure) or impl.implementation.kind not in (
+                "skill_instruction",
+                "registered_instruction",
+            ):
+                continue
+            name = (
+                node.step.role
+                if isinstance(node.step, ReviewPhaseStep)
+                else node.path[0]
+            )
+            if edge and name == edge.reviewer:
+                review += 1
+            else:
+                execute += 1
+        counts.append((execute, review, case.repetitions))
+    return counts
+
+
+def probe_option(item):
+    if item is None:
+        return None
+    return {k: v for k, v in item.items() if k != "connection_id"} | dict(
+        maximum=None, currency="CNY", price_as_of=None, family=None
+    )
+
+
+async def probe_models(repo, owner, sandbox, choices):
+    available = await turn_models(
+        repo, owner, sandbox, kind="formal_probe", role=EXECUTOR
+    )
+    selected = choices.get(EXECUTOR.id)
+    current = available.inherited
+    if selected:
+        current = next(
+            (
+                item
+                for item in available.options
+                if all(item[k] == v for k, v in selected.items())
+            ),
+            None,
+        )
+    source = "personal" if available.personal else "default"
+    row: dict = dict(
+        role=EXECUTOR.id,
+        role_version=EXECUTOR.version,
+        options=[probe_option(i) for i in available.options],
+        selected=probe_option(current),
+        inherited=probe_option(available.inherited),
+        inherited_source=source,
+        source="task" if selected else source,
+        issue=None if current else "unavailable",
+    )
+    return [row], {
+        EXECUTOR.id: fingerprint(
+            [str(sandbox["id"]), str(sandbox.get("provision_revision")), current]
+        )
+    }
+
+
+def unapproved(request):
+    return request.model_copy(
+        update={"execution": request.execution.model_copy(update={"models": None})}
+    )
+
+
+async def review_models(service, owner, request, choices, dependencies):
+    base = unapproved(request)
+    request_digest = base.fingerprint()
+    try:
+        counts = activity(base, dependencies)
+    except ValueError as exc:
+        raise CapabilityError("Trial cases do not resolve to a supported plan") from exc
+    issues = []
+    rows: list[dict] = []
+    policies = {}
+    approved = None
+    maximum = None
+    required = set()
+    if any(c[0] for c in counts):
+        required.add(EXECUTOR.id)
+    if any(c[1] for c in counts):
+        required.add(REVIEWER.id)
+    if not choices.keys() <= required:
+        issues.append("role_not_used")
+    if required:
+        sandbox = await service.repo.current_sandbox(owner, for_update=True)
+        if not sandbox:
+            raise CapabilityError("A model trial needs the author's sandbox")
+        if request.execution.model_probe:
+            rows, policies = await probe_models(service.repo, owner, sandbox, choices)
+        else:
+            procedure = request.draft.definition.procedure
+            factory = (
+                service.capabilities.instruction_service
+                if isinstance(procedure, Orchestration)
+                else service.instruction_service
+            )
+            if not factory:
+                raise CapabilityError("Isolated instruction execution is disabled")
+            engine = await factory(service.formal, owner)
+            edge = review_group(procedure)
+            models = await resolve_models(
+                engine,
+                owner,
+                {"sandbox_id": sandbox["id"]},
+                request.execution.budget.currency,
+                requirement=edge.requirement
+                if edge and REVIEWER.id in required
+                else None,
+                selections=choices,
+            )
+            rows = models.rows
+            policies = {key: fingerprint(q) for key, q in models.quotes.items()}
+        if required != {row["role"] for row in rows} or any(
+            row["issue"] for row in rows
+        ):
+            issues.append("model_unavailable")
+        if not issues:
+            roles = {
+                row["role"]: {
+                    **row["selected"],
+                    "role_version": row["role_version"],
+                    "source": row["source"],
+                    "policy": policies[row["role"]],
+                }
+                for row in rows
+            }
+            if not request.execution.model_probe:
+                prices = {
+                    key: Decimal(value["maximum"]) for key, value in roles.items()
+                }
+                per_case = (
+                    Decimal(request.execution.budget.limit) / sum(c[2] for c in counts)
+                ).quantize(Decimal("0.000001"), rounding=ROUND_DOWN)
+                costs = [
+                    (
+                        prices[EXECUTOR.id] * execute
+                        + prices.get(REVIEWER.id, Decimal(0)) * review,
+                        repetitions,
+                    )
+                    for execute, review, repetitions in counts
+                ]
+                maximum = str(sum(cost * n for cost, n in costs))
+                if any(cost > per_case for cost, n in costs):
+                    issues.append("budget_exceeded")
+            if not issues:
+                sid = str(sandbox["id"])
+                approved = dict(
+                    basis=fingerprint([request_digest, sid, roles, counts]),
+                    sandbox_id=sid,
+                    roles=roles,
+                )
+    return TrialModelPreview.model_validate(
+        dict(
+            request_digest=request_digest,
+            approval=approved,
+            rows=rows,
+            issues=issues,
+            maximum=maximum,
+        )
+    )
+
+
+async def check_models(service, owner, request, dependencies):
+    supplied = request.execution.models
+    review = await review_models(
+        service, owner, request, supplied.choices() if supplied else {}, dependencies
+    )
+    if "budget_exceeded" in review.issues:
+        raise CapabilityError("Trial model cost exceeds the approved case budget")
+    if review.issues or supplied != review.approval:
+        raise CapabilityError(
+            "Review the original case, model account and price before starting"
+        )
+
+
+def pins(approval, session):
+    if approval is None or str(approval.sandbox_id) != str(session["sandbox_id"]):
+        raise CapabilityError(
+            "Trial model approval is missing or belongs to another sandbox"
+        )
+    return {
+        key: role.model_dump(
+            mode="json",
+            include={
+                "provider",
+                "model",
+                "credential_id",
+                "revision",
+                "connection_name",
+                "role_version",
+                "source",
+            },
+        )
+        for key, role in approval.roles.items()
+    }
+
+
+def check_route(approval, role, quote):
+    item = approval.roles.get(role) if approval else None
+    if not item or item.policy != fingerprint(quote):
+        raise CapabilityError("The approved trial route or tariff changed")
+
+
+async def probe_assignment(repo, task, assignment):
+    """Pin only the model from this accepted run. Dispatch rechecks the mount."""
+    from app.domain.workbench.ai_roles import DEFAULT_MODEL, RoleUnavailable
+    from app.domain.workbench.formal_execution import snapshot_for_task
+    from app.domain.workbench.review_routes import ModelConnection
+
+    snapshot = snapshot_for_task(task)
+    models = snapshot.models
+    if (
+        snapshot.caller != "model"
+        or not models
+        or set(models.roles) != {EXECUTOR.id}
+        or assignment.ai_role != EXECUTOR.id
+    ):
+        raise RoleUnavailable()
+    role = models.roles["executor"]
+    if role.role_version != assignment.role_version:
+        raise RoleUnavailable()
+    owner = str(task["owner_actor_id"])
+    session = await repo.get_session(str(task["session_id"]), owner_actor_id=owner)
+    if str(models.sandbox_id) != str(session["sandbox_id"]):
+        raise RoleUnavailable()
+    sandbox = await repo.get_sandbox(str(models.sandbox_id), owner_actor_id=owner)
+    connection = None
+    if role.credential_id:
+        connection = ModelConnection(
+            credential_id=role.credential_id, provider=role.provider, model=role.model
+        )
+    elif role.source != "default" or (role.provider, role.model) != (
+        DEFAULT_MODEL.provider,
+        DEFAULT_MODEL.model,
+    ):
+        raise RoleUnavailable()
+    return assignment.bind_turn(
+        connection,
+        source=role.source,
+        revision=role.revision,
+        basis=models.basis.removeprefix("sha256:"),
+        sandbox_revision=str(sandbox["provision_revision"]),
+    )

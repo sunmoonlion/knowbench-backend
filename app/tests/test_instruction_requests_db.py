@@ -81,6 +81,43 @@ async def setup(
                 base_url=credential_url,
             )
         if author_trial is None:
+            from app.domain.workbench.ai_roles import EXECUTOR
+            from app.domain.workbench.formal_method_execution_generated import (
+                TrialModels,
+                fingerprint,
+            )
+
+            quote = {
+                **route.quote(prices),
+                "credential_id": cred["id"],
+                "model_source": "default",
+                "credential_revision": 1,
+                "role_version": EXECUTOR.version,
+            }
+            approval = TrialModels.model_validate(
+                dict(
+                    sandbox_id=sandbox,
+                    basis=snapshot.request_digest,
+                    roles={
+                        "executor": dict(
+                            provider=route.provider,
+                            model=route.model,
+                            credential_id=cred["id"],
+                            connection_name="fixture",
+                            revision=1,
+                            source="default",
+                            role_version=EXECUTOR.version,
+                            policy=fingerprint(quote),
+                            maximum=quote["maximum"],
+                            currency=quote["currency"],
+                            price_as_of=quote["as_of"],
+                            family=None,
+                            destination=route.base_url + "/responses",
+                        )
+                    },
+                )
+            )
+            snapshot = snapshot.model_copy(update={"models": approval})
             led = Ledger(repo)
             task = (
                 await led.handover(
@@ -246,13 +283,21 @@ async def test_lost_response_and_cancellation_keep_budget_until_late_bill(db):
         )
 
 
-async def test_budget_route_account_source_and_output_rechecked_before_claim(db):
+async def test_short_budget_does_not_permit_cheaper_unconfirmed_tariff(db):
     host, task, cred, original = await setup(db, budget="0.049")
     async with host() as svc:
         with pytest.raises(BudgetExhausted):
             await svc.open(OWNER, task, caller="knowlab")
         assert not await svc.repo.list_attempts(task)
+    async with host(replace(ROUTE, context_tokens=1000)) as svc:
+        with pytest.raises(CapabilityError, match="tariff"):
+            await svc.open(OWNER, task, caller="knowlab")
+        assert not await svc.repo.list_attempts(task)
+
+
+async def test_route_account_source_and_output_rechecked_before_claim(db):
     route = replace(ROUTE, context_tokens=1000)
+    host, task, cred, original = await setup(db, route=route)
     async with host(route) as svc:
         attempt = await svc.open(OWNER, task, caller="knowlab")
 
@@ -267,7 +312,7 @@ async def test_budget_route_account_source_and_output_rechecked_before_claim(db)
             body=body,
         )
 
-    async with host() as svc:
+    async with host(ROUTE) as svc:
         with pytest.raises(CapabilityError):
             await claim(svc)
     async with host(route, licenses=()) as svc:

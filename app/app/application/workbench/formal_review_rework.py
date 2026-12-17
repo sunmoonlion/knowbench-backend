@@ -3,6 +3,7 @@
 from decimal import Decimal
 
 from app.application.workbench.instruction_models import resolve_models
+from app.application.workbench.trial_models import check_route, pins
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.errors import InteractionRejected, WorkbenchError
 from app.domain.workbench.formal_execution import host_snapshot, invocation_definition
@@ -68,12 +69,19 @@ async def after_comparison(
                     )
                     currency = task["budget"]["currency"]
                     next_models = await resolve_models(
-                        svc, owner, session, currency, requirement=requirement
+                        svc,
+                        owner,
+                        session,
+                        currency,
+                        requirement=requirement,
+                        frozen=pins(snapshot.models, session),
                     )
                     producer, reviewer = (
                         next_models.route(False),
                         next_models.route(True),
                     )
+                    check_route(snapshot.models, "executor", producer)
+                    check_route(snapshot.models, "reviewer", reviewer)
                     maximum = Decimal(producer["maximum"]) + 2 * Decimal(
                         reviewer["maximum"]
                     )

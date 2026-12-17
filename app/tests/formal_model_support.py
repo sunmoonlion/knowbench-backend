@@ -321,7 +321,11 @@ async def model_runner(db, fake, request, factory, sandbox):
                 ),
                 {"url": f"ws://127.0.0.1:{fake.port}", "id": sandbox},
             )
-        await FormalExecutions(repo, factory(repo)).accept(request, caller="knowlab")
+        from trial_model_fixture import approve_models
+
+        service = FormalExecutions(repo, factory(repo))
+        request = await approve_models(service, request)
+        await service.accept(request, caller="knowlab")
     runner = build_runner(
         db,
         publisher=RedisPublisher(None, "test"),

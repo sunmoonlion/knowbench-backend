@@ -39,7 +39,7 @@ from app.domain.workbench.formal_method_execution_generated import (
 )
 from app.domain.workbench.resource_permissions import ResourceDecision
 from app.domain.workbench.script_contract_generated import ScriptContainerMeter
-from app.domain.workbench.script_pricing import ScriptTariff
+from app.domain.workbench.script_pricing import ScriptTariff, rated_usage
 from app.infrastructure.workbench.repository import WorkbenchRepository
 from app.infrastructure.workbench.skill_executor import SkillExecutor
 
@@ -59,6 +59,35 @@ time.sleep(1)
 value = json.loads((Path(os.environ["SUNMOON_INPUT_DIR"])/"arguments.json").read_text())
 (Path(os.environ["SUNMOON_OUTPUT_DIR"])/"result.json").write_text(json.dumps({"receipt":value["to"]}))
 """
+
+
+def check_script_charge(entry):
+    # At one cent per second, each 100 µs costs one millionth of a yuan.
+    usage = entry["script_evidence"]
+    meter = ScriptContainerMeter.model_validate(usage["meter"])
+    assert meter.finished_at is not None
+    micros = (meter.finished_at - meter.started_at) // timedelta(microseconds=1)
+    assert Decimal(usage["seconds"]) == Decimal(micros) / 1_000_000
+    assert entry["amount"] == Decimal((micros + 50) // 100) / 1_000_000
+
+
+@pytest.mark.parametrize(
+    ("micros", "expected"),
+    [(1147698, "0.011477"), (1000049, "0.010000"), (1000050, "0.010001")],
+)
+def test_script_cost_rounds_once_at_six_places(micros, expected):
+    begin = datetime(2026, 1, 1, tzinfo=UTC)
+    meter = ScriptContainerMeter(
+        run_id=uuid4(),
+        job_uid=uuid4(),
+        pod_uid=uuid4(),
+        container_id="test/container",
+        started_at=begin,
+        finished_at=begin + timedelta(microseconds=micros),
+    )
+    amount, evidence = rated_usage(TARIFF.quote(), meter.run_id, meter)
+    assert amount == Decimal(expected)
+    check_script_charge({"amount": amount, "script_evidence": evidence})
 
 
 class Executor:
@@ -627,10 +656,7 @@ async def mixed_expert(
                 entries = await repo.script_budget_entries(cid)
                 usage = entries["consume"]["script_evidence"]
                 assert usage["meter"]["run_id"] == cid
-                assert (
-                    entries["consume"]["amount"]
-                    == Decimal(usage["seconds"]) * TARIFF.per_container_second
-                )
+                check_script_charge(entries["consume"])
                 assert entries["consume"]["amount"] > 0
                 if isinstance(executor, Executor):
                     assert str(entries["consume"]["amount"]) == "0.040000"
@@ -939,7 +965,7 @@ async def test_real_container_settlement_after_start(db, monkeypatch, terminate)
         charged = entries["consume"]
         seconds = Decimal(charged["script_evidence"]["seconds"])
         assert seconds > 0 and (terminate != "cancel" or seconds < 25)
-        assert charged["amount"] == seconds * TARIFF.per_container_second
+        check_script_charge(charged)
         assert (
             entries["release"]["amount"] + charged["amount"]
             == entries["reserve"]["amount"]

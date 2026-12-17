@@ -47,7 +47,7 @@ class Assignment(BaseModel):
         self,
         connection: ModelConnection | None,
         *,
-        source: Literal["default", "personal", "turn"],
+        source: Literal["default", "personal", "turn", "task"],
         revision: int | None,
         basis: str,
         sandbox_revision: str,

@@ -1,0 +1,2756 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.sunmoonai.com/knowlab/formal-method/v1/model-review.schema.json",
+  "$defs": {
+    "AccessRequirement": {
+      "additionalProperties": false,
+      "description": "Business permission, independent of installation IDs and tool names.\n\nFirst supported scope: connector operations with exact resource sets and\ntop-level outbound argument fields. Unsupported expressions are rejected.\nThis declaration is a ceiling, not authorization by the account owner.",
+      "properties": {
+        "requirement_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Requirement Id",
+          "type": "string"
+        },
+        "capability_ref": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Capability Ref",
+          "type": "string"
+        },
+        "version": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Version",
+          "type": "string"
+        },
+        "operations": {
+          "items": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 30,
+          "minItems": 1,
+          "title": "Operations",
+          "type": "array"
+        },
+        "resources": {
+          "items": {
+            "$ref": "#/$defs/ResourceScope"
+          },
+          "maxItems": 30,
+          "title": "Resources",
+          "type": "array"
+        },
+        "data_transfer": {
+          "$ref": "#/$defs/DataTransfer"
+        },
+        "required_when": {
+          "default": "always",
+          "enum": [
+            "always",
+            "when_selected"
+          ],
+          "title": "Required When",
+          "type": "string"
+        },
+        "on_unavailable": {
+          "default": "pause",
+          "enum": [
+            "pause",
+            "fail",
+            "skip_optional"
+          ],
+          "title": "On Unavailable",
+          "type": "string"
+        },
+        "origin_steps": {
+          "default": [],
+          "items": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 100,
+          "title": "Origin Steps",
+          "type": "array"
+        }
+      },
+      "required": [
+        "requirement_id",
+        "capability_ref",
+        "version",
+        "operations",
+        "resources",
+        "data_transfer"
+      ],
+      "title": "AccessRequirement",
+      "type": "object"
+    },
+    "ApprovalRule": {
+      "additionalProperties": false,
+      "properties": {
+        "requirement_id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Requirement Id",
+          "type": "string"
+        },
+        "operations": {
+          "items": {
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 30,
+          "minItems": 1,
+          "title": "Operations",
+          "type": "array"
+        },
+        "when": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "When",
+          "type": "string"
+        },
+        "preview": {
+          "items": {
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 100,
+          "minItems": 1,
+          "title": "Preview",
+          "type": "array"
+        },
+        "on_denied": {
+          "enum": [
+            "pause",
+            "fail"
+          ],
+          "title": "On Denied",
+          "type": "string"
+        },
+        "scope": {
+          "default": "per_action",
+          "enum": [
+            "envelope",
+            "per_action"
+          ],
+          "title": "Scope",
+          "type": "string"
+        }
+      },
+      "required": [
+        "requirement_id",
+        "operations",
+        "when",
+        "preview",
+        "on_denied"
+      ],
+      "title": "ApprovalRule",
+      "type": "object"
+    },
+    "ApproxAssertion": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "approx",
+          "title": "Kind",
+          "type": "string"
+        },
+        "pointer": {
+          "maxLength": 512,
+          "pattern": "^(?:/(?:[^~/]|~[01])*)*$",
+          "title": "Pointer",
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Value"
+        },
+        "absolute_tolerance": {
+          "minimum": 0,
+          "title": "Absolute Tolerance",
+          "type": "number"
+        }
+      },
+      "required": [
+        "kind",
+        "pointer",
+        "value",
+        "absolute_tolerance"
+      ],
+      "title": "ApproxAssertion",
+      "type": "object"
+    },
+    "Budget": {
+      "additionalProperties": false,
+      "properties": {
+        "limit": {
+          "pattern": "^[0-9]{1,6}(\\.[0-9]{1,2})?$",
+          "title": "Limit",
+          "type": "string"
+        },
+        "currency": {
+          "const": "CNY",
+          "default": "CNY",
+          "title": "Currency",
+          "type": "string"
+        }
+      },
+      "required": [
+        "limit"
+      ],
+      "title": "Budget",
+      "type": "object"
+    },
+    "CallerValue": {
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "const": "caller",
+          "title": "Source",
+          "type": "string"
+        },
+        "name": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "lens": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectionLens"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "caller_slot": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ValueSlot"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "source",
+        "name"
+      ],
+      "title": "CallerValue",
+      "type": "object"
+    },
+    "CandidateCase": {
+      "additionalProperties": false,
+      "properties": {
+        "equals": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Equals",
+          "type": "string"
+        },
+        "candidate": {
+          "$ref": "#/$defs/MethodRef"
+        }
+      },
+      "required": [
+        "equals",
+        "candidate"
+      ],
+      "title": "CandidateCase",
+      "type": "object"
+    },
+    "CandidateChoice": {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Input",
+          "type": "string"
+        },
+        "cases": {
+          "items": {
+            "$ref": "#/$defs/CandidateCase"
+          },
+          "maxItems": 8,
+          "minItems": 2,
+          "title": "Cases",
+          "type": "array"
+        }
+      },
+      "required": [
+        "input",
+        "cases"
+      ],
+      "title": "CandidateChoice",
+      "type": "object"
+    },
+    "CapabilityDeclaration": {
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Title",
+          "type": "string"
+        },
+        "purpose": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Purpose",
+          "type": "string"
+        },
+        "applies_when": {
+          "items": {
+            "maxLength": 20000,
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "maxItems": 30,
+          "minItems": 1,
+          "title": "Applies When",
+          "type": "array"
+        },
+        "excludes": {
+          "items": {
+            "maxLength": 20000,
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "maxItems": 30,
+          "title": "Excludes",
+          "type": "array"
+        },
+        "promises": {
+          "maxProperties": 30,
+          "minProperties": 1,
+          "patternProperties": {
+            "^[A-Za-z][A-Za-z0-9_-]{0,63}$": {
+              "maxLength": 20000,
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          "title": "Promises",
+          "type": "object"
+        },
+        "conditions": {
+          "maxProperties": 30,
+          "patternProperties": {
+            "^[A-Za-z][A-Za-z0-9_-]{0,63}$": {
+              "$ref": "#/$defs/PromiseCondition"
+            }
+          },
+          "title": "Conditions",
+          "type": "object"
+        }
+      },
+      "required": [
+        "title",
+        "purpose",
+        "applies_when",
+        "excludes",
+        "promises"
+      ],
+      "title": "CapabilityDeclaration",
+      "type": "object"
+    },
+    "CollaborationStep": {
+      "additionalProperties": false,
+      "properties": {
+        "comparison": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReviewComparison"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "review_requirements": {
+          "additionalProperties": false,
+          "maxProperties": 100,
+          "patternProperties": {
+            "^[A-Za-z][A-Za-z0-9_-]{0,63}$": {
+              "enum": [
+                "isolated_reviewer",
+                "different_model_family"
+              ],
+              "type": "string"
+            }
+          },
+          "title": "Review Requirements",
+          "type": "object"
+        },
+        "isolation_group": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Isolation Group"
+        },
+        "handoff_from": {
+          "default": [],
+          "items": {
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 100,
+          "title": "Handoff From",
+          "type": "array"
+        }
+      },
+      "title": "CollaborationStep",
+      "type": "object"
+    },
+    "CollectPack": {
+      "additionalProperties": false,
+      "description": "Pack homogeneous or subtype-compatible predecessor outputs into a typed array.",
+      "properties": {
+        "source": {
+          "const": "collect_pack",
+          "title": "Source",
+          "type": "string"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/PackMember"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "title": "Items",
+          "type": "array"
+        }
+      },
+      "required": [
+        "source",
+        "items"
+      ],
+      "title": "CollectPack",
+      "type": "object"
+    },
+    "CollectionCoverageCheck": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "collection_coverage",
+          "title": "Kind",
+          "type": "string"
+        },
+        "items_pointer": {
+          "maxLength": 512,
+          "pattern": "^(?:/(?:[^~/]|~[01])*)*$",
+          "title": "Items Pointer",
+          "type": "string"
+        },
+        "key_field": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Key Field",
+          "type": "string"
+        },
+        "expected_keys_input_slot": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Expected Keys Input Slot",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "items_pointer",
+        "key_field",
+        "expected_keys_input_slot"
+      ],
+      "title": "CollectionCoverageCheck",
+      "type": "object"
+    },
+    "ContainsAssertion": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "contains",
+          "title": "Kind",
+          "type": "string"
+        },
+        "pointer": {
+          "maxLength": 512,
+          "pattern": "^(?:/(?:[^~/]|~[01])*)*$",
+          "title": "Pointer",
+          "type": "string"
+        },
+        "value": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Value",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "pointer",
+        "value"
+      ],
+      "title": "ContainsAssertion",
+      "type": "object"
+    },
+    "DataTransfer": {
+      "additionalProperties": false,
+      "properties": {
+        "destination": {
+          "maxLength": 1000,
+          "minLength": 8,
+          "title": "Destination",
+          "type": "string"
+        },
+        "argument_fields": {
+          "items": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 100,
+          "title": "Argument Fields",
+          "type": "array"
+        },
+        "purpose": {
+          "maxLength": 2000,
+          "minLength": 1,
+          "title": "Purpose",
+          "type": "string"
+        }
+      },
+      "required": [
+        "destination",
+        "argument_fields",
+        "purpose"
+      ],
+      "title": "DataTransfer",
+      "type": "object"
+    },
+    "EqualsAssertion": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "equals",
+          "title": "Kind",
+          "type": "string"
+        },
+        "pointer": {
+          "maxLength": 512,
+          "pattern": "^(?:/(?:[^~/]|~[01])*)*$",
+          "title": "Pointer",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/JsonValue"
+        }
+      },
+      "required": [
+        "kind",
+        "pointer",
+        "value"
+      ],
+      "title": "EqualsAssertion",
+      "type": "object"
+    },
+    "Export": {
+      "additionalProperties": false,
+      "properties": {
+        "step": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Step",
+          "type": "string"
+        },
+        "output": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Output",
+          "type": "string"
+        },
+        "always_present": {
+          "title": "Always Present",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "step",
+        "output",
+        "always_present"
+      ],
+      "title": "Export",
+      "type": "object"
+    },
+    "FormalCaseExpectation": {
+      "additionalProperties": false,
+      "properties": {
+        "outcome": {
+          "enum": [
+            "succeeded",
+            "rejected"
+          ],
+          "title": "Outcome",
+          "type": "string"
+        },
+        "rejection_code": {
+          "anyOf": [
+            {
+              "enum": [
+                "authorization_denied",
+                "approval_denied",
+                "input_invalid"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rejection Code"
+        },
+        "assertions": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "approx": "#/$defs/ApproxAssertion",
+                "contains": "#/$defs/ContainsAssertion",
+                "equals": "#/$defs/EqualsAssertion"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/EqualsAssertion"
+              },
+              {
+                "$ref": "#/$defs/ApproxAssertion"
+              },
+              {
+                "$ref": "#/$defs/ContainsAssertion"
+              }
+            ]
+          },
+          "maxItems": 64,
+          "title": "Assertions",
+          "type": "array"
+        }
+      },
+      "required": [
+        "outcome",
+        "assertions"
+      ],
+      "title": "FormalCaseExpectation",
+      "type": "object"
+    },
+    "FormalCaseInput": {
+      "additionalProperties": false,
+      "properties": {
+        "values": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "maxProperties": 100,
+          "title": "Values",
+          "type": "object"
+        },
+        "model_prompt": {
+          "anyOf": [
+            {
+              "maxLength": 4000,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model Prompt"
+        }
+      },
+      "required": [
+        "values"
+      ],
+      "title": "FormalCaseInput",
+      "type": "object"
+    },
+    "FormalExecutionCase": {
+      "additionalProperties": false,
+      "properties": {
+        "covers_promises": {
+          "default": [],
+          "items": {
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 30,
+          "title": "Covers Promises",
+          "type": "array"
+        },
+        "case_id": {
+          "pattern": "^[A-Za-z0-9_-]{1,48}$",
+          "title": "Case Id",
+          "type": "string"
+        },
+        "caller": {
+          "default": "host",
+          "enum": [
+            "host",
+            "model"
+          ],
+          "title": "Caller",
+          "type": "string"
+        },
+        "input": {
+          "$ref": "#/$defs/FormalCaseInput"
+        },
+        "repetitions": {
+          "maximum": 10,
+          "minimum": 1,
+          "title": "Repetitions",
+          "type": "integer"
+        },
+        "minimum_passes": {
+          "maximum": 10,
+          "minimum": 1,
+          "title": "Minimum Passes",
+          "type": "integer"
+        },
+        "expected": {
+          "$ref": "#/$defs/FormalCaseExpectation"
+        }
+      },
+      "required": [
+        "case_id",
+        "input",
+        "repetitions",
+        "minimum_passes",
+        "expected"
+      ],
+      "title": "FormalExecutionCase",
+      "type": "object"
+    },
+    "FormalExecutionSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "models": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TrialModels"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "suite": {
+          "$ref": "#/$defs/FormalTestSuite"
+        },
+        "runner": {
+          "$ref": "#/$defs/Runner"
+        },
+        "budget": {
+          "$ref": "#/$defs/Budget"
+        },
+        "timeout_seconds": {
+          "maximum": 86400,
+          "minimum": 60,
+          "title": "Timeout Seconds",
+          "type": "integer"
+        },
+        "max_wait_seconds": {
+          "maximum": 604800,
+          "minimum": 60,
+          "title": "Max Wait Seconds",
+          "type": "integer"
+        },
+        "model_probe": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelProbeLimits"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "suite",
+        "runner",
+        "budget",
+        "timeout_seconds",
+        "max_wait_seconds"
+      ],
+      "title": "FormalExecutionSpec",
+      "type": "object"
+    },
+    "FormalMethodDefinition": {
+      "additionalProperties": false,
+      "properties": {
+        "contract": {
+          "const": "knowlab/formal-method/v1",
+          "title": "Contract",
+          "type": "string"
+        },
+        "capability_declaration": {
+          "$ref": "#/$defs/CapabilityDeclaration"
+        },
+        "access_requirements": {
+          "items": {
+            "$ref": "#/$defs/AccessRequirement"
+          },
+          "maxItems": 100,
+          "title": "Access Requirements",
+          "type": "array"
+        },
+        "procedure": {
+          "discriminator": {
+            "mapping": {
+              "direct": "#/$defs/ToolProcedure",
+              "orchestration": "#/$defs/Orchestration"
+            },
+            "propertyName": "kind"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ToolProcedure"
+            },
+            {
+              "$ref": "#/$defs/Orchestration"
+            }
+          ],
+          "title": "Procedure"
+        },
+        "how_to_validate": {
+          "items": {
+            "$ref": "#/$defs/ValidationRule"
+          },
+          "maxItems": 100,
+          "minItems": 1,
+          "title": "How To Validate",
+          "type": "array"
+        },
+        "what_requires_approval": {
+          "items": {
+            "$ref": "#/$defs/ApprovalRule"
+          },
+          "maxItems": 100,
+          "title": "What Requires Approval",
+          "type": "array"
+        }
+      },
+      "required": [
+        "contract",
+        "capability_declaration",
+        "access_requirements",
+        "procedure",
+        "how_to_validate",
+        "what_requires_approval"
+      ],
+      "title": "FormalMethodDefinition",
+      "type": "object"
+    },
+    "FormalMethodDraft": {
+      "additionalProperties": false,
+      "properties": {
+        "definition": {
+          "$ref": "#/$defs/FormalMethodDefinition"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FormalMethodSource"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "allowed_callers": {
+          "items": {
+            "enum": [
+              "host",
+              "model"
+            ],
+            "type": "string"
+          },
+          "maxItems": 2,
+          "minItems": 1,
+          "title": "Allowed Callers",
+          "type": "array"
+        },
+        "variant": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MethodVariantBinding"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "definition",
+        "source",
+        "allowed_callers"
+      ],
+      "title": "FormalMethodDraft",
+      "type": "object"
+    },
+    "FormalMethodExecutionRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "contract": {
+          "const": "knowlab/formal-method-execution/v1",
+          "title": "Contract",
+          "type": "string"
+        },
+        "run_id": {
+          "format": "uuid",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "owner_subject": {
+          "maxLength": 512,
+          "minLength": 1,
+          "title": "Owner Subject",
+          "type": "string"
+        },
+        "request_id": {
+          "format": "uuid",
+          "title": "Request Id",
+          "type": "string"
+        },
+        "workdraft_id": {
+          "format": "uuid",
+          "title": "Workdraft Id",
+          "type": "string"
+        },
+        "revision": {
+          "minimum": 1,
+          "title": "Revision",
+          "type": "integer"
+        },
+        "method_id": {
+          "format": "uuid",
+          "title": "Method Id",
+          "type": "string"
+        },
+        "draft": {
+          "$ref": "#/$defs/FormalMethodDraft"
+        },
+        "dependencies": {
+          "items": {
+            "$ref": "#/$defs/MethodRef"
+          },
+          "maxItems": 1000,
+          "title": "Dependencies",
+          "type": "array"
+        },
+        "execution": {
+          "$ref": "#/$defs/FormalExecutionSpec"
+        }
+      },
+      "required": [
+        "contract",
+        "run_id",
+        "owner_subject",
+        "request_id",
+        "workdraft_id",
+        "revision",
+        "method_id",
+        "draft",
+        "dependencies",
+        "execution"
+      ],
+      "title": "FormalMethodExecutionRequest",
+      "type": "object"
+    },
+    "FormalMethodSource": {
+      "additionalProperties": false,
+      "properties": {
+        "asset_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Asset Id"
+        },
+        "asset_revision": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Asset Revision"
+        },
+        "kind": {
+          "enum": [
+            "platform",
+            "mcp",
+            "a2a",
+            "skill_instruction",
+            "skill_script",
+            "service_function",
+            "registered_script",
+            "registered_instruction"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "source": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Source",
+          "type": "string"
+        },
+        "version": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Version",
+          "type": "string"
+        },
+        "digest": {
+          "pattern": "^sha256:[a-f0-9]{64}$",
+          "title": "Digest",
+          "type": "string"
+        },
+        "entry": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Entry",
+          "type": "string"
+        },
+        "license_basis": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "License Basis",
+          "type": "string"
+        },
+        "delivery_terms": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SkillDeliveryTerms"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "asset_id",
+        "asset_revision",
+        "kind",
+        "source",
+        "version",
+        "digest",
+        "entry",
+        "license_basis"
+      ],
+      "title": "FormalMethodSource",
+      "type": "object"
+    },
+    "FormalTestSuite": {
+      "additionalProperties": false,
+      "properties": {
+        "suite_id": {
+          "format": "uuid",
+          "title": "Suite Id",
+          "type": "string"
+        },
+        "version": {
+          "minimum": 1,
+          "title": "Version",
+          "type": "integer"
+        },
+        "cases": {
+          "items": {
+            "$ref": "#/$defs/FormalExecutionCase"
+          },
+          "maxItems": 50,
+          "minItems": 1,
+          "title": "Cases",
+          "type": "array"
+        },
+        "digest": {
+          "pattern": "^sha256:[a-f0-9]{64}$",
+          "title": "Digest",
+          "type": "string"
+        }
+      },
+      "required": [
+        "suite_id",
+        "version",
+        "cases",
+        "digest"
+      ],
+      "title": "FormalTestSuite",
+      "type": "object"
+    },
+    "ImplementationRef": {
+      "additionalProperties": false,
+      "description": "A portable source, never an author's credential or private connection ID.",
+      "properties": {
+        "kind": {
+          "enum": [
+            "platform",
+            "mcp",
+            "a2a",
+            "skill_instruction",
+            "skill_script",
+            "service_function",
+            "registered_script",
+            "registered_instruction"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "source": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Source",
+          "type": "string"
+        },
+        "version": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Version",
+          "type": "string"
+        },
+        "digest": {
+          "pattern": "^sha256:[a-f0-9]{64}$",
+          "title": "Digest",
+          "type": "string"
+        },
+        "entry": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Entry",
+          "type": "string"
+        },
+        "requirement_ids": {
+          "items": {
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 30,
+          "title": "Requirement Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "source",
+        "version",
+        "digest",
+        "entry",
+        "requirement_ids"
+      ],
+      "title": "ImplementationRef",
+      "type": "object"
+    },
+    "JsonValue": {},
+    "LiteralValue": {
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "const": "literal",
+          "title": "Source",
+          "type": "string"
+        },
+        "value": {
+          "title": "Value"
+        }
+      },
+      "required": [
+        "source",
+        "value"
+      ],
+      "title": "LiteralValue",
+      "type": "object"
+    },
+    "MethodRef": {
+      "additionalProperties": false,
+      "properties": {
+        "method_id": {
+          "format": "uuid",
+          "title": "Method Id",
+          "type": "string"
+        },
+        "version": {
+          "minimum": 1,
+          "title": "Version",
+          "type": "integer"
+        },
+        "digest": {
+          "pattern": "^sha256:[a-f0-9]{64}$",
+          "title": "Digest",
+          "type": "string"
+        }
+      },
+      "required": [
+        "method_id",
+        "version",
+        "digest"
+      ],
+      "title": "MethodRef",
+      "type": "object"
+    },
+    "MethodStep": {
+      "additionalProperties": false,
+      "properties": {
+        "candidate_choice": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CandidateChoice"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "artifact_guard": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VerifiedArtifactGuard"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "step_batch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ObjectBatch"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "candidates": {
+          "items": {
+            "$ref": "#/$defs/MethodRef"
+          },
+          "maxItems": 100,
+          "minItems": 1,
+          "title": "Candidates",
+          "type": "array"
+        },
+        "select_when": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Select When",
+          "type": "string"
+        },
+        "required_when": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Required When",
+          "type": "string"
+        },
+        "always_required": {
+          "title": "Always Required",
+          "type": "boolean"
+        },
+        "depends_on": {
+          "items": {
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 100,
+          "title": "Depends On",
+          "type": "array"
+        },
+        "inputs": {
+          "maxProperties": 100,
+          "patternProperties": {
+            "^[A-Za-z][A-Za-z0-9_-]{0,63}$": {
+              "$ref": "#/$defs/StepInput"
+            }
+          },
+          "title": "Inputs",
+          "type": "object"
+        },
+        "outputs": {
+          "maxProperties": 100,
+          "minProperties": 1,
+          "patternProperties": {
+            "^[A-Za-z][A-Za-z0-9_-]{0,63}$": {
+              "$ref": "#/$defs/ValueSlot"
+            }
+          },
+          "title": "Outputs",
+          "type": "object"
+        },
+        "on_failure": {
+          "enum": [
+            "pause",
+            "fail"
+          ],
+          "title": "On Failure",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "candidates",
+        "select_when",
+        "required_when",
+        "always_required",
+        "depends_on",
+        "inputs",
+        "outputs",
+        "on_failure"
+      ],
+      "title": "MethodStep",
+      "type": "object"
+    },
+    "MethodVariantBinding": {
+      "additionalProperties": false,
+      "description": "First-class wire binding linking a thin expert wrapper to its parent tool.",
+      "properties": {
+        "variant_of": {
+          "$ref": "#/$defs/MethodRef"
+        },
+        "variant_kind": {
+          "enum": [
+            "direct",
+            "supply"
+          ],
+          "title": "Variant Kind",
+          "type": "string"
+        },
+        "label": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Label",
+          "type": "string"
+        },
+        "supply_recipe": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SupplyRecipeSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "variant_of",
+        "variant_kind",
+        "label"
+      ],
+      "title": "MethodVariantBinding",
+      "type": "object"
+    },
+    "ModelProbeLimits": {
+      "additionalProperties": false,
+      "description": "Outer caller limits, independent of the method's zero internal model turns.\n\nA Codex turn can contain several inference requests; every usage report counts.",
+      "properties": {
+        "max_turns": {
+          "maximum": 1,
+          "minimum": 1,
+          "title": "Max Turns",
+          "type": "integer"
+        },
+        "max_method_calls": {
+          "maximum": 1,
+          "minimum": 1,
+          "title": "Max Method Calls",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "max_turns",
+        "max_method_calls"
+      ],
+      "title": "ModelProbeLimits",
+      "type": "object"
+    },
+    "NumericIdentityCheck": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "numeric_identity",
+          "title": "Kind",
+          "type": "string"
+        },
+        "lhs_pointer": {
+          "maxLength": 512,
+          "pattern": "^(?:/(?:[^~/]|~[01])*)*$",
+          "title": "Lhs Pointer",
+          "type": "string"
+        },
+        "rhs_pointer": {
+          "maxLength": 512,
+          "pattern": "^(?:/(?:[^~/]|~[01])*)*$",
+          "title": "Rhs Pointer",
+          "type": "string"
+        },
+        "tolerance": {
+          "default": 0.0,
+          "minimum": 0,
+          "title": "Tolerance",
+          "type": "number"
+        }
+      },
+      "required": [
+        "kind",
+        "lhs_pointer",
+        "rhs_pointer"
+      ],
+      "title": "NumericIdentityCheck",
+      "type": "object"
+    },
+    "ObjectBatch": {
+      "additionalProperties": false,
+      "properties": {
+        "max_objects": {
+          "maximum": 99,
+          "minimum": 1,
+          "title": "Max Objects",
+          "type": "integer"
+        },
+        "on_missing": {
+          "enum": [
+            "stop",
+            "request_partial"
+          ],
+          "title": "On Missing",
+          "type": "string"
+        }
+      },
+      "required": [
+        "max_objects",
+        "on_missing"
+      ],
+      "title": "ObjectBatch",
+      "type": "object"
+    },
+    "ObjectItem": {
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "const": "object_item",
+          "title": "Source",
+          "type": "string"
+        },
+        "name": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "name"
+      ],
+      "title": "ObjectItem",
+      "type": "object"
+    },
+    "ObjectRows": {
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "const": "object_rows",
+          "title": "Source",
+          "type": "string"
+        },
+        "step": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Step",
+          "type": "string"
+        },
+        "output": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Output",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "step",
+        "output"
+      ],
+      "title": "ObjectRows",
+      "type": "object"
+    },
+    "Orchestration": {
+      "additionalProperties": false,
+      "properties": {
+        "object_batch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ObjectBatch"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "collaboration": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "maxProperties": 100,
+              "minProperties": 1,
+              "patternProperties": {
+                "^[A-Za-z][A-Za-z0-9_-]{0,63}$": {
+                  "$ref": "#/$defs/CollaborationStep"
+                }
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Collaboration"
+        },
+        "kind": {
+          "const": "orchestration",
+          "title": "Kind",
+          "type": "string"
+        },
+        "instructions": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Instructions",
+          "type": "string"
+        },
+        "steps": {
+          "items": {
+            "$ref": "#/$defs/MethodStep"
+          },
+          "maxItems": 100,
+          "minItems": 1,
+          "title": "Steps",
+          "type": "array"
+        },
+        "exports": {
+          "maxProperties": 100,
+          "minProperties": 1,
+          "patternProperties": {
+            "^[A-Za-z][A-Za-z0-9_-]{0,63}$": {
+              "$ref": "#/$defs/Export"
+            }
+          },
+          "title": "Exports",
+          "type": "object"
+        },
+        "max_depth": {
+          "maximum": 16,
+          "minimum": 1,
+          "title": "Max Depth",
+          "type": "integer"
+        },
+        "max_expansions": {
+          "maximum": 1000,
+          "minimum": 1,
+          "title": "Max Expansions",
+          "type": "integer"
+        },
+        "max_steps": {
+          "maximum": 1000,
+          "minimum": 1,
+          "title": "Max Steps",
+          "type": "integer"
+        },
+        "max_replans": {
+          "maximum": 10,
+          "minimum": 0,
+          "title": "Max Replans",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "instructions",
+        "steps",
+        "exports",
+        "max_depth",
+        "max_expansions",
+        "max_steps",
+        "max_replans"
+      ],
+      "title": "Orchestration",
+      "type": "object"
+    },
+    "PackMember": {
+      "additionalProperties": false,
+      "properties": {
+        "tag": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Tag",
+          "type": "string"
+        },
+        "step": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Step",
+          "type": "string"
+        },
+        "output": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Output",
+          "type": "string"
+        },
+        "allow_skipped": {
+          "default": false,
+          "title": "Allow Skipped",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "tag",
+        "step",
+        "output"
+      ],
+      "title": "PackMember",
+      "type": "object"
+    },
+    "ProhibitedTermsCheck": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "prohibited_terms",
+          "title": "Kind",
+          "type": "string"
+        },
+        "pointer": {
+          "maxLength": 512,
+          "pattern": "^(?:/(?:[^~/]|~[01])*)*$",
+          "title": "Pointer",
+          "type": "string"
+        },
+        "extra_terms": {
+          "default": [],
+          "items": {
+            "maxLength": 20000,
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "maxItems": 64,
+          "title": "Extra Terms",
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "pointer"
+      ],
+      "title": "ProhibitedTermsCheck",
+      "type": "object"
+    },
+    "ProjectionLens": {
+      "additionalProperties": false,
+      "description": "Side-effect-free width projection and field renaming (§2.2 closed value ops).",
+      "properties": {
+        "pick_fields": {
+          "default": [],
+          "items": {
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 64,
+          "title": "Pick Fields",
+          "type": "array"
+        },
+        "rename_fields": {
+          "maxProperties": 64,
+          "patternProperties": {
+            "^[A-Za-z][A-Za-z0-9_-]{0,63}$": {
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+              "type": "string"
+            }
+          },
+          "title": "Rename Fields",
+          "type": "object"
+        }
+      },
+      "title": "ProjectionLens",
+      "type": "object"
+    },
+    "PromiseCondition": {
+      "additionalProperties": false,
+      "properties": {
+        "when": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "When",
+          "type": "string"
+        },
+        "input_slots": {
+          "items": {
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 100,
+          "title": "Input Slots",
+          "type": "array"
+        }
+      },
+      "required": [
+        "when",
+        "input_slots"
+      ],
+      "title": "PromiseCondition",
+      "type": "object"
+    },
+    "ResourceScope": {
+      "additionalProperties": false,
+      "properties": {
+        "resource_kind": {
+          "const": "connector",
+          "default": "connector",
+          "title": "Resource Kind",
+          "type": "string"
+        },
+        "resource_role": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Resource Role",
+          "type": "string"
+        },
+        "values": {
+          "items": {
+            "maxLength": 2048,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 1000,
+          "minItems": 1,
+          "title": "Values",
+          "type": "array"
+        }
+      },
+      "required": [
+        "resource_role",
+        "values"
+      ],
+      "title": "ResourceScope",
+      "type": "object"
+    },
+    "ResourceValue": {
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "const": "resource",
+          "title": "Source",
+          "type": "string"
+        },
+        "requirement_id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Requirement Id",
+          "type": "string"
+        },
+        "role": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Role",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "requirement_id",
+        "role"
+      ],
+      "title": "ResourceValue",
+      "type": "object"
+    },
+    "ReviewComparison": {
+      "additionalProperties": false,
+      "description": "Compare this output with sealed independent findings in a second round.",
+      "properties": {
+        "assessment_output": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Assessment Output",
+          "type": "string"
+        },
+        "max_reworks": {
+          "maximum": 2,
+          "minimum": 0,
+          "title": "Max Reworks",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "assessment_output",
+        "max_reworks"
+      ],
+      "title": "ReviewComparison",
+      "type": "object"
+    },
+    "Runner": {
+      "additionalProperties": false,
+      "description": "谁跑这次测试（SDD 0046 第三节，decisions ⑯）：只有用户本人——跑在他接入的电脑、\n他选的工作区根目录、他的模型 key，他出钱。平台测试也在作者的账号下跑，平台的测试\n账号与测试电脑不再用于测试（10-28 起必填，原为可选、缺省是平台的测试账号）。",
+      "properties": {
+        "kind": {
+          "const": "user",
+          "title": "Kind",
+          "type": "string"
+        },
+        "environment_id": {
+          "pattern": "^[0-9a-f-]{36}$",
+          "title": "Environment Id",
+          "type": "string"
+        },
+        "workspace_root": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "title": "Workspace Root",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "environment_id",
+        "workspace_root"
+      ],
+      "title": "Runner",
+      "type": "object"
+    },
+    "SchemaRangeCheck": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "schema_and_range",
+          "title": "Kind",
+          "type": "string"
+        },
+        "pointer": {
+          "maxLength": 512,
+          "pattern": "^(?:/(?:[^~/]|~[01])*)*$",
+          "title": "Pointer",
+          "type": "string"
+        },
+        "min_value": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min Value"
+        },
+        "max_value": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Value"
+        },
+        "non_empty": {
+          "default": true,
+          "title": "Non Empty",
+          "type": "boolean"
+        },
+        "allowed_values": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "title": "Allowed Values",
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "pointer"
+      ],
+      "title": "SchemaRangeCheck",
+      "type": "object"
+    },
+    "SkillDeliveryTerms": {
+      "additionalProperties": false,
+      "description": "Publishable provenance and verbatim notices from the operator's review.",
+      "properties": {
+        "origin": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]{0,255}$",
+          "title": "Origin",
+          "type": "string"
+        },
+        "notices": {
+          "items": {
+            "maxLength": 8192,
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "maxItems": 16,
+          "title": "Notices",
+          "type": "array"
+        }
+      },
+      "required": [
+        "origin",
+        "notices"
+      ],
+      "title": "SkillDeliveryTerms",
+      "type": "object"
+    },
+    "SlotSourcePolicy": {
+      "additionalProperties": false,
+      "description": "Provenance constraint on how a slot value may be supplied in consumer runs.",
+      "properties": {
+        "mode": {
+          "default": "any",
+          "enum": [
+            "any",
+            "verified_step",
+            "pinned_material_lineage"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "allowed_method_ids": {
+          "default": [],
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Allowed Method Ids",
+          "type": "array"
+        }
+      },
+      "title": "SlotSourcePolicy",
+      "type": "object"
+    },
+    "SlotSupplyBinding": {
+      "additionalProperties": false,
+      "description": "One upstream supply step inside a tool's supply variant recipe.",
+      "properties": {
+        "step_id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Step Id",
+          "type": "string"
+        },
+        "provider": {
+          "$ref": "#/$defs/MethodRef"
+        },
+        "inputs": {
+          "maxProperties": 100,
+          "patternProperties": {
+            "^[A-Za-z][A-Za-z0-9_-]{0,63}$": {
+              "discriminator": {
+                "mapping": {
+                  "caller": "#/$defs/CallerValue",
+                  "literal": "#/$defs/LiteralValue",
+                  "step": "#/$defs/StepValue"
+                },
+                "propertyName": "source"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/CallerValue"
+                },
+                {
+                  "$ref": "#/$defs/LiteralValue"
+                },
+                {
+                  "$ref": "#/$defs/StepValue"
+                }
+              ]
+            }
+          },
+          "title": "Inputs",
+          "type": "object"
+        }
+      },
+      "required": [
+        "step_id",
+        "provider"
+      ],
+      "title": "SlotSupplyBinding",
+      "type": "object"
+    },
+    "SourcedCitationCheck": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "sourced_citation",
+          "title": "Kind",
+          "type": "string"
+        },
+        "pointer": {
+          "maxLength": 512,
+          "pattern": "^(?:/(?:[^~/]|~[01])*)*$",
+          "title": "Pointer",
+          "type": "string"
+        },
+        "material_input_slot": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Material Input Slot"
+        }
+      },
+      "required": [
+        "kind",
+        "pointer"
+      ],
+      "title": "SourcedCitationCheck",
+      "type": "object"
+    },
+    "StepInput": {
+      "additionalProperties": false,
+      "properties": {
+        "slot": {
+          "$ref": "#/$defs/ValueSlot"
+        },
+        "binding": {
+          "discriminator": {
+            "mapping": {
+              "caller": "#/$defs/CallerValue",
+              "collect_pack": "#/$defs/CollectPack",
+              "literal": "#/$defs/LiteralValue",
+              "object_item": "#/$defs/ObjectItem",
+              "object_rows": "#/$defs/ObjectRows",
+              "resource": "#/$defs/ResourceValue",
+              "step": "#/$defs/StepValue"
+            },
+            "propertyName": "source"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/CallerValue"
+            },
+            {
+              "$ref": "#/$defs/StepValue"
+            },
+            {
+              "$ref": "#/$defs/CollectPack"
+            },
+            {
+              "$ref": "#/$defs/LiteralValue"
+            },
+            {
+              "$ref": "#/$defs/ResourceValue"
+            },
+            {
+              "$ref": "#/$defs/ObjectItem"
+            },
+            {
+              "$ref": "#/$defs/ObjectRows"
+            }
+          ],
+          "title": "Binding"
+        }
+      },
+      "required": [
+        "slot",
+        "binding"
+      ],
+      "title": "StepInput",
+      "type": "object"
+    },
+    "StepValue": {
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "const": "step",
+          "title": "Source",
+          "type": "string"
+        },
+        "step": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Step",
+          "type": "string"
+        },
+        "output": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Output",
+          "type": "string"
+        },
+        "lens": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectionLens"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "source",
+        "step",
+        "output"
+      ],
+      "title": "StepValue",
+      "type": "object"
+    },
+    "SupplyRecipeSpec": {
+      "additionalProperties": false,
+      "description": "Deterministic multi-slot or inlined-chain supply recipe for a tool variant.",
+      "properties": {
+        "supply_steps": {
+          "items": {
+            "$ref": "#/$defs/SlotSupplyBinding"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "title": "Supply Steps",
+          "type": "array"
+        },
+        "slot_map": {
+          "maxProperties": 100,
+          "minProperties": 1,
+          "patternProperties": {
+            "^[A-Za-z][A-Za-z0-9_-]{0,63}$": {
+              "$ref": "#/$defs/SupplyTargetPort"
+            }
+          },
+          "title": "Slot Map",
+          "type": "object"
+        },
+        "inlined_chain": {
+          "default": false,
+          "title": "Inlined Chain",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "supply_steps",
+        "slot_map"
+      ],
+      "title": "SupplyRecipeSpec",
+      "type": "object"
+    },
+    "SupplyTargetPort": {
+      "additionalProperties": false,
+      "description": "Mapping from one target tool input slot to a supply step's output port.",
+      "properties": {
+        "step_id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Step Id",
+          "type": "string"
+        },
+        "output": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Output",
+          "type": "string"
+        },
+        "lens": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectionLens"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "step_id",
+        "output"
+      ],
+      "title": "SupplyTargetPort",
+      "type": "object"
+    },
+    "ToolProcedure": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "direct",
+          "title": "Kind",
+          "type": "string"
+        },
+        "implementation": {
+          "$ref": "#/$defs/ImplementationRef"
+        },
+        "inputs": {
+          "maxProperties": 100,
+          "patternProperties": {
+            "^[A-Za-z][A-Za-z0-9_-]{0,63}$": {
+              "$ref": "#/$defs/ValueSlot"
+            }
+          },
+          "title": "Inputs",
+          "type": "object"
+        },
+        "outputs": {
+          "maxProperties": 100,
+          "minProperties": 1,
+          "patternProperties": {
+            "^[A-Za-z][A-Za-z0-9_-]{0,63}$": {
+              "$ref": "#/$defs/ValueSlot"
+            }
+          },
+          "title": "Outputs",
+          "type": "object"
+        },
+        "instructions": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Instructions",
+          "type": "string"
+        },
+        "stop_conditions": {
+          "items": {
+            "maxLength": 20000,
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "maxItems": 30,
+          "minItems": 1,
+          "title": "Stop Conditions",
+          "type": "array"
+        },
+        "human_role": {
+          "const": "not_required",
+          "title": "Human Role",
+          "type": "string"
+        },
+        "ai_role": {
+          "enum": [
+            "executor",
+            "not_required"
+          ],
+          "title": "Ai Role",
+          "type": "string"
+        },
+        "max_model_turns": {
+          "maximum": 100,
+          "minimum": 0,
+          "title": "Max Model Turns",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "implementation",
+        "inputs",
+        "outputs",
+        "instructions",
+        "stop_conditions",
+        "human_role",
+        "ai_role",
+        "max_model_turns"
+      ],
+      "title": "ToolProcedure",
+      "type": "object"
+    },
+    "TrialChoice": {
+      "additionalProperties": false,
+      "properties": {
+        "credential_id": {
+          "format": "uuid",
+          "title": "Credential Id",
+          "type": "string"
+        },
+        "model": {
+          "maxLength": 512,
+          "minLength": 1,
+          "title": "Model",
+          "type": "string"
+        }
+      },
+      "required": [
+        "credential_id",
+        "model"
+      ],
+      "title": "TrialChoice",
+      "type": "object"
+    },
+    "TrialModels": {
+      "additionalProperties": false,
+      "description": "Execution evidence only, outside the test suite and the method definition.",
+      "properties": {
+        "basis": {
+          "pattern": "^sha256:[a-f0-9]{64}$",
+          "title": "Basis",
+          "type": "string"
+        },
+        "sandbox_id": {
+          "format": "uuid",
+          "title": "Sandbox Id",
+          "type": "string"
+        },
+        "roles": {
+          "additionalProperties": {
+            "$ref": "#/$defs/TrialRole"
+          },
+          "maxProperties": 2,
+          "minProperties": 1,
+          "propertyNames": {
+            "enum": [
+              "executor",
+              "reviewer"
+            ]
+          },
+          "title": "Roles",
+          "type": "object"
+        }
+      },
+      "required": [
+        "basis",
+        "sandbox_id",
+        "roles"
+      ],
+      "title": "TrialModels",
+      "type": "object"
+    },
+    "TrialRole": {
+      "additionalProperties": false,
+      "properties": {
+        "credential_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Credential Id"
+        },
+        "provider": {
+          "maxLength": 512,
+          "minLength": 1,
+          "title": "Provider",
+          "type": "string"
+        },
+        "model": {
+          "maxLength": 512,
+          "minLength": 1,
+          "title": "Model",
+          "type": "string"
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Revision"
+        },
+        "connection_name": {
+          "anyOf": [
+            {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Connection Name"
+        },
+        "maximum": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9]+(?:\\.[0-9]+)?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Maximum"
+        },
+        "currency": {
+          "const": "CNY",
+          "title": "Currency",
+          "type": "string"
+        },
+        "destination": {
+          "anyOf": [
+            {
+              "maxLength": 4096,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Destination"
+        },
+        "price_as_of": {
+          "anyOf": [
+            {
+              "maxLength": 512,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Price As Of"
+        },
+        "family": {
+          "anyOf": [
+            {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Family"
+        },
+        "role_version": {
+          "maxLength": 512,
+          "minLength": 1,
+          "title": "Role Version",
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "default",
+            "personal",
+            "task"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "policy": {
+          "pattern": "^sha256:[a-f0-9]{64}$",
+          "title": "Policy",
+          "type": "string"
+        }
+      },
+      "required": [
+        "credential_id",
+        "provider",
+        "model",
+        "revision",
+        "connection_name",
+        "maximum",
+        "currency",
+        "destination",
+        "price_as_of",
+        "family",
+        "role_version",
+        "source",
+        "policy"
+      ],
+      "title": "TrialRole",
+      "type": "object"
+    },
+    "ValidationRule": {
+      "additionalProperties": false,
+      "properties": {
+        "promise_id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Promise Id",
+          "type": "string"
+        },
+        "outputs": {
+          "items": {
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 100,
+          "minItems": 1,
+          "title": "Outputs",
+          "type": "array"
+        },
+        "check": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Check",
+          "type": "string"
+        },
+        "evidence": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Evidence",
+          "type": "string"
+        },
+        "on_failure": {
+          "enum": [
+            "pause",
+            "fail"
+          ],
+          "title": "On Failure",
+          "type": "string"
+        },
+        "v0_checks": {
+          "default": [],
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "collection_coverage": "#/$defs/CollectionCoverageCheck",
+                "numeric_identity": "#/$defs/NumericIdentityCheck",
+                "prohibited_terms": "#/$defs/ProhibitedTermsCheck",
+                "schema_and_range": "#/$defs/SchemaRangeCheck",
+                "sourced_citation": "#/$defs/SourcedCitationCheck"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/NumericIdentityCheck"
+              },
+              {
+                "$ref": "#/$defs/SchemaRangeCheck"
+              },
+              {
+                "$ref": "#/$defs/SourcedCitationCheck"
+              },
+              {
+                "$ref": "#/$defs/CollectionCoverageCheck"
+              },
+              {
+                "$ref": "#/$defs/ProhibitedTermsCheck"
+              }
+            ]
+          },
+          "maxItems": 16,
+          "title": "V0 Checks",
+          "type": "array"
+        }
+      },
+      "required": [
+        "promise_id",
+        "outputs",
+        "check",
+        "evidence",
+        "on_failure"
+      ],
+      "title": "ValidationRule",
+      "type": "object"
+    },
+    "ValueSlot": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Description",
+          "type": "string"
+        },
+        "schema": {
+          "additionalProperties": true,
+          "title": "Schema",
+          "type": "object"
+        },
+        "required": {
+          "title": "Required",
+          "type": "boolean"
+        },
+        "meaning": {
+          "maxProperties": 20,
+          "patternProperties": {
+            "^[A-Za-z][A-Za-z0-9_-]{0,63}$": {
+              "maxLength": 20000,
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          "title": "Meaning",
+          "type": "object"
+        },
+        "on_missing": {
+          "enum": [
+            "pause",
+            "fail",
+            "omit"
+          ],
+          "title": "On Missing",
+          "type": "string"
+        },
+        "source_policy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SlotSourcePolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "description",
+        "schema",
+        "required",
+        "meaning",
+        "on_missing"
+      ],
+      "title": "ValueSlot",
+      "type": "object"
+    },
+    "VerifiedArtifactGuard": {
+      "additionalProperties": false,
+      "description": "Deterministic model-free predicate over an accepted predecessor output.",
+      "properties": {
+        "step": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Step",
+          "type": "string"
+        },
+        "output": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Output",
+          "type": "string"
+        },
+        "pointer": {
+          "default": "",
+          "maxLength": 512,
+          "pattern": "^(?:/(?:[^~/]|~[01])*)*$",
+          "title": "Pointer",
+          "type": "string"
+        },
+        "op": {
+          "enum": [
+            "eq",
+            "ne",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "in_set",
+            "is_present"
+          ],
+          "title": "Op",
+          "type": "string"
+        },
+        "value": {
+          "default": null,
+          "title": "Value"
+        }
+      },
+      "required": [
+        "step",
+        "output",
+        "op"
+      ],
+      "title": "VerifiedArtifactGuard",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "request": {
+      "$ref": "#/$defs/FormalMethodExecutionRequest"
+    },
+    "choices": {
+      "additionalProperties": {
+        "$ref": "#/$defs/TrialChoice"
+      },
+      "maxProperties": 2,
+      "propertyNames": {
+        "enum": [
+          "executor",
+          "reviewer"
+        ]
+      },
+      "title": "Choices",
+      "type": "object"
+    }
+  },
+  "required": [
+    "request",
+    "choices"
+  ],
+  "title": "formal trial model review",
+  "type": "object"
+}

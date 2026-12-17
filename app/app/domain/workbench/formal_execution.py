@@ -18,6 +18,7 @@ from app.domain.workbench.formal_method_admission_generated import (
 )
 from app.domain.workbench.formal_method_execution_generated import (
     ModelProbeLimits,
+    TrialModels,
     bounded_json,
 )
 from app.domain.workbench.formal_method_generated import (
@@ -83,6 +84,9 @@ class FormalTaskSnapshot(Strict):
         min_length=1,
         max_length=4000,
         exclude_if=lambda value: value is None,
+    )
+    models: TrialModels | None = Field(
+        default=None, exclude_if=lambda value: value is None
     )
     model_probe: ModelProbeLimits | None = Field(
         default=None, exclude_if=lambda value: value is None
@@ -173,13 +177,10 @@ def invocation_definition(snapshot: FormalTaskSnapshot | ConsumerPlan):
     )
 
 
-def _is_guarded_flat_plan(snapshot: FormalTaskSnapshot | ConsumerPlan) -> bool:
-    defn = invocation_definition(snapshot)
-    return (
-        isinstance(defn.procedure, Orchestration)
-        and defn.procedure.has_artifact_guard
-        and not recursive_plan(snapshot)
-    )
+def _is_guarded_flat_plan(
+    snapshot: FormalTaskSnapshot | ConsumerPlan, procedure: Orchestration
+) -> bool:
+    return procedure.has_artifact_guard and not recursive_plan(snapshot)
 
 
 def expanded_plan(snapshot: FormalTaskSnapshot | ConsumerPlan):
@@ -200,7 +201,9 @@ def expanded_plan(snapshot: FormalTaskSnapshot | ConsumerPlan):
         )
         for f in snapshot.dependencies
     }
-    if _is_guarded_flat_plan(snapshot):
+    if isinstance(defn.procedure, Orchestration) and _is_guarded_flat_plan(
+        snapshot, defn.procedure
+    ):
         verify_envelope_graph(snapshot.method_id, defn, resolved)
         steps = topological_envelope_steps(defn.procedure)
         nodes = []
@@ -241,7 +244,9 @@ def orchestration_plan(snapshot: FormalTaskSnapshot | ConsumerPlan):
 
     defn = invocation_definition(snapshot)
     if isinstance(snapshot, ConsumerPlan):
-        if _is_guarded_flat_plan(snapshot):
+        if isinstance(defn.procedure, Orchestration) and _is_guarded_flat_plan(
+            snapshot, defn.procedure
+        ):
             return topological_envelope_steps(defn.procedure)
         return unique_plan(defn)
     if snapshot.caller != "host" or snapshot.draft.allowed_callers != ("host",):
@@ -278,7 +283,9 @@ def orchestration_plan(snapshot: FormalTaskSnapshot | ConsumerPlan):
         raise ValueError(
             "Formal orchestration requires the exact frozen dependency closure"
         )
-    if _is_guarded_flat_plan(snapshot):
+    if isinstance(defn.procedure, Orchestration) and _is_guarded_flat_plan(
+        snapshot, defn.procedure
+    ):
         return topological_envelope_steps(defn.procedure)
     return unique_plan(defn)
 

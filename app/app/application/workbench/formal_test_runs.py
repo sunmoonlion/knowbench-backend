@@ -142,6 +142,58 @@ class FormalExecutions:
             raise CapabilityError("Formal test request changed")
         return owner, run, request
 
+    async def author(self, request):
+        owner = await self.formal._owner(request.owner_subject)
+        envs = await self.repo.list_environments(owner_actor_id=owner)
+        if not any(
+            str(e["id"]) == request.runner.environment_id
+            and request.runner.workspace_root in (e.get("roots") or [])
+            for e in envs
+        ):
+            raise CapabilityError(
+                "The execution environment or workspace is not the author's"
+            )
+        return owner
+
+    async def preview_models(self, body, *, caller):
+        from app.application.workbench.trial_models import review_models
+
+        if caller != "knowlab":
+            raise Forbidden("Only the authoring application can review a test request")
+        request = body.request
+        self.formal.require_supported_graph(request.draft)
+        grants = (
+            await self.formal.registry.request_grants(
+                request.owner_subject, request.dependencies
+            )
+            if request.dependencies
+            else {}
+        )
+        async with self.repo.transaction():
+            owner = await self.author(request)
+            if await self.repo.get_test_run(str(request.run_id)):
+                raise IdempotencyConflict(
+                    "Read the submitted trial by its original run id"
+                )
+            dependencies = (
+                await resolve_plan(
+                    self.capabilities,
+                    owner,
+                    request.draft,
+                    request.method_id,
+                    grants=grants,
+                )
+                if isinstance(request.draft.definition.procedure, Orchestration)
+                else ()
+            )
+            return await review_models(
+                self,
+                owner,
+                request,
+                body.model_dump(mode="json", include={"choices"})["choices"],
+                dependencies,
+            )
+
     async def accept(self, request, *, caller):
         self.formal.require_supported_graph(request.draft)
         run_id = str(request.run_id)
@@ -163,16 +215,7 @@ class FormalExecutions:
                         "Execution identity was used with other content"
                     )
             else:
-                owner = await self.formal._owner(request.owner_subject)
-                envs = await self.repo.list_environments(owner_actor_id=owner)
-                if not any(
-                    str(e["id"]) == request.runner.environment_id
-                    and request.runner.workspace_root in (e.get("roots") or [])
-                    for e in envs
-                ):
-                    raise CapabilityError(
-                        "The execution environment or workspace is not the author's"
-                    )
+                owner = await self.author(request)
                 if (
                     not isinstance(request.draft.definition.procedure, Orchestration)
                     and request.draft.definition.procedure.implementation.kind
@@ -198,6 +241,9 @@ class FormalExecutions:
                     raise CapabilityError(
                         "Execution requires a licensed source and a pending admission"
                     )
+                from app.application.workbench.trial_models import check_models
+
+                dependencies = ()
                 if isinstance(request.draft.definition.procedure, Orchestration):
                     dependencies = await resolve_plan(
                         self.capabilities,
@@ -206,36 +252,11 @@ class FormalExecutions:
                         request.method_id,
                         grants=grants,
                     )
-                    if any(
-                        d.draft.source and d.draft.source.is_instruction
-                        for d in dependencies
-                    ):
-                        if not self.capabilities.instruction_service:
-                            raise CapabilityError(
-                                "Isolated instruction execution is disabled"
-                            )
-                        service = await self.capabilities.instruction_service(
-                            self.formal, owner
-                        )
-                        await service.trial_quote(
-                            owner, request.execution.budget.currency
-                        )
-                elif request.draft.source and request.draft.source.is_instruction:
-                    if self.instruction_service is None:
+                await check_models(self, owner, request, dependencies)
+                if request.draft.source and request.draft.source.is_instruction:
+                    if isinstance(request.draft.definition.procedure, Orchestration):
                         raise CapabilityError(
-                            "Dedicated instruction execution is disabled"
-                        )
-                    service = await self.instruction_service(self.formal, owner)
-                    quote = await service.trial_quote(
-                        owner, request.execution.budget.currency
-                    )
-                    minimum = Decimal(quote["maximum"]) * len(expanded(request))
-                    if (
-                        request.execution.budget.currency != quote["currency"]
-                        or Decimal(request.execution.budget.limit) < minimum
-                    ):
-                        raise CapabilityError(
-                            f"Instruction trial requires a budget of at least {minimum} {quote['currency']}"
+                            "An instruction trial requires a direct tool"
                         )
                     cases = request.execution.suite.cases
                     try:
@@ -254,7 +275,7 @@ class FormalExecutions:
                         raise CapabilityError(
                             "Instruction case inputs do not match the declared slots"
                         ) from exc
-                else:
+                elif not isinstance(request.draft.definition.procedure, Orchestration):
                     await self.reviewed_policy(owner, request)
                 await self.repo.insert_test_run(
                     dict(
@@ -364,6 +385,7 @@ class FormalExecutions:
                 request_id=request.request_id,
                 method_id=request.method_id,
                 request_digest=request.fingerprint(),
+                models=request.execution.models,
                 suite=request.execution.suite.reference(),
                 status=state,
                 admission=admission,
@@ -1202,6 +1224,9 @@ async def advance_formal(conductor, run_id):
                 definition_digest=request.draft.definition.digest(),
                 caller=case.caller,
                 model_prompt=case.input.model_prompt,
+                models=request.execution.models
+                if case.caller == "model" or request.execution.model_probe is None
+                else None,
                 model_probe=request.execution.model_probe
                 if case.caller == "model"
                 else None,

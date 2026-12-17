@@ -11,6 +11,7 @@ from app.application.workbench.formal_orchestration_execution import (
 )
 from app.application.workbench.instruction_evidence import settled_instruction_model
 from app.application.workbench.review_route_evidence import review_route
+from app.application.workbench.trial_models import check_route, pins
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.formal_execution import (
     dependency_for_step,
@@ -121,13 +122,14 @@ async def leaf_quote(svc, owner, task, snapshot):
     role = active_step.role if isinstance(active_step, ReviewPhaseStep) else slot
     caller = ORDINARY_SOURCE if ordinary else "knowlab"
     session = await svc.controlled_session(owner, task)
-    frozen = None
     if ordinary:
         frozen = {k: v.model_dump(mode="json") for k, v in snapshot.task_models.items()}
         if isinstance(active_step, ReviewPhaseStep) and active_step.iteration:
             frozen = snapshot._review_rounds[active_step.iteration - 1].get(
                 "task_models", {}
             )
+    else:
+        frozen = pins(snapshot.models, session)
     currency = task["budget"]["currency"]
     models = await resolve_models(
         svc,
@@ -139,6 +141,8 @@ async def leaf_quote(svc, owner, task, snapshot):
     )
     requirement = edge.requirement if edge and role == edge.reviewer else None
     route = models.route(bool(requirement))
+    if not ordinary:
+        check_route(snapshot.models, "reviewer" if requirement else "executor", route)
     svc.check_case_budget(task, route)
     if edge and procedure.kind == "orchestration" and procedure.collaboration:
         if (

@@ -9,8 +9,10 @@ from uuid import UUID
 
 from app.application.workbench.collaboration_runtime import check_review_rules
 from app.application.workbench.default_agent import verify_instruction_duty
+from app.application.workbench.instruction_models import resolve_models
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.tokens import InstructionGateway
+from app.application.workbench.trial_models import check_route, pins
 from app.domain.workbench.ai_roles import EXECUTOR
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.errors import Forbidden, IdempotencyConflict
@@ -173,15 +175,22 @@ class InstructionRequests:
             or snapshot.caller != "host"
         ):
             raise CapabilityError("Instruction task differs from its validated draft")
-        return await self.route_quote(owner, task, caller), instruction_job(
-            request, entry, snapshot.arguments
+        session = await self.controlled_session(owner, task)
+        models = await resolve_models(
+            self,
+            owner,
+            session,
+            task["budget"]["currency"],
+            frozen=pins(snapshot.models, session),
         )
-
-    async def trial_quote(self, owner, currency):
-        sandbox = await self.repo.current_sandbox(owner)
-        if not sandbox:
-            raise CapabilityError("No current sandbox for instruction trial")
-        return await self.account_quote(owner, {"sandbox_id": sandbox["id"]}, currency)
+        quote = models.route(False)
+        check_route(snapshot.models, EXECUTOR.id, quote)
+        self.check_case_budget(task, quote)
+        return {
+            **quote,
+            "caller": caller,
+            "snapshot_digest": task["pack_digest"],
+        }, instruction_job(request, entry, snapshot.arguments)
 
     async def controlled_session(self, owner, task):
         session = await self.repo.get_session(
@@ -193,7 +202,7 @@ class InstructionRequests:
             raise CapabilityError("Instruction task does not control its session")
         return session
 
-    async def route_quote(self, owner, task, caller, *, pin=None):
+    async def route_quote(self, owner, task, caller, *, pin):
         session = await self.controlled_session(owner, task)
         quote = await self.account_quote(
             owner, session, task["budget"]["currency"], pin=pin

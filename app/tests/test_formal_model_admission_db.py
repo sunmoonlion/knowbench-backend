@@ -169,9 +169,11 @@ async def test_real_model_approval_negative_pass_does_not_replace_positive_cover
         request = FormalMethodExecutionRequest.model_validate(doc)
         async with db() as session:
             repo = WorkbenchRepository(session)
-            await FormalExecutions(repo, factory(repo)).accept(
-                request, caller="knowlab"
-            )
+            from trial_model_fixture import approve_models
+
+            service = FormalExecutions(repo, factory(repo))
+            request = await approve_models(service, request)
+            await service.accept(request, caller="knowlab")
         for case in request.execution.suite.cases:
             await _decide_case(
                 db, fake, request, case, runner, conductor, decision="decline"
@@ -222,9 +224,11 @@ async def test_mixed_host_and_model_success_seals_both_callers_and_registers(db)
         request = FormalMethodExecutionRequest.model_validate(doc)
         async with db() as session:
             repo = WorkbenchRepository(session)
-            await FormalExecutions(repo, factory(repo)).accept(
-                request, caller="knowlab"
-            )
+            from trial_model_fixture import approve_models
+
+            service = FormalExecutions(repo, factory(repo))
+            request = await approve_models(service, request)
+            await service.accept(request, caller="knowlab")
         for case in request.execution.suite.cases:
             await _decide_case(
                 db, fake, request, case, runner, conductor, decision="accept"

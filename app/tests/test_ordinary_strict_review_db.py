@@ -167,9 +167,11 @@ async def setup_review(db, *, max_reworks=0, dual=False):
         )
     req = type(req).model_validate(doc)
     async with s.host() as svc:
-        await FormalExecutions(svc.repo, factory(svc.repo)).accept(
-            req, caller="knowlab"
-        )
+        from trial_model_fixture import approve_models
+
+        service = FormalExecutions(svc.repo, factory(svc.repo))
+        req = await approve_models(service, req)
+        await service.accept(req, caller="knowlab")
     await conductor.advance(str(req.run_id))
     return s, factory, leaf, req, driver, conductor
 

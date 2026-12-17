@@ -814,6 +814,9 @@ class FormalMethodCatalog:
                 definition_digest=request.draft.definition.digest(),
                 caller=case.caller,
                 model_prompt=case.input.model_prompt,
+                models=request.execution.models
+                if case.caller == "model" or request.execution.model_probe is None
+                else None,
                 model_probe=request.execution.model_probe
                 if case.caller == "model"
                 else None,

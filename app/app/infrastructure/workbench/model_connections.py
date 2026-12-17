@@ -39,6 +39,9 @@ IMPACT = """
          (t.pack_source='formal-expert' AND jsonb_path_exists(
            t.pack_snapshot,'$.task_models.*.credential_id ? (@ == $cid)',
            jsonb_build_object('cid',CAST(CAST(:id AS uuid) AS text)))) OR
+         (t.pack_source='formal-test' AND jsonb_path_exists(
+           t.pack_snapshot,'$.models.roles.*.credential_id ? (@ == $cid)',
+           jsonb_build_object('cid',CAST(CAST(:id AS uuid) AS text)))) OR
          (t.pack_source='registry-source' AND
            t.pack_snapshot->'quote'->>'credential_id'=CAST(CAST(:id AS uuid) AS text)) OR
          jsonb_path_exists(t.execution_policy, '$.**.credential_id ? (@ == $cid)',
@@ -56,7 +59,13 @@ IMPACT = """
  )
  SELECT ARRAY(SELECT role FROM pins ORDER BY role) AS roles,
         ARRAY(SELECT id FROM mine ORDER BY id) AS sandboxes,
-        ARRAY(SELECT id FROM plans ORDER BY id) AS tasks
+        ARRAY(SELECT id FROM plans ORDER BY id) AS tasks,
+        ARRAY(SELECT r.run_id FROM workbench_test_runs r
+         JOIN auth_user u ON u.subject=r.owner_subject
+         WHERE u.id=:o AND r.caller='knowlab' AND r.status IN ('accepted','running','waiting')
+          AND jsonb_path_exists(r.request, '$.execution.models.roles.*.credential_id ? (@ == $cid)',
+            jsonb_build_object('cid',CAST(CAST(:id AS uuid) AS text)))
+         ORDER BY r.run_id) AS trials
 """
 
 

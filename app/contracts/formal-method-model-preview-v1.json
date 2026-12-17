@@ -1,0 +1,462 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.sunmoonai.com/knowlab/formal-method/v1/model-preview.schema.json",
+  "$defs": {
+    "TrialModelRow": {
+      "additionalProperties": false,
+      "properties": {
+        "role": {
+          "enum": [
+            "executor",
+            "reviewer"
+          ],
+          "title": "Role",
+          "type": "string"
+        },
+        "role_version": {
+          "maxLength": 512,
+          "minLength": 1,
+          "title": "Role Version",
+          "type": "string"
+        },
+        "options": {
+          "items": {
+            "$ref": "#/$defs/TrialOption"
+          },
+          "title": "Options",
+          "type": "array"
+        },
+        "selected": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TrialOption"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "inherited": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TrialOption"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "inherited_source": {
+          "enum": [
+            "default",
+            "personal"
+          ],
+          "title": "Inherited Source",
+          "type": "string"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "enum": [
+                "default",
+                "personal",
+                "task"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Source"
+        },
+        "issue": {
+          "anyOf": [
+            {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Issue"
+        }
+      },
+      "required": [
+        "role",
+        "role_version",
+        "options",
+        "selected",
+        "inherited",
+        "inherited_source",
+        "source",
+        "issue"
+      ],
+      "title": "TrialModelRow",
+      "type": "object"
+    },
+    "TrialModels": {
+      "additionalProperties": false,
+      "description": "Execution evidence only, outside the test suite and the method definition.",
+      "properties": {
+        "basis": {
+          "pattern": "^sha256:[a-f0-9]{64}$",
+          "title": "Basis",
+          "type": "string"
+        },
+        "sandbox_id": {
+          "format": "uuid",
+          "title": "Sandbox Id",
+          "type": "string"
+        },
+        "roles": {
+          "additionalProperties": {
+            "$ref": "#/$defs/TrialRole"
+          },
+          "maxProperties": 2,
+          "minProperties": 1,
+          "propertyNames": {
+            "enum": [
+              "executor",
+              "reviewer"
+            ]
+          },
+          "title": "Roles",
+          "type": "object"
+        }
+      },
+      "required": [
+        "basis",
+        "sandbox_id",
+        "roles"
+      ],
+      "title": "TrialModels",
+      "type": "object"
+    },
+    "TrialOption": {
+      "additionalProperties": false,
+      "properties": {
+        "credential_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Credential Id"
+        },
+        "provider": {
+          "maxLength": 512,
+          "minLength": 1,
+          "title": "Provider",
+          "type": "string"
+        },
+        "model": {
+          "maxLength": 512,
+          "minLength": 1,
+          "title": "Model",
+          "type": "string"
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Revision"
+        },
+        "connection_name": {
+          "anyOf": [
+            {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Connection Name"
+        },
+        "maximum": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9]+(?:\\.[0-9]+)?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Maximum"
+        },
+        "currency": {
+          "const": "CNY",
+          "title": "Currency",
+          "type": "string"
+        },
+        "destination": {
+          "anyOf": [
+            {
+              "maxLength": 4096,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Destination"
+        },
+        "price_as_of": {
+          "anyOf": [
+            {
+              "maxLength": 512,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Price As Of"
+        },
+        "family": {
+          "anyOf": [
+            {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Family"
+        }
+      },
+      "required": [
+        "credential_id",
+        "provider",
+        "model",
+        "revision",
+        "connection_name",
+        "maximum",
+        "currency",
+        "destination",
+        "price_as_of",
+        "family"
+      ],
+      "title": "TrialOption",
+      "type": "object"
+    },
+    "TrialRole": {
+      "additionalProperties": false,
+      "properties": {
+        "credential_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Credential Id"
+        },
+        "provider": {
+          "maxLength": 512,
+          "minLength": 1,
+          "title": "Provider",
+          "type": "string"
+        },
+        "model": {
+          "maxLength": 512,
+          "minLength": 1,
+          "title": "Model",
+          "type": "string"
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Revision"
+        },
+        "connection_name": {
+          "anyOf": [
+            {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Connection Name"
+        },
+        "maximum": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9]+(?:\\.[0-9]+)?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Maximum"
+        },
+        "currency": {
+          "const": "CNY",
+          "title": "Currency",
+          "type": "string"
+        },
+        "destination": {
+          "anyOf": [
+            {
+              "maxLength": 4096,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Destination"
+        },
+        "price_as_of": {
+          "anyOf": [
+            {
+              "maxLength": 512,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Price As Of"
+        },
+        "family": {
+          "anyOf": [
+            {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Family"
+        },
+        "role_version": {
+          "maxLength": 512,
+          "minLength": 1,
+          "title": "Role Version",
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "default",
+            "personal",
+            "task"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "policy": {
+          "pattern": "^sha256:[a-f0-9]{64}$",
+          "title": "Policy",
+          "type": "string"
+        }
+      },
+      "required": [
+        "credential_id",
+        "provider",
+        "model",
+        "revision",
+        "connection_name",
+        "maximum",
+        "currency",
+        "destination",
+        "price_as_of",
+        "family",
+        "role_version",
+        "source",
+        "policy"
+      ],
+      "title": "TrialRole",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "request_digest": {
+      "pattern": "^sha256:[a-f0-9]{64}$",
+      "title": "Request Digest",
+      "type": "string"
+    },
+    "rows": {
+      "items": {
+        "$ref": "#/$defs/TrialModelRow"
+      },
+      "maxItems": 2,
+      "title": "Rows",
+      "type": "array"
+    },
+    "approval": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TrialModels"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "issues": {
+      "items": {
+        "maxLength": 512,
+        "minLength": 1,
+        "type": "string"
+      },
+      "title": "Issues",
+      "type": "array"
+    },
+    "maximum": {
+      "anyOf": [
+        {
+          "pattern": "^[0-9]+(?:\\.[0-9]+)?$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Maximum"
+    }
+  },
+  "required": [
+    "request_digest",
+    "rows",
+    "approval",
+    "issues",
+    "maximum"
+  ],
+  "title": "formal trial model preview",
+  "type": "object"
+}

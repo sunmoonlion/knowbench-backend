@@ -50,9 +50,11 @@ async def model_admitted(db, *, mixed=False):
             request = FormalMethodExecutionRequest.model_validate(doc)
             async with db() as session:
                 repo = WorkbenchRepository(session)
-                await FormalExecutions(repo, factory(repo)).accept(
-                    request, caller="knowlab"
-                )
+                from trial_model_fixture import approve_models
+
+                service = FormalExecutions(repo, factory(repo))
+                request = await approve_models(service, request)
+                await service.accept(request, caller="knowlab")
         for case in request.execution.suite.cases:
             await _decide_case(
                 db, fake, request, case, runner, conductor, decision="accept"

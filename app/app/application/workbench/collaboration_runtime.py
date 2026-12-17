@@ -382,6 +382,10 @@ class CollaborationRuntime:
         assignment = prior.for_role(ai_role, human_role="not_required", phase=phase)
         if "instruction_quote" in meta:
             assignment = assignment.bind_instruction(meta["instruction_quote"])
+        elif "formal_model_probe" in meta:
+            from app.application.workbench.trial_models import probe_assignment
+
+            assignment = await probe_assignment(repo, task, assignment)
         else:
             assignment = assignment.bind(
                 await repo.get_prefs(str(task["owner_actor_id"]))

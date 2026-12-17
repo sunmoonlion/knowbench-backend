@@ -93,10 +93,10 @@ def usable_on_sandbox(row, sandbox):
 
 
 async def turn_models(
-    repo, owner, sandbox, *, kind, project_id=None, session=None
+    repo, owner, sandbox, *, kind, project_id=None, session=None, role=INTERACTOR
 ) -> TurnModels:
     prefs = await repo.get_prefs(owner)
-    preference = prefs["role_bindings"].get(INTERACTOR.id)
+    preference = prefs["role_bindings"].get(role.id)
     account = sandbox.get("model_credential_id")
     options = []
     inherited = None
@@ -134,8 +134,8 @@ async def turn_models(
         )
     scope = [
         owner,
-        INTERACTOR.id,
-        INTERACTOR.version,
+        role.id,
+        role.version,
         kind,
         str(project_id) if project_id else None,
         [str(session["id"]), session["state_version"]] if session else None,
