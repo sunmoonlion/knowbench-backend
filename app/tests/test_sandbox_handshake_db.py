@@ -11,6 +11,7 @@ from test_turn_history_db import LostStart
 from test_workbench_ledger_db import OWNER
 from test_workbench_ledger_db import db as db
 from test_workbench_runner_db import RedisPublisher, _started, build_runner
+from turn_model_fixture import platform_turn
 
 from app.application.workbench.session_service import SessionService
 from app.infrastructure.workbench.app_server_client import AppServerClient
@@ -81,8 +82,12 @@ async def test_changed_process_cannot_confirm_old_result_and_compatible_read_rec
     runner, _, sid, _ = await _started(db, host)
     try:
         async with db() as conn:
-            await SessionService(WorkbenchRepository(conn)).accept_user_turn(
-                sid, OWNER, "same", "client-1"
+            await platform_turn(
+                SessionService(WorkbenchRepository(conn)),
+                sid,
+                OWNER,
+                "same",
+                "client-1",
             )
         assert await runner.run_once() == 1
         host.old = True

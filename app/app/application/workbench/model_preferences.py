@@ -9,6 +9,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.application.workbench.turn_models import usable_on_sandbox
 from app.domain.workbench.ai_roles import DEFAULT_MODEL, REVIEWER, ROLES, role_models
 from app.domain.workbench.errors import StaleStateVersion
 from app.domain.workbench.projects import approval_policy
@@ -66,7 +67,6 @@ async def model_settings(repo, owner, policy):
     rows = await repo.list_credentials(owner)
     names = {str(c["id"]): c["connection_name"] or c["provider"] for c in rows}
     sandbox = await repo.current_sandbox(owner)
-    mounted = str(sandbox["model_credential_id"]) if sandbox else None
     sid = str(sandbox["id"]) if sandbox else None
     review = await policy.choices(repo, owner, sandbox=sid) if rows else {"options": []}
     reviewers = [o["pin"] for o in review["options"] if o["quote"]]
@@ -77,8 +77,10 @@ async def model_settings(repo, owner, policy):
         cid = str(c["id"])
         for model in c["model_names"]:
             pin = {"credential_id": cid, "provider": c["provider"], "model": model}
-            ready = c["provider"] == DEFAULT_MODEL.provider and (
-                not sandbox or mounted == cid
+            ready = (
+                usable_on_sandbox(c, sandbox)
+                if sandbox
+                else c["provider"] == DEFAULT_MODEL.provider
             )
             if ready or pin in reviewers:
                 options.append(
@@ -110,7 +112,7 @@ async def model_settings(repo, owner, policy):
         owner,
         state,
         sid,
-        mounted,
+        str(sandbox["model_credential_id"]) if sandbox else None,
         [(str(c["id"]), c["revision"]) for c in rows],
         review["options"],
     ]

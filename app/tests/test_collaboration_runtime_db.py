@@ -5,7 +5,7 @@ import logging
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from model_connection_fixture import disable_model, register_model, set_roles
@@ -15,6 +15,7 @@ from test_workbench_ledger_db import db as db
 from test_workbench_runner_db import FakeAppServer, _started
 from test_workbench_task_runtime_db import ANSWER, PLAN, ScriptedAppServer, close, drive
 from test_workbench_task_runtime_db import seed as seed_task
+from turn_model_fixture import default_choice, platform_turn
 
 from app.application.workbench import collaboration_runtime as upper
 from app.application.workbench.collaboration_runtime import (
@@ -26,6 +27,7 @@ from app.application.workbench.collaboration_runtime import (
 from app.application.workbench.default_agent import DefaultAgent
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.session_service import SessionService
+from app.application.workbench.turn_models import ChangedChoice, Selection, TurnChoice
 from app.domain.workbench.ai_roles import (
     EXECUTOR,
     NO_AI,
@@ -33,7 +35,7 @@ from app.domain.workbench.ai_roles import (
     REVIEWER,
     RoleUnavailable,
 )
-from app.domain.workbench.errors import NotFound, StaleStateVersion
+from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
 from app.domain.workbench.states import AttemptRole, TaskState
 from app.infrastructure.workbench.repository import (
     SqlWorkbenchStores,
@@ -68,7 +70,13 @@ async def test_api_turn_replay_and_worker_use_same_bound_agent(db, monkeypatch, 
         async with db() as s:
             return await routes.start_turn(
                 sid,
-                routes.StartTurn(text="hello", request_id="original-turn"),
+                routes.StartTurn(
+                    text="hello",
+                    request_id="original-turn",
+                    model_choice=await default_choice(
+                        SessionService(WorkbenchRepository(s)), OWNER, sid
+                    ),
+                ),
                 SimpleNamespace(actor_id=OWNER),
                 s,
                 AsyncMock(),
@@ -127,8 +135,8 @@ async def test_no_default_no_intake_or_hidden_queue(db, monkeypatch):
     async with db() as s:
         repo = WorkbenchRepository(s)
         with pytest.raises(AgentUnavailable):
-            await SessionService(repo).accept_user_turn(
-                sid, OWNER, "hello", "test-request"
+            await platform_turn(
+                SessionService(repo), sid, OWNER, "hello", "test-request"
             )
         with pytest.raises(AgentUnavailable):
             await Ledger(repo).handover(handover(sid), owner_actor_id=OWNER)
@@ -377,7 +385,18 @@ async def test_conversation_uses_the_accepted_model_and_checks_its_connection(
         async with db() as s:
             await routes.start_turn(
                 sid,
-                routes.StartTurn(text="hello", request_id=key),
+                routes.StartTurn(
+                    text="hello",
+                    request_id=key,
+                    model_choice=routes.TurnChoice(
+                        basis=(
+                            await routes.SessionService(
+                                WorkbenchRepository(s)
+                            ).preview_turn_models(OWNER, session_id=sid)
+                        )["basis"],
+                        selected=None,
+                    ),
+                ),
                 SimpleNamespace(actor_id=OWNER),
                 s,
                 AsyncMock(),
@@ -480,8 +499,8 @@ async def test_unavailable_turn_version_stays_unsent_until_compatible(
     try:
         async with db() as s:
             service = SessionService(WorkbenchRepository(s))
-            _, original = await service.accept_user_turn(
-                sid, OWNER, "hello", "version-hold"
+            _, original = await platform_turn(
+                service, sid, OWNER, "hello", "version-hold"
             )
         before = len(fake.requests)
         monkeypatch.setattr(upper, "runtime", CollaborationRuntime(installed("2")))
@@ -499,8 +518,8 @@ async def test_unavailable_turn_version_stays_unsent_until_compatible(
             ).one()
             assert tuple(state) == ("pending", "ready", True, True)
             assert handled == 0 and len(fake.requests) == before
-            _, replay = await service.accept_user_turn(
-                sid, OWNER, "hello", "version-hold"
+            _, replay = await platform_turn(
+                service, sid, OWNER, "hello", "version-hold"
             )
             assert replay["command_id"] == original["command_id"] and replay["_replay"]
             assert (await service.lookup_turn(OWNER, "version-hold"))[
@@ -548,9 +567,7 @@ async def test_compatible_release_cannot_restore_withdrawn_role_or_cancelled_wor
     async with db() as s:
         repo = WorkbenchRepository(s)
         service = SessionService(repo)
-        _, original = await service.accept_user_turn(
-            sid, OWNER, "unchanged", "role-hold"
-        )
+        _, original = await platform_turn(service, sid, OWNER, "unchanged", "role-hold")
         monkeypatch.setattr(
             upper, "runtime", CollaborationRuntime(installed("2", compatible=("1",)))
         )
@@ -591,8 +608,8 @@ async def test_changed_definition_after_claim_blocks_mark_sent(db, monkeypatch):
     async with db() as s:
         repo = WorkbenchRepository(s)
         service = SessionService(repo)
-        _, receipt = await service.accept_user_turn(
-            sid, OWNER, "original", "claimed-before-change"
+        _, receipt = await platform_turn(
+            service, sid, OWNER, "original", "claimed-before-change"
         )
         async with repo.transaction():
             await repo.acquire_leases(runner_id="first", ttl_seconds=20)
@@ -630,7 +647,7 @@ async def test_ready_with_existing_ack_never_taken_even_on_version_change(
     async with db() as s:
         repo = WorkbenchRepository(s)
         service = SessionService(repo)
-        _, original = await service.accept_user_turn(sid, OWNER, "hello", "ack-held")
+        _, original = await platform_turn(service, sid, OWNER, "hello", "ack-held")
         async with repo.transaction():
             await repo.append_event(
                 session_id=sid,
@@ -664,3 +681,106 @@ async def test_ready_with_existing_ack_never_taken_even_on_version_change(
                     sid, OWNER, None, request_id="ack-held", operation_id=str(uuid4())
                 )
             assert not await s.scalar(text("select count(*) from workbench_turn_stops"))
+
+
+@pytest.mark.parametrize("replace", [False, True])
+async def test_turn_override_is_scoped_to_one_recipient_and_original_request(
+    db, replace
+):
+    fake = FakeAppServer()
+    await fake.start()
+    runner, sb, sid, _ = await _started(db, fake, kind="chat")
+    try:
+        async with db() as s:
+            repo = WorkbenchRepository(s)
+            service = SessionService(repo)
+            async with repo.transaction():
+                row = await register_model(
+                    repo,
+                    owner_actor_id=OWNER,
+                    sandbox_id=sb,
+                    provider="kimi",
+                    model_names=["kimi-k3", "test-model"],
+                )
+                await s.execute(
+                    text(
+                        "update workbench_sandboxes set model_credential_id=:c where id=:s"
+                    ),
+                    dict(c=row["id"], s=sb),
+                )
+            preview = await service.preview_turn_models(OWNER, session_id=sid)
+            assert [o["model"] for o in preview["options"]] == ["kimi-k3", "test-model"]
+            assert preview["inherited"] and preview["inherited"]["model"] == "kimi-k3"
+            assert not {"ciphertext", "api_key"}.intersection(preview["options"][0])
+            with pytest.raises(NotFound):
+                await service.preview_turn_models(OTHER, session_id=sid)
+            original = TurnChoice(
+                basis=preview["basis"],
+                selected=Selection(
+                    credential_id=UUID(str(row["id"])), model="test-model"
+                ),
+            )
+            key = str(uuid4())
+
+            async def submit(choice):
+                return await service.accept_user_turn(
+                    sid, OWNER, "only one attempt", key, model_choice=choice
+                )
+
+            with pytest.raises(ChangedChoice):
+                await submit(original.model_copy(update={"basis": "0" * 64}))
+            for account, model in [
+                (uuid4(), "test-model"),
+                (UUID(str(row["id"])), "unlisted"),
+            ]:
+                with pytest.raises(RoleUnavailable):
+                    await submit(
+                        TurnChoice(
+                            basis=original.basis,
+                            selected=Selection(credential_id=account, model=model),
+                        )
+                    )
+            _, accepted = await submit(original)
+            assert (await submit(original))[1]["command_id"] == accepted["command_id"]
+            with pytest.raises(IdempotencyConflict):
+                await submit(TurnChoice(basis=original.basis, selected=None))
+            if replace:
+                async with repo.transaction():
+                    other = await register_model(
+                        repo,
+                        owner_actor_id=OWNER,
+                        sandbox_id=sb,
+                        provider="kimi",
+                        model_names=["kimi-k3", "test-model"],
+                    )
+                    await s.execute(
+                        text(
+                            "update workbench_sandboxes set model_credential_id=:c,provision_revision=gen_random_uuid() where id=:s"
+                        ),
+                        {"s": sb, "c": other["id"]},
+                    )
+        await runner.run_once()
+        turns = [
+            r["params"]["model"] for r in fake.requests if r["method"] == "turn/start"
+        ]
+        assert turns == ([] if replace else ["test-model"])
+        async with db() as s:
+            repo = WorkbenchRepository(s)
+            after = await SessionService(repo).preview_turn_models(
+                OWNER, session_id=sid
+            )
+            assert after["inherited"] and after["inherited"]["model"] == "kimi-k3"
+            if replace:
+                receipt = await SessionService(repo).lookup_turn(OWNER, key)
+                assert receipt["status"] == "cancelled" and not receipt["turn_id"]
+                events = await repo.list_record_events(
+                    session_id=sid, types=("turn/cancelled",)
+                )
+                assert [e["payload"]["reason"] for e in events] == [
+                    "model_selection_changed"
+                ]
+            assert after["source"] == "default"
+            assert "interactor" not in (await repo.get_prefs(OWNER))["role_bindings"]
+    finally:
+        await close(runner)
+        await fake.close()

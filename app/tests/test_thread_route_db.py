@@ -8,6 +8,7 @@ from sqlalchemy import text
 from test_workbench_agent_reports_db import prepare, records
 from test_workbench_ledger_db import OWNER, seed
 from test_workbench_ledger_db import db as db
+from turn_model_fixture import platform_turn
 
 from app.application.workbench.agent_reports import record_agent_reports
 from app.application.workbench.session_service import SessionService
@@ -81,7 +82,7 @@ async def test_pending_turn_cannot_lease_an_ambiguous_or_foreign_context(db, fau
         service = SessionService(repo)
         async with repo.transaction():
             await repo.set_session_thread(first, thread)
-        await service.accept_user_turn(first, OWNER, "same", "original")
+        await platform_turn(service, first, OWNER, "same", "original")
         async with repo.transaction():
             if fault == "duplicate":
                 await s.execute(
@@ -158,7 +159,7 @@ async def test_ownership_changed_after_claim_prevents_dispatch(db):
     async with db() as s:
         repo = WorkbenchRepository(s)
         service = SessionService(repo)
-        await service.accept_user_turn(first, OWNER, "queued", "queued")
+        await platform_turn(service, first, OWNER, "queued", "queued")
         async with repo.transaction():
             assert await repo.acquire_leases(runner_id="worker", ttl_seconds=30) == [sb]
             [cmd] = await repo.claim_commands(claimed_by="worker")

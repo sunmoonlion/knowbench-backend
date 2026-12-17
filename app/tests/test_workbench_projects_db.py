@@ -16,6 +16,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.exc import IntegrityError
 from test_workbench_ledger_db import OTHER, OWNER, ROOT, seed
 from test_workbench_ledger_db import db as db
+from turn_model_fixture import default_choice, platform_turn
 
 from app.application.workbench.agent_service import AgentOffline, AgentRefused
 from app.application.workbench.ledger import Ledger
@@ -443,8 +444,8 @@ async def test_the_first_message_names_the_conversation(db):
     first = "恒瑞医药 2023 到 2025 年的盈利能力怎么样，和同行比呢，请给出数据"
     async with db() as s:
         service = SessionService(WorkbenchRepository(s))
-        await service.accept_user_turn(chat["session_id"], OWNER, first, "r1")
-        await service.accept_user_turn(chat["session_id"], OWNER, "第二句", "r2")
+        await platform_turn(service, chat["session_id"], OWNER, first, "r1")
+        await platform_turn(service, chat["session_id"], OWNER, "第二句", "r2")
         named = await WorkbenchRepository(s).get_session(chat["session_id"])
         assert named["title"] == first[:30].rstrip() + "…"
         assert len(named["title"]) <= 31
@@ -615,8 +616,8 @@ async def test_while_the_expert_works_others_may_chat_but_not_work(db):
         )
 
         async def say(session):
-            return await service.accept_user_turn(
-                session["session_id"], OWNER, "继续", str(uuid.uuid4())
+            return await platform_turn(
+                service, session["session_id"], OWNER, "继续", str(uuid.uuid4())
             )
 
         with pytest.raises(WheelHeldByOther):  # AT-INV-13
@@ -1124,8 +1125,8 @@ async def test_turn_waits_for_new_project_owner_before_dispatch(db, claimed):
     async with db() as s:
         repo = WorkbenchRepository(s)
         service = SessionService(repo)
-        _, receipt = await service.accept_user_turn(
-            working["session_id"], OWNER, "continue", "hold-turn"
+        _, receipt = await platform_turn(
+            service, working["session_id"], OWNER, "continue", "hold-turn"
         )
         async with repo.transaction():
             await repo.acquire_leases(runner_id="first", ttl_seconds=60)
@@ -1200,9 +1201,19 @@ async def test_queued_work_waits_for_its_device_and_directory(db, claimed, fault
         repo = WorkbenchRepository(session)
         service = SessionService(repo)
 
+        choice = await default_choice(
+            service, OWNER, None, kind="work", project_id=made["id"]
+        )
+
         async def submit():
             return await service.accept_user_turn(
-                None, OWNER, "same", key, first_kind="work", project_id=made["id"]
+                None,
+                OWNER,
+                "same",
+                key,
+                model_choice=choice,
+                first_kind="work",
+                project_id=made["id"],
             )
 
         original, receipt = await submit()
@@ -1276,8 +1287,14 @@ async def test_cancel_during_device_hold_never_resumes(db):
     async with db() as session:
         repo = WorkbenchRepository(session)
         service = SessionService(repo)
-        row, _ = await service.accept_user_turn(
-            None, OWNER, "stop", "before-stop", first_kind="work", project_id=made["id"]
+        row, _ = await platform_turn(
+            service,
+            None,
+            OWNER,
+            "stop",
+            "before-stop",
+            first_kind="work",
+            project_id=made["id"],
         )
         async with repo.transaction():
             await repo.set_environment_status(env, "offline")
@@ -1305,13 +1322,25 @@ async def test_device_hold_does_not_block_project_chat_on_the_same_sandbox(db):
     async with db() as session:
         repo = WorkbenchRepository(session)
         service = SessionService(repo)
-        _, work = await service.accept_user_turn(
-            None, OWNER, "same", "work", first_kind="work", project_id=made["id"]
+        _, work = await platform_turn(
+            service,
+            None,
+            OWNER,
+            "same",
+            "work",
+            first_kind="work",
+            project_id=made["id"],
         )
         async with repo.transaction():
             await repo.set_environment_status(env, "offline")
-        chat, receipt = await service.accept_user_turn(
-            None, OWNER, "same", "chat", first_kind="chat", project_id=made["id"]
+        chat, receipt = await platform_turn(
+            service,
+            None,
+            OWNER,
+            "same",
+            "chat",
+            first_kind="chat",
+            project_id=made["id"],
         )
         assert (await service.lookup_turn(OWNER, "chat"))["status"] == "accepted"
         async with repo.transaction():

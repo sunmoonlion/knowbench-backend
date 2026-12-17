@@ -8,6 +8,7 @@ from test_issue_evidence_db import USER, action
 from test_runtime_issues_db import OWNER, call, setup
 from test_workbench_ledger_db import db as db
 from test_workbench_ledger_db import seed
+from turn_model_fixture import platform_turn
 
 from app.application.dto.runtime_issue import Claim, OriginalReport, Reply
 from app.application.workbench.execution_evidence import execution_evidence
@@ -51,7 +52,7 @@ async def report_usage(db, monkeypatch, sample):
             await repo.set_session_thread(sid, "target")
             if sample == "before":
                 await report()
-        await SessionService(repo).accept_user_turn(sid, OWNER, "private", str(req))
+        await platform_turn(SessionService(repo), sid, OWNER, "private", str(req))
         async with repo.transaction():
             await repo.acquire_leases(runner_id="receipt", ttl_seconds=30)
             cmd = next(

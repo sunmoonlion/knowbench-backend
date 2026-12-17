@@ -19,6 +19,7 @@ from test_workbench_runner_db import (
     build_runner,
     seed,
 )
+from turn_model_fixture import platform_turn
 
 from app.application.workbench.session_service import SessionService
 from app.infrastructure.workbench.repository import WorkbenchRepository
@@ -39,7 +40,7 @@ async def test_old_channel_cannot_open_new_work_or_request_an_approval(db, next_
     try:
         async with db() as conn:
             repo = WorkbenchRepository(conn)
-            await SessionService(repo).accept_user_turn(sid, OWNER, "next", "next")
+            await platform_turn(SessionService(repo), sid, OWNER, "next", "next")
             async with repo.transaction():
                 before = await conn.scalar(
                     text("select generation from workbench_sandbox_leases")

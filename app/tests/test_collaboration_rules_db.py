@@ -10,6 +10,7 @@ from sqlalchemy import text
 from test_personal_agents_db import call, individual, no_work
 from test_workbench_ledger_db import OWNER, Ledger, WorkbenchRepository, handover, seed
 from test_workbench_ledger_db import db as db
+from turn_model_fixture import platform_turn
 
 from app.application.dto.collaboration_rules import Proposal, Save
 from app.application.errors.exceptions import (
@@ -100,8 +101,8 @@ async def test_old_command_and_same_id_keep_original_rules(db):
 
     async def submit(request_id):
         async with db() as s:
-            _, receipt = await SessionService(WorkbenchRepository(s)).accept_user_turn(
-                sid, OWNER, "same", request_id
+            _, receipt = await platform_turn(
+                SessionService(WorkbenchRepository(s)), sid, OWNER, "same", request_id
             )
             return receipt["command_id"]
 

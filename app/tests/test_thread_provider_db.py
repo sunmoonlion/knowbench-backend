@@ -7,6 +7,7 @@ import pytest
 from test_workbench_ledger_db import OWNER
 from test_workbench_ledger_db import db as db
 from test_workbench_runner_db import TOKEN, FakeAppServer, _close, _started
+from turn_model_fixture import platform_turn
 
 from app.application.workbench.session_service import SessionService
 from app.bootstrap.workbench import build_runner
@@ -62,16 +63,16 @@ async def test_first_question_never_leaves_on_a_changed_route(db, change):
                     token_ref=f"inline:{TOKEN}",
                     codex_version="0.170.0",
                 )
-            session, receipt = await SessionService(repo).accept_user_turn(
-                None, OWNER, "sample", rid, first_kind="chat"
+            session, receipt = await platform_turn(
+                SessionService(repo), None, OWNER, "sample", rid, first_kind="chat"
             )
         assert await runner.run_once() == 1
         assert [r["method"] for r in fake.requests] == ["initialize", "thread/start"]
         async with db() as conn:
             repo = WorkbenchRepository(conn)
             assert (await repo.get_session(str(session["id"])))["thread_id"] is None
-            _, replay = await SessionService(repo).accept_user_turn(
-                None, OWNER, "sample", rid, first_kind="chat"
+            _, replay = await platform_turn(
+                SessionService(repo), None, OWNER, "sample", rid, first_kind="chat"
             )
             assert replay["command_id"] == receipt["command_id"]
         assert not await runner.run_once()
@@ -93,8 +94,12 @@ async def test_changed_provider_on_reconnect_blocks_new_turn_on_original_thread(
         await runner.links[sb].client.close()
         fake.restart()
         async with db() as conn:
-            await SessionService(WorkbenchRepository(conn)).accept_user_turn(
-                sid, OWNER, "after restart", "original"
+            await platform_turn(
+                SessionService(WorkbenchRepository(conn)),
+                sid,
+                OWNER,
+                "after restart",
+                "original",
             )
         assert await runner.run_once() == 1
         assert fake.resumes == (1 if stage == "resume" else 2)

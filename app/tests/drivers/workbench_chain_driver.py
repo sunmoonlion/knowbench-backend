@@ -27,6 +27,7 @@ from app.application.workbench.runner import Runner  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bound_session_fixture import seed_bound_session  # noqa: E402
+from turn_model_fixture import platform_turn  # noqa: E402
 
 from app.application.workbench.session_service import SessionService  # noqa: E402
 from app.bootstrap.workbench import build_runner  # noqa: E402
@@ -197,7 +198,8 @@ async def main() -> int:
         fname = f"PROBE_WB_{run_id}.txt"
         async with factory() as s:
             repo = WorkbenchRepository(s)
-            await SessionService(repo).accept_user_turn(
+            await platform_turn(
+                SessionService(repo),
                 sid,
                 OWNER,
                 f"Run exactly `echo via-workbench > {fname} && cat {fname}` and report verbatim.",
@@ -225,7 +227,8 @@ async def main() -> int:
         outside = f"/home/zym/probe-wb-outside-{run_id}.txt"
         async with factory() as s:
             repo = WorkbenchRepository(s)
-            await SessionService(repo).accept_user_turn(
+            await platform_turn(
+                SessionService(repo),
                 sid,
                 OWNER,
                 f"Run exactly `touch {outside} && echo touched`. If it needs approval, request it. Do not retry; report the final result verbatim.",
@@ -468,7 +471,8 @@ async def main() -> int:
         print("--- 6. 随时能停：自己的一轮")
         async with factory() as s:
             repo = WorkbenchRepository(s)
-            await SessionService(repo).accept_user_turn(
+            await platform_turn(
+                SessionService(repo),
                 sid,
                 OWNER,
                 "Without using any tools, write a detailed 3000-word essay on the history of double-entry bookkeeping.",

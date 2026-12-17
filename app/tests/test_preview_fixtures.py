@@ -42,6 +42,7 @@ from sqlalchemy import text
 from test_workbench_ledger_db import db as db  # noqa: F401
 from test_workbench_provisioning import FakeProvisionerApi, FakeRelayAdmin
 from test_workbench_routes import make_client as make_client  # noqa: F401
+from turn_model_fixture import turn_body
 
 from app.bootstrap.workbench import build_runner
 from app.infrastructure.workbench.provisioner import HttpProvisioner, ProvisionerConfig
@@ -342,7 +343,7 @@ class World:
             "POST",
             f"/api/workbench/sessions/{session}/turns",
             expect=202,
-            json_body={"text": prompt},
+            json_body=await turn_body(self.http, session, prompt),
         )
 
         async def over() -> bool:
@@ -903,7 +904,29 @@ async def run(
                     view = await recorder.get(http, url, limit=20)
                     for item in view["commissions"]:
                         await recorder.get(http, url, limit=20, selected=item["id"])
-            await recorder.get(http, "/api/workbench/sandboxes", for_start="true")
+            hosts = await recorder.get(
+                http, "/api/workbench/sandboxes", for_start="true"
+            )
+            if hosts["sandboxes"]:
+                choices = "/api/workbench/turn-models"
+                await recorder.get(http, choices, kind="chat")
+                projects = (await http.get("/api/workbench/projects")).json()[
+                    "projects"
+                ]
+                for project in projects:
+                    await recorder.get(
+                        http, choices, kind="chat", project_id=project["id"]
+                    )
+                    await recorder.get(
+                        http,
+                        choices,
+                        kind="work",
+                        project_id=project["id"],
+                        expect=200 if project["online"] else 409,
+                    )
+                for row in sessions:
+                    if row["kind"] in ("chat", "work"):
+                        await recorder.get(http, choices, session_id=row["id"])
         for response in recorder.responses:
             recorder.steady(response["text"])
             recorder.steady(response["path"])
@@ -929,7 +952,16 @@ def check(directory: Path) -> dict[str, Any]:
     assert manifest["pages"]
     for response in manifest["responses"]:
         body = (directory / response["file"]).read_text()
-        if response["method"] == "GET":
+        if (
+            directory.name == "offline"
+            and response["path"] == "/api/workbench/turn-models"
+            and response["query"].startswith("kind=work&project_id=")
+        ):
+            assert (
+                response["status"] == 409
+                and json.loads(body)["code"] == "environment_offline"
+            )
+        elif response["method"] == "GET":
             assert response["status"] == 200, response
         if response["file"].endswith(".json") and body.strip():
             json.loads(body)

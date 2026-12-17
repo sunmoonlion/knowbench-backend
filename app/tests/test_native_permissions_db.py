@@ -17,6 +17,7 @@ from test_workbench_runner_db import (
     _task_runtime_task,
     wait_for,
 )
+from turn_model_fixture import platform_turn
 
 from app.application.workbench.session_service import SessionService
 from app.infrastructure.workbench.repository import WorkbenchRepository
@@ -265,8 +266,8 @@ async def test_changed_file_before_decision_not_consumed(db):
     try:
         async with db() as s:
             repo = WorkbenchRepository(s)
-            await SessionService(repo).accept_user_turn(
-                sid, OWNER, "NEED_FILE_APPROVAL", str(uuid4())
+            await platform_turn(
+                SessionService(repo), sid, OWNER, "NEED_FILE_APPROVAL", str(uuid4())
             )
         await _pump(runner)
         [it] = await _pending(db, sid, "tool_approval")

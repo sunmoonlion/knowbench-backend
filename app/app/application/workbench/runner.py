@@ -51,6 +51,11 @@ from app.application.workbench.runtime_tools import (
 from app.application.workbench.session_service import SessionService
 from app.application.workbench.task_runtime import TaskRuntime
 from app.application.workbench.turn import TurnResult
+from app.application.workbench.turn_models import (
+    RouteWithheld,
+    mount_identity,
+    require_turn_route,
+)
 from app.domain.workbench import hierarchical_planning as htn
 from app.domain.workbench import native_approval, step_progress
 from app.domain.workbench.ai_roles import DEFAULT_MODEL, RoleUnavailable
@@ -207,39 +212,10 @@ class TurnPlan:
     async def assigned(self, assignment: Assignment, stores, session) -> TurnPlan:
         role = assignment.require_role()
         route = assignment.planned_model
-        if route is None or (
-            not assignment.model_connection and route != DEFAULT_MODEL
-        ):
+        if not self.mode or not route:
             raise RoleUnavailable()
-        pin = assignment.model_connection
-        if pin and (pin.provider, pin.model) != (route.provider, route.model):
-            raise RoleUnavailable()
-        owner = str(session["owner_actor_id"])
         async with stores() as repo:
-            sandbox = await repo.get_sandbox(
-                str(session["sandbox_id"]), owner_actor_id=owner
-            )
-            mounted = sandbox.get("model_credential_id")
-            if pin and str(mounted) != str(pin.credential_id):
-                raise RoleUnavailable()
-            if sandbox.get("provisioned") and not mounted:
-                raise RoleUnavailable()
-            if mounted:
-                available = await repo.list_credentials(owner)
-                if not any(
-                    str(c["id"]) == str(mounted)
-                    and c["provider"] == route.provider
-                    and c["status"] == "active"
-                    and route.model in c["model_names"]
-                    and (
-                        not c["sandbox_id"]
-                        or str(c["sandbox_id"]) == str(session["sandbox_id"])
-                    )
-                    for c in available
-                ):
-                    raise RoleUnavailable()
-        if route.provider != DEFAULT_MODEL.provider or not self.mode:
-            raise RoleUnavailable()
+            await require_turn_route(repo, session, assignment)
         return replace(
             self,
             settings={**self.settings, "model": route.model},
@@ -260,6 +236,8 @@ class SandboxLink:
     def __init__(self, runner: Runner, sandbox: dict[str, Any]):
         self.runner = runner
         self.sandbox = sandbox
+        self.provider = DEFAULT_MODEL.provider
+        self.initial_model = DEFAULT_MODEL.model
         self.sandbox_id = str(sandbox["id"])
         self.generation: str | None = None
         self.channel_id = str(uuid4())
@@ -409,7 +387,7 @@ class SandboxLink:
             raise RuntimeError("Sandbox resumed an unexpected thread")
         # An exact interrupt must survive a provider change. A control-only
         # resume with a mismatched route must never authorize the next turn.
-        matches = thread_route_agrees(resumed, provider=DEFAULT_MODEL.provider)
+        matches = thread_route_agrees(resumed, provider=self.provider)
         if matches:
             self.remember_model(thread_id, resumed)
             self.live_threads.add(thread_id)
@@ -463,7 +441,7 @@ class SandboxLink:
         )
         if not thread_agrees(resumed, thread_id):
             raise RuntimeError("stage tools resumed an unexpected thread")
-        if not thread_route_agrees(resumed, provider=DEFAULT_MODEL.provider):
+        if not thread_route_agrees(resumed, provider=self.provider):
             raise RoleUnavailable()
         self.remember_model(thread_id, resumed)
         self.live_threads.add(thread_id)
@@ -532,7 +510,7 @@ class SandboxLink:
         )
         if not thread_agrees(resumed, thread_id):
             raise RuntimeError("Candidate configuration resumed another thread")
-        if not thread_route_agrees(resumed, provider=DEFAULT_MODEL.provider):
+        if not thread_route_agrees(resumed, provider=self.provider):
             raise RoleUnavailable()
         self.remember_model(thread_id, resumed)
         self.live_threads.add(thread_id)
@@ -3122,14 +3100,34 @@ class Runner:
         self.reconcile_failures = 0  # 连着出错的对账轮数
 
     async def link_for(self, sandbox_id: str, repo: WorkbenchStore) -> SandboxLink:
+        sandbox = await repo.get_sandbox(sandbox_id)
         link = self.links.get(sandbox_id)
+        if link and mount_identity(link.sandbox) != mount_identity(sandbox):
+            await self._drop_link(sandbox_id, "sandbox mount changed")
+            link = None
         if link is None:
-            sandbox = await repo.get_sandbox(sandbox_id)
-            link = self.links.setdefault(sandbox_id, SandboxLink(self, sandbox))
+            candidate = SandboxLink(self, sandbox)
+            if sandbox.get("model_credential_id"):
+                rows = await repo.list_credentials(str(sandbox["owner_actor_id"]))
+                mounted = next(
+                    (
+                        c
+                        for c in rows
+                        if str(c["id"]) == str(sandbox["model_credential_id"])
+                    ),
+                    None,
+                )
+                if mounted and mounted["model_names"]:
+                    candidate.provider = mounted["provider"]
+                    names = mounted["model_names"]
+                    if (
+                        candidate.provider != DEFAULT_MODEL.provider
+                        or DEFAULT_MODEL.model not in names
+                    ):
+                        candidate.initial_model = names[0]
+            link = self.links.setdefault(sandbox_id, candidate)
         elif link.client is None or not link.client.connected:
-            # 要重连时重读沙箱行：回收后重新拉起会换能力令牌（和地址），缓存的旧令牌会一直被 401
-            # （KIND 2026-09-26：回收 → 拉起后会话里每条命令都 "HTTP 401"，重启 runner 才好）
-            link.sandbox = await repo.get_sandbox(sandbox_id)
+            link.sandbox = sandbox
         return link
 
     async def link_for_session(
@@ -3645,6 +3643,7 @@ class Runner:
         for cmd in commands:
             error: str | None = None
             uncertain = False
+            withheld = False
             try:
                 async with self.stores() as repo, repo.transaction():
                     try:
@@ -3659,8 +3658,14 @@ class Runner:
                         continue
                 await self.handle(cmd)
             except Exception as exc:  # noqa: BLE001
-                log.exception("command failed id=%s kind=%s", cmd["id"], cmd["kind"])
-                error = f"{type(exc).__name__}: {exc}"[:2000]
+                withheld = (
+                    isinstance(exc, RouteWithheld) and cmd["kind"] == "turn.start"
+                )
+                if not withheld:
+                    log.exception(
+                        "command failed id=%s kind=%s", cmd["id"], cmd["kind"]
+                    )
+                    error = f"{type(exc).__name__}: {exc}"[:2000]
                 uncertain = cmd["kind"] in (
                     "turn.start",
                     "turn.interrupt",
@@ -3673,8 +3678,20 @@ class Runner:
                         claimed_at=cmd["claimed_at"],
                         lease_generation=str(cmd["lease_generation"]),
                         error=error,
+                        model_withheld=withheld,
                     )
-                    if accepted and error:
+                    if accepted and withheld:
+                        ev = await repo.append_event(
+                            session_id=cmd["session_id"],
+                            kind="turn",
+                            event_type="turn/cancelled",
+                            payload={
+                                "request_id": cmd["payload"]["request_id"],
+                                "command_id": cmd["id"],
+                                "reason": "model_selection_changed",
+                            },
+                        )
+                    elif accepted and error:
                         ev = await repo.append_event(
                             session_id=cmd["session_id"],
                             kind="error",
@@ -3690,7 +3707,7 @@ class Runner:
                                 else error,
                             },
                         )
-                if accepted and error:
+                if accepted and (error or withheld):
                     await self.publisher.publish(
                         self.publisher.session_channel(cmd["session_id"]), ev
                     )
@@ -3763,6 +3780,8 @@ class Runner:
                 )
             if kind == "turn.start":
                 await repo.require_clear_dispatch(session_id)
+                assert agent is not None
+                await require_turn_route(repo, session, agent.assignment)
             if kind == "turn.interrupt":
                 async with repo.transaction():
                     if not await self._verify_interrupt(repo, cmd):
@@ -3923,6 +3942,9 @@ class Runner:
                         },
                     )
                     return
+                await require_turn_route(
+                    repo, current, agent.assignment, linked=link.sandbox
+                )
                 if (
                     not prepared_scope
                     and not capability_inputs
@@ -4359,7 +4381,7 @@ class Runner:
                 directory=None,
                 environment_key=None,
                 approval="never",
-                model=DEFAULT_MODEL.model,
+                model=link.initial_model,
             )
         else:
             params = thread_settings(
@@ -4369,11 +4391,11 @@ class Runner:
                 if session.get("project_root")
                 else None,
                 approval=session.get("native_approval"),
-                model=DEFAULT_MODEL.model,
+                model=link.initial_model,
             )
         params.update(
-            model=DEFAULT_MODEL.model,
-            modelProvider=DEFAULT_MODEL.provider,
+            model=link.initial_model,
+            modelProvider=link.provider,
             allowProviderModelFallback=False,
         )
         params["config"] = {
@@ -4392,7 +4414,7 @@ class Runner:
         ):
             raise RuntimeError("thread/start returned no thread id")
         if not thread_route_agrees(
-            result, provider=DEFAULT_MODEL.provider, initial_model=DEFAULT_MODEL.model
+            result, provider=link.provider, initial_model=link.initial_model
         ):
             raise RoleUnavailable()
         sid = link.bind_session(session)

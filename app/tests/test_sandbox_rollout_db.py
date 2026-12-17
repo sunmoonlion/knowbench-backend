@@ -15,6 +15,7 @@ from test_workbench_runner_db import (
     _pump,
     build_runner,
 )
+from turn_model_fixture import default_choice, deployment_credential, platform_turn
 
 from app.application.workbench.session_service import SessionService
 from app.infrastructure.workbench.repository import WorkbenchRepository
@@ -28,6 +29,7 @@ async def install(repo, host, status):
             token_ref=f"inline:{TOKEN}",
             codex_version="0.170.0",
             relay_user="u-d03",
+            model_credential_id=await deployment_credential(repo, OWNER),
             status=status,
         )
 
@@ -45,8 +47,8 @@ async def test_live_channel_follows_only_the_ready_installation(db, transition):
             repo = WorkbenchRepository(conn)
             sb = await install(repo, old, "ready")
             initial = await repo.get_sandbox(sb)
-            question, _ = await SessionService(repo).accept_user_turn(
-                None, OWNER, "first", "first", first_kind="chat"
+            question, _ = await platform_turn(
+                SessionService(repo), None, OWNER, "first", "first", first_kind="chat"
             )
             sid = str(question["id"])
         await _pump(runner, 3)
@@ -56,8 +58,8 @@ async def test_live_channel_follows_only_the_ready_installation(db, transition):
             repo = WorkbenchRepository(conn)
             thread = (await repo.get_session(sid))["thread_id"]
             new.disk.add(thread)
-            _, pending = await SessionService(repo).accept_user_turn(
-                sid, OWNER, "follow-up", "second"
+            _, pending = await platform_turn(
+                SessionService(repo), sid, OWNER, "follow-up", "second"
             )
             old.requests.clear()
             if transition in {"absent", "deleted"}:
@@ -157,8 +159,10 @@ async def test_replacement_while_waiting_for_a_receipt_never_sends_a_second_ques
     async with db() as conn:
         repo = WorkbenchRepository(conn)
         sb = await install(repo, old, "ready")
-        _, receipt = await SessionService(repo).accept_user_turn(
-            None, OWNER, "first", "receipt", first_kind="chat"
+        service = SessionService(repo)
+        original = await default_choice(service, OWNER, None, kind="chat")
+        _, receipt = await service.accept_user_turn(
+            None, OWNER, "first", "receipt", first_kind="chat", model_choice=original
         )
     batch = asyncio.create_task(runner.run_once())
     try:
@@ -174,7 +178,12 @@ async def test_replacement_while_waiting_for_a_receipt_never_sends_a_second_ques
         async with db() as conn:
             repo = WorkbenchRepository(conn)
             _, replay = await SessionService(repo).accept_user_turn(
-                None, OWNER, "first", "receipt", first_kind="chat"
+                None,
+                OWNER,
+                "first",
+                "receipt",
+                first_kind="chat",
+                model_choice=original,
             )
             assert replay["command_id"] == receipt["command_id"] and replay["_replay"]
             assert (

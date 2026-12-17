@@ -12,6 +12,7 @@ from test_workbench_ledger_db import OWNER, ROOT, handover, seed
 from test_workbench_ledger_db import db as db
 from test_workbench_runner_db import FakeAppServer, _started
 from test_workbench_task_runtime_db import close
+from turn_model_fixture import platform_turn
 
 from app.application.workbench import collaboration_runtime as upper
 from app.application.workbench.default_agent import DefaultAgent
@@ -51,8 +52,8 @@ async def test_same_sandbox_routes_turns_to_their_own_session_and_agent(
                     owner_actor_id=OWNER, kind="chat", agent_target=DELEGATE
                 )
             )["session_id"]
-            await service.accept_user_turn(second, OWNER, "second", "turn-second")
-            await service.accept_user_turn(first, OWNER, "first", "turn-first")
+            await platform_turn(service, second, OWNER, "second", "turn-second")
+            await platform_turn(service, first, OWNER, "first", "turn-first")
         monkeypatch.setattr(upper, "runtime", standard)
         assert await runner.run_once() == 1
         link = runner.links[sb]
@@ -258,7 +259,7 @@ async def test_lost_dispatch_uses_only_original_receipt_and_never_requeues(db, a
     async with db() as s:
         repo = WorkbenchRepository(s)
         svc = SessionService(repo)
-        _, receipt = await svc.accept_user_turn(sid, OWNER, "one", "lost")
+        _, receipt = await platform_turn(svc, sid, OWNER, "one", "lost")
         async with repo.transaction():
             await repo.acquire_leases(runner_id="worker", ttl_seconds=30)
             [cmd] = await repo.claim_commands(claimed_by="worker")
@@ -290,10 +291,10 @@ async def test_lost_dispatch_uses_only_original_receipt_and_never_requeues(db, a
         progress = await svc.lookup_turn(OWNER, "lost")
         assert progress["status"] == ("started" if ack else "verification_required")
         assert progress["command_id"] == receipt["command_id"]
-        assert (await svc.accept_user_turn(sid, OWNER, "one", "lost"))[1]["_replay"]
+        assert (await platform_turn(svc, sid, OWNER, "one", "lost"))[1]["_replay"]
         if not ack:
             with pytest.raises(StaleStateVersion, match="original command"):
-                await svc.accept_user_turn(sid, OWNER, "two", "different")
+                await platform_turn(svc, sid, OWNER, "two", "different")
             assert (await repo.work_change_state(sid, lock=False))["busy"]
         assert (await s.scalar(text("select count(*) from workbench_commands"))) == 1
         assert await s.scalar(
@@ -370,8 +371,8 @@ async def test_private_identity_cannot_ride_a_default_command(db):
     _, sb, sid = await seed(db)
     async with db() as s:
         repo = WorkbenchRepository(s)
-        _, receipt = await SessionService(repo).accept_user_turn(
-            sid, OWNER, "one", "bound"
+        _, receipt = await platform_turn(
+            SessionService(repo), sid, OWNER, "one", "bound"
         )
         async with repo.transaction():
             # A legacy/out-of-band payload claims both an individual identity and
@@ -418,8 +419,8 @@ async def test_same_owner_same_text_cannot_exchange_assignments(db):
     async with db() as s:
         repo = WorkbenchRepository(s)
         service = SessionService(repo)
-        _, a = await service.accept_user_turn(first, OWNER, "same question", "first")
-        _, b = await service.accept_user_turn(other, OWNER, "same question", "second")
+        _, a = await platform_turn(service, first, OWNER, "same question", "first")
+        _, b = await platform_turn(service, other, OWNER, "same question", "second")
         async with repo.transaction():
             await s.execute(
                 text("""UPDATE workbench_commands dest

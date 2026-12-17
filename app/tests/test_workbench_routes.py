@@ -11,6 +11,7 @@ from httpx import ASGITransport, AsyncClient
 from model_connection_fixture import preference_request
 from sqlalchemy import text
 from test_workbench_ledger_db import db as db  # noqa: F401
+from turn_model_fixture import turn_body, turn_preview
 
 from app.bootstrap.api import create_app
 from app.domain.security import Principal
@@ -229,7 +230,7 @@ async def test_session_turn_handover_and_events(make_client, db):  # noqa: F811
         assert r.status_code == 200 and r.json()["session"]["wheel"] == "user"
         r = await http.post(
             f"/api/workbench/sessions/{sid}/turns",
-            json={"text": "hello", "request_id": "req-1"},
+            json=await turn_body(http, sid, "hello", "req-1"),
         )
         assert r.status_code == 202 and r.json()["cursor"] == 2
         r = await http.get(f"/api/workbench/sessions/{sid}/events")
@@ -273,7 +274,8 @@ async def test_session_turn_handover_and_events(make_client, db):  # noqa: F811
         with pytest.raises(IdempotencyConflict):
             await task_in_session(*args, question="别的", limit="10")
         r = await http.post(
-            f"/api/workbench/sessions/{sid}/turns", json={"text": "sneak"}
+            f"/api/workbench/sessions/{sid}/turns",
+            json=await turn_body(http, sid, "sneak"),
         )
         assert r.status_code == 409 and r.json()["code"] == "wheel_held_by_other"
         r = await http.get(f"/api/workbench/tasks/{task_id}")
@@ -323,7 +325,14 @@ async def test_other_user_sees_nothing(make_client):
             await http.get(f"/api/workbench/sessions/{sid}/events")
         ).status_code == 404
         assert (
-            await http.post(f"/api/workbench/sessions/{sid}/turns", json={"text": "x"})
+            await http.post(
+                f"/api/workbench/sessions/{sid}/turns",
+                json=dict(
+                    text="x",
+                    request_id="intruder",
+                    model_choice=dict(basis="0" * 64, selected=None),
+                ),
+            )
         ).status_code == 404
         assert (await http.get("/api/workbench/sessions")).json()["sessions"] == []
 
@@ -795,10 +804,16 @@ async def test_first_question_owned_receipt_survives_lost_reply_and_host_accepta
     monkeypatch.setattr(routes, "publish_commands_wakeup", wake)
     endpoint = "/api/workbench/turn-requests"
     rid = str(uuid.uuid4())
-    data = {"request_id": rid, "kind": "chat", "text": "Private first question"}
+    data: dict[str, object] = {
+        "request_id": rid,
+        "kind": "chat",
+        "text": "Private first question",
+    }
     async with make_client(A) as http:
         await http.seed_sandbox()
+        assert (await http.post(endpoint, json=data)).status_code == 422
         assert (await http.get(endpoint + "/" + rid)).status_code == 404
+        data["model_choice"] = await turn_preview(http, kind="chat")
         import asyncio
 
         responses = await asyncio.gather(
@@ -913,7 +928,13 @@ async def test_first_question_owned_receipt_survives_lost_reply_and_host_accepta
     async with make_client(B) as peer:
         assert (await peer.get(endpoint + "/" + rid)).status_code == 404
         await peer.seed_sandbox()
-        own = (await peer.post(endpoint, json=data)).json()
+        assert (await peer.post(endpoint, json=data)).status_code == 409
+        own = (
+            await peer.post(
+                endpoint,
+                json={**data, "model_choice": await turn_preview(peer, kind="chat")},
+            )
+        ).json()
         assert own["session_id"] != sid and own["command_id"] != first["command_id"]
 
 
@@ -929,6 +950,7 @@ async def test_first_work_keeps_ownership_and_rejects_changed_entry(make_client,
             "kind": "work",
             "project_id": project,
             "text": "Review only",
+            "model_choice": await turn_preview(http, kind="work", project=project),
         }
         reply = await http.post(endpoint, json=question)
         assert reply.status_code == 202, reply.text
@@ -942,7 +964,12 @@ async def test_first_work_keeps_ownership_and_rejects_changed_entry(make_client,
             and created["project_root"] == "/home/u/research/proj"
         )
         turn = "/api/workbench/sessions/" + first["session_id"] + "/turns"
-        follow = {"text": question["text"], "request_id": question["request_id"]}
+        assert (
+            await http.post(turn, json={"text": "no proof", "request_id": "old"})
+        ).status_code == 422
+        follow = await turn_body(
+            http, first["session_id"], question["text"], question["request_id"]
+        )
         assert (await http.post(turn, json=follow)).status_code == 409
         follow["request_id"] = str(uuid.uuid4())
         follow["expected_revision"] = created["state_version"] + 1
@@ -957,6 +984,8 @@ async def test_first_work_keeps_ownership_and_rejects_changed_entry(make_client,
             )
         ).status_code == 409
         chat = {**question, "request_id": str(uuid.uuid4()), "kind": "chat"}
+        assert (await http.post(endpoint, json=chat)).status_code == 409
+        chat["model_choice"] = await turn_preview(http, kind="chat", project=project)
         first_chat = (await http.post(endpoint, json=chat)).json()
         attached = (
             await http.get("/api/workbench/sessions/" + first_chat["session_id"])

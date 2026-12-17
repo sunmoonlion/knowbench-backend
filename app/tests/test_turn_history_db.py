@@ -10,6 +10,7 @@ from sqlalchemy import text
 from test_workbench_ledger_db import OWNER
 from test_workbench_ledger_db import db as db
 from test_workbench_runner_db import FakeAppServer, _started
+from turn_model_fixture import default_choice, platform_turn
 
 from app.application.workbench.session_service import SessionService
 from app.bootstrap.workbench import build_runner
@@ -207,7 +208,10 @@ async def test_original_reply_is_recovered_without_repeating_turn_or_action(db, 
                             "by": "user",
                         },
                     )
-            _, receipt = await service.accept_user_turn(sid, OWNER, "same", "client-1")
+            original_choice = await default_choice(service, OWNER, sid)
+            _, receipt = await service.accept_user_turn(
+                sid, OWNER, "same", "client-1", model_choice=original_choice
+            )
         assert await runner.run_once() == 1
         async with db() as session:
             service = SessionService(WorkbenchRepository(session))
@@ -215,7 +219,7 @@ async def test_original_reply_is_recovered_without_repeating_turn_or_action(db, 
                 "status"
             ] == "verification_required"
             with pytest.raises(StaleStateVersion):
-                await service.accept_user_turn(sid, OWNER, "same", "client-2")
+                await platform_turn(service, sid, OWNER, "same", "client-2")
         if mode == "offline_device":
             async with db() as session:
                 await session.execute(
@@ -309,9 +313,11 @@ async def test_original_reply_is_recovered_without_repeating_turn_or_action(db, 
                 assert page and page.acknowledgement == "received"
                 assert len(page.items) == 1 and page.items[0].state == "check"
                 assert page.items[0].recovered_at >= page.items[0].closed_at
-                assert (await service.accept_user_turn(sid, OWNER, "same", "client-1"))[
-                    1
-                ] == {**receipt, "_replay": True}
+                assert (
+                    await service.accept_user_turn(
+                        sid, OWNER, "same", "client-1", model_choice=original_choice
+                    )
+                )[1] == {**receipt, "_replay": True}
             else:
                 assert progress["status"] == "verification_required"
                 assert len(answered) == int(mode in ("conflict", "client_conflict"))
@@ -350,8 +356,12 @@ async def test_unfinished_history_stops_after_three_reads_and_never_resends(db):
     try:
         runner, _, sid, _ = await _started(db, host)
         async with db() as session:
-            await SessionService(WorkbenchRepository(session)).accept_user_turn(
-                sid, OWNER, "same", "bounded"
+            await platform_turn(
+                SessionService(WorkbenchRepository(session)),
+                sid,
+                OWNER,
+                "same",
+                "bounded",
             )
         assert await runner.run_once() == 1
         host.release.set()

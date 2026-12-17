@@ -15,6 +15,7 @@ from sqlalchemy import text
 from test_workbench_ledger_db import OWNER
 from test_workbench_ledger_db import db as db
 from test_workbench_runner_db import TOKEN, FakeAppServer, wait_for
+from turn_model_fixture import platform_turn
 
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.session_service import SessionService
@@ -94,7 +95,7 @@ async def say(db, runner, sid, text, *, blocked=False):
     request_id = uuid.uuid4().hex
     async with db() as s:
         repo = WorkbenchRepository(s)
-        await SessionService(repo).accept_user_turn(sid, OWNER, text, request_id)
+        await platform_turn(SessionService(repo), sid, OWNER, text, request_id)
     assert await runner.run_once() == 1
     if blocked:
         return

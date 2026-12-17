@@ -10,6 +10,7 @@ from test_runtime_issues_db import OWNER, call, setup
 from test_workbench_ledger_db import db as db
 from test_workbench_ledger_db import seed
 from test_workbench_routes import make_client as make_client
+from turn_model_fixture import platform_turn
 
 from app.application.dto.runtime_issue import (
     Claim,
@@ -43,8 +44,12 @@ async def start(db, monkeypatch, origin):
         if origin == "accepted":
             _, _, sid = await seed(db, root="/home/u/research/another")
             async with db() as s:
-                await SessionService(WorkbenchRepository(s)).accept_user_turn(
-                    sid, OWNER, "NEVER DISCLOSE PROMPT", str(req)
+                await platform_turn(
+                    SessionService(WorkbenchRepository(s)),
+                    sid,
+                    OWNER,
+                    "NEVER DISCLOSE PROMPT",
+                    str(req),
                 )
     snapshot = await call(db, evidence.preview, USER, task, req)
     assert not snapshot.items
@@ -284,8 +289,8 @@ async def test_explicit_issue_preview_is_frozen_minimal_and_never_implied_by_rep
     _, _, sid = await seed(db, root="/home/u/research/other")
     async with db() as s:
         repo = WorkbenchRepository(s)
-        await SessionService(repo).accept_user_turn(
-            sid, OWNER, "PRIVATE REQUEST", str(req)
+        await platform_turn(
+            SessionService(repo), sid, OWNER, "PRIVATE REQUEST", str(req)
         )
         async with repo.transaction():
             await repo.acquire_leases(runner_id="fixture", ttl_seconds=30)
@@ -774,8 +779,8 @@ async def test_file_report_only_shares_the_selected_change_with_consent(
     _, _, sid = await seed(db, root="/home/u/research/other")
     async with db() as s:
         repo = WorkbenchRepository(s)
-        await SessionService(repo).accept_user_turn(
-            sid, OWNER, "PRIVATE REQUEST", str(req)
+        await platform_turn(
+            SessionService(repo), sid, OWNER, "PRIVATE REQUEST", str(req)
         )
         async with repo.transaction():
             await repo.acquire_leases(runner_id="fixture", ttl_seconds=60)

@@ -15,6 +15,7 @@ from tool_invocation_support import (
     read_skill,
     request_call,
 )
+from turn_model_fixture import platform_turn
 
 from app.domain.workbench.capabilities import (
     AssetAction,
@@ -304,8 +305,8 @@ async def test_runner_reuses_mcp_subscription_and_refreshes_turn_scope(db):
                     await service(repo).action(
                         OWNER, skill["id"], AssetAction(revision=1, action="disable")
                     )
-                await SessionService(repo).accept_user_turn(
-                    sid, OWNER, "hello", request_id
+                await platform_turn(
+                    SessionService(repo), sid, OWNER, "hello", request_id
                 )
             assert await runner.run_once() == 1
             scope = runner.links[sandbox].capability_scopes[thread]

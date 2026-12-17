@@ -8,6 +8,7 @@ from sqlalchemy import text
 from test_workbench_ledger_db import OWNER
 from test_workbench_ledger_db import db as db
 from test_workbench_runner_db import TOKEN, FakeAppServer, RedisPublisher, build_runner
+from turn_model_fixture import platform_turn
 
 from app.application.workbench.session_service import SessionService
 from app.domain.workbench.errors import StaleStateVersion
@@ -37,8 +38,8 @@ async def question(db, host):
                 token_ref=f"inline:{TOKEN}",
                 codex_version="0.170.0",
             )
-        await SessionService(repo).accept_user_turn(
-            None, OWNER, "first", str(uuid4()), first_kind="chat"
+        await platform_turn(
+            SessionService(repo), None, OWNER, "first", str(uuid4()), first_kind="chat"
         )
         return sb
 
@@ -124,8 +125,13 @@ async def test_renewal_never_extends_a_released_or_reacquired_lease(
             await host.received.wait()
         async with db() as s:
             repo = WorkbenchRepository(s)
-            await SessionService(repo).accept_user_turn(
-                None, OWNER, "second", str(uuid4()), first_kind="chat"
+            await platform_turn(
+                SessionService(repo),
+                None,
+                OWNER,
+                "second",
+                str(uuid4()),
+                first_kind="chat",
             )
             async with repo.transaction():
                 await repo.release_leases(runner_id=runner.runner_id)

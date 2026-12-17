@@ -7,6 +7,7 @@ from typing import Any
 from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench import collaboration_runtime
 from app.application.workbench.project_service import ProjectService
+from app.application.workbench.turn_models import TurnChoice, turn_models
 from app.domain.workbench.ai_roles import INTERACTOR
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import (
@@ -383,6 +384,45 @@ class SessionService:
             raise WheelHeldByOther("the user holds the wheel", session_id=session_id)
         return session
 
+    async def preview_turn_models(
+        self, owner, *, session_id=None, kind=None, project_id=None
+    ):
+        async with self.repo.transaction():
+            session = None
+            if session_id is not None:
+                if kind or project_id:
+                    raise ConversationChangeRefused("Use the original conversation")
+                session = await self.repo.get_session(
+                    session_id, owner_actor_id=owner, visible_only=True
+                )
+                if session["archived_at"]:
+                    raise NotFound("Conversation unavailable")
+                kind = session["kind"]
+                project_id = (
+                    str(session["project_id"]) if session["project_id"] else None
+                )
+                sandbox = await self.repo.get_sandbox(
+                    str(session["sandbox_id"]), owner_actor_id=owner
+                )
+            else:
+                if kind not in ("chat", "work"):
+                    raise ConversationChangeRefused("Choose chat or work")
+                sandbox = await self.start_sandbox(owner)
+            if not sandbox or sandbox["status"] not in ("ready", "registered"):
+                raise NoSandbox("The original sandbox is unavailable")
+            await self._start_project(
+                owner, ConversationKind(kind), project_id, session=session
+            )
+            choices = await turn_models(
+                self.repo,
+                owner,
+                sandbox,
+                kind=kind,
+                project_id=project_id,
+                session=session,
+            )
+            return choices.summary()
+
     async def lookup_turn(self, owner: str, request_id: str) -> dict:
         async with self.repo.transaction():
             row = await self.repo.accepted_request(owner, request_id)
@@ -455,6 +495,7 @@ class SessionService:
         first_kind: str | None = None,
         project_id: str | None = None,
         expected_revision: int | None = None,
+        model_choice: TurnChoice,
     ) -> tuple[dict, dict]:
         """One user message, one dispatch. A retry never allocates a second session."""
         first = session_id is None
@@ -463,9 +504,9 @@ class SessionService:
         ):
             raise ConversationChangeRefused("Invalid first turn entry")
         entry = "first" if first else "followup"
-        fingerprint = digest(
-            [entry, first_kind, project_id, session_id, expected_revision, text]
-        )
+        identity = [entry, first_kind, project_id, session_id, expected_revision, text]
+        identity.append(model_choice.model_dump(mode="json"))
+        fingerprint = digest(identity)
         async with self.repo.transaction():
             await self.repo.lock_turn_request(owner, request_id)
             original = await self.repo.accepted_request(owner, request_id)
@@ -478,6 +519,7 @@ class SessionService:
                 if existing["archived_at"]:
                     raise NotFound("Turn request not available")
                 return existing, {**self._turn_receipt(original), "_replay": True}
+            await self.repo.lock_preferences(owner)
             if session_id is None:
                 assert first_kind is not None
                 made = await self.start(
@@ -511,13 +553,38 @@ class SessionService:
             )
             if sandbox["status"] not in ("registered", "ready"):
                 raise NoSandbox("the original sandbox is unavailable")
+            choices = await turn_models(
+                self.repo,
+                owner,
+                sandbox,
+                kind=session["kind"],
+                project_id=str(session["project_id"])
+                if session["project_id"]
+                else None,
+                session=None if first else session,
+            )
+            connection, revision = choices.resolve(model_choice)
+            if connection and not await self.repo.lock_active_credential(
+                owner, str(connection.credential_id)
+            ):
+                raise StaleStateVersion("Model connection unavailable")
             assignment = (
                 collaboration_runtime.runtime.admit_conversation(
                     session["agent_target"],
                     ai_role=INTERACTOR,
                     rules=await self.repo.collaboration_rules(owner),
                 )
-                .bind(await self.repo.get_prefs(owner))
+                .bind_turn(
+                    connection,
+                    source="turn"
+                    if model_choice.selected
+                    else "personal"
+                    if choices.personal
+                    else "default",
+                    revision=revision,
+                    basis=choices.basis,
+                    sandbox_revision=str(sandbox["provision_revision"]),
+                )
                 .record()
             )
             payload = {

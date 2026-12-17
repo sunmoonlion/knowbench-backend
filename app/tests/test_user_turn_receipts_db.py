@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy import text
 from test_workbench_ledger_db import OWNER, seed
 from test_workbench_ledger_db import db as db
+from turn_model_fixture import default_choice, platform_turn
 
 from app.infrastructure.workbench.repository import WorkbenchRepository
 from app.interfaces.endpoints import workbench_routes as routes
@@ -16,7 +17,13 @@ from app.interfaces.endpoints import workbench_routes as routes
 @pytest.mark.parametrize("retry", [False, True])
 async def test_acceptance_and_queue(db, monkeypatch, retry):
     _, _, sid = await seed(db)
-    body = routes.StartTurn(text="比较两份测试记录", request_id="same-first-turn")
+    async with db() as s:
+        proof = await default_choice(
+            routes.SessionService(WorkbenchRepository(s)), OWNER, sid
+        )
+    body = routes.StartTurn(
+        text="比较两份测试记录", request_id="same-first-turn", model_choice=proof
+    )
     monkeypatch.setattr(routes, "ensure_data_session", AsyncMock())
     monkeypatch.setattr(routes, "knowbase_v2", lambda: None)
     monkeypatch.setattr(routes, "publish_commands_wakeup", AsyncMock())
@@ -38,7 +45,9 @@ async def test_acceptance_and_queue(db, monkeypatch, retry):
         assert first == second
         from app.application.errors.exceptions import AppException
 
-        body = routes.StartTurn(text="different request", request_id=body.request_id)
+        body = routes.StartTurn(
+            text="different request", request_id=body.request_id, model_choice=proof
+        )
         with pytest.raises(AppException) as changed:
             await submit()
         assert changed.value.status_code == 409
@@ -82,8 +91,8 @@ async def test_failed_acceptance_does_not_strand_a_session_or_dispatch(
         with monkeypatch.context() as scoped:
             scoped.setattr(repo, point, interrupted)
             with pytest.raises(RuntimeError, match="response interrupted"):
-                await service.accept_user_turn(
-                    None, OWNER, "test", request, first_kind="chat"
+                await platform_turn(
+                    service, None, OWNER, "test", request, first_kind="chat"
                 )
         counts = (
             await session.execute(
@@ -94,8 +103,8 @@ async def test_failed_acceptance_does_not_strand_a_session_or_dispatch(
             )
         ).one()
         assert tuple(counts) == (1, 0, 0, 0)
-        _, receipt = await service.accept_user_turn(
-            None, OWNER, "test", request, first_kind="chat"
+        _, receipt = await platform_turn(
+            service, None, OWNER, "test", request, first_kind="chat"
         )
         assert await service.lookup_turn(OWNER, request) == receipt
 
@@ -111,13 +120,13 @@ async def test_only_the_accepted_request_can_bind_a_retry(db):
     async with db() as session:
         repo = WorkbenchRepository(session)
         svc = SessionService(repo)
-        _, original = await svc.accept_user_turn(sid, OWNER, "same", request)
-        _, replay = await svc.accept_user_turn(sid, OWNER, "same", request)
+        _, original = await platform_turn(svc, sid, OWNER, "same", request)
+        _, replay = await platform_turn(svc, sid, OWNER, "same", request)
         assert replay == {**original, "_replay": True}
         with pytest.raises(IdempotencyConflict):
-            await svc.accept_user_turn(None, OWNER, "same", request, first_kind="chat")
+            await platform_turn(svc, None, OWNER, "same", request, first_kind="chat")
         with pytest.raises(IdempotencyConflict):
-            await svc.accept_user_turn(sid, OWNER, "different", request)
+            await platform_turn(svc, sid, OWNER, "different", request)
         assert (
             await session.scalar(text("select count(*) from workbench_commands")) == 1
         )
@@ -136,8 +145,8 @@ async def test_an_unbound_turn_never_gets_dispatched(db, change):
     _, _, sid = await seed(db)
     async with db() as session:
         repo = WorkbenchRepository(session)
-        _, receipt = await SessionService(repo).accept_user_turn(
-            sid, OWNER, "hello", "req"
+        _, receipt = await platform_turn(
+            SessionService(repo), sid, OWNER, "hello", "req"
         )
         async with repo.transaction():
             if change == "unbound":
@@ -189,7 +198,7 @@ async def test_receipt_migration_preserves_the_original_request_and_claim(db):
     async with db() as s:
         repo = WorkbenchRepository(s)
         svc = SessionService(repo)
-        _, original = await svc.accept_user_turn(sid, OWNER, "hello", "before")
+        _, original = await platform_turn(svc, sid, OWNER, "hello", "before")
         async with repo.transaction():
             await repo.acquire_leases(runner_id="worker", ttl_seconds=60)
             [cmd] = await repo.claim_commands(claimed_by="worker")
@@ -218,6 +227,6 @@ async def test_receipt_migration_preserves_the_original_request_and_claim(db):
                 )
                 == 1
             )
-        _, replay = await svc.accept_user_turn(sid, OWNER, "hello", "before")
+        _, replay = await platform_turn(svc, sid, OWNER, "hello", "before")
         assert replay == {**original, "_replay": True}
         assert await s.scalar(text("select count(*) from workbench_commands")) == 1

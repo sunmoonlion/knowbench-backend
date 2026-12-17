@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bound_session_fixture import seed_bound_project  # noqa: E402
+from turn_model_fixture import platform_turn  # noqa: E402
 from workbench_chain_driver import events_of, link_device, migrate, pump  # noqa: E402
 
 from app.application.workbench.session_service import SessionService  # noqa: E402
@@ -49,7 +50,7 @@ async def say(factory, runner, sid, prompt, *, timeout=300):  # noqa: ASYNC109
     request_id = uuid.uuid4().hex
     async with factory() as s:
         repo = WorkbenchRepository(s)
-        await SessionService(repo).accept_user_turn(sid, OWNER, prompt, request_id)
+        await platform_turn(SessionService(repo), sid, OWNER, prompt, request_id)
     deadline = time.time() + timeout
     ended = False
     while time.time() < deadline and not ended:

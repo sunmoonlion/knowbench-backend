@@ -64,6 +64,7 @@ from app.application.workbench.provisioning import (
 from app.application.workbench.run_files import task_dossier
 from app.application.workbench.session_service import SessionService
 from app.application.workbench.tokens import TokenIssuer, exp_of
+from app.application.workbench.turn_models import TurnChoice
 from app.bootstrap.workbench import (
     agent_release_store,
     build_agent_service,
@@ -153,6 +154,7 @@ class FirstTurn(Strict):
     project_id: uuid.UUID | None = None
     text: str = Field(min_length=1, max_length=20000, pattern=r"\S")
     request_id: uuid.UUID
+    model_choice: TurnChoice
 
 
 class TurnReceipt(Strict):
@@ -182,11 +184,10 @@ class TurnProgress(TurnReceipt):
 
 
 class StartTurn(Strict):
+    model_choice: TurnChoice
     expected_revision: int | None = Field(default=None, ge=0)
     text: str = Field(min_length=1, max_length=20000)
-    request_id: str = Field(
-        default_factory=lambda: str(uuid.uuid4()), min_length=1, max_length=128
-    )
+    request_id: str = Field(min_length=1, max_length=128, pattern=r"\S")
 
 
 class Interrupt(Strict):
@@ -834,6 +835,27 @@ async def get_session(
         raise _http(exc) from exc
 
 
+@router.get("/turn-models")
+async def preview_turn_models(
+    response: Response,
+    kind: Literal["chat", "work"] | None = None,
+    project_id: uuid.UUID | None = None,
+    session_id: uuid.UUID | None = None,
+    principal: Principal = Depends(get_web_current_user),
+    session: AsyncSession = Depends(get_db_session),
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await SessionService(workbench_store(session)).preview_turn_models(
+            _actor(principal),
+            kind=kind,
+            project_id=str(project_id) if project_id else None,
+            session_id=str(session_id) if session_id else None,
+        )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
 async def _submit_turn(repo, owner, body, user_token, session_id=None):
     try:
         args = (
@@ -845,7 +867,12 @@ async def _submit_turn(repo, owner, body, user_token, session_id=None):
             else {"expected_revision": body.expected_revision}
         )
         current, receipt = await SessionService(repo).accept_user_turn(
-            session_id, owner, body.text, str(body.request_id), **args
+            session_id,
+            owner,
+            body.text,
+            str(body.request_id),
+            model_choice=body.model_choice,
+            **args,
         )
         if receipt.pop("_replay", False):
             return receipt

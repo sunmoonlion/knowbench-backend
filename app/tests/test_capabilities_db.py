@@ -12,6 +12,7 @@ from sqlalchemy import text
 from test_workbench_ledger_db import OTHER, OWNER, seed
 from test_workbench_ledger_db import db as db
 from tool_invocation_support import read_skill, request_call
+from turn_model_fixture import platform_turn
 
 from app.application.workbench.capabilities import Capabilities
 from app.domain.workbench.capabilities import (
@@ -739,8 +740,8 @@ async def test_data_plan_panel_lists_the_tools_available_in_that_step(db):
 async def _dispatch_request(repo, sid, scope):
     from app.application.workbench.session_service import SessionService
 
-    _, receipt = await SessionService(repo).accept_user_turn(
-        sid, OWNER, "question", "bound-request"
+    _, receipt = await platform_turn(
+        SessionService(repo), sid, OWNER, "question", "bound-request"
     )
     async with repo.transaction():
         await repo.acquire_leases(runner_id="capability-test", ttl_seconds=30)

@@ -17,6 +17,7 @@ from test_workbench_ledger_db import db as db  # noqa: F401
 from test_workbench_project_routes import machine, project
 from test_workbench_routes import A, B
 from test_workbench_routes import make_client as make_client  # noqa: F401
+from turn_model_fixture import turn_body, turn_preview
 
 from app.bootstrap.workbench import build_runner
 from app.domain.workbench.pricing import parse_prices
@@ -126,7 +127,7 @@ async def test_each_model_call_is_priced_as_it_arrives(make_client, db):  # noqa
         assert await d.until(started)
         await d.http.post(
             f"/api/workbench/sessions/{session}/turns",
-            json={"text": turns[0]["prompt"]},
+            json=await turn_body(d.http, session, turns[0]["prompt"]),
         )
 
         async def over() -> bool:
@@ -408,7 +409,7 @@ async def test_stopping_my_own_turn_checks_original_receipt(make_client, db):  #
         assert await d.until(started)
         await d.http.post(
             f"/api/workbench/sessions/{session}/turns",
-            json={"text": turns[0]["prompt"]},
+            json=await turn_body(d.http, session, turns[0]["prompt"]),
         )
 
         async def asked() -> bool:
@@ -488,7 +489,7 @@ async def test_usage_reported_again_after_a_reconnect_is_not_counted_twice(
         assert await d.until(started)
         await d.http.post(
             f"/api/workbench/sessions/{session}/turns",
-            json={"text": turns[0]["prompt"]},
+            json=await turn_body(d.http, session, turns[0]["prompt"]),
         )
 
         async def one_turn_over() -> bool:
@@ -505,7 +506,7 @@ async def test_usage_reported_again_after_a_reconnect_is_not_counted_twice(
             link.models.clear()
         await d.http.post(
             f"/api/workbench/sessions/{session}/turns",
-            json={"text": turns[1]["prompt"]},
+            json=await turn_body(d.http, session, turns[1]["prompt"]),
         )
 
         async def asked() -> bool:
@@ -545,6 +546,7 @@ async def test_first_question_recovery_does_not_repeat_host_or_usage(make_client
             "kind": "work",
             "project_id": d.project,
             "text": tape[0]["prompt"],
+            "model_choice": await turn_preview(d.http, kind="work", project=d.project),
         }
         submitted = await d.http.post(path, json=request)
         assert submitted.status_code == 202, submitted.text

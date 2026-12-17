@@ -12,6 +12,7 @@ from sqlalchemy import text
 from test_workbench_ledger_db import db as db  # noqa: F401
 from test_workbench_routes import A, B
 from test_workbench_routes import make_client as make_client  # noqa: F401
+from turn_model_fixture import turn_body, turn_preview
 
 pytestmark = pytest.mark.usefixtures("builtin_packs_on_offer")
 
@@ -309,7 +310,8 @@ async def test_the_two_rules_over_http(make_client, db):  # noqa: F811
 
         async def say(sid):
             return await http.post(
-                f"/api/workbench/sessions/{sid}/turns", json={"text": "继续"}
+                f"/api/workbench/sessions/{sid}/turns",
+                json=await turn_body(http, sid, "继续"),
             )
 
         held = await say(handed)
@@ -831,6 +833,7 @@ async def test_start_checks_only_the_chosen_machine_and_does_not_queue_when_offl
                     **args,
                     "request_id": str(uuid.uuid4()),
                     "text": "核对原项目",
+                    "model_choice": dict(basis="0" * 64, selected=None),
                 },
             )
             assert (
@@ -866,7 +869,7 @@ async def test_retry_after_loss_of_access_returns_the_old_turn_but_cannot_start_
         )
         sid = opened.json()["session_id"]
         url = "/api/workbench/sessions/" + sid + "/turns"
-        first = {"text": "核对原文", "request_id": "turn-first"}
+        first = await turn_body(http, sid, "核对原文", "turn-first")
         sent = await http.post(url, json=first)
         assert sent.status_code == 202
         async with db() as s:
@@ -930,7 +933,14 @@ async def test_cannot_start_on_an_unavailable_sandbox_or_change_an_existing_targ
         assert rejected.status_code == 409 and rejected.json()["code"] == "no_sandbox"
         await http.seed_sandbox(url="ws://other:47800")
         assert (await http.get(live)).json()["sandboxes"][0]["id"] != available[0]["id"]
-        old = await http.post(f"{url}/{sid}/turns", json={"text": "仍在原会话"})
+        old = await http.post(
+            f"{url}/{sid}/turns",
+            json=dict(
+                text="仍在原会话",
+                request_id="offline",
+                model_choice=dict(basis="0" * 64, selected=None),
+            ),
+        )
         assert old.status_code == 409 and old.json()["code"] == "no_sandbox"
         async with db() as s:
             assert await s.scalar(text("select count(*) from workbench_sessions")) == 1
@@ -997,6 +1007,9 @@ async def test_claimed_thread_and_first_turn_wait_for_device_before_any_network(
                 "project_id": project_id,
                 "text": "hello",
                 "request_id": request,
+                "model_choice": await turn_preview(
+                    http, kind="work", project=project_id
+                ),
             }
             response = await http.post(path, json=body)
             assert response.status_code == 202

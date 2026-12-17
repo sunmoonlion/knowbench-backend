@@ -38,6 +38,36 @@ class Assignment(BaseModel):
     model_connection: ModelConnection | None = None
     planned_model: RouteKey | None = None
 
+    model_source: Literal["default", "personal", "turn"] | None = None
+    credential_revision: int | None = Field(default=None, ge=1)
+    sandbox_revision: str | None = None
+    model_basis: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+
+    def bind_turn(
+        self,
+        connection: ModelConnection | None,
+        *,
+        source: Literal["default", "personal", "turn"],
+        revision: int | None,
+        basis: str,
+        sandbox_revision: str,
+    ) -> Assignment:
+        route = (
+            RouteKey(provider=connection.provider, model=connection.model)
+            if connection
+            else DEFAULT_MODEL
+        )
+        return self.model_copy(
+            update={
+                "model_connection": connection,
+                "planned_model": route,
+                "model_source": source,
+                "credential_revision": revision,
+                "model_basis": basis,
+                "sandbox_revision": sandbox_revision,
+            }
+        )
+
     def bind(self, prefs: dict, *, quote: dict | None = None) -> Assignment:
         role = self.require_role()
         pin = (
@@ -81,6 +111,7 @@ class Assignment(BaseModel):
         phase: str | None = None,
     ) -> Assignment:
         # A host-only operation can belong to a work item without an AI turn.
+        same = role is not None and role.id == self.ai_role
         return self.model_copy(
             update={
                 "participant_id": self.participant_id
@@ -89,12 +120,12 @@ class Assignment(BaseModel):
                 "ai_role": role.id if role else None,
                 "role_version": role.version if role else None,
                 "role_phase": phase,
-                "planned_model": self.planned_model
-                if role and role.id == self.ai_role
-                else None,
-                "model_connection": self.model_connection
-                if role and role.id == self.ai_role
-                else None,
+                "model_source": self.model_source if same else None,
+                "credential_revision": self.credential_revision if same else None,
+                "model_basis": self.model_basis if same else None,
+                "sandbox_revision": self.sandbox_revision if same else None,
+                "planned_model": self.planned_model if same else None,
+                "model_connection": self.model_connection if same else None,
             }
         )
 

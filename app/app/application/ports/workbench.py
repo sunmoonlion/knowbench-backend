@@ -1172,6 +1172,7 @@ class WorkbenchStore(Protocol):
         claimed_at: datetime,
         lease_generation: str,
         error: str | None = None,
+        model_withheld: bool = False,
     ) -> bool: ...
 
     async def requeue_stale_commands(self) -> int: ...

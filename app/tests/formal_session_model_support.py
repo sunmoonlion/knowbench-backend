@@ -9,6 +9,7 @@ from test_capabilities_db import OWNER
 from test_formal_method_use_routes_db import application
 from test_formal_model_catalog_db import model_admitted
 from test_workbench_ledger_db import seed
+from turn_model_fixture import platform_turn
 
 from app.application.workbench.formal_session_tools import formal_tool_key
 from app.application.workbench.session_service import SessionService
@@ -69,8 +70,8 @@ async def start_turn(db, runner, sid):
     async with db() as session:
         repo = WorkbenchRepository(session)
         request_id = "user-model-" + uuid4().hex
-        await SessionService(repo).accept_user_turn(
-            sid, OWNER, "Use the selected method", request_id
+        await platform_turn(
+            SessionService(repo), sid, OWNER, "Use the selected method", request_id
         )
     await runner.run_once()
 

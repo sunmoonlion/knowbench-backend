@@ -5263,6 +5263,7 @@ class WorkbenchRepository(
         claimed_at: datetime,
         lease_generation: str,
         error: str | None = None,
+        model_withheld: bool = False,
     ) -> bool:
         await self._lock_claimed_command(command_id)
         row = await self.session.scalar(
@@ -5274,10 +5275,22 @@ class WorkbenchRepository(
                 AND c.sandbox_id=l.sandbox_id AND c.lease_generation=l.generation
                 AND l.runner_id=c.claimed_by AND l.expires_at>clock_timestamp()
                 AND s.id=c.session_id AND s.agent_target=c.agent_target AND s.sandbox_id=c.sandbox_id
+                AND (NOT :withheld OR (c.kind='turn.start' AND NOT EXISTS (
+                   SELECT FROM workbench_session_events e
+                    WHERE e.session_id=c.session_id AND e.event_type='turn/accepted'
+                      AND (e.payload->>'command_id'=c.id::text OR e.payload->>'request_id'=c.payload->>'request_id')
+                ) AND NOT EXISTS (
+                   SELECT FROM workbench_turn_claims h WHERE h.command_id=c.id AND h.native_binding IS NOT NULL
+                )))
                 RETURNING c.id"""),
             {
                 "st": "failed" if error else "done",
-                "phase": "check" if error else "confirmed",
+                "phase": "cancelled"
+                if model_withheld
+                else "check"
+                if error
+                else "confirmed",
+                "withheld": model_withheld,
                 "e": error,
                 "id": command_id,
                 "by": claimed_by,

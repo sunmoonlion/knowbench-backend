@@ -12,6 +12,7 @@ from bound_session_fixture import seed_bound_session
 from sqlalchemy import text
 from test_workbench_ledger_db import OWNER  # noqa: F401  (fixture)
 from test_workbench_ledger_db import db as db
+from turn_model_fixture import platform_turn
 from usage_support import MODEL, UsageMeter
 from websockets.asyncio.server import serve
 
@@ -589,7 +590,7 @@ async def test_start_thread_and_user_turn_project_events(db):
         # 用户发 turn
         async with db() as s:
             repo = WorkbenchRepository(s)
-            await SessionService(repo).accept_user_turn(sid, OWNER, "hello", "req-1")
+            await platform_turn(SessionService(repo), sid, OWNER, "hello", "req-1")
         assert await runner.run_once() == 1
 
         async def turn_done():
@@ -647,9 +648,7 @@ async def test_user_wheel_approval_becomes_interaction_and_decision_returns(
         await runner.run_once()
         async with db() as s:
             repo = WorkbenchRepository(s)
-            await SessionService(repo).accept_user_turn(
-                sid, OWNER, request_text, "req-2"
-            )
+            await platform_turn(SessionService(repo), sid, OWNER, request_text, "req-2")
         await runner.run_once()
 
         async def opened():
@@ -734,7 +733,7 @@ async def test_turn_refused_when_task_runtime_holds_wheel(db):
         await runner.run_once()
         async with db() as s:
             repo = WorkbenchRepository(s)
-            await SessionService(repo).accept_user_turn(sid, OWNER, "sneaky", "req-3")
+            await platform_turn(SessionService(repo), sid, OWNER, "sneaky", "req-3")
             await Ledger(repo).handover(
                 HandoverRequest(
                     idempotency_key="k-0000-0009",
@@ -813,8 +812,8 @@ async def test_lease_takeover_expires_pending_approvals_and_requeues_drives(db):
         assert await r1.run_once() == 1
         async with db() as s:
             repo = WorkbenchRepository(s)
-            await SessionService(repo).accept_user_turn(
-                sid, OWNER, "please NEED_APPROVAL now", "req-x"
+            await platform_turn(
+                SessionService(repo), sid, OWNER, "please NEED_APPROVAL now", "req-x"
             )
         await r1.run_once()
 
@@ -1158,8 +1157,8 @@ async def test_reconnecting_to_the_sandbox_expires_the_approvals_of_the_old_conn
         runner, sb, sid, _ = await _started(db, fake)
         async with db() as s:
             repo = WorkbenchRepository(s)
-            await SessionService(repo).accept_user_turn(
-                sid, OWNER, "please NEED_APPROVAL now", "r-x"
+            await platform_turn(
+                SessionService(repo), sid, OWNER, "please NEED_APPROVAL now", "r-x"
             )
         await runner.run_once()
 
@@ -1761,8 +1760,8 @@ async def test_unbound_mcp_form_cannot_choose_business_values(db):
         assert await runner.run_once() == 1
         async with db() as s:
             repo = WorkbenchRepository(s)
-            await SessionService(repo).accept_user_turn(
-                sid, OWNER, "NEED_ELICITATION", "req-e"
+            await platform_turn(
+                SessionService(repo), sid, OWNER, "NEED_ELICITATION", "req-e"
             )
         assert await runner.run_once() == 1
 
@@ -1814,8 +1813,8 @@ async def test_reconnect_reads_the_current_sandbox_token(db):
                     ),
                     {"r": "inline:cap-token-after-reprovision", "id": sb},
                 )
-            await SessionService(repo).accept_user_turn(
-                sid, OWNER, "hello again", "req-2"
+            await platform_turn(
+                SessionService(repo), sid, OWNER, "hello again", "req-2"
             )
         await runner.run_once()
         assert fake.auth_headers[-1] == "Bearer cap-token-after-reprovision"
@@ -1843,7 +1842,7 @@ async def _reconnect_after_sandbox_restart(db, fake, *, wipe: bool):
     fake.wipe() if wipe else fake.restart()
     async with db() as s:
         repo = WorkbenchRepository(s)
-        await SessionService(repo).accept_user_turn(sid, OWNER, "hello again", "req-2")
+        await platform_turn(SessionService(repo), sid, OWNER, "hello again", "req-2")
     await runner.run_once()
     assert await turn_completed(db, sid)
     return runner, sb, sid, old_thread
@@ -2427,8 +2426,8 @@ async def test_codex_question_becomes_a_card_and_the_answer_goes_back(db):
         await runner.run_once()
         async with db() as s:
             repo = WorkbenchRepository(s)
-            await SessionService(repo).accept_user_turn(
-                sid, OWNER, "NEED_QUESTION please", "req-q"
+            await platform_turn(
+                SessionService(repo), sid, OWNER, "NEED_QUESTION please", "req-q"
             )
         await _pump(runner, 3)
 
@@ -2581,7 +2580,7 @@ async def test_stop_has_one_operation_and_waits_only_for_its_start_ack(
     try:
         async with db() as s:
             repo = WorkbenchRepository(s)
-            await SessionService(repo).accept_user_turn(sid, OWNER, "one", request)
+            await platform_turn(SessionService(repo), sid, OWNER, "one", request)
             if phase == "claimed":
                 async with repo.transaction():
                     [claimed] = await repo.claim_commands(claimed_by=runner.runner_id)
@@ -2651,7 +2650,7 @@ async def test_late_or_unbound_stop_never_interrupts_a_successor(db, change):
                         session_id=sid, sandbox_id=sb, kind="turn.interrupt", payload={}
                     )
             else:
-                _, receipt = await svc.accept_user_turn(sid, OWNER, "one", "origin")
+                _, receipt = await platform_turn(svc, sid, OWNER, "one", "origin")
                 async with repo.transaction():
                     [cmd] = await repo.claim_commands(claimed_by=runner.runner_id)
                     await repo.require_dispatch(cmd, begin=True)
@@ -2855,7 +2854,7 @@ async def test_wrong_native_thread_never_confirms_or_repeats_a_turn(db, mismatch
         fake.restart()
         async with db() as conn:
             service = SessionService(WorkbenchRepository(conn))
-            await service.accept_user_turn(sid, OWNER, "same", "bound")
+            await platform_turn(service, sid, OWNER, "same", "bound")
         assert await runner.run_once() == 1
         assert not await runner.run_once()
         starts = [r for r in fake.requests if r["method"] == "turn/start"]

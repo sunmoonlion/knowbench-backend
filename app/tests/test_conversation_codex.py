@@ -13,6 +13,7 @@ from sqlalchemy import text
 from test_workbench_ledger_db import db as db
 from test_workbench_routes import A, B
 from test_workbench_routes import make_client as make_client
+from turn_model_fixture import deployment_credential, turn_preview
 
 from app.bootstrap.workbench import build_runner
 from app.infrastructure.workbench.app_server_client import AppServerClient
@@ -60,7 +61,7 @@ async def sandbox(marker: str = "first", expected: int = 1):
         f"{PROBES}:/probe:ro",
         "--entrypoint",
         "python3",
-        "luna-local/sandbox:codex-0.170.0",
+        os.getenv("CODEX_INSTRUCTION_TEST_IMAGE", "luna-local/sandbox:codex-0.170.0"),
         "/probe/codex_conversation.py",
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
@@ -111,7 +112,7 @@ async def test_real_codex_chat_recognizes_duplicate_first_question(
     monkeypatch.setattr(routes, "publish_commands_wakeup", AsyncMock())
     monkeypatch.setattr(routes, "knowbase_v2", lambda: None)
     rid = str(uuid4())
-    body = dict(
+    body: dict[str, object] = dict(
         request_id=rid, kind="chat", text="Reply with the isolated probe result."
     )
     runner = build_runner(
@@ -132,6 +133,7 @@ async def test_real_codex_chat_recognizes_duplicate_first_question(
     async with sandbox() as url, make_client(A) as http:
         await http.seed_sandbox(url, "inline:ephemeral-conversation-fixture", "0.170.0")
         try:
+            body["model_choice"] = await turn_preview(http, kind="chat")
             first, retry = await asyncio.gather(
                 *(http.post(ENDPOINT, json=body) for _ in range(2))
             )
@@ -219,6 +221,7 @@ async def test_same_question_two_sandboxes_three_orders(db, make_client, monkeyp
                             ENDPOINT,
                             json={
                                 "request_id": rid,
+                                "model_choice": await turn_preview(client, kind="chat"),
                                 "kind": "chat",
                                 "text": "Same question",
                             },
@@ -295,6 +298,7 @@ async def test_first_question_queued_across_sandbox_replacement(
                     token_ref="inline:ephemeral-conversation-fixture",
                     codex_version="0.170.0",
                     relay_user="u-rollout",
+                    model_credential_id=await deployment_credential(repo, A),
                     status=status,
                 )
 
@@ -328,7 +332,10 @@ async def test_first_question_queued_across_sandbox_replacement(
             orders = []
 
             async def submit():
-                body = dict(request_id=str(uuid4()), kind="chat", text="Same question")
+                body: dict[str, object] = dict(
+                    request_id=str(uuid4()), kind="chat", text="Same question"
+                )
+                body["model_choice"] = await turn_preview(http, kind="chat")
                 response = await http.post(ENDPOINT, json=body)
                 assert response.status_code == 202
                 orders.append((body, response.json()))
@@ -368,6 +375,11 @@ async def test_followup_after_tool_reload_keeps_provider_and_question_receipts(
         async def submit(path, **extra):
             rid = str(uuid4())
             body = {"request_id": rid, "text": "Same question", **extra}
+            body["model_choice"] = (
+                await turn_preview(http, kind="chat")
+                if path == ENDPOINT
+                else await turn_preview(http, session=path.split("/")[-2])
+            )
             accepted = await http.post(path, json=body)
             assert accepted.status_code == 202
             async with asyncio.timeout(25):

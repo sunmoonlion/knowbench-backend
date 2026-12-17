@@ -9,6 +9,7 @@ from sqlalchemy import text
 from test_workbench_ledger_db import OTHER, OWNER, handover, seed
 from test_workbench_ledger_db import db as db
 from test_workbench_routes import make_client as make_client
+from turn_model_fixture import platform_turn
 
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.session_service import SessionService
@@ -28,8 +29,8 @@ async def test_evidence_uses_only_its_own_host_events_and_never_prices_from_pref
     _, _, other = await seed(db)
     async with db() as s:
         repo = WorkbenchRepository(s)
-        await SessionService(repo).accept_user_turn(
-            sid, OWNER, "private input", "request"
+        await platform_turn(
+            SessionService(repo), sid, OWNER, "private input", "request"
         )
         async with repo.transaction():
             await repo.acquire_leases(runner_id="worker", ttl_seconds=60)

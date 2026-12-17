@@ -8,6 +8,7 @@ from sqlalchemy import text
 from test_workbench_ledger_db import OWNER
 from test_workbench_ledger_db import db as db
 from test_workbench_runner_db import FakeAppServer, _close, _started, turn_completed
+from turn_model_fixture import platform_turn
 
 from app.application.workbench.session_service import SessionService
 from app.domain.workbench.errors import StaleStateVersion
@@ -39,8 +40,12 @@ async def test_old_stop_and_completion_never_follow_replaced_thread(db, complete
 
         async def start(request):
             async with db() as conn:
-                await SessionService(WorkbenchRepository(conn)).accept_user_turn(
-                    sid, OWNER, "same", request
+                await platform_turn(
+                    SessionService(WorkbenchRepository(conn)),
+                    sid,
+                    OWNER,
+                    "same",
+                    request,
                 )
             assert await runner.run_once() == 1
 
