@@ -1,70 +1,178 @@
-"""Locate the original project, thread or commission. Never trigger work."""
+"""Read the exact location selected by the owner. Never start or answer work."""
 
+import re
 from uuid import UUID
 
 from sqlalchemy import text
 
 from app.application.errors.exceptions import NotFoundError
 from app.domain.security import Principal
+from app.domain.workbench.packs import FIND_EXPERT
 from app.infrastructure.storage.postgres import get_postgres
-from app.infrastructure.workbench.repository import _test_session, _test_task
+from app.infrastructure.workbench.repository import (
+    _ACTIONABLE,
+    _owner_wait,
+    _test_session,
+    _test_task,
+)
 
 ID = r"[0-9a-fA-F-]{36}"
 PAGES = (
     rf"workbench(?:/(?:projects(?:/{ID}(?:/c/{ID}|/expert/new)?)?|chat/{ID}"
-    r"|settings(?:/[a-z-]+)?|methods|memory|machines|expert))?"
+    r"|settings(?:/(?:cloud|computer|preferences|connections|skills))?"
+    r"|methods|memory|machines|expert|agents))?"
 )
-SELECTORS = {"mode", "project", "ref", "task", "conversation"}
+SELECTORS = {
+    "mode",
+    "project",
+    "ref",
+    "interaction",
+    "commission",
+    "resource",
+    "from",
+    "formalMatch",
+    "tab",
+    "connection",
+}
+
+
+def _position(page: str, selectors: dict[str, str]) -> dict[str, UUID]:
+    if not re.fullmatch(PAGES, page):
+        raise NotFoundError()
+    parts = page.split("/")
+    chosen = set(selectors)
+    fields: dict[str, str] = {}
+    if page == "workbench/agents":
+        tab = selectors.get("tab", "external" if "connection" in chosen else "mine")
+        if not chosen <= {"connection", "tab"} or tab not in (
+            "mine",
+            "external",
+            "collaboration",
+        ):
+            raise NotFoundError()
+        if "connection" in chosen:
+            if tab != "external":
+                raise NotFoundError()
+            fields["connection"] = selectors["connection"]
+    elif page == "workbench":
+        if chosen == {"ref"}:
+            # Return from the library after an upload.
+            fields["task"] = selectors["ref"]
+        elif chosen <= {"project", "mode"}:
+            if selectors.get("mode", "chat") not in ("chat", "work", "expert"):
+                raise NotFoundError()
+            if "project" in selectors:
+                fields["project"] = selectors["project"]
+        else:
+            raise NotFoundError()
+    else:
+        if len(parts) >= 3 and parts[1] == "projects":
+            fields["project"] = parts[2]
+        if parts[-2] in ("chat", "c"):
+            fields["thread"] = parts[-1]
+            if chosen == {"interaction"}:
+                fields["interaction"] = selectors["interaction"]
+            elif parts[-2] == "c" and chosen in (
+                {"commission"},
+                {"commission", "resource"},
+            ):
+                fields["task"] = selectors["commission"]
+                if "resource" in chosen:
+                    fields["resource"] = selectors["resource"]
+            elif chosen:
+                raise NotFoundError()
+        elif chosen:
+            if parts[-2:] != ["expert", "new"] or not chosen <= {"from", "formalMatch"}:
+                raise NotFoundError()
+            if "from" in chosen:
+                fields["source"] = selectors["from"]
+            if "formalMatch" in chosen:
+                fields["task"] = selectors["formalMatch"]
+    try:
+        return {key: UUID(value) for key, value in fields.items()}
+    except ValueError:
+        raise NotFoundError() from None
 
 
 async def revision(p: Principal, page: str, selectors: dict[str, str]) -> str:
-    parts = page.split("/")
-    try:
-        project = (
-            parts[2]
-            if len(parts) > 2 and parts[1] == "projects"
-            else selectors.get("project")
-        )
-        conversation = (
-            parts[-1]
-            if len(parts) > 2 and parts[-2] in ("chat", "c")
-            else selectors.get("conversation")
-        )
-        task = selectors.get("task") or selectors.get("ref")
-        ids = {
-            k: UUID(v)
-            for k, v in {
-                "project": project,
-                "thread": conversation,
-                "task": task,
-            }.items()
-            if v
-        }
-    except ValueError:
-        raise NotFoundError() from None
+    ids = _position(page, selectors)
     if not ids:
         return "home"
-    async with get_postgres().session_factory() as db:
-        if "task" in ids or "thread" in ids:
-            where = ["s.owner_actor_id=:owner", f"NOT {_test_session('s')}"]
-            if "project" in ids:
-                where.append("s.project_id=:project")
-            if "thread" in ids:
-                where.append("s.id=:thread")
-            if "task" in ids:
-                where += [
-                    "t.id=:task",
-                    "t.owner_actor_id=:owner",
-                    f"NOT {_test_task('t')}",
+    if "connection" in ids:
+        query = """SELECT revision FROM workbench_capability_assets
+           WHERE id=:connection AND owner_actor_id=:owner AND kind='connection'
+           AND detail#>>'{oauth,protocol}'='a2a'"""
+    elif "thread" not in ids and "task" not in ids and "source" not in ids:
+        query = """SELECT updated_at FROM workbench_projects
+            WHERE id=:project AND owner_actor_id=:owner AND purpose='user'"""
+    else:
+        conditions = [
+            "s.owner_actor_id=:owner",
+            f"NOT {_test_session('s')}",
+            """(s.project_id IS NULL OR EXISTS (
+                SELECT FROM workbench_projects p WHERE p.id=s.project_id
+                AND p.owner_actor_id=:owner AND p.purpose='user'))""",
+        ]
+        if "source" in ids:
+            conditions.append(f"""EXISTS (SELECT FROM workbench_sessions src
+                JOIN workbench_projects target ON target.id=:project
+                WHERE src.id=:source AND src.owner_actor_id=:owner AND src.kind IN ('chat','work')
+                AND (src.project_id IS NULL OR src.project_id=target.id)
+                AND src.archived_at IS NULL AND NOT {_test_session("src")}
+                AND target.owner_actor_id=:owner AND target.purpose='user' AND target.archived_at IS NULL)""")
+        if "source" in ids and "task" not in ids:
+            conditions.append("s.id=:source")
+        elif "project" in ids:
+            conditions.append("s.project_id=:project")
+        elif "thread" in ids:
+            conditions.append("s.project_id IS NULL")
+        if "thread" in ids:
+            conditions.append("s.id=:thread")
+        joins = ""
+        version = "s.id,s.state_version,s.archived_at"
+        if "interaction" in ids:
+            joins = "JOIN workbench_interactions i ON i.session_id=s.id"
+            conditions += ["i.id=:interaction", _owner_wait("i", True)]
+            version += f""",i.id,i.status,i.target_state_version,i.expires_at,
+                (i.expires_at IS NOT NULL AND i.expires_at<=statement_timestamp()),
+                {_ACTIONABLE}"""
+        if "task" in ids:
+            joins = "JOIN workbench_tasks t ON t.session_id=s.id"
+            conditions += [
+                "t.id=:task",
+                "t.owner_actor_id=:owner",
+                "t.project_id IS NOT DISTINCT FROM s.project_id",
+                f"NOT {_test_task('t')}",
+            ]
+            if "formalMatch" in selectors:
+                conditions += [
+                    "s.kind='expert'",
+                    "t.profile_id=:profile AND t.profile_version=:profile_version",
                 ]
-            query = f"""
-                SELECT concat_ws('/', s.state_version, s.archived_at, t.state_version,t.state)
-                FROM workbench_sessions s LEFT JOIN workbench_tasks t ON t.session_id=s.id
-                WHERE {" AND ".join(where)} ORDER BY t.updated_at DESC NULLS LAST LIMIT 1
-            """
-        else:
-            query = "SELECT updated_at FROM workbench_projects WHERE id=:project AND owner_actor_id=:owner"
-        value = await db.scalar(text(query), dict(ids, owner=p.actor_id))
+                if "source" in ids:
+                    conditions.append(
+                        "t.original_input->'input'->>'source_session'=cast(cast(:source as uuid) as text)"
+                    )
+            if "commission" in selectors:
+                conditions.append("s.kind='expert'")
+            if "resource" in ids:
+                conditions.append("""EXISTS (SELECT FROM workbench_resource_returns r
+                    WHERE r.reference=:resource AND r.actor_id=:owner
+                    AND r.project_id=s.project_id AND r.session_id=s.id
+                    AND r.commission_id=t.id AND r.expires_at>statement_timestamp())""")
+            version += ",t.id,t.state_version,t.state"
+        query = f"""SELECT concat_ws('/',{version})
+            FROM workbench_sessions s {joins} WHERE {" AND ".join(conditions)}"""
+    async with get_postgres().session_factory() as db:
+        value = await db.scalar(
+            text(query),
+            dict(
+                ids,
+                owner=p.actor_id,
+                profile=FIND_EXPERT.profile_id,
+                profile_version=FIND_EXPERT.version,
+            ),
+        )
         if value is None:
             raise NotFoundError()
         return str(value)

@@ -1,0 +1,171 @@
+"""A return to an interaction must never select the latest task instead."""
+
+from types import SimpleNamespace
+from uuid import UUID, uuid4
+
+import pytest
+from pydantic import ValidationError
+from sqlalchemy import text
+from test_workbench_ledger_db import OTHER, OWNER, handover, seed
+from test_workbench_ledger_db import db as db
+from test_workbench_pending_db import add
+
+from app.application.errors.exceptions import NotFoundError
+from app.application.workbench.ledger import Ledger
+from app.infrastructure.repositories import visit_position as location
+from app.infrastructure.workbench.repository import WorkbenchRepository
+from app.interfaces.http.web.visits import Position
+
+
+@pytest.mark.parametrize("key", ["conversation", "task"])
+def test_no_fallback_from_retired_query_fields(key):
+    with pytest.raises(ValidationError):
+        Position(locale="en", page="workbench", selectors={key: str(uuid4())})
+
+
+async def test_return_binds_owner_conversation_and_exact_request(db, monkeypatch):
+    monkeypatch.setattr(
+        location, "get_postgres", lambda: SimpleNamespace(session_factory=db)
+    )
+    _, _, sid = await seed(db)
+    _, _, other = await seed(db, owner=OTHER)
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        async with repo.transaction():
+            project = str((await repo.get_session(sid))["project_id"])
+            a, _ = await add(repo, sid)
+            b, _ = await add(repo, sid)
+            foreign, _ = await add(repo, other)
+        owner = SimpleNamespace(actor_id=UUID(OWNER))
+        page = f"workbench/projects/{project}/c/{sid}"
+
+        async def read(iid, where=page):
+            pos = Position(locale="en", page=where, selectors={"interaction": iid})
+            return await location.revision(owner, pos.page, pos.selectors)
+
+        first = await read(a)
+        second = await read(b)
+        assert first != second
+        for wrong in (foreign, str(uuid4()), "not-an-id"):
+            with pytest.raises(NotFoundError):
+                await read(wrong)
+        for wrong in (
+            "workbench",
+            f"workbench/chat/{sid}",
+            f"workbench/projects/{uuid4()}/c/{sid}",
+        ):
+            with pytest.raises(NotFoundError):
+                await read(a, wrong)
+        with pytest.raises(NotFoundError):
+            await location.revision(
+                owner, page, {"interaction": a, "commission": str(uuid4())}
+            )
+        async with repo.transaction():
+            await session.execute(
+                text(
+                    "update workbench_interactions set expires_at=now()-interval '10 seconds' where id=:id"
+                ),
+                dict(id=b),
+            )
+        assert await read(a) == first
+        assert await read(b) != second
+        async with repo.transaction():
+            await session.execute(
+                text(
+                    "update workbench_interactions set audience='service' where id=:id"
+                ),
+                dict(id=a),
+            )
+        with pytest.raises(NotFoundError):
+            await read(a)
+
+
+async def test_return_to_commission_checks_exact_project_and_upload_ref_is_scoped(
+    db, monkeypatch
+):
+    monkeypatch.setattr(
+        location, "get_postgres", lambda: SimpleNamespace(session_factory=db)
+    )
+    _, _, sid = await seed(db, kind="expert")
+    owner = SimpleNamespace(actor_id=UUID(OWNER))
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        task = (await Ledger(repo).handover(handover(sid), owner_actor_id=OWNER))[
+            "task_id"
+        ]
+        project = str((await repo.get_session(sid))["project_id"])
+    page = f"workbench/projects/{project}/c/{sid}"
+    selector = {"commission": str(task)}
+    Position(locale="zh-CN", page=page, selectors=selector)
+    assert await location.revision(owner, page, selector)
+    assert await location.revision(owner, "workbench", {"ref": str(task)})
+    for wrong in (
+        {"commission": str(uuid4())},
+        {**selector, "resource": str(uuid4())},
+        {"ref": str(task)},
+    ):
+        with pytest.raises(NotFoundError):
+            await location.revision(owner, page, wrong)
+
+    async with db.begin() as session:
+        locator = await session.scalar(
+            text("""INSERT INTO workbench_resource_returns
+            (actor_id,project_id,session_id,commission_id,task_id,basis,target_id,evidence_digest)
+            VALUES (:owner,:pid,:sid,:task,:task,'usage',gen_random_uuid(),'evidence')
+            RETURNING reference"""),
+            dict(owner=OWNER, pid=project, sid=sid, task=task),
+        )
+    resource = {**selector, "resource": str(locator)}
+    assert await location.revision(owner, page, resource)
+    async with db.begin() as session:
+        await session.execute(
+            text(
+                "update workbench_resource_returns set expires_at=now() where reference=:id"
+            ),
+            dict(id=locator),
+        )
+    with pytest.raises(NotFoundError):
+        await location.revision(owner, page, resource)
+
+    intake = f"workbench/projects/{project}/expert/new"
+    match = {"formalMatch": str(task)}
+    with pytest.raises(NotFoundError):
+        await location.revision(owner, intake, match)
+    async with db.begin() as session:
+        await session.execute(
+            text("""UPDATE workbench_tasks SET profile_id='FIND_EXPERT',
+            profile_version='5' WHERE id=:id"""),
+            dict(id=task),
+        )
+    assert await location.revision(owner, intake, match)
+    with pytest.raises(NotFoundError):
+        await location.revision(owner, intake, {**match, "from": sid})
+
+
+async def test_return_to_history_or_expert_input_only_sees_own_objects(db, monkeypatch):
+    monkeypatch.setattr(
+        location, "get_postgres", lambda: SimpleNamespace(session_factory=db)
+    )
+    _, _, sid = await seed(db)
+    async with db.begin() as session:
+        project = str(
+            (await WorkbenchRepository(session).get_session(sid))["project_id"]
+        )
+        account = await session.scalar(
+            text("""INSERT INTO workbench_capability_assets
+            (id,owner_actor_id,kind,name,status,revision,detail,request_id,request_digest)
+            VALUES (gen_random_uuid(),:owner,'connection','demo','disabled',3,
+            '{"oauth":{"protocol":"a2a"}}','check','test') RETURNING id"""),
+            dict(owner=OWNER),
+        )
+    p = SimpleNamespace(actor_id=UUID(OWNER))
+    intake = f"workbench/projects/{project}/expert/new"
+    assert await location.revision(p, intake, {"from": sid})
+    history = "workbench/agents"
+    selected = {"tab": "external", "connection": str(account)}
+    assert await location.revision(p, history, selected) == "3"
+    for page, values in ((history, selected), (intake, {"from": sid})):
+        with pytest.raises(NotFoundError):
+            await location.revision(SimpleNamespace(actor_id=UUID(OTHER)), page, values)
+    with pytest.raises(NotFoundError):
+        await location.revision(p, history, {**selected, "tab": "mine"})

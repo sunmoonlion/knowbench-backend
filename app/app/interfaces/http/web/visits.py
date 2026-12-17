@@ -8,7 +8,7 @@ from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Cookie, Depends, Response
-from pydantic import Field, model_validator
+from pydantic import Field, ValidationError, model_validator
 from redis.exceptions import RedisError
 
 from app.application.dto.shared_preferences import identity_digest
@@ -142,7 +142,10 @@ async def begin_visit(
             previous = await store.get(op)
             if not previous:
                 raise AppException("visit_invalid", 410)
-            bookmark = Bookmark.model_validate_json(previous)
+            try:
+                bookmark = Bookmark.model_validate_json(previous)
+            except ValidationError:
+                raise AppException("visit_invalid", 410) from None
             if bookmark.request != body:
                 raise AppException("visit_conflict", 409)
         seconds = bookmark.expires - int(time.time())
@@ -173,7 +176,10 @@ async def resume(ref: UUID, response: Response, login: Login, sid: SID) -> Resto
         raise ServiceUnavailableError() from None
     if not raw:
         raise NotFoundError()
-    bookmark = Bookmark.model_validate_json(raw)
+    try:
+        bookmark = Bookmark.model_validate_json(raw)
+    except ValidationError:
+        raise NotFoundError() from None
     if bookmark.ref != ref or bookmark.expires <= time.time():
         raise NotFoundError()
     proof = await resolve(*await _caller(login, sid), ref)
