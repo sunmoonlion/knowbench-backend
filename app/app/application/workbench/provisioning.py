@@ -253,15 +253,41 @@ class SandboxProvisioning:
         if len(credentials) > 1:
             raise NoCredential("当前沙箱只支持一条模型连接，请核对各角色的账号。")
         selected = next(iter(credentials), None)
+        current = await self.repo.current_sandbox(owner)
+        provider = self.provisioner.config.model_provider
+        if selected is None and current and current.get("model_credential_id"):
+            selected = str(current["model_credential_id"])
         if selected is None:
-            current = await self.repo.current_sandbox(owner)
-            if current and current.get("model_credential_id"):
-                mounted = await self.repo.active_credential(
-                    owner, credential_id=str(current["model_credential_id"])
+            choices = [
+                str(c["id"])
+                for c in await self.repo.list_credentials(owner)
+                if c["status"] == "active"
+                and not c["sandbox_id"]
+                and (not provider or c["provider"] == provider)
+                and (
+                    not self.provisioner.config.model
+                    or self.provisioner.config.model in c["model_names"]
                 )
-                if mounted:
-                    return mounted
-        return await self.repo.active_credential(owner, credential_id=selected)
+            ]
+            if len(choices) != 1:
+                return None
+            selected = choices[0]
+        record = await self.repo.active_credential(owner, credential_id=selected)
+        if not record or (provider and record["provider"] != provider):
+            return None
+        if record["sandbox_id"] and (
+            not current
+            or not current["provisioned"]
+            or str(record["sandbox_id"]) != str(current["id"])
+        ):
+            return None
+        if any(
+            p["provider"] != record["provider"]
+            or p["model"] not in record["model_names"]
+            for p in pins.values()
+        ):
+            return None
+        return record
 
     async def _upsert_sandbox(
         self,

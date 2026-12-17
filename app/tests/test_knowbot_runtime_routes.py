@@ -6,6 +6,7 @@ import uuid
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from model_connection_fixture import register_model
 from sqlalchemy import text
 from test_referenced_method_catalog import manifest
 from test_workbench_ledger_db import OWNER
@@ -218,12 +219,12 @@ async def test_knowlab_asks_whether_the_user_has_a_model_key(client, db):  # noq
         async with db() as s:
             repo = WorkbenchRepository(s)
             async with repo.transaction():
-                made = await repo.add_credential(
+                made = await register_model(
+                    repo,
                     owner_actor_id=OWNER,
                     sandbox_id=None,
                     provider="openai",
-                    ciphertext="sealed",
-                    hint="sk-…abcd",
+                    model_names=["gpt-test"],
                 )
         assert (await h.get(url)).json() == {"model_key": True}
         async with db() as s:

@@ -10,6 +10,7 @@ from uuid import uuid4
 import pytest
 from cryptography.fernet import Fernet
 from formal_plan_support import freeze, plan_request
+from model_connection_fixture import register_model
 from sqlalchemy import text
 from test_capabilities_db import Remote, approval
 from test_formal_execution_db import approve, settle, status
@@ -59,13 +60,15 @@ async def setup_review(db, *, max_reworks=0, dual=False):
             text("UPDATE workbench_credentials SET ciphertext=:key WHERE id=:id"),
             {"id": s.cred["id"], "key": cipher.encrypt(b"fixture-primary").decode()},
         )
-        cred = await repo.add_credential(
+        cred = await register_model(
+            repo,
             owner_actor_id=OWNER,
             provider=alternate.provider,
             base_url=alternate.base_url,
-            ciphertext=cipher.encrypt(b"fixture-b").decode(),
+            model_names=[alternate.model, "review-replacement"],
+            cipher=cipher,
+            secret="fixture-b",
             sandbox_id=s.cred["sandbox_id"],
-            hint="alt",
         )
         pin = {
             "provider": alternate.provider,

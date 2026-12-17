@@ -211,22 +211,26 @@ class TurnPlan:
             not assignment.model_connection and route != DEFAULT_MODEL
         ):
             raise RoleUnavailable()
-        if pin := assignment.model_connection:
-            if (pin.provider, pin.model) != (route.provider, route.model):
+        pin = assignment.model_connection
+        if pin and (pin.provider, pin.model) != (route.provider, route.model):
+            raise RoleUnavailable()
+        owner = str(session["owner_actor_id"])
+        async with stores() as repo:
+            sandbox = await repo.get_sandbox(
+                str(session["sandbox_id"]), owner_actor_id=owner
+            )
+            mounted = sandbox.get("model_credential_id")
+            if pin and str(mounted) != str(pin.credential_id):
                 raise RoleUnavailable()
-            owner = str(session["owner_actor_id"])
-            async with stores() as repo:
-                sandbox = await repo.get_sandbox(
-                    str(session["sandbox_id"]), owner_actor_id=owner
-                )
+            if sandbox.get("provisioned") and not mounted:
+                raise RoleUnavailable()
+            if mounted:
                 available = await repo.list_credentials(owner)
-                if str(sandbox["model_credential_id"]) != str(
-                    pin.credential_id
-                ) or not any(
-                    str(c["id"]) == str(pin.credential_id)
-                    and c["provider"] == pin.provider
+                if not any(
+                    str(c["id"]) == str(mounted)
+                    and c["provider"] == route.provider
                     and c["status"] == "active"
-                    and pin.model in c["model_names"]
+                    and route.model in c["model_names"]
                     and (
                         not c["sandbox_id"]
                         or str(c["sandbox_id"]) == str(session["sandbox_id"])

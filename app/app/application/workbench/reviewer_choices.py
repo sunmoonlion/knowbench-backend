@@ -60,7 +60,11 @@ class ReviewerChoices:
         credentials = await repo.list_credentials(owner)
         for route in preview.candidates:
             for cred in credentials:
-                if cred["status"] != "active" or cred["provider"] != route.provider:
+                if (
+                    cred["status"] != "active"
+                    or cred["provider"] != route.provider
+                    or route.model not in cred["model_names"]
+                ):
                     continue
                 if (
                     sandbox

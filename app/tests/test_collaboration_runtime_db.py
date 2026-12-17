@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
+from model_connection_fixture import disable_model, register_model
 from sqlalchemy import text
 from test_workbench_ledger_db import OTHER, OWNER, handover, seed
 from test_workbench_ledger_db import db as db
@@ -386,12 +387,11 @@ async def test_conversation_uses_the_accepted_model_and_checks_its_connection(
         async with db() as s:
             repo = WorkbenchRepository(s)
             async with repo.transaction():
-                row = await repo.add_credential(
+                row = await register_model(
+                    repo,
                     owner_actor_id=OWNER,
                     sandbox_id=sb,
                     provider="kimi",
-                    ciphertext="opaque",
-                    hint="1234",
                     model_names=["kimi-k3", "test-model"],
                 )
                 await s.execute(
@@ -438,7 +438,7 @@ async def test_conversation_uses_the_accepted_model_and_checks_its_connection(
         async with db() as s:
             repo = WorkbenchRepository(s)
             async with repo.transaction():
-                assert await repo.revoke_credential(row["id"], owner_actor_id=OWNER)
+                assert await disable_model(repo, OWNER, row["id"])
         await runner.run_once()
         assert len([r for r in fake.requests if r["method"] == "turn/start"]) == 1
     finally:

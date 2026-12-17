@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import uuid
 
 import httpx
 from cryptography.fernet import Fernet
@@ -139,6 +140,8 @@ async def test_provision_flow(make_client, db, monkeypatch):  # noqa: F811
         await http.post(
             "/api/workbench/credentials",
             json={
+                "operation": str(uuid.uuid4()),
+                "connection_name": "fixture",
                 "provider": "kimi",
                 "api_key": "sk-live-key-1234567890",
                 "model_names": ["kimi-k3"],
@@ -166,6 +169,8 @@ async def test_provision_flow(make_client, db, monkeypatch):  # noqa: F811
         await http.post(
             "/api/workbench/credentials",
             json={
+                "operation": str(uuid.uuid4()),
+                "connection_name": "fixture",
                 "provider": "kimi",
                 "api_key": "second-connection-only",
                 "model_names": ["kimi-k3"],
@@ -339,7 +344,13 @@ async def test_jwt_identity_and_rotation(make_client, db):  # noqa: F811
 
     credential = await http.post(
         "/api/workbench/credentials",
-        json={"provider": "kimi", "api_key": "sk-live-key-1234567890"},
+        json={
+            "operation": str(uuid.uuid4()),
+            "connection_name": "fixture",
+            "model_names": ["kimi-k3"],
+            "provider": "kimi",
+            "api_key": "sk-live-key-1234567890",
+        },
     )
     body = (await http.post("/api/workbench/sandboxes/provision")).json()
     user = body["relay"]["user"]
@@ -409,8 +420,13 @@ async def test_jwt_identity_and_rotation(make_client, db):  # noqa: F811
     again = (await http.post("/api/workbench/sandboxes/provision")).json()
     assert again["relay"]["agent_token"] is None and relay.tokens[user][0] == new_agent
 
+    url = f"/api/workbench/credentials/{credential.json()['id']}"
+    view = (await http.get(url + "/impact")).json()
     revoked = await http.post(
-        f"/api/workbench/credentials/{credential.json()['id']}/revoke"
+        url + "/disable",
+        json=dict(
+            operation=str(uuid.uuid4()), revision=view["revision"], basis=view["basis"]
+        ),
     )
     assert revoked.is_success
     before = len(fake_api.specs)
@@ -454,7 +470,13 @@ async def test_global_sandbox_cap(make_client, db):  # noqa: F811
     a = client_for(A)
     await a.post(
         "/api/workbench/credentials",
-        json={"provider": "kimi", "api_key": "sk-live-key-aaaa1111"},
+        json={
+            "operation": str(uuid.uuid4()),
+            "connection_name": "fixture",
+            "model_names": ["kimi-k3"],
+            "provider": "kimi",
+            "api_key": "sk-live-key-aaaa1111",
+        },
     )
     # Pause A after capacity approval but before its sandbox row exists.
     entered, resume = asyncio.Event(), asyncio.Event()
@@ -472,7 +494,13 @@ async def test_global_sandbox_cap(make_client, db):  # noqa: F811
         b = client_for(B)
         await b.post(
             "/api/workbench/credentials",
-            json={"provider": "kimi", "api_key": "sk-live-key-bbbb2222"},
+            json={
+                "operation": str(uuid.uuid4()),
+                "connection_name": "fixture",
+                "model_names": ["kimi-k3"],
+                "provider": "kimi",
+                "api_key": "sk-live-key-bbbb2222",
+            },
         )
         blocked = await b.post("/api/workbench/sandboxes/provision")
         assert (
@@ -544,7 +572,13 @@ async def test_the_records_tools_are_given_to_the_sandbox_only_when_configured(
     app.dependency_overrides[token_issuer] = lambda: issuer
     await http.post(
         "/api/workbench/credentials",
-        json={"provider": "kimi", "api_key": "test-model-key-0001"},
+        json={
+            "operation": str(uuid.uuid4()),
+            "connection_name": "fixture",
+            "model_names": ["kimi-k3"],
+            "provider": "kimi",
+            "api_key": "test-model-key-0001",
+        },
     )
 
     assert workbench_routes.records_mcp_url() == ""  # 默认是关着的

@@ -66,6 +66,10 @@ from app.infrastructure.workbench.expert_continuity import (
 from app.infrastructure.workbench.formal_method_repository import (
     FormalMethodRepositoryMixin,
 )
+from app.infrastructure.workbench.model_connections import (
+    ModelConnections,
+    lock_model_identity,
+)
 from app.infrastructure.workbench.resource_grants import ResourceGrantsRepository
 from app.infrastructure.workbench.resource_history import ResourceHistoryRepository
 from app.infrastructure.workbench.resource_returns import ResourceReturnRepository
@@ -555,6 +559,7 @@ _RELEASE_DUE = f"""
 
 
 class WorkbenchRepository(
+    ModelConnections,
     ResourceHistoryRepository,
     ResourceReturnRepository,
     ResourceGrantsRepository,
@@ -3679,57 +3684,6 @@ class WorkbenchRepository(
         )
         return await self.get_prefs(owner_actor_id)
 
-    async def add_credential(
-        self,
-        *,
-        owner_actor_id: str,
-        sandbox_id: str | None,
-        provider: str,
-        ciphertext: str,
-        hint: str,
-        base_url: str | None = None,
-        connection_name: str | None = None,
-        model_names: list[str] | None = None,
-    ) -> dict[str, Any]:
-        cid = str(uuid.uuid4())
-        await self.session.execute(
-            text(
-                """insert into workbench_credentials (id, owner_actor_id, sandbox_id, provider, ciphertext, hint, status, base_url, connection_name, model_names)
-                   values (:id, :o, :s, :p, :c, :h, 'active', :u, :name, :models)"""
-            ),
-            {
-                "id": cid,
-                "o": owner_actor_id,
-                "s": sandbox_id,
-                "p": provider,
-                "c": ciphertext,
-                "h": hint,
-                "u": base_url,
-                "name": connection_name,
-                "models": model_names or [],
-            },
-        )
-        return {
-            "id": cid,
-            "provider": provider,
-            "hint": hint,
-            "connection_name": connection_name,
-            "model_names": model_names or [],
-            "status": "active",
-            "sandbox_id": sandbox_id,
-            "base_url": base_url,
-        }
-
-    async def list_credentials(self, owner_actor_id: str) -> list[dict[str, Any]]:
-        r = await self.session.execute(
-            text(
-                """select id, sandbox_id, provider, hint, status, base_url, connection_name, model_names, created_at, revoked_at
-                   from workbench_credentials where owner_actor_id = :o order by created_at desc"""
-            ),
-            {"o": owner_actor_id},
-        )
-        return [dict(m) for m in r.mappings().all()]
-
     async def lock_active_credential(
         self, owner_actor_id: str, credential_id: str
     ) -> bool:
@@ -3740,18 +3694,6 @@ class WorkbenchRepository(
             {"owner": owner_actor_id, "id": credential_id},
         )
         return value is not None
-
-    async def revoke_credential(
-        self, credential_id: str, *, owner_actor_id: str
-    ) -> bool:
-        r = await self.session.execute(
-            text(
-                """update workbench_credentials set status = 'revoked', revoked_at = now(), ciphertext = ''
-                   where id = :id and owner_actor_id = :o and status = 'active'"""
-            ),
-            {"id": credential_id, "o": owner_actor_id},
-        )
-        return int(getattr(r, "rowcount", 0)) == 1
 
     # ---------- relay identity (0004 动态登记) ----------
     @asynccontextmanager
@@ -3765,14 +3707,7 @@ class WorkbenchRepository(
         if not isinstance(engine, AsyncEngine):
             raise RuntimeError("identity operation requires an engine-bound session")
         async with engine.begin() as guard:
-            acquired = await guard.scalar(
-                text("select pg_try_advisory_xact_lock(hashtextextended(:owner, 43))"),
-                {"owner": owner_actor_id},
-            )
-            if not acquired:
-                raise RelayIdentityBusy(
-                    "An identity operation is in progress; refresh status"
-                )
+            await lock_model_identity(guard, owner_actor_id)
             if limit_new_sandboxes:
                 # Existing owners can update independently. New allocations hold the
                 # shared guard until the provisioned row commits, including the
@@ -4146,7 +4081,7 @@ class WorkbenchRepository(
     async def instruction_credential(self, owner, credential_id, sandbox_id):
         row = await self.session.execute(
             text("""
-            SELECT id, provider, base_url, ciphertext FROM workbench_credentials
+            SELECT id, provider, base_url, model_names, ciphertext FROM workbench_credentials
             WHERE id=:id AND owner_actor_id=:owner AND status='active'
               AND (sandbox_id IS NULL OR sandbox_id=:sandbox) FOR SHARE
             """),
@@ -4156,29 +4091,27 @@ class WorkbenchRepository(
         return dict(credential) if credential else None
 
     async def model_request_credential(
-        self, owner: str, credential_id: str | None = None
+        self, owner: str, credential_id: str
     ) -> dict[str, Any] | None:
         # Lock against revocation until the request claim commits. Model secrets
         # stay in the sandbox and are never needed for a metering decision.
         result = await self.session.execute(
-            text("""select id, provider, sandbox_id, base_url from workbench_credentials
+            text("""select id, provider, sandbox_id, base_url, model_names from workbench_credentials
                     where owner_actor_id=:owner and status='active'
-                    and (cast(:cid as uuid) is null or id=cast(:cid as uuid))
-                    order by created_at desc, id desc limit 1 for share"""),
+                    and id=cast(:cid as uuid) for share"""),
             {"owner": owner, "cid": credential_id},
         )
         row = result.mappings().first()
         return dict(row) if row else None
 
     async def active_credential(
-        self, owner_actor_id: str, *, credential_id: str | None = None
+        self, owner_actor_id: str, *, credential_id: str
     ) -> dict[str, Any] | None:
         r = await self.session.execute(
             text(
-                """select id, provider, ciphertext, hint, base_url from workbench_credentials
+                """select id, provider, ciphertext, hint, base_url, sandbox_id,model_names from workbench_credentials
                    where owner_actor_id = :o and status = 'active'
-                     and (cast(:cid as uuid) is null or id=cast(:cid as uuid))
-                   order by created_at desc, id desc limit 1"""
+                     and id=cast(:cid as uuid) FOR SHARE"""
             ),
             {"o": owner_actor_id, "cid": credential_id},
         )

@@ -77,12 +77,23 @@ from app.domain.workbench.errors import (
     StaleStateVersion,
     WorkbenchError,
 )
+from app.domain.workbench.model_connections import (
+    ConnectionCursor,
+    CreateConnection,
+    EditConnection,
+    Provider,
+)
+from app.domain.workbench.model_connections import (
+    Revision as ConnectionRevision,
+)
+from app.domain.workbench.model_connections import (
+    State as ConnectionState,
+)
 from app.domain.workbench.projects import approval_policy
 from app.domain.workbench.provider_url import (
     normalize_mcp_sources,
-    validate_provider_base_url,
 )
-from app.domain.workbench.review_routes import Identifier, ReviewConnection
+from app.domain.workbench.review_routes import ReviewConnection
 from app.infrastructure.storage.postgres import get_db_session, get_postgres
 from app.infrastructure.storage.redis import get_redis
 from app.interfaces.endpoints.commands_wakeup import publish_commands_wakeup
@@ -211,21 +222,6 @@ class Prefs(Strict):
     )
     # Codex 在云端能用哪些数据源（0021 §二之 2）；不给 = 不改/全开
     mcp_sources: dict[str, bool] | None = None
-
-
-class AddCredential(Strict):
-    connection_name: (
-        Annotated[
-            str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)
-        ]
-        | None
-    ) = None
-    model_names: list[Identifier] = Field(default_factory=list, max_length=64)
-    provider: str = Field(min_length=1, max_length=64)
-    api_key: str = Field(min_length=8, max_length=512)
-    sandbox_id: str | None = None
-    # 自建或代理的 OpenAI 兼容端点（0021 §二之 2）；空 = 厂商默认
-    base_url: str | None = Field(default=None, max_length=512)
 
 
 def credential_cipher():
@@ -1719,69 +1715,90 @@ async def clear_memories(
     return {"contract_version": CONTRACT_VERSION, "removed": n}
 
 
+# The model settings list and the workbench readiness indicator share this page.
 @router.get("/credentials")
 async def list_credentials(
+    provider: Provider | None = None,
+    status: ConnectionState | None = None,
+    cursor: ConnectionCursor | None = None,
+    limit: int = Query(default=15, ge=1, le=50),
     principal: Principal = Depends(get_web_current_user),
     session: AsyncSession = Depends(get_db_session),
 ):
-    rows = await workbench_store(session).list_credentials(_actor(principal))
-    return {
-        "contract_version": CONTRACT_VERSION,
-        "credentials": [_plain(r) for r in rows],
-    }
+    page = await workbench_store(session).connection_page(
+        _actor(principal), provider=provider, status=status, cursor=cursor, limit=limit
+    )
+    return {"contract_version": CONTRACT_VERSION, **page}
+
+
+@router.get("/credentials/receipts/{operation}")
+async def connection_receipt(
+    operation: uuid.UUID,
+    principal: Principal = Depends(get_web_current_user),
+    session: AsyncSession = Depends(get_db_session),
+):
+    try:
+        return await workbench_store(session).connection_receipt(
+            _actor(principal), operation
+        )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.get("/credentials/{credential_id}/impact")
+async def connection_impact(
+    credential_id: uuid.UUID,
+    principal: Principal = Depends(get_web_current_user),
+    session: AsyncSession = Depends(get_db_session),
+):
+    try:
+        return await workbench_store(session).connection_impact(
+            _actor(principal), credential_id
+        )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+async def change_connection(session, principal, cmd, key=None, cipher=None):
+    repo = workbench_store(session)
+    try:
+        async with repo.transaction():
+            return await repo.change_connection(
+                _actor(principal), cmd, key=key, cipher=cipher
+            )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
 
 
 @router.post("/credentials", status_code=201)
-async def add_credential(
-    body: AddCredential,
+async def create_connection(
+    body: CreateConnection,
     principal: Principal = Depends(get_web_current_user),
     session: AsyncSession = Depends(get_db_session),
     cipher=Depends(credential_cipher),
 ):
-    """key 只经 HTTPS 提交一次，服务端存密文，接口永不回显（F-WEB-01、C-D9）。"""
-    repo = workbench_store(session)
-    if body.sandbox_id:
-        try:
-            await repo.get_sandbox(body.sandbox_id, owner_actor_id=_actor(principal))
-        except WorkbenchError as exc:
-            raise _http(exc) from exc
-    base_url = None
-    if body.base_url is not None and body.base_url.strip():
-        try:
-            base_url = validate_provider_base_url(body.base_url)
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from None
-    ciphertext = cipher.encrypt(body.api_key.encode()).decode()
-    async with repo.transaction():
-        row = await repo.add_credential(
-            owner_actor_id=_actor(principal),
-            sandbox_id=body.sandbox_id,
-            provider=body.provider,
-            ciphertext=ciphertext,
-            hint=body.api_key[-4:],
-            connection_name=body.connection_name,
-            model_names=list(dict.fromkeys(body.model_names)),
-            base_url=base_url,
-        )
-    return _plain(row)
+    return await change_connection(session, principal, body, cipher=cipher)
 
 
-@router.post("/credentials/{credential_id}/revoke")
-async def revoke_credential(
-    credential_id: str,
+@router.put("/credentials/{credential_id}")
+async def edit_connection(
+    credential_id: uuid.UUID,
+    body: EditConnection,
+    principal: Principal = Depends(get_web_current_user),
+    session: AsyncSession = Depends(get_db_session),
+    cipher=Depends(credential_cipher),
+):
+    return await change_connection(session, principal, body, credential_id, cipher)
+
+
+@router.post("/credentials/{credential_id}/disable")
+async def disable_connection(
+    credential_id: uuid.UUID,
+    body: ConnectionRevision,
     principal: Principal = Depends(get_web_current_user),
     session: AsyncSession = Depends(get_db_session),
 ):
-    repo = workbench_store(session)
-    async with repo.transaction():
-        ok = await repo.revoke_credential(
-            credential_id, owner_actor_id=_actor(principal)
-        )
-    if not ok:
-        raise AppException(
-            code="credential_not_found", status_code=404, msg="no active credential"
-        )
-    return {"credential_id": credential_id, "status": "revoked"}
+    return await change_connection(session, principal, body, credential_id)
 
 
 # ---------------- interactions ----------------

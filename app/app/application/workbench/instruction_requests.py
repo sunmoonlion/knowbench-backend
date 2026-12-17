@@ -90,7 +90,10 @@ class InstructionRequests:
                 ):
                     continue
                 model = selected["model"]
-            if credential["status"] != "active":
+            if (
+                credential["status"] != "active"
+                or model not in credential["model_names"]
+            ):
                 continue
             url = credential.get("base_url") or default_url
             try:
@@ -176,7 +179,18 @@ class InstructionRequests:
 
     async def account_quote(self, owner, session, currency):
         selected = (await self.repo.get_prefs(owner))["role_bindings"].get(EXECUTOR.id)
-        candidates = self.account_candidates or [(self.route, self.credential_id, None)]
+        candidates = self.account_candidates
+        if not candidates:
+            candidates = [
+                (
+                    self.route,
+                    str(c["id"]),
+                    str(c["sandbox_id"]) if c["sandbox_id"] else None,
+                )
+                for c in await self.repo.list_credentials(owner)
+                if not self.credential_id or str(c["id"]) == self.credential_id
+            ]
+        matching = []
         for route, credential_id, scope in candidates:
             if selected:
                 if (route.provider, route.model) != (
@@ -184,13 +198,16 @@ class InstructionRequests:
                     selected["model"],
                 ):
                     continue
-                if credential_id and credential_id != selected["credential_id"]:
+                if credential_id != selected["credential_id"]:
                     continue
-                credential_id = selected["credential_id"]
             if scope is not None and scope != str(session["sandbox_id"]):
                 continue
             credential = await self.repo.model_request_credential(owner, credential_id)
-            if not credential or credential["provider"] != route.provider:
+            if (
+                not credential
+                or credential["provider"] != route.provider
+                or route.model not in credential["model_names"]
+            ):
                 continue
             if credential["sandbox_id"] and str(credential["sandbox_id"]) != str(
                 session["sandbox_id"]
@@ -203,7 +220,11 @@ class InstructionRequests:
                 and validate_provider_base_url(base_url) == quote["base_url"]
                 and currency == quote["currency"]
             ):
-                return {**quote, "credential_id": str(credential["id"])}
+                matching.append({**quote, "credential_id": str(credential["id"])})
+        if len(matching) == 1:
+            return matching[0]
+        if len(matching) > 1:
+            raise CapabilityError("Select an explicit model account")
         raise CapabilityError(
             "No active credential and tariff for this instruction route"
         )

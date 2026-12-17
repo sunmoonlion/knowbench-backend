@@ -4,6 +4,7 @@ from functools import partial
 from uuid import uuid4
 
 import pytest
+from model_connection_fixture import register_model
 from test_formal_script_execution_db import TARIFF, Executor
 from test_instruction_requests_db import PRICES, ROUTE
 from test_workbench_ledger_db import OWNER, seed
@@ -27,11 +28,11 @@ async def setup(db, kind, script="print(1)"):
         repo = WorkbenchRepository(session)
         async with repo.transaction():
             if kind == "instruction":
-                await repo.add_credential(
+                await register_model(
+                    repo,
                     owner_actor_id=OWNER,
                     provider=ROUTE.provider,
-                    ciphertext="fixture",
-                    hint="test",
+                    model_names=[ROUTE.model],
                     sandbox_id=sandbox,
                     base_url=ROUTE.base_url,
                 )
@@ -241,7 +242,7 @@ async def test_registered_instruction_through_dedicated_runner(db):
                     2,
                     SourceDraft(kind="instruction", name="摘要", content="新版"),
                 )
-            cred = await repo.model_request_credential(OWNER)
+            [cred] = await repo.list_credentials(OWNER)
         wire = leaf_responses_body(
             instruction_input("把本次参数概括为一句话。", req.arguments),
             ROUTE.model,

@@ -470,7 +470,9 @@ class KnowbotTestService:
         actor = await self.repo.actor_for_subject(subject)
         if actor is None:
             return {"model_key": False}
-        return {"model_key": await self.repo.active_credential(actor) is not None}
+        return {
+            "model_key": (await self.repo.connection_page(actor, limit=1))["has_active"]
+        }
 
     async def author_capabilities(self, subject: str) -> dict:
         """Account-local public descriptors for the author's step picker; no credentials or bodies."""

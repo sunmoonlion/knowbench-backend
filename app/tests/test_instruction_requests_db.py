@@ -7,6 +7,7 @@ from dataclasses import replace
 from decimal import Decimal
 
 import pytest
+from model_connection_fixture import disable_model, register_model
 from test_formal_instruction_db import ARGS, ENTRY, install
 from test_workbench_ledger_db import OWNER, handover, seed
 from test_workbench_ledger_db import db as db
@@ -71,11 +72,11 @@ async def setup(
     async with db() as session:
         repo = WorkbenchRepository(session)
         async with repo.transaction():
-            cred = await repo.add_credential(
+            cred = await register_model(
+                repo,
                 owner_actor_id=OWNER,
                 provider=route.provider,
-                ciphertext="fixture",
-                hint="test",
+                model_names=[route.model],
                 sandbox_id=sandbox,
                 base_url=credential_url,
             )
@@ -313,7 +314,7 @@ async def test_budget_route_account_source_and_output_rechecked_before_claim(db)
                 body=original,
             )
         async with svc.repo.transaction():
-            assert await svc.repo.revoke_credential(cred["id"], owner_actor_id=OWNER)
+            assert await disable_model(svc.repo, OWNER, cred["id"])
         with pytest.raises(CapabilityError):
             await claim(svc)
         assert (
@@ -414,12 +415,12 @@ async def test_quote_uses_credential_authorized_for_the_requested_sandbox(db):
             str(task["session_id"]), owner_actor_id=OWNER
         )
         async with base.repo.transaction():
-            newer = await base.repo.add_credential(
+            newer = await register_model(
+                base.repo,
                 owner_actor_id=OWNER,
                 provider=ROUTE.provider,
                 sandbox_id=second,
-                ciphertext="fixture",
-                hint="test",
+                model_names=[ROUTE.model],
                 base_url=ROUTE.base_url,
             )
         service = await InstructionRequests.for_account(

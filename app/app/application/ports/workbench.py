@@ -15,6 +15,12 @@ from typing import Any, Protocol
 from uuid import UUID
 
 from app.domain.workbench.collaboration_rules import CollaborationRules
+from app.domain.workbench.model_connections import (
+    CreateConnection,
+    EditConnection,
+    Revision,
+    State,
+)
 from app.domain.workbench.scheduling import ProjectLane
 
 NotificationHandler = Callable[[str, dict[str, Any]], Awaitable[None]]
@@ -826,28 +832,34 @@ class WorkbenchStore(Protocol):
         role_bindings: dict[str, Any] | None = None,
     ) -> dict[str, Any]: ...
 
-    async def add_credential(
-        self,
-        *,
-        owner_actor_id: str,
-        sandbox_id: str | None,
-        provider: str,
-        ciphertext: str,
-        hint: str,
-        base_url: str | None = None,
-        connection_name: str | None = None,
-        model_names: list[str] | None = None,
-    ) -> dict[str, Any]: ...
-
-    async def list_credentials(self, owner_actor_id: str) -> list[dict[str, Any]]: ...
-
     async def lock_active_credential(
         self, owner_actor_id: str, credential_id: str
     ) -> bool: ...
 
-    async def revoke_credential(
-        self, credential_id: str, *, owner_actor_id: str
-    ) -> bool: ...
+    async def list_credentials(self, owner_actor_id: str) -> list[dict[str, Any]]: ...
+    async def connection_page(
+        self,
+        owner: str,
+        *,
+        provider: str | None = None,
+        status: State | None = None,
+        cursor: str | None = None,
+        limit: int = 15,
+    ) -> dict[str, Any]: ...
+    async def connection_impact(
+        self, owner: str, key: UUID, *, lock: bool = False
+    ) -> dict[str, Any]: ...
+    async def connection_receipt(
+        self, owner: str, operation: UUID
+    ) -> dict[str, Any]: ...
+    async def change_connection(
+        self,
+        owner: str,
+        cmd: CreateConnection | EditConnection | Revision,
+        *,
+        key: UUID | None = None,
+        cipher: Cipher | None = None,
+    ) -> dict[str, Any]: ...
 
     def relay_identity_operation(
         self, owner_actor_id: str, *, limit_new_sandboxes: bool = False
@@ -950,7 +962,7 @@ class WorkbenchStore(Protocol):
     ) -> None: ...
 
     async def active_credential(
-        self, owner_actor_id: str, *, credential_id: str | None = None
+        self, owner_actor_id: str, *, credential_id: str
     ) -> dict[str, Any] | None: ...
 
     async def ledger_append(

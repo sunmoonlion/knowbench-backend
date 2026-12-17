@@ -419,7 +419,13 @@ async def test_credentials_never_echo_the_key(make_client, db):  # noqa: F811
     http = make_client(A)
     r = await http.post(
         "/api/workbench/credentials",
-        json={"provider": "kimi", "api_key": "sk-test-1234567890abcd"},
+        json={
+            "operation": str(uuid.uuid4()),
+            "connection_name": "fixture",
+            "model_names": ["kimi-k3"],
+            "provider": "kimi",
+            "api_key": "sk-test-1234567890abcd",
+        },
     )
     assert r.status_code == 503 and r.json()["code"] == "credential_store_unconfigured"
 
@@ -427,13 +433,20 @@ async def test_credentials_never_echo_the_key(make_client, db):  # noqa: F811
     http._transport.app.dependency_overrides[credential_cipher] = lambda: Fernet(key)  # type: ignore[attr-defined]
     r = await http.post(
         "/api/workbench/credentials",
-        json={"provider": "kimi", "api_key": "sk-test-1234567890abcd"},
+        json={
+            "operation": str(uuid.uuid4()),
+            "connection_name": "fixture",
+            "model_names": ["kimi-k3"],
+            "provider": "kimi",
+            "api_key": "sk-test-1234567890abcd",
+        },
     )
     assert r.status_code == 201
     body = r.json()
-    assert body["hint"] == "abcd" and "sk-test" not in r.text and "api_key" not in body
+    assert "sk-test" not in r.text and "api_key" not in body
     cid = body["id"]
     listed = (await http.get("/api/workbench/credentials")).json()["credentials"]
+    assert listed[0]["hint"] == "abcd"
     assert [c["status"] for c in listed] == ["active"] and "ciphertext" not in listed[0]
     async with db() as s:
         stored = (
@@ -448,16 +461,20 @@ async def test_credentials_never_echo_the_key(make_client, db):  # noqa: F811
     )
 
     # 同一个 app 对象的身份覆盖是全局的：先换成 B 试撤销，再换回 A
+    url = f"/api/workbench/credentials/{cid}"
+    view = (await http.get(url + "/impact")).json()
+    decision = dict(
+        operation=str(uuid.uuid4()), revision=view["revision"], basis=view["basis"]
+    )
     other = make_client(B)
-    assert (
-        await other.post(f"/api/workbench/credentials/{cid}/revoke")
-    ).status_code == 404
+    assert (await other.post(url + "/disable", json=decision)).status_code == 404
     http = make_client(A)
+    assert (await http.post(url + "/disable", json=decision)).status_code == 200
+    assert (await http.post(url + "/disable", json=decision)).status_code == 409
     assert (
-        await http.post(f"/api/workbench/credentials/{cid}/revoke")
-    ).status_code == 200
-    assert (
-        await http.post(f"/api/workbench/credentials/{cid}/revoke")
+        await http.post(
+            url + "/disable", json=dict(decision, operation=str(uuid.uuid4()))
+        )
     ).status_code == 404
     listed = (await http.get("/api/workbench/credentials")).json()["credentials"]
     assert listed[0]["status"] == "revoked"
@@ -480,6 +497,9 @@ async def test_credentials_take_a_public_https_base_url_only(make_client, db):  
         r = await http.post(
             "/api/workbench/credentials",
             json={
+                "operation": str(uuid.uuid4()),
+                "connection_name": "fixture",
+                "model_names": ["kimi-k3"],
                 "provider": "kimi",
                 "api_key": "sk-test-1234567890abcd",
                 "base_url": bad,
@@ -489,22 +509,32 @@ async def test_credentials_take_a_public_https_base_url_only(make_client, db):  
     r = await http.post(
         "/api/workbench/credentials",
         json={
+            "operation": str(uuid.uuid4()),
+            "connection_name": "fixture",
+            "model_names": ["kimi-k3"],
             "provider": "kimi",
             "api_key": "sk-test-1234567890abcd",
             "base_url": "https://proxy.example.com/openai/v1/",
         },
     )
-    assert (
-        r.status_code == 201
-        and r.json()["base_url"] == "https://proxy.example.com/openai/v1"
-    )
+    assert r.status_code == 201 and r.json()["action"] == "create"
     listed = (await http.get("/api/workbench/credentials")).json()["credentials"]
     assert listed[0]["base_url"] == "https://proxy.example.com/openai/v1"
     r = await http.post(
         "/api/workbench/credentials",
-        json={"provider": "kimi", "api_key": "sk-test-1234567890abcd", "base_url": ""},
+        json={
+            "operation": str(uuid.uuid4()),
+            "connection_name": "fixture",
+            "model_names": ["kimi-k3"],
+            "provider": "kimi",
+            "api_key": "sk-test-1234567890abcd",
+            "base_url": "",
+        },
     )
-    assert r.status_code == 201 and r.json()["base_url"] is None
+    assert r.status_code == 201
+    assert (await http.get("/api/workbench/credentials")).json()["credentials"][0][
+        "base_url"
+    ] is None
 
 
 async def test_prefs_carry_mcp_source_switches(make_client):
@@ -629,6 +659,7 @@ async def test_role_binding_is_scoped_to_one_named_connection_and_model(make_cli
         r = await http.post(
             "/api/workbench/credentials",
             json={
+                "operation": str(uuid.uuid4()),
                 "provider": "kimi",
                 "api_key": "secret-for-" + name,
                 "connection_name": name,
@@ -663,11 +694,13 @@ async def test_role_binding_is_scoped_to_one_named_connection_and_model(make_cli
     assert (await other.put(url, json=change)).status_code == 409
     assert (await other.get(url)).json()["model_options"] == []
     http = make_client(A)
-    assert (
-        await http.post(
-            "/api/workbench/credentials/" + pin["credential_id"] + "/revoke"
-        )
-    ).status_code == 200
+    target = "/api/workbench/credentials/" + pin["credential_id"]
+    impact = (await http.get(target + "/impact")).json()
+    assert impact["roles"] == ["executor"]
+    decision = dict(
+        operation=str(uuid.uuid4()), revision=impact["revision"], basis=impact["basis"]
+    )
+    assert (await http.post(target + "/disable", json=decision)).status_code == 200
     assert (await http.put(url, json=change)).status_code == 409
     view = (await http.get(url)).json()
     assert all(

@@ -3,6 +3,7 @@
 from uuid import uuid4
 
 import httpx
+from model_connection_fixture import disable_model, register_model
 from test_formal_method_use_routes_db import application
 from test_workbench_ledger_db import OTHER, OWNER
 from test_workbench_ledger_db import db as db
@@ -23,12 +24,12 @@ async def configured(db, patch):
     async with db() as s:
         repo = WorkbenchRepository(s)
         async with repo.transaction():
-            row = await repo.add_credential(
+            row = await register_model(
+                repo,
                 owner_actor_id=OWNER,
                 sandbox_id=None,
                 provider="one",
-                ciphertext="never-read-secret",
-                hint="hint",
+                model_names=["kimi-k3", "second"],
                 base_url=url,
             )
     credential = str(row["id"])
@@ -92,7 +93,7 @@ async def test_reviewer_settings_are_owner_scoped_and_recheck_each_connection(
         async with db() as s:
             repo = WorkbenchRepository(s)
             async with repo.transaction():
-                await repo.revoke_credential(credential, owner_actor_id=OWNER)
+                await disable_model(repo, OWNER, credential)
         stale = (await client.get(path)).json()
         assert stale["options"] == [] and stale["preference"] == second
         assert (await client.put(path, json={"reviewer": None})).json()[

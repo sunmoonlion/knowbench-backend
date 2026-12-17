@@ -223,6 +223,7 @@ class InstructionRunner:
                     not self.credential_cipher
                     or not credential
                     or credential["provider"] != quote["provider"]
+                    or model not in credential["model_names"]
                     or validate_provider_base_url(
                         credential["base_url"] or self.default_url
                     )
