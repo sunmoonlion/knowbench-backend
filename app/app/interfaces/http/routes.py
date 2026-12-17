@@ -20,6 +20,7 @@ from app.interfaces.http.admin.runtime_issues import router as issues_router
 from app.interfaces.http.admin.selection import router as staff_router
 from app.interfaces.http.admin.service_functions import router as admin_functions_router
 from app.interfaces.http.admin.special_agents import router as special_router
+from app.interfaces.http.internal.center_pending import router as center_pending_router
 from app.interfaces.http.internal.delivery_metrics import (
     router as delivery_metrics_router,
 )
@@ -52,6 +53,7 @@ router.include_router(web_auth_router)
 router.include_router(admin_diagnostics_router)
 router.include_router(admin_functions_router)
 router.include_router(delivery_metrics_router)
+router.include_router(center_pending_router)
 router.include_router(instruction_control_router)
 router.include_router(service_function_router)
 router.include_router(web_interactions_router)
