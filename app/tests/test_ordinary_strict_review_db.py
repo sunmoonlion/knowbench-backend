@@ -45,6 +45,7 @@ async def setup_review(db, *, max_reworks=0, dual=False):
     s.units.ready = True
     await drive_trial(s)
     leaf = await trial.finish(db)
+    assert leaf is not None
     cipher = Fernet(Fernet.generate_key())
     alternate = replace(
         ROUTE,
@@ -85,7 +86,9 @@ async def setup_review(db, *, max_reworks=0, dual=False):
             )
         ),
         tuple(
-            ReviewGrant(**{**pin, "model": r.model}, base_url=r.base_url)
+            ReviewGrant.model_validate(
+                {**pin, "model": r.model, "base_url": r.base_url}
+            )
             for r in (alternate, replacement)
         ),
         (ROUTE, alternate, replacement),
@@ -309,7 +312,7 @@ async def test_author_strict_then_ordinary_cross_family(
         await factory(WorkbenchRepository(session)).formal_sources.register(
             expert, caller="knowlab"
         )
-    qualified = {expert.reference, leaf.reference}
+    qualified = set((expert.reference, leaf.reference))
     async with selected_match(
         db, monkeypatch, expert, qualified, OWNER, factory
     ) as match:
@@ -595,7 +598,9 @@ async def test_author_strict_then_ordinary_cross_family(
         ) == ["ready"]
         if scenario == "two_sources":
             from expert_duty_support import verify_period
+            from service_step_support import verify_step
 
+            await verify_step(db, monkeypatch, task)
             await verify_period(
                 db, monkeypatch, client, path, delivery, expert.reference, qualified
             )

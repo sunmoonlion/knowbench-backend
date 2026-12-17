@@ -12,12 +12,14 @@ from app.application.dto.center_followup import Followup
 from app.application.dto.topic_contract import Kind
 from app.application.dto.visit_snapshot import Snapshot, Visitor, selected
 from app.application.errors.exceptions import NotFoundError
+from app.application.workbench.commission_view import visible
 from app.domain.security import Principal
 from app.domain.workbench.packs import FIND_EXPERT
 from app.infrastructure.repositories.subscription_index import project_duty
 from app.infrastructure.storage.postgres import get_postgres
 from app.infrastructure.workbench.repository import (
     _ACTIONABLE,
+    WorkbenchRepository,
     _owner_wait,
     _test_session,
     _test_task,
@@ -35,6 +37,7 @@ SELECTORS = {
     "ref",
     "interaction",
     "commission",
+    "report",
     "resource",
     "from",
     "formalMatch",
@@ -90,7 +93,9 @@ def _position(page: str, selectors: dict[str, str]) -> dict[str, UUID]:
                 raise NotFoundError()
             fields["connection"] = selectors["connection"]
     elif page == "workbench":
-        if chosen == {"ref"}:
+        if chosen == {"report"}:
+            fields["report"] = selectors["report"]
+        elif chosen == {"ref"}:
             # Return from the library after an upload.
             fields["task"] = selectors["ref"]
         elif chosen <= {"project", "mode"}:
@@ -112,10 +117,9 @@ def _position(page: str, selectors: dict[str, str]) -> dict[str, UUID]:
             elif parts[-2] == "c" and chosen in (
                 {"commission"},
                 {"commission", "resource"},
+                {"commission", "report"},
             ):
-                fields["task"] = selectors["commission"]
-                if "resource" in chosen:
-                    fields["resource"] = selectors["resource"]
+                fields.update(selectors)
             elif chosen:
                 raise NotFoundError()
         elif chosen:
@@ -137,6 +141,57 @@ async def inspect_position(
     ids = _position(page, selectors)
     if not ids:
         return Snapshot("home")
+    if ids.keys() == {"report"}:
+        async with get_postgres().session_factory() as db:
+            revision = await db.scalar(
+                text("""
+                SELECT revision FROM runtime_issue WHERE id=:report AND owner_id=:owner
+            """),
+                dict(ids, owner=p.actor_id),
+            )
+            if revision is None:
+                raise NotFoundError()
+            return Snapshot(str(revision))
+    if "commission" in ids:
+        if not p.actor_id:
+            raise NotFoundError()
+        async with get_postgres().session_factory() as db:
+            rows = await visible(
+                WorkbenchRepository(db), str(p.actor_id), str(ids["project"])
+            )
+            item = next(
+                (c for c in rows if c.id == str(ids["commission"]) and c.verified), None
+            )
+            if not item:
+                raise NotFoundError()
+            # The route identifies the commission. A resource or report pins a
+            # specific member even when the commission has since moved on.
+            if "resource" in ids:
+                task = await db.scalar(
+                    text("""
+                    SELECT task_id FROM workbench_resource_returns
+                    WHERE reference=:resource AND actor_id=:owner
+                    AND project_id=:project AND session_id=:thread
+                    AND commission_id=:commission AND expires_at>statement_timestamp()
+                """),
+                    dict(ids, owner=p.actor_id),
+                )
+            elif "report" in ids:
+                task = await db.scalar(
+                    text("""
+                    SELECT task_id FROM runtime_issue WHERE id=:report AND owner_id=:owner
+                """),
+                    dict(ids, owner=p.actor_id),
+                )
+            else:
+                task = item.current["id"]
+            if not any(
+                str(t["id"]) == str(task) and str(t["session_id"]) == str(ids["thread"])
+                for t in item.tasks
+            ):
+                raise NotFoundError()
+            ids["task"] = UUID(str(task))
+            return await _inspect(p, ids, selectors, standalone=False, session=db)
     return await _inspect(p, ids, selectors, standalone=False)
 
 
@@ -244,12 +299,16 @@ async def _inspect(
                         "t.original_input->'input'->>'source_session'=cast(cast(:source as uuid) as text)"
                     )
             if "commission" in selectors:
-                conditions.append("s.kind='expert'")
+                conditions.extend(["s.kind='expert'", "s.archived_at IS NULL"])
             if "resource" in ids:
                 conditions.append("""EXISTS (SELECT FROM workbench_resource_returns r
                     WHERE r.reference=:resource AND r.actor_id=:owner
                     AND r.project_id=s.project_id AND r.session_id=s.id
-                    AND r.commission_id=t.id AND r.expires_at>statement_timestamp())""")
+                    AND r.commission_id=:commission AND r.task_id=t.id AND r.expires_at>statement_timestamp())""")
+            if "report" in ids:
+                conditions.append("""EXISTS (SELECT FROM runtime_issue i
+                    WHERE i.id=:report AND i.owner_id=:owner AND i.task_id=t.id
+                    AND i.task_revision=t.state_version)""")
             version += ",t.id,t.state_version,t.state"
         query = f"""SELECT concat_ws('/',{version}), s.title
             FROM workbench_sessions s {joins} WHERE {" AND ".join(conditions)}"""

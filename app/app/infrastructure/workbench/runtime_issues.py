@@ -44,6 +44,7 @@ from app.domain.workbench.errors import StaleStateVersion
 from app.domain.workbench.states import TASK_TERMINAL
 from app.infrastructure.external.relationship import verify_relationship
 from app.infrastructure.workbench.issue_approvals import check_reported_approvals
+from app.infrastructure.workbench.issue_step import step_number
 from app.infrastructure.workbench.repository import (
     WorkbenchRepository,
     _test_session,
@@ -656,7 +657,6 @@ async def inspect_issue(
                 if key
                 in {
                     "revision",
-                    "step",
                     "attempt_id",
                     "command_id",
                     "cursor",
@@ -676,7 +676,7 @@ async def inspect_issue(
             valid_until=row.assigned_until,
             task_id=row.task_id,
             attempt_id=row.attempt_id,
-            step_index=row.step_index,
+            step_number=step_number(row),
             task_revision=row.task_revision,
             observed_state=row.observed_state,
             observed_at=row.observed_at,

@@ -194,7 +194,7 @@ async def runtime_receipt(
         include={
             "task_id",
             "attempt_id",
-            "step_index",
+            "step_number",
             "observed_state",
             "observed_at",
             "task_revision",

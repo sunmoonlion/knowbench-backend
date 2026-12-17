@@ -255,7 +255,18 @@ class ReportList(Strict):
     after: UUID | None
 
 
+class ReportedStep(Strict):
+    number: int = Field(ge=1)
+    total: int = Field(ge=1)
+    slot: str
+    attempt_id: UUID
+    opened_at: datetime
+
+
 class ReturnToWork(Strict):
+    commission_id: UUID | None
+    task_revision: int | None
+    step: ReportedStep | None
     session_id: UUID
     project_id: UUID | None
     kind: Literal["chat", "work", "expert"]
@@ -344,7 +355,7 @@ class Inspection(Strict):
     assignment_id: UUID
     valid_until: datetime
     task_id: UUID | None
-    step_index: int | None
+    step_number: int | None
     turn_request_id: UUID | None
     source_session: UUID | None
     facts: dict[str, str]

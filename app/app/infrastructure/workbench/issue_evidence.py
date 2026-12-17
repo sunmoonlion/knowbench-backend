@@ -27,6 +27,7 @@ from app.application.errors.exceptions import (
     NotFoundError,
     ValidationError,
 )
+from app.application.workbench.commission_view import task_location
 from app.application.workbench.execution_evidence import execution_evidence
 from app.application.workbench.file_versions import inspect_file_versions
 from app.application.workbench.session_service import SessionService
@@ -34,6 +35,7 @@ from app.domain.security import Principal
 from app.domain.workbench.errors import NotFound, StaleStateVersion
 from app.infrastructure.workbench import runtime_issues as issues
 from app.infrastructure.workbench.issue_approvals import approval_statuses
+from app.infrastructure.workbench.issue_step import step_facts, step_number
 from app.infrastructure.workbench.repository import WorkbenchRepository, _test_session
 
 
@@ -262,7 +264,9 @@ async def _snapshot(
             )
         t = await issues._task(db, owner, task)
         status, observed = t.state, t.updated_at
-        facts = {"revision": str(t.state_version), "step": str(t.current_step)}
+        facts = {"revision": str(t.state_version), "step_index": str(t.current_step)}
+        if not event:
+            facts.update(await step_facts(db, owner, task, t.state_version))
         if t.active_attempt_id:
             facts["attempt_id"] = str(t.active_attempt_id)
     else:
@@ -455,7 +459,7 @@ async def original_report(
             sid=session,
             category=body.category,
             rev=int(facts["revision"]) if task else None,
-            step=int(facts["step"]) if task else None,
+            step=int(facts.pop("step_index")) if task else None,
             attempt=facts.get("attempt_id"),
             state=snap.status,
             observed=snap.observed_at or datetime.now(UTC),
@@ -542,9 +546,10 @@ def _piece(row, kind):
         }
     if kind == "receipt":
         if row.task_id:
+            number = step_number(row)
             return {
                 "task_revision": str(row.task_revision),
-                "step": str(row.step_index),
+                **({"step": str(number)} if number else {}),
             }
         return {
             k: v
@@ -594,36 +599,50 @@ async def progress(db: AsyncSession, owner: UUID, key: UUID) -> Progress:
             else None
         )
         origin = None
-        if available:
+        if available and row.task_id:
+            try:
+                location = await task_location(
+                    WorkbenchRepository(db), str(owner), str(row.task_id)
+                )
+            except NotFound:
+                pass
+            else:
+                origin = ReturnToWork(
+                    session_id=location["session_id"],
+                    project_id=location["project_id"],
+                    kind=location["kind"],
+                    commission_id=location["commission_id"],
+                    task_id=row.task_id,
+                    task_revision=row.task_revision,
+                    step=row.facts.get("reported_step"),
+                    request_id=None,
+                )
+        elif available and row.turn_request_id:
             source = (
                 (
                     await db.execute(
                         text(f"""
                 SELECT s.id,s.kind,s.project_id FROM workbench_sessions s
+                JOIN workbench_turn_requests r ON r.session_id=s.id AND r.owner_actor_id=s.owner_actor_id
                 WHERE s.owner_actor_id=:owner AND s.archived_at IS NULL AND NOT {_test_session("s")}
-                AND (s.project_id IS NULL OR EXISTS(SELECT FROM workbench_projects p WHERE p.id=s.project_id AND p.owner_actor_id=:owner))
-                AND (EXISTS (SELECT FROM workbench_tasks t WHERE t.id=:task AND t.owner_actor_id=:owner AND t.session_id=s.id)
-                     OR EXISTS (SELECT FROM workbench_turn_requests r WHERE r.owner_actor_id=:owner
-                                AND r.request_id=:request AND r.session_id=s.id))
+                AND (s.project_id IS NULL OR EXISTS(SELECT FROM workbench_projects p WHERE p.id=s.project_id AND p.owner_actor_id=:owner AND p.archived_at IS NULL))
+                AND r.request_id=:request
             """),
-                        dict(
-                            owner=owner,
-                            task=row.task_id,
-                            request=str(row.turn_request_id)
-                            if row.turn_request_id
-                            else None,
-                        ),
+                        dict(owner=owner, request=str(row.turn_request_id)),
                     )
                 )
                 .mappings()
-                .first()
+                .one_or_none()
             )
             if source:
                 origin = ReturnToWork(
                     session_id=source.id,
                     project_id=source.project_id,
                     kind=source.kind,
-                    task_id=row.task_id,
+                    commission_id=None,
+                    task_id=None,
+                    task_revision=None,
+                    step=None,
                     request_id=row.turn_request_id,
                 )
         return Progress(

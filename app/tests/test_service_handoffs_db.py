@@ -1,6 +1,7 @@
 """A service referral reuses the exact issue and never runs the underlying task."""
 
 import asyncio
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
@@ -24,6 +25,7 @@ from app.application.dto.service_handoff import (
 from app.application.dto.shared_preferences import identity_digest
 from app.application.dto.visit_snapshot import Visitor
 from app.application.errors.exceptions import AppException
+from app.infrastructure.repositories import visit_position
 from app.infrastructure.repositories.visit_position import check_followup
 from app.infrastructure.security.relation_auth import relation_bindings
 from app.infrastructure.workbench import issue_evidence as evidence
@@ -51,6 +53,48 @@ async def request(db, kind, key):
 async def send(db, r):
     async with db.begin() as s:
         return await receive(s, r)
+
+
+async def test_report_returns_only_to_bound_owner_session_and_task_revision(
+    db, monkeypatch
+):
+    monkeypatch.setattr(
+        visit_position, "get_postgres", lambda: SimpleNamespace(session_factory=db)
+    )
+    _, _, task, _ = await setup(db, monkeypatch)
+    received = await send(db, await request(db, "task", task))
+    assert received.issue
+    response = await call(db, evidence.progress, USER.actor_id, received.issue)
+    origin = response.origin
+    assert (
+        origin
+        and origin.task_id == origin.commission_id == task
+        and origin.step is None
+    )
+    page = f"workbench/projects/{origin.project_id}/c/{origin.session_id}"
+    fields = {"commission": str(task), "report": str(received.issue)}
+    report = {"report": str(received.issue)}
+    home = await visit_position.inspect_position(USER, "workbench", report)
+    assert not home.item and home.revision == str(response.revision)
+    for invalid in ({"report": str(uuid4())}, dict(report, ref=str(task))):
+        with pytest.raises(AppException):
+            await visit_position.inspect_position(USER, "workbench", invalid)
+    bound = await visit_position.inspect_position(USER, page, fields)
+    assert bound == await visit_position.linked_position(USER, "task", task)
+    with pytest.raises(AppException):
+        await call(db, evidence.progress, uuid4(), received.issue)
+    async with db.begin() as s:
+        await s.execute(
+            text(
+                "UPDATE workbench_tasks SET state_version=state_version+1 WHERE id=:id"
+            ),
+            dict(id=task),
+        )
+    with pytest.raises(AppException):
+        await visit_position.inspect_position(USER, page, fields)
+    assert (
+        await call(db, evidence.progress, USER.actor_id, received.issue)
+    ).origin == origin
 
 
 async def test_one_issue_per_original_and_no_new_action(db, monkeypatch):

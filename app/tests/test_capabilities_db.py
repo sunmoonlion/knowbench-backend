@@ -54,7 +54,7 @@ OPERATION = McpOperation(
 
 
 class Remote:
-    allowed_urls = (URL,)
+    allowed_urls: tuple[str, ...] = (URL,)
 
     def __init__(self):
         self.calls = []

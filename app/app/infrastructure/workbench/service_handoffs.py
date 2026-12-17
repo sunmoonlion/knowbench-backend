@@ -1,5 +1,6 @@
 """Accept one bounded question. There is no work execution path in this receiver."""
 
+import json
 from datetime import UTC, datetime
 from hashlib import sha256
 from hmac import compare_digest
@@ -25,6 +26,7 @@ from app.application.errors.exceptions import ConcurrencyConflictError, NotFound
 from app.infrastructure.repositories.visit_position import check_followup
 from app.infrastructure.workbench import runtime_issues as issues
 from app.infrastructure.workbench.issue_evidence import record_reply
+from app.infrastructure.workbench.issue_step import step_facts
 
 # Only these four references can enter the runtime queue. Neither a contact
 # number nor a service identity grants access to the original or its attachments.
@@ -83,6 +85,11 @@ async def _register(db: AsyncSession, req: Referral, declined: UUID | None):
         task=req.link.key if task else None,
         revision=task.state_version if task else None,
         step=task.current_step if task else None,
+        facts=json.dumps(
+            await step_facts(db, owner.actor_id, req.link.key, task.state_version)
+            if task
+            else {}
+        ),
         attempt=task.active_attempt_id if task else None,
         state=task.state if task else "location_verified",
         observed=task.updated_at if task else datetime.now(UTC),
@@ -108,8 +115,8 @@ async def _register(db: AsyncSession, req: Referral, declined: UUID | None):
         await db.execute(
             text("""
             INSERT INTO runtime_issue(id,owner_id,category,task_id,task_revision,step_index,attempt_id,
-                       observed_state,observed_at,location_kind,location_id,location_version)
-                VALUES(:key,:owner,:category,:task,:revision,:step,:attempt,:state,:observed,:kind,:location,:version)
+                       observed_state,observed_at,location_kind,location_id,location_version,facts)
+                VALUES(:key,:owner,:category,:task,:revision,:step,:attempt,:state,:observed,:kind,:location,:version,CAST(:facts AS jsonb))
             ON CONFLICT DO NOTHING
         """),
             args,
