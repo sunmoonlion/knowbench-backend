@@ -169,3 +169,29 @@ async def test_return_to_history_or_expert_input_only_sees_own_objects(db, monke
             await location.revision(SimpleNamespace(actor_id=UUID(OTHER)), page, values)
     with pytest.raises(NotFoundError):
         await location.revision(p, history, {**selected, "tab": "mine"})
+
+
+def test_empty_draft_keeps_visit_fingerprint_and_draft_marker_is_local():
+    import hashlib
+    import time
+
+    from app.interfaces.http.web.visits import Bookmark, OpenVisit
+
+    receipt = Bookmark(
+        request=OpenVisit(
+            locale="en", page="workbench", section="profile", operation_id=uuid4()
+        ),
+        revision="home",
+        ref=uuid4(),
+        expires=int(time.time()) + 1800,
+    )
+    original = receipt.model_dump_json(exclude={"request": {"tab_draft"}})
+    proof = receipt.proof("knowbench")
+    assert proof.fingerprint == hashlib.sha256(original.encode()).hexdigest()
+    nonce = uuid4()
+    other = receipt.model_copy(
+        update={"request": receipt.request.model_copy(update={"tab_draft": nonce})}
+    )
+    changed = other.proof("knowbench")
+    assert changed.fingerprint != proof.fingerprint
+    assert str(nonce) not in changed.model_dump_json()

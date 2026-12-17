@@ -60,6 +60,7 @@ class Position(Strict):
 class OpenVisit(Position):
     section: Section
     operation_id: UUID
+    tab_draft: UUID | None = None
 
 
 class Bookmark(Strict):
@@ -75,12 +76,15 @@ class Bookmark(Strict):
             purpose=PURPOSE[self.request.section],
             source=source,
             expires=self.expires,
-            fingerprint=hashlib.sha256(self.model_dump_json().encode()).hexdigest(),
+            fingerprint=hashlib.sha256(
+                self.model_dump_json(exclude_none=True).encode()
+            ).hexdigest(),
         )
 
 
 class Restored(Position):
     changed: bool
+    tab_draft: UUID | None
 
 
 async def _caller(login: BrowserSession, sid: str):
@@ -193,4 +197,5 @@ async def resume(ref: UUID, response: Response, login: Login, sid: SID) -> Resto
         page=body.page,
         selectors=body.selectors,
         changed=bookmark.revision != now,
+        tab_draft=body.tab_draft,
     )
