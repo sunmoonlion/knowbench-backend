@@ -15,7 +15,12 @@ from app.application.dto.runtime_issue import (
     Handover,
     OriginalReport,
 )
-from app.application.dto.service_handoff import EvidenceReply, Referral, proof
+from app.application.dto.service_handoff import (
+    EvidenceReply,
+    Referral,
+    ScopedRequest,
+    proof,
+)
 from app.application.dto.shared_preferences import identity_digest
 from app.application.dto.visit_snapshot import Visitor
 from app.application.errors.exceptions import AppException
@@ -23,7 +28,7 @@ from app.infrastructure.repositories.visit_position import check_followup
 from app.infrastructure.security.relation_auth import relation_bindings
 from app.infrastructure.workbench import issue_evidence as evidence
 from app.infrastructure.workbench import runtime_issues as issues
-from app.infrastructure.workbench.service_handoffs import read, receive, respond
+from app.infrastructure.workbench.service_handoffs import read, receive, respond, stop
 
 USER = Visitor(UUID(OWNER), "https://example.test", OWNER)
 
@@ -287,3 +292,82 @@ async def test_original_ticket_answers_only_its_own_live_request(db, monkeypatch
         "release": "released",
     }.get(mode, "tracked")
     assert body.message not in progress.model_dump_json()
+
+
+@pytest.mark.parametrize("mode", ["single", "shared", "decided", "race", "pending"])
+async def test_stop_only_its_own_open_referral(db, monkeypatch, mode):
+    staff, _, task, _ = await setup(db, monkeypatch)
+    req = await request(db, "task", task)
+    referral = await send(db, req)
+    key = referral.issue
+    assert key
+    body = ScopedRequest(
+        **req.address().model_dump(),
+        owner_digest=req.owner_digest,
+        operation=uuid4(),
+        observed=1,
+        digest=req.digest(),
+        issue=key,
+    )
+
+    async def post(**updates):
+        async with db.begin() as s:
+            return await stop(s, body.model_copy(update=updates))
+
+    for change in [
+        dict(ticket=uuid4()),
+        dict(digest="0" * 64),
+        dict(owner_digest="0" * 64),
+        dict(observed=99),
+    ]:
+        with pytest.raises(AppException):
+            await post(**change)
+    if mode == "shared":
+        assert (
+            await send(db, req.model_copy(update=dict(ticket=uuid4(), work=uuid4())))
+        ).issue == key
+    if mode in ("decided", "race", "pending"):
+        await call(
+            db, issues.assign, staff, key, Claim(operation_id=uuid4(), revision=1)
+        )
+        item = await call(db, issues.inspect_issue, staff, key)
+        close = Disposition(
+            assignment_id=item.assignment_id,
+            operation_id=uuid4(),
+            revision=2,
+            action="ask" if mode == "pending" else "close",
+            basis_revision=1,
+            message="原结果",
+            next_step="原入口",
+        )
+        if mode == "race":
+            result = await asyncio.gather(
+                post(),
+                call(db, evidence.disposition, staff, key, close),
+                return_exceptions=True,
+            )
+            assert not isinstance(result[0], BaseException)
+        else:
+            await call(db, evidence.disposition, staff, key, close)
+    first, repeated = await asyncio.gather(post(), post())
+    assert first == repeated == await call(db, read, req.work, 1, 1)
+    assert first.stop and first.stop.operation == body.operation
+    if mode != "race":
+        assert first.stop.outcome == dict(shared="shared", decided="decided").get(
+            mode, "stopped"
+        )
+    if mode == "shared":
+        assert (
+            await call(
+                db, issues.assign, staff, key, Claim(operation_id=uuid4(), revision=2)
+            )
+        ).revision == 3
+    else:
+        assert first.events[-1].action == (
+            "cancel" if first.stop.outcome == "stopped" else "close"
+        )
+        assert sum(e.action in ("cancel", "close") for e in first.events) == 1
+        assert not (await call(db, evidence.progress, USER.actor_id, key)).pending
+    with pytest.raises(AppException):
+        await post(operation=uuid4())
+    assert (await request(db, "task", task)).link == req.link

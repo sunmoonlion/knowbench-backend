@@ -148,8 +148,10 @@ async def _event(
             revision=issue.revision,
             action=action,
             actor=actor,
-            role=ROLE if operation and action != "answer" else None,
-            policy=VERSION if operation and action != "answer" else None,
+            role=ROLE if operation and action not in ("answer", "cancel") else None,
+            policy=VERSION
+            if operation and action not in ("answer", "cancel")
+            else None,
             op=operation,
             digest=digest,
             prior=prior,
@@ -346,7 +348,7 @@ async def feedback(db, row, *, staff: bool = False, available: bool = True):
         )
         if item.action == "ask" and current:
             pending = item.evidence_id
-        if item.action in ("withdraw", "answer", "close"):
+        if item.action in ("withdraw", "answer", "close", "cancel"):
             pending = None
         if not available and restricted:
             continue

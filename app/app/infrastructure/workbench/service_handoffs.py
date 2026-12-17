@@ -14,6 +14,8 @@ from app.application.dto.service_handoff import (
     EvidenceReply,
     Receipt,
     Referral,
+    ScopedRequest,
+    Stop,
     Update,
     proof,
 )
@@ -42,7 +44,7 @@ ORIGINS = {
 }
 
 
-async def _origin(db: AsyncSession, req: Referral | EvidenceReply):
+async def _origin(db: AsyncSession, req: Referral | ScopedRequest):
     link = req.link
     source, tables, active = ORIGINS[link.kind]
     ref = tables[0]
@@ -218,6 +220,109 @@ async def receive(db: AsyncSession, req: Referral) -> Receipt:
     return await read(db, req.work, req.revision, 0)
 
 
+def _bind(row, body: ScopedRequest):
+    if not compare_digest(row.digest, body.digest) or row.address != body.model_dump(
+        mode="json", include=set(Address.model_fields)
+    ):
+        raise NotFoundError()
+
+
+async def stop(db: AsyncSession, body: ScopedRequest) -> Receipt:
+    # Never propagate this request to tasks, approvals or execution.
+    key = body.issue
+    row = await issues._one(
+        db,
+        """
+        SELECT r.*,a.issuer,a.subject FROM runtime_service r
+        JOIN runtime_issue i ON r.issue_id=i.id JOIN auth_user a ON a.id=i.owner_id
+        WHERE r.source='knowservice' AND r.work=:work AND r.revision=:revision
+          AND r.issue_id=:issue AND :seen BETWEEN r.start_revision AND i.revision
+        FOR UPDATE OF r
+    """,
+        work=body.work,
+        revision=body.revision,
+        issue=key,
+        seen=body.observed,
+    )
+    _bind(row, body)
+    if not compare_digest(identity_digest(row.issuer, row.subject), body.owner_digest):
+        raise NotFoundError()
+    if row.stop:
+        if row.stop != body.operation:
+            raise ConcurrencyConflictError(code="withdrawal_changed")
+        return await read(db, body.work, body.revision, body.observed)
+    try:
+        owner = await _origin(db, body)
+    except NotFoundError:
+        owner = None
+    issue = await issues._one(
+        db, "SELECT * FROM runtime_issue WHERE id=:key FOR UPDATE", key=key
+    )
+    decision = await db.scalar(
+        text("""
+        SELECT min(revision) FROM runtime_issue_event
+        WHERE issue_id=:issue AND revision>:start AND action IN ('close','cancel','decline')
+    """),
+        dict(issue=key, start=row.start_revision),
+    )
+    version = decision or issue.revision
+    if decision or issue.closed_at:
+        outcome = "decided"
+    elif not owner or owner.actor_id != issue.owner_id:
+        outcome = "changed"
+    elif await db.scalar(
+        text("""
+        SELECT EXISTS(SELECT FROM runtime_issue_source WHERE issue_id=:issue
+                       AND source<>'knowservice')
+         OR EXISTS(SELECT FROM runtime_service WHERE issue_id=:issue AND work<>:work)
+    """),
+        dict(issue=key, work=body.work),
+    ):
+        outcome = "shared"
+    else:
+        closed = await issues._one(
+            db,
+            """
+          UPDATE runtime_issue SET closed_at=clock_timestamp(),revision=revision+1,
+                assignment_id=NULL,assignee=NULL,assigned_until=NULL
+          WHERE id=:key AND closed_at IS NULL RETURNING *
+        """,
+            key=key,
+        )
+        await issues._event(
+            db,
+            closed,
+            "cancel",
+            actor=owner.actor_id,
+            operation=body.operation,
+            digest=sha256(body.model_dump_json().encode()).hexdigest(),
+        )
+        version = closed.revision
+        await db.execute(
+            text("""
+           INSERT INTO runtime_issue_feedback(issue_id,revision,message,next_step)
+           VALUES(:key,:version,'本人已撤回本项核对。','原工作不变，可回服务单查回执。')
+        """),
+            dict(key=key, version=version),
+        )
+        outcome = "stopped"
+    await db.execute(
+        text("""
+        UPDATE runtime_service SET stop=:operation,stop_result=:outcome,
+           stop_revision=:version,stop_at=clock_timestamp()
+        WHERE work=:work AND revision=:revision
+    """),
+        dict(
+            operation=body.operation,
+            version=version,
+            outcome=outcome,
+            work=body.work,
+            revision=body.revision,
+        ),
+    )
+    return await read(db, body.work, body.revision, body.observed)
+
+
 async def respond(db: AsyncSession, body: EvidenceReply) -> Receipt:
     row = await issues._one(
         db,
@@ -235,10 +340,7 @@ async def respond(db: AsyncSession, body: EvidenceReply) -> Receipt:
         seen=body.observed,
         evidence=body.evidence,
     )
-    if not compare_digest(row.digest, body.digest) or row.address != body.model_dump(
-        mode="json", include=set(Address.model_fields)
-    ):
-        raise NotFoundError()
+    _bind(row, body)
     owner = await _origin(db, body)
     reply = Reply(
         operation_id=body.operation,
@@ -257,7 +359,7 @@ async def read(db: AsyncSession, work: UUID, revision: int, after: int) -> Recei
         db,
         """
         SELECT r.*,coalesce((SELECT min(e.revision) FROM runtime_issue_event e
-            WHERE e.issue_id=r.issue_id AND e.revision>r.start_revision AND e.action IN ('decline','close')),
+            WHERE e.issue_id=r.issue_id AND e.revision>r.start_revision AND e.action IN ('decline','close','cancel')),
             i.revision) AS current FROM runtime_service r LEFT JOIN runtime_issue i ON i.id=r.issue_id
         WHERE source='knowservice' AND work=:work AND r.revision=:revision
     """,
@@ -289,7 +391,14 @@ async def read(db: AsyncSession, work: UUID, revision: int, after: int) -> Recei
             ),
         )
         for item in result.mappings():
-            public = item.action in {"ask", "withdraw", "finding", "close", "decline"}
+            public = item.action in {
+                "ask",
+                "withdraw",
+                "finding",
+                "close",
+                "decline",
+                "cancel",
+            }
             action = item.action if public else "tracked"
             evidence = item.evidence_id if public else None
             confirmation = None
@@ -317,6 +426,14 @@ async def read(db: AsyncSession, work: UUID, revision: int, after: int) -> Recei
         issue=row.issue_id,
         start=row.start_revision,
         current=row.current,
+        stop=Stop(
+            operation=row.stop,
+            outcome=row.stop_result,
+            at=row.stop_at,
+            revision=row.stop_revision,
+        )
+        if row.stop
+        else None,
         received=row.received,
         events=events,
     )

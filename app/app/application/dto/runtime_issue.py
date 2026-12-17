@@ -79,6 +79,7 @@ class History(Strict):
         "finding",
         "close",
         "decline",
+        "cancel",
     ]
     revision: int
     at: datetime
@@ -236,7 +237,9 @@ class Reply(Claim):
 
 class Feedback(Strict):
     revision: int
-    action: Literal["ask", "answer", "withdraw", "finding", "close", "decline"]
+    action: Literal[
+        "ask", "answer", "withdraw", "finding", "close", "decline", "cancel"
+    ]
     at: datetime
     evidence_id: UUID | None
     message: str | None

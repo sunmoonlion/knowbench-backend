@@ -55,13 +55,16 @@ class Referral(Address):
         )
 
 
-class EvidenceReply(Address):
+class ScopedRequest(Address):
     issue: UUID
     owner_digest: Digest
     digest: Digest
-    evidence: UUID
     observed: Version
     operation: UUID
+
+
+class EvidenceReply(ScopedRequest):
+    evidence: UUID
     message: Note
     unavailable: bool = Field(strict=True)
 
@@ -80,6 +83,7 @@ class Update(Strict):
         "withdraw",
         "finding",
         "close",
+        "cancel",
         "decline",
         "answered",
         "released",
@@ -103,7 +107,15 @@ class Update(Strict):
         return self
 
 
+class Stop(Strict):
+    operation: UUID
+    outcome: Literal["stopped", "decided", "shared", "changed"]
+    revision: Version
+    at: AwareDatetime
+
+
 class Receipt(Strict):
+    stop: Stop | None = None
     address: Address
     digest: Digest
     refusal: Literal["changed", "unsupported", "ended"] | None
@@ -116,7 +128,7 @@ class Receipt(Strict):
     @model_validator(mode="after")
     def coherent(self):
         if self.refusal:
-            if self.events or self.issue or self.start or self.current:
+            if self.stop or self.events or self.issue or self.start or self.current:
                 raise ValueError("Refusal cannot imply acceptance")
         elif (
             not self.issue
