@@ -20,6 +20,7 @@ from app.application.errors.exceptions import (
 )
 from app.infrastructure.models.auth import AuthUser
 from app.infrastructure.workbench.repository import WorkbenchRepository
+from app.interfaces.http.internal import center_owner
 from app.interfaces.http.internal import center_pending as api
 
 
@@ -90,20 +91,20 @@ async def test_only_personal_exchange_from_user_center(db, monkeypatch):
     )
     provider = AsyncMock()
     provider.verify_access_token.return_value = claims
-    settings = api.get_settings().model_copy(
+    settings = center_owner.get_settings().model_copy(
         update={
             "knowservice_user_audience": "center",
             "web_casdoor_client_id": "bench",
             "web_casdoor_organizations": "members",
         }
     )
-    monkeypatch.setattr(api, "_provider", lambda: provider)
-    monkeypatch.setattr(api, "get_settings", lambda: settings)
+    monkeypatch.setattr(center_owner, "_provider", lambda: provider)
+    monkeypatch.setattr(center_owner, "get_settings", lambda: settings)
     async with db.begin() as s:
         response = Response()
 
         async def read(token="Bearer fixture", digest=identity_digest(issuer, sub)):
-            return await api.owner(response, s, token, digest)
+            return await center_owner.owner(response, s, token, digest)
 
         assert await read() is None
         assert "no-store" in response.headers["Cache-Control"]
