@@ -24,7 +24,6 @@ from app.application.workbench.catalog import (
 from app.application.workbench.turn import TurnResult
 from app.domain.workbench.ai_roles import ExecutionDuty
 from app.domain.workbench.errors import (
-    BudgetExhausted,
     ConversationChangeRefused,
     DataChoiceInvalid,
     EnvironmentOffline,
@@ -249,6 +248,7 @@ class Ledger:
         resolution: dict[str, Any] | None = None,
         task_requirements: TaskRequirements | None = None,
         continuation_of: str | None = None,
+        revision_of: str | None = None,
     ) -> dict[str, Any]:
         """F-INTAKE-01/02、F-ADMIT-01、F-WHEEL-01：幂等建单、首事件、wheel=runtime，同一提交。
 
@@ -459,7 +459,11 @@ class Ledger:
                 continuation_of=continuation_of,
                 target=session["agent_target"],
             )
-            await self.repo.insert_task(task)
+            await self.repo.insert_task(
+                task,
+                budget_parent=continuation_of or revision_of,
+                confirmed=isinstance(snapshot, ConsumerPlan),
+            )
             if pins:
                 await self.repo.pin_task_data(task_id, pins)
             if resolution is not None:
@@ -491,7 +495,7 @@ class Ledger:
                     payload={"task_id": task_id, "behind": queued_behind},
                     task_id=task_id,
                 )
-            if req.budget_limit is not None:
+            if req.budget_limit is not None and not (continuation_of or revision_of):
                 await self.repo.ledger_append(
                     task_id=task_id,
                     attempt_id=None,
@@ -1452,12 +1456,7 @@ class Ledger:
                     task_id=task_id,
                 )
             budget = _budget(task)
-            if reserve > budget.available:
-                raise BudgetExhausted(
-                    "insufficient budget to open an attempt",
-                    task_id=task_id,
-                    available=str(budget.available),
-                )
+            (await self.repo.commission_budget(task_id)).authorize(budget, reserve)
             attempt_id = str(uuid.uuid4())
             # The transaction may have started while a previous driver still held
             # the task lock. Use the same clock as started_at/ended_at after admission.
@@ -2165,6 +2164,9 @@ class Ledger:
                                 interaction_id=interaction_id,
                             )
                         budget = _budget(task)
+                        await self.repo.increase_commission_limit(
+                            str(task["id"]), Decimal(amount)
+                        )
                         budget.limit = (budget.limit or Decimal("0")) + Decimal(amount)
                         await self.repo.cas_task(
                             str(task["id"]),

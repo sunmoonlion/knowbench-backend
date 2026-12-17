@@ -83,6 +83,9 @@ async def confirm_execution(
     from app.application.workbench.execution_permissions import confirm_scopes
 
     plan = ConsumerPlan(
+        approved_increase=preview["preview_digest"]
+        if preview["work_budget"]["increase"]
+        else None,
         task_models=preview["task_models"],
         temporary=temporary,
         match_task_id=task["id"],
@@ -168,6 +171,11 @@ async def confirm_execution(
 
 def approval_receipt(plan):
     return {
+        **(
+            {"approved_increase": plan.approved_increase}
+            if plan.approved_increase
+            else {}
+        ),
         "resources": [
             s.model_dump(mode="json")
             for s in sorted(plan.resources.values(), key=lambda s: s.scope_id)
@@ -182,6 +190,7 @@ def replay(receipt, submission):
     if (
         receipt["revision"] != submission.revision
         or receipt["preview_digest"] != submission.preview_digest
+        or receipt.get("approved_increase") != submission.approved_increase
         or receipt["resources"]
         != [s.model_dump(mode="json") for s in submission.resources]
         or receipt.get("approved_actions") != list(submission.approved_actions)

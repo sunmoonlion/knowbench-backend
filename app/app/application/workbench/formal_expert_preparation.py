@@ -30,6 +30,7 @@ class Strict(BaseModel):
 class ExecutionConfirmation(Strict):
     revision: int = Field(strict=True, gt=0)
     preview_digest: Digest
+    approved_increase: Digest | None = None
     resources: tuple[ExecutionScope, ...] = Field(min_length=1, max_length=1000)
     approved_actions: tuple[Digest, ...] = Field(default=(), max_length=1000)
 
@@ -389,6 +390,7 @@ async def prepare(
                 service,
                 owner,
                 subject,
+                scope=await repo.commission_budget(task_id),
                 temporary=is_temp,
             )
             sources, unavailable = execution_sources(
@@ -422,6 +424,12 @@ async def prepare(
                     graph is None
                     or unavailable
                     or submission.preview_digest != preview["preview_digest"]
+                    or submission.approved_increase
+                    != (
+                        preview["preview_digest"]
+                        if preview["work_budget"]["increase"]
+                        else None
+                    )
                 ):
                     raise StaleStateVersion("Execution scope changed or is incomplete")
                 from app.application.workbench.instruction_models import retain_rates

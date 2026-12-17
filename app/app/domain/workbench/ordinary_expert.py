@@ -98,6 +98,9 @@ class TaskModel(ModelConnection):
 
 
 class ConsumerPlan(Strict):
+    approved_increase: Digest | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     task_models: dict[Literal["executor", "reviewer"], TaskModel] = Field(
         default_factory=dict, exclude_if=lambda value: not value
     )
@@ -130,6 +133,11 @@ class ConsumerPlan(Strict):
 
     @model_validator(mode="after")
     def verify_plan(self):
+        if (
+            self.approved_increase is not None
+            and self.approved_increase != self.preview_digest
+        ):
+            raise ValueError("Wrong approval for this budget change")
         from app.domain.workbench.formal_execution import (
             expanded_plan,
             invocation_definition,

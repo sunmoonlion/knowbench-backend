@@ -60,6 +60,7 @@ from app.infrastructure.workbench.capability_repository import (
     CapabilityRepositoryMixin,
 )
 from app.infrastructure.workbench.collaboration_rules import active_rules
+from app.infrastructure.workbench.commission_budget import CommissionBudgets
 from app.infrastructure.workbench.expert_continuity import (
     ExpertContinuityRepositoryMixin,
 )
@@ -559,6 +560,7 @@ _RELEASE_DUE = f"""
 
 
 class WorkbenchRepository(
+    CommissionBudgets,
     ModelConnections,
     ResourceHistoryRepository,
     ResourceReturnRepository,
@@ -1915,14 +1917,41 @@ class WorkbenchRepository(
     ) -> dict[str, Any] | None:
         r = await self.session.execute(
             text(
-                """select * from workbench_tasks where tenant = :t and owner_actor_id = :o and profile_id = :p and idempotency_key = :k"""
+                """SELECT t.* FROM workbench_tasks t
+                   LEFT JOIN workbench_budget_members m ON m.task_id=t.id
+                   WHERE tenant=:t AND owner_actor_id=:o AND profile_id=:p
+                     AND (t.idempotency_key=:k OR m.received_key=:k) LIMIT 2"""
             ),
             {"t": tenant, "o": owner_actor_id, "p": profile_id, "k": idempotency_key},
         )
-        row = r.mappings().first()
-        return dict(row) if row else None
+        rows = r.mappings().all()
+        if len(rows) > 1:
+            raise IdempotencyConflict("Ambiguous original request")
+        return dict(rows[0]) if rows else None
 
-    async def insert_task(self, task: dict[str, Any]) -> None:
+    async def unresolved_match(self, owner: str, project: str, question: str) -> bool:
+        # Historical rows without a provable original request ID are read-only.
+        # The text can stop a risky replay but can never prove a task's identity.
+        return bool(
+            await self.session.scalar(
+                text("""
+          SELECT EXISTS(SELECT FROM workbench_tasks t
+              LEFT JOIN workbench_budget_members m ON m.task_id=t.id
+              WHERE t.tenant='default' AND t.owner_actor_id=:owner AND t.project_id=:project
+                AND t.profile_id='FIND_EXPERT' AND t.profile_version='5'
+                AND m.received_key IS NULL AND t.original_input#>>'{input,text}'=:question)
+        """),
+                dict(owner=owner, project=project, question=question),
+            )
+        )
+
+    async def insert_task(
+        self,
+        task: dict[str, Any],
+        *,
+        budget_parent: str | None = None,
+        confirmed: bool = False,
+    ) -> None:
         cols = list(task.keys())
         json_cols = {
             "original_input",
@@ -1947,6 +1976,7 @@ class WorkbenchRepository(
                     ),
                     params,
                 )
+                await self.bind_budget(task, budget_parent, confirmed)
         except IntegrityError as exc:
             if "uq_workbench_tasks_project_active" in str(exc.orig):
                 raise ProjectBusy(
@@ -2168,6 +2198,8 @@ class WorkbenchRepository(
         self, task_id: str, *, expected_version: int, **fields: Any
     ) -> int:
         """比较交换更新 Task 的若干列；返回新 state_version。"""
+        if "budget" in fields:
+            await self.lock_budget(task_id)
         json_cols = {
             "budget",
             "acceptance_contract",
@@ -2203,6 +2235,7 @@ class WorkbenchRepository(
         self, task_id: str, *, expected_version: int, budget: dict[str, Any]
     ) -> None:
         """Settle a bill without changing the time or subject of the last workflow action."""
+        await self.lock_budget(task_id)
         result = await self.session.execute(
             text("""UPDATE workbench_tasks
                     SET budget = CAST(:budget AS jsonb), state_version = state_version + 1

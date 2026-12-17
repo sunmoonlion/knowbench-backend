@@ -137,7 +137,7 @@ async def verified_result(repo, task, artifact):
     }
 
 
-async def record_empty(repo, owner, session, request):
+async def record_empty(repo, owner, session, request, *, revision_of):
     """Persist a host directory observation without a model turn or dispatch budget."""
     task_id = str(uuid4())
     # Reserve the work identity without spending a turn or inventing a role.
@@ -165,7 +165,8 @@ async def record_empty(repo, owner, session, request):
             },
             "state": "SUCCEEDED",
             "budget": Budget().as_json(),
-        }
+        },
+        budget_parent=revision_of,
     )
     await repo.append_event(
         session_id=str(session["id"]),

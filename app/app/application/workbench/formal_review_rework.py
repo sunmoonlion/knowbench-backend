@@ -86,7 +86,9 @@ async def after_comparison(
                     maximum = Decimal(producer["maximum"]) + 2 * Decimal(
                         reviewer["maximum"]
                     )
-                    if maximum <= Budget.model_validate(task["budget"]).available:
+                    if maximum <= (
+                        await repo.commission_budget(str(task["id"]))
+                    ).available(Budget.model_validate(task["budget"])):
                         policies = {
                             root: digest(producer),
                             step.role: digest(reviewer),
@@ -145,7 +147,9 @@ async def after_comparison(
             )
             producer, reviewer = next_models.route(False), next_models.route(True)
             maximum = Decimal(producer["maximum"]) + 2 * Decimal(reviewer["maximum"])
-            if maximum > Budget.model_validate(task["budget"]).available:
+            if maximum > (await repo.commission_budget(str(task["id"]))).available(
+                Budget.model_validate(task["budget"])
+            ):
                 reason = "剩余预算不足以覆盖完整的一轮返工与复核。"
             else:
                 policies = {

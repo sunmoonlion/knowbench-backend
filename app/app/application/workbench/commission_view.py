@@ -129,7 +129,9 @@ async def detail(repo: WorkbenchStore, item: Commission) -> Task:
                 "state": task["state"],
                 "question": question_of(task),
                 "at": task["created_at"],
-                "spent": money(task["consumed"]),
+                "spent": None
+                if task.get("cost_pending") and not task["consumed"]
+                else money(task["consumed"]),
                 "currency": (task.get("budget") or {}).get("currency") or "CNY",
             }
             for task in item.tasks

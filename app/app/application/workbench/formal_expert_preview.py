@@ -171,6 +171,7 @@ async def execution_preview(
     owner,
     subject,
     *,
+    scope,
     temporary: bool = False,
 ):
     from app.application.workbench.ordinary_material import (
@@ -361,8 +362,6 @@ async def execution_preview(
             }
         )
     limit = bindings["budget"]["limit"]
-    if limit is not None and total > Decimal(limit):
-        issue("budget_exceeded")
     choices = []
     if graph and isinstance(definition.procedure, Orchestration):
         for template in definition.procedure.steps:
@@ -400,8 +399,23 @@ async def execution_preview(
                 if priced
                 else None,
             }
+    needed = (
+        review_budget["maximum_with_reworks"]
+        if review_budget
+        else format(total, "f")
+        if priced
+        else None
+    )
+    work_budget = scope.offer(limit, needed)
+    if work_budget["blocked"]:
+        issue("budget_unverified")
+    elif work_budget["exceeds"] or (
+        not priced and limit is not None and total > Decimal(work_budget["available"])
+    ):
+        issue("budget_exceeded")
     return (
         {
+            "work_budget": work_budget,
             **({"review_budget": review_budget} if review_budget else {}),
             **({"choices": choices} if choices else {}),
             **(

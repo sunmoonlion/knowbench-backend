@@ -640,10 +640,9 @@ class FormalOrchestrationExecution:
 
                             quote = await leaf_quote(svc, owner, task, snapshot)
                             reserve = Decimal(quote["maximum"])
-                            if (
-                                reserve
-                                > Budget.model_validate(task["budget"]).available
-                            ):
+                            if reserve > (
+                                await repo.commission_budget(str(task["id"]))
+                            ).available(Budget.model_validate(task["budget"])):
                                 raise CapabilityError(
                                     "Insufficient remaining case budget for this instruction"
                                 )

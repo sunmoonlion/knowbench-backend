@@ -122,6 +122,19 @@ async def test_exact_retry_of_a_pre_upgrade_request_finds_the_existing_task(
             await http.post(url, json=BODY | {"budget_limit": "4"})
         ).status_code == 409
         assert await counts(db) == before
+        # Without either a current key or the sealed receipt, do not infer an
+        # identity from the question and never dispatch a replacement.
+        async with db() as session, session.begin():
+            await session.execute(
+                text("""
+             UPDATE workbench_budget_members SET received_key=NULL WHERE task_id=:id
+            """),
+                dict(id=first.json()["task_id"]),
+            )
+        unknown = await http.post(url, json=BODY)
+        assert unknown.status_code == 409
+        assert unknown.json()["code"] == "idempotency_conflict"
+        assert await counts(db) == before
 
 
 async def test_changed_budget_conflicts_without_creating_an_empty_session(

@@ -55,9 +55,9 @@ async def reserve(repo, owner, call_id, quote):
             not maximum.is_finite()
             or maximum < 0
             or budget.currency != quote["currency"]
-            or maximum > budget.available
         ):
             raise BudgetExhausted("Root budget cannot cover the approved script price")
+        (await repo.commission_budget(str(task["id"]))).authorize(budget, maximum)
         await _entry(repo, task, call, "reserve", maximum, quote)
         budget.reserved += maximum
         await repo.cas_task(

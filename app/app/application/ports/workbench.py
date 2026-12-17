@@ -15,6 +15,7 @@ from typing import Any, Protocol
 from uuid import UUID
 
 from app.domain.workbench.collaboration_rules import CollaborationRules
+from app.domain.workbench.commission_budget import CommissionBudget
 from app.domain.workbench.model_connections import (
     CreateConnection,
     EditConnection,
@@ -644,7 +645,23 @@ class WorkbenchStore(Protocol):
         self, *, tenant: str, owner_actor_id: str, profile_id: str, idempotency_key: str
     ) -> dict[str, Any] | None: ...
 
-    async def insert_task(self, task: dict[str, Any]) -> None: ...
+    async def unresolved_match(
+        self, owner: str, project: str, question: str
+    ) -> bool: ...
+
+    async def commission_budget(self, task_id: str) -> CommissionBudget: ...
+
+    async def increase_commission_limit(
+        self, task_id: str, amount: Decimal
+    ) -> None: ...
+
+    async def insert_task(
+        self,
+        task: dict[str, Any],
+        *,
+        budget_parent: str | None = None,
+        confirmed: bool = False,
+    ) -> None: ...
 
     async def get_task(
         self,

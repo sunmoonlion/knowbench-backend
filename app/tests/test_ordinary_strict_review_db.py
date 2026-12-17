@@ -279,6 +279,7 @@ async def wire(
         "two_reworks",
         "stop",
         "budget",
+        "low_limit",
         "no_route",
         "bad_blind",
         "two_sources",
@@ -294,7 +295,14 @@ async def test_author_strict_then_ordinary_cross_family(
         else ["producer", "blind", "comparison"]
     )
     bad_receipt = scenario == "wrong_model"
-    rework = scenario in ("two_reworks", "changed_route", "stop", "budget", "no_route")
+    rework = scenario in (
+        "two_reworks",
+        "changed_route",
+        "stop",
+        "budget",
+        "low_limit",
+        "no_route",
+    )
     s, factory, leaf, req, driver, conductor = await setup_review(
         db, max_reworks=2 if rework else 0, dual=dual
     )
@@ -330,7 +338,11 @@ async def test_author_strict_then_ordinary_cross_family(
             "expected_revision": 0,
             "review_digest": selected["review_digest"],
             "model_choices": {},
-            "budget_limit": "0.15" if scenario == "budget" else "2",
+            "budget_limit": "0.15"
+            if scenario == "low_limit"
+            else "3"
+            if scenario == "revoked_before_dispatch"
+            else "2",
             "values": {
                 "status": "approved source",
                 **({"other": "separate source"} if dual else {}),
@@ -373,20 +385,43 @@ async def test_author_strict_then_ordinary_cross_family(
             assert "fixture-primary" not in str(preview) and "fixture-b" not in str(
                 preview
             )
+        if scenario == "low_limit":
+            work = preview["work_budget"]
+            assert work["exceeds"]
+            assert Decimal(work["required"]) > Decimal(work["available"])
+            assert any(x["code"] == "budget_exceeded" for x in preview["issues"])
+            assert (
+                await client.put(
+                    path + "/execution",
+                    json=dict(
+                        revision=1,
+                        resources=[dict(scope_id="sha256:" + "a" * 64)],
+                        preview_digest=preview["preview_digest"],
+                    ),
+                )
+            ).status_code == 409
+            assert "execution" not in (await client.get(path)).json()
+            assert len(s.provider_requests) == previous
+            return
         assert not preview["issues"], preview
         assert [step["quote"]["model"] for step in preview["steps"]] == [
             ROUTE.model,
             ROUTE.model if dual else review_model,
             review_model,
         ]
-        confirmed = await client.put(
-            path + "/execution",
-            json={
-                "revision": 1,
-                "resources": [{"scope_id": s["resource_id"]} for s in preview["steps"]],
-                "preview_digest": preview["preview_digest"],
-            },
+        submit = dict(
+            revision=1,
+            resources=[{"scope_id": step["resource_id"]} for step in preview["steps"]],
+            preview_digest=preview["preview_digest"],
         )
+        if scenario == "revoked_before_dispatch":
+            assert preview["work_budget"]["increase"]
+            assert (
+                await client.put(path + "/execution", json=submit)
+            ).status_code == 409
+            assert "execution" not in (await client.get(path)).json()
+            submit["approved_increase"] = preview["preview_digest"]
+        confirmed = await client.put(path + "/execution", json=submit)
         assert confirmed.status_code == 200, confirmed.text
         task = confirmed.json()["task_id"]
         if override:
@@ -451,7 +486,13 @@ async def test_author_strict_then_ordinary_cross_family(
                 repo = WorkbenchRepository(session)
                 assert (await repo.get_task(task))["state"] == "FAILED"
                 assert not await repo.list_attempts(task)
-                assert [e["entry"] for e in await repo.ledger_list(task)] == ["topup"]
+                assert not await repo.ledger_list(task)
+                scope = await repo.commission_budget(task)
+                assert (
+                    scope.members >= 2
+                    and scope.held == 0
+                    and scope.decision == "confirmed"
+                )
                 assert len(s.provider_requests) == initial
             return
         phases = initial_phases.copy()
@@ -580,6 +621,23 @@ async def test_author_strict_then_ordinary_cross_family(
                 await drive(runner)
                 assert len(s.provider_requests) == initial + 3
                 await adjudicate("review_route_confirmation", "confirm_route")
+            if scenario == "budget" and index == 2:
+                # A late pending expense on the matching task reduces the
+                # aggregate, even with enough remaining in the execution task.
+                async with db() as session, session.begin():
+                    repo = WorkbenchRepository(session)
+                    parent = preview["work_budget"]["id"]
+                    row = await repo.get_task(parent, for_update=True)
+                    held = Decimal("1.96") - Decimal(row["budget"]["used"])
+                    assert held > 0
+                    await repo.ledger_append(
+                        task_id=parent, attempt_id=None, entry="reserve", amount=held
+                    )
+                    await repo.cas_task(
+                        parent,
+                        expected_version=row["state_version"],
+                        budget={**row["budget"], "reserved": str(held)},
+                    )
             if scenario == "no_route" and index == 2:
                 async with db() as session, session.begin():
                     repo = WorkbenchRepository(session)

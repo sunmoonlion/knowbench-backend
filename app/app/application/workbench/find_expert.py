@@ -219,6 +219,10 @@ class FindExpertService:
         async def prior_result() -> dict[str, str] | None:
             prior = await self._by_key(owner_actor_id, key)
             if not prior:
+                if await self.repo.unresolved_match(owner_actor_id, project_id, text):
+                    raise IdempotencyConflict(
+                        "Check the original commission before starting another match"
+                    )
                 return None
             if (
                 str(prior["project_id"]) != project_id
@@ -322,11 +326,17 @@ class FindExpertService:
             host_result = directory is not None and not directory["items"]
             if host_result:
                 made = await formal_expert_intake.record_empty(
-                    self.repo, owner_actor_id, session, request(started["session_id"])
+                    self.repo,
+                    owner_actor_id,
+                    session,
+                    request(started["session_id"]),
+                    revision_of=str(previous["id"]) if previous else None,
                 )
             else:
                 made = await Ledger(self.repo).handover(
-                    request(started["session_id"]), owner_actor_id=owner_actor_id
+                    request(started["session_id"]),
+                    owner_actor_id=owner_actor_id,
+                    revision_of=str(previous["id"]) if previous else None,
                 )
             if previous is not None:
                 await formal_expert_intake.cancel_planner(
