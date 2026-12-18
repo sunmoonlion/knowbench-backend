@@ -8,6 +8,7 @@ from uuid import uuid4
 
 import pytest
 from model_connection_fixture import set_reviewer
+from sqlalchemy import text
 from test_capabilities_db import OWNER, approval
 from test_formal_instruction_trial_db import fixed_instruction_plan
 from test_formal_script_execution_db import (
@@ -22,6 +23,7 @@ from test_workbench_routes import make_client as make_client
 from test_workbench_task_runtime_db import drive
 
 from app.application.workbench.instruction_requests import InstructionRequests
+from app.application.workbench.usage_reporting import project
 from app.domain.workbench.capabilities import CapabilityError
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
@@ -348,6 +350,25 @@ async def test_confirmed_metered_leaf(
         async with db() as session:
             repo = WorkbenchRepository(session)
             budget = (await repo.get_task(task))["budget"]
+            rows = (
+                await session.execute(
+                    text("""
+                SELECT * FROM workbench_usage_outbox
+                WHERE fact->>'task'=:task AND fact->>'kind'=:kind
+            """),
+                    dict(task=str(task), kind=kind),
+                )
+            ).mappings()
+            bills = [
+                project(dict(**r, issuer="https://identity.test", subject="owner"))
+                for r in rows
+            ]
+            assert bills and all(
+                str(r.task) == str(task) and r.source == "knowbench" for r in bills
+            )
+            assert sum(Decimal(r.meter.estimate) for r in bills) == Decimal(
+                budget["used"]
+            )
             assert Decimal(budget["reserved"]) == 0
             if instruction:
                 amounts = [

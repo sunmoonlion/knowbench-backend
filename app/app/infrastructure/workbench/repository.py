@@ -74,6 +74,7 @@ from app.infrastructure.workbench.model_connections import (
 from app.infrastructure.workbench.resource_grants import ResourceGrantsRepository
 from app.infrastructure.workbench.resource_history import ResourceHistoryRepository
 from app.infrastructure.workbench.resource_returns import ResourceReturnRepository
+from app.infrastructure.workbench.usage_outbox import capture
 
 # Recover only the historical planner/confirmation race: a confirmed supply
 # phase was marked ready while its task still waits for data. Never revive a
@@ -1377,6 +1378,7 @@ class WorkbenchRepository(
         payload: dict,
         task_id: str | None = None,
         attempt_id: str | None = None,
+        meter_connection_id: str | None = None,
     ) -> dict[str, Any]:
         await self.session.execute(
             text("select pg_advisory_xact_lock(hashtextextended(:s, 1))"),
@@ -1404,6 +1406,8 @@ class WorkbenchRepository(
                 "attempt": attempt_id,
             },
         )
+        if event_type == "thread/tokenUsage/updated" and "cost" in payload:
+            await capture(self.session, eid, meter_connection_id)
         event = {
             "id": eid,
             "session_id": session_id,
@@ -2317,6 +2321,8 @@ class WorkbenchRepository(
             ),
             params,
         )
+        if (fields.get("refs") or {}).get("instruction_usage"):
+            await capture(self.session, attempt_id)
         if "status" in fields:
             await self.project_method_attempt(attempt_id)
 
@@ -4243,6 +4249,9 @@ class WorkbenchRepository(
                 else None,
             },
         )
+
+        if script_call_id and entry == "consume":
+            await capture(self.session, script_call_id)
 
     async def script_budget_entries(self, call_id: str) -> dict:
         result = await self.session.execute(

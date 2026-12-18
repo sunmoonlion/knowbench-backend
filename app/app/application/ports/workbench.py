@@ -545,6 +545,7 @@ class WorkbenchStore(Protocol):
         payload: dict,
         task_id: str | None = None,
         attempt_id: str | None = None,
+        meter_connection_id: str | None = None,
     ) -> dict[str, Any]: ...
 
     async def append_event_once(

@@ -10,6 +10,7 @@ import asyncio
 import logging
 import signal
 
+from app.application.workbench.usage_reporting import poll as poll_receipts
 from app.bootstrap.expert_duties import poll as poll_expert_duties
 from app.bootstrap.workbench import (
     build_data_waiter,
@@ -22,9 +23,11 @@ from app.bootstrap.workbench import (
     build_test_conductor,
     event_publisher,
 )
+from app.infrastructure.external.usage_receiver import receiver
 from app.infrastructure.logging.logging import setup_logging
 from app.infrastructure.storage.postgres import get_postgres
 from app.infrastructure.storage.redis import get_redis
+from app.infrastructure.workbench.usage_outbox import UsageQueue
 from core.config import get_settings
 
 logger = logging.getLogger(__name__)
@@ -104,6 +107,16 @@ async def main() -> None:
         if settings.workbench_output_write_enabled
         else None
     )
+    billing = receiver()
+    receipts = (
+        asyncio.create_task(
+            poll_receipts(UsageQueue(get_postgres().session_factory), billing, stopping)
+        )
+        if billing
+        else None
+    )
+    if receipts is None:
+        logger.warning("Billing receiver unavailable, preserving original usage")
     if writing is None:
         logger.warning(
             "output writer is off: WORKBENCH_OUTPUT_WRITE_ENABLED is off,"
@@ -113,6 +126,8 @@ async def main() -> None:
         await runner.run_forever()
     finally:
         stopping.set()
+        if receipts is not None:
+            await receipts
         if duties is not None:
             await duties
         await releasing

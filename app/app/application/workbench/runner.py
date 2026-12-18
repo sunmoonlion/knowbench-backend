@@ -1019,6 +1019,9 @@ class SandboxLink:
                     kind=event_kind(method),
                     event_type=method,
                     payload=native_event_payload(method, params),
+                    meter_connection_id=self.sandbox.get("model_credential_id")
+                    if method == "thread/tokenUsage/updated"
+                    else None,
                 )
             if not late:
                 self.track_turn(method, params)
