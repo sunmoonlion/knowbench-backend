@@ -42,6 +42,8 @@ class ToolRegistration:
         cls, source: ToolSource, service: str, descriptor: dict[str, Any]
     ) -> ToolRegistration:
         """Copy supported discovery fields; remote policy claims are not imported."""
+        if not isinstance(descriptor, dict):
+            raise CapabilityError("Invalid tool registration")
         name = descriptor.get("name")
         require_open_protocol(source, name if isinstance(name, str) else "")
         description = descriptor.get("description", "")
@@ -60,11 +62,15 @@ class ToolRegistration:
         material = {"name": name, "description": description, "inputSchema": schema}
         if source == "service_function":
             # Preserve provider-owned presentation hints. They are not policy input.
-            for field in ("annotations", "title", "outputSchema"):
+            for field in ("annotations", "title"):
                 if field in descriptor:
                     material[field] = descriptor[field]
-            if "outputSchema" in descriptor:
-                schema_validator(descriptor["outputSchema"])
+        if source in ("service_function", "mcp") and "outputSchema" in descriptor:
+            output = descriptor["outputSchema"]
+            if not isinstance(output, dict):
+                raise CapabilityError("Invalid tool output schema")
+            schema_validator(output)
+            material["outputSchema"] = output
         try:
             encoded = json.dumps(
                 material, sort_keys=True, ensure_ascii=False, allow_nan=False

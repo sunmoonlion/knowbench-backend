@@ -10,6 +10,7 @@ from app.domain.workbench.tool_registry import (
     ToolRegistration,
     ToolRegistry,
     connection_registration,
+    connection_source,
 )
 
 
@@ -30,6 +31,31 @@ def mcp_catalog(url: str, tools: list[dict], *, protocol="mcp") -> ToolRegistry:
     if protocol != "mcp":
         raise CapabilityError("Unsupported registered connection protocol")
     return ToolRegistry.snapshot(protocol, url, tools)
+
+
+def operation_evidence(catalog, asset):
+    """Only an exact platform policy match can describe an operation's effect."""
+    if not asset or asset["kind"] != "connection":
+        return {}
+    evidence = {}
+    for tool in asset["detail"]["tools"]:
+        reg = ToolRegistration.discover(
+            connection_source(asset), asset["detail"]["url"], tool
+        )
+        try:
+            effect = catalog.require(reg).effect
+        except CapabilityError:
+            effect = None
+        evidence[tool["key"]] = {
+            "descriptor_digest": reg.descriptor_digest,
+            "effect": effect,
+            "eligibility": "inactive"
+            if asset["status"] != "active"
+            else "active"
+            if effect
+            else "unverified",
+        }
+    return evidence
 
 
 def registered_call(asset: dict, spec: dict) -> ToolRegistration:

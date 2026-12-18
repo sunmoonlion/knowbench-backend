@@ -849,3 +849,32 @@ async def test_interrupt_before_ack_only_revokes_matching_turn(db, requested):
             assert (await service(repo).runtime(sid, gateway))["runtime"][
                 "turn_id"
             ] == "starting-turn"
+
+
+async def test_changed_return_schema_revokes_prior_effect_and_default(db):
+    remote = Remote()
+    async with db() as session:
+        svc = service(WorkbenchRepository(session), remote)
+        asset = await svc.create_connection(OWNER, body())
+        key = tool_key(asset["id"], "send")
+        original = await svc.installation(OWNER, "connection", asset["id"], 1)
+        facts = original["operation_evidence"][key]
+        assert facts["effect"] == "send" and facts["eligibility"] == "active"
+        await choose_defaults(svc, OWNER, asset, work=[key])
+        remote.tools[0].update(
+            outputSchema={"type": "object"}, annotations={"readOnlyHint": True}
+        )
+        await svc.action(OWNER, asset["id"], AssetAction(revision=1, action="refresh"))
+        changed = await svc.installation(OWNER, "connection", asset["id"], 2)
+        current = changed["operation_evidence"][key]
+        assert current["effect"] is None and current["eligibility"] == "unverified"
+        assert current["descriptor_digest"] != facts["descriptor_digest"]
+        tool = changed["asset"]["detail"]["tools"][0]
+        assert tool["outputSchema"] == {"type": "object"} and "annotations" not in tool
+        _, _, sid = await seed(db, operations=(OPERATION,))
+        check = await svc.selection(OWNER, sid)
+        assert not check["tools"]
+        assert {"ref": asset["id"], "code": "default_operation_changed"} in check[
+            "issues"
+        ]
+        assert not remote.calls

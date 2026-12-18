@@ -174,3 +174,92 @@ async def test_dispatch_rechecks_after_handshake_and_never_replays(
             "https://tools.example/mcp", "test", "send", {}, before_send=before_send
         )
     assert calls.count("tools/call") == (0 if revoked else 1)
+
+
+def listing(monkeypatch, pages):
+    from contextlib import asynccontextmanager
+
+    remote = mcp.RemoteMcp(("https://tools.example/mcp",))
+    rpc = AsyncMock(side_effect=pages)
+
+    @asynccontextmanager
+    async def connected(url, token):
+        yield rpc
+
+    monkeypatch.setattr(remote, "connect", connected)
+    return remote, rpc
+
+
+def native(name="lookup"):
+    return {
+        "name": name,
+        "description": "a" * 4000 + "原文结尾",
+        "inputSchema": {"type": "object"},
+        "outputSchema": {
+            "type": "object",
+            "properties": {"receipt": {"type": "string"}},
+        },
+    }
+
+
+async def test_complete_listing_preserves_source_and_return_contract(monkeypatch):
+    from app.domain.workbench.tool_registry import ToolRegistration
+
+    url = "https://tools.example/mcp"
+    original = native()
+    other = native("next")
+    remote, rpc = listing(
+        monkeypatch,
+        [
+            {
+                "tools": [{**original, "annotations": {"readOnlyHint": True}}],
+                "nextCursor": "p2",
+            },
+            {"tools": [other]},
+        ],
+    )
+    assert await remote.discover(url, None) == [original, other]
+    assert rpc.await_args_list[1].args == ("tools/list", {"cursor": "p2"})
+    known = ToolRegistration.discover("mcp", url, original)
+    for change in [
+        {"description": original["description"][:4000]},
+        {"outputSchema": {"type": "object"}},
+    ]:
+        new = ToolRegistration.discover("mcp", url, {**original, **change})
+        assert (
+            new.tool_id == known.tool_id
+            and new.descriptor_digest != known.descriptor_digest
+        )
+    assert known.descriptor() == original
+
+
+@pytest.mark.parametrize(
+    "last",
+    [
+        {"tools": [], "nextCursor": "p2"},
+        {"tools": [], "nextCursor": 42},
+        {"tools": [], "nextCursor": ""},
+        {"tools": [], "nextCursor": False},
+        {"tools": [], "nextCursor": None},
+        {"tools": [native()]},
+        {"tools": [{**native("other"), "description": 123}]},
+        {"tools": [{**native("other"), "outputSchema": []}]},
+        {
+            "tools": [
+                {
+                    **native("other"),
+                    "outputSchema": {"$ref": "https://outside.example/"},
+                }
+            ]
+        },
+        {"tools": [native(str(i)) for i in range(100)]},
+        TimeoutError(),
+    ],
+)
+async def test_bad_page_never_publishes_a_prefix(monkeypatch, last):
+    remote, rpc = listing(
+        monkeypatch, [{"tools": [native()], "nextCursor": "p2"}, last]
+    )
+    with pytest.raises(CapabilityError):
+        await remote.discover("https://tools.example/mcp", None)
+    assert rpc.await_count == 2

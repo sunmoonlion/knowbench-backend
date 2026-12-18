@@ -129,6 +129,7 @@ key = tool_key(ID, "send")
 tool = {
     "name": "send",
     "description": "Send one notice",
+    "outputSchema": {"type": "object", "properties": {"receipt": {"type": "string"}}},
     "inputSchema": {
         "type": "object",
         "properties": {"to": {"type": "string"}},
@@ -178,6 +179,7 @@ skill = {
     "updated_at": now,
 }
 installation = {
+    "operation_evidence": {},
     "asset": None,
     "services": [{"url": asset["detail"]["url"], "authentication": ["none", "bearer"]}],
     "requirements": [],

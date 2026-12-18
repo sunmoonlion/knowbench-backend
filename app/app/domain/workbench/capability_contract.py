@@ -27,6 +27,7 @@ class Tool(Strict):
     name: str
     description: str
     inputSchema: dict[str, Any]
+    outputSchema: dict[str, Any] | None = None
 
 
 class RegisteredTool(Tool):
@@ -95,7 +96,14 @@ class DependencyOption(Strict):
     service: str
 
 
+class OperationEvidence(Strict):
+    descriptor_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+    effect: Literal["read", "write", "send"] | None
+    eligibility: Literal["active", "inactive", "unverified"]
+
+
 class InstallationView(Strict):
+    operation_evidence: dict[str, OperationEvidence]
     asset: Asset | None
     services: list[Service]
     requirements: list[DependencyOption]

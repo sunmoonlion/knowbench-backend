@@ -3207,6 +3207,19 @@
             "title": "Inputschema",
             "type": "object"
           },
+          "outputSchema": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Outputschema"
+          },
           "key": {
             "title": "Key",
             "type": "string"
@@ -3745,6 +3758,48 @@
         "title": "OAuthAccount",
         "type": "object"
       },
+      "OperationEvidence": {
+        "additionalProperties": false,
+        "properties": {
+          "descriptor_digest": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Descriptor Digest",
+            "type": "string"
+          },
+          "effect": {
+            "anyOf": [
+              {
+                "enum": [
+                  "read",
+                  "write",
+                  "send"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effect"
+          },
+          "eligibility": {
+            "enum": [
+              "active",
+              "inactive",
+              "unverified"
+            ],
+            "title": "Eligibility",
+            "type": "string"
+          }
+        },
+        "required": [
+          "descriptor_digest",
+          "effect",
+          "eligibility"
+        ],
+        "title": "OperationEvidence",
+        "type": "object"
+      },
       "RegisteredTool": {
         "additionalProperties": false,
         "properties": {
@@ -3760,6 +3815,19 @@
             "additionalProperties": true,
             "title": "Inputschema",
             "type": "object"
+          },
+          "outputSchema": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Outputschema"
           },
           "key": {
             "title": "Key",
@@ -4013,6 +4081,13 @@
     },
     "additionalProperties": false,
     "properties": {
+      "operation_evidence": {
+        "additionalProperties": {
+          "$ref": "#/$defs/OperationEvidence"
+        },
+        "title": "Operation Evidence",
+        "type": "object"
+      },
       "asset": {
         "anyOf": [
           {
@@ -4047,6 +4122,7 @@
       }
     },
     "required": [
+      "operation_evidence",
       "asset",
       "services",
       "requirements",
@@ -4228,6 +4304,19 @@
             "additionalProperties": true,
             "title": "Inputschema",
             "type": "object"
+          },
+          "outputSchema": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Outputschema"
           },
           "key": {
             "title": "Key",
@@ -4831,6 +4920,19 @@
             "additionalProperties": true,
             "title": "Inputschema",
             "type": "object"
+          },
+          "outputSchema": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Outputschema"
           },
           "key": {
             "title": "Key",
@@ -6821,6 +6923,19 @@
             "additionalProperties": true,
             "title": "Inputschema",
             "type": "object"
+          },
+          "outputSchema": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Outputschema"
           }
         },
         "required": [
@@ -8798,6 +8913,19 @@
             "additionalProperties": true,
             "title": "Inputschema",
             "type": "object"
+          },
+          "outputSchema": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Outputschema"
           }
         },
         "required": [
@@ -11053,6 +11181,19 @@
             "additionalProperties": true,
             "title": "Inputschema",
             "type": "object"
+          },
+          "outputSchema": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Outputschema"
           }
         },
         "required": [
@@ -12974,6 +13115,19 @@
             "additionalProperties": true,
             "title": "Inputschema",
             "type": "object"
+          },
+          "outputSchema": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Outputschema"
           }
         },
         "required": [

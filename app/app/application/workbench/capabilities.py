@@ -35,6 +35,7 @@ from app.application.workbench.task_output_reader import TOOL as TASK_OUTPUT_TOO
 from app.application.workbench.tool_invocation import verify_tool_invocation
 from app.application.workbench.tool_registry import (
     mcp_catalog,
+    operation_evidence,
     registered_call,
 )
 from app.domain.workbench.call_approval import action_digest, read_offer, scoped_result
@@ -279,6 +280,7 @@ class Capabilities:
                         )
         return {
             "asset": asset,
+            "operation_evidence": operation_evidence(self.operations, asset),
             "services": services,
             "requirements": list(options.values()),
             "runtime_enabled": bool(self.runtime_url),

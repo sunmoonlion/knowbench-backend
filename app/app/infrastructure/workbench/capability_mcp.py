@@ -17,8 +17,12 @@ from app.domain.workbench.capabilities import (
     CapabilityOutcomeUnknown,
     CapabilityReauthRequired,
 )
+from app.domain.workbench.tool_registry import ToolRegistration
 
 MAX_BYTES = 1024 * 1024
+MAX_PAGES = 10
+MAX_TOOLS = 100
+MAX_CURSOR = 4096
 
 
 async def public_address(url: str) -> tuple[str, str]:
@@ -216,44 +220,43 @@ class RemoteMcp:
             yield rpc
 
     async def discover(self, url, token):
+        """A cursor belongs to one authenticated listing. Never merge attempts."""
+        tools, cursor = [], None
+        names: set[str] = set()
+        cursors: set[str] = set()
         try:
-            return await self._discover(url, token)
+            async with asyncio.timeout(45), self.connect(url, token) as rpc:
+                for _ in range(MAX_PAGES):
+                    page = await rpc("tools/list", {"cursor": cursor} if cursor else {})
+                    if not isinstance(page.get("tools"), list):
+                        raise CapabilityError("MCP tool list is missing")
+                    batch = []
+                    for item in page["tools"]:
+                        if len(names) >= MAX_TOOLS:
+                            raise CapabilityError("MCP has more than 100 tools")
+                        registered = ToolRegistration.discover("mcp", url, item)
+                        if registered.name in names:
+                            raise CapabilityError("Duplicate MCP tool name")
+                        names.add(registered.name)
+                        batch.append(registered.descriptor())
+                    cursor = page.get("nextCursor")
+                    if "nextCursor" in page:
+                        if (
+                            not isinstance(cursor, str)
+                            or not cursor.strip()
+                            or len(cursor) > MAX_CURSOR
+                            or cursor in cursors
+                        ):
+                            raise CapabilityError(
+                                "Invalid or repeated MCP pagination cursor"
+                            )
+                        cursors.add(cursor)
+                    tools.extend(batch)
+                    if cursor is None:
+                        return tools
+            raise CapabilityError("MCP pagination exceeds the limit")
         except TimeoutError as exc:
             raise CapabilityError("MCP discovery timed out") from exc
-
-    async def _discover(self, url, token):
-        async with asyncio.timeout(45), self.connect(url, token) as rpc:
-            tools, cursor, seen = [], None, set()
-            for _ in range(10):
-                page = await rpc("tools/list", {"cursor": cursor} if cursor else {})
-                if not isinstance(page.get("tools"), list):
-                    raise CapabilityError("MCP tool list is missing")
-                for tool in page["tools"]:
-                    if (
-                        not isinstance(tool, dict)
-                        or not isinstance(tool.get("name"), str)
-                        or not tool["name"]
-                        or len(tool["name"]) > 128
-                        or tool["name"] in seen
-                        or not isinstance(tool.get("inputSchema"), dict)
-                    ):
-                        raise CapabilityError(
-                            "Invalid or duplicate MCP tool description"
-                        )
-                    seen.add(tool["name"])
-                    tools.append(
-                        {
-                            "name": tool["name"],
-                            "description": str(tool.get("description", ""))[:4000],
-                            "inputSchema": tool["inputSchema"],
-                        }
-                    )
-                    if len(tools) > 100:
-                        raise CapabilityError("MCP has more than 100 tools")
-                cursor = page.get("nextCursor")
-                if not cursor:
-                    return tools
-            raise CapabilityError("MCP pagination exceeds the limit")
 
     async def call(self, url, token, name, arguments):
         return await self.call_checked(url, token, name, arguments, before_send=None)
