@@ -61,6 +61,12 @@ from app.domain.workbench.operation_defaults import (  # noqa: E402
     DefaultReceipt,
     OperationDefaults,
 )
+from app.domain.workbench.operation_needs import (  # noqa: E402
+    OperationDecision,
+    OperationNeed,
+    OperationNeeds,
+    OperationStop,
+)
 from app.domain.workbench.read_approvals import (  # noqa: E402
     ReadApproval,
     ReadWithdrawal,
@@ -94,6 +100,10 @@ models = (
     ConnectionResults,
     ConnectionCreate,
     OAuthStart,
+    OperationDecision,
+    OperationNeed,
+    OperationNeeds,
+    OperationStop,
     HandoffRequest,
     HandoffChoice,
     HandoffReceipt,

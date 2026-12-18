@@ -1,6 +1,7 @@
-"""Registered resource and receipt readers on the session-scoped MCP gateway."""
+"""Registered conversation and resource helpers on the session-scoped MCP gateway."""
 
 from app.domain.workbench.capabilities import CapabilityError
+from app.domain.workbench.operation_needs import HELPER, MissingOperation
 from app.domain.workbench.service_functions import FunctionRevision, ServiceFunction
 from app.domain.workbench.skill_package import SkillRead
 from app.domain.workbench.tool_schema import schema_validator
@@ -21,6 +22,24 @@ def helper_revisions():
     skill = {"skill_id": text, "version": text}
     metadata = {"path": text, "size": index, "sha256": text, "media_type": text}
     definitions = (
+        (
+            HELPER,
+            "session.operation.request",
+            "Ask the owner to enable ONE missing MCP operation needed for their current question. "
+            "Use an exact tool name or short purpose and explain why. Include service or account only if explicitly named by the user. "
+            "Never include credentials, arguments, links or message contents. Do not request an already available tool. "
+            "This does not execute a tool or authorize an action. Wait for a new turn and do not repeat the request.",
+            MissingOperation.model_json_schema(),
+            _object(
+                {
+                    "status": {
+                        "type": "string",
+                        "enum": ["recorded", "already_available"],
+                    }
+                },
+                ["status"],
+            ),
+        ),
         (
             "action_result",
             "session.action_result.read",
@@ -79,7 +98,7 @@ def helper_revisions():
             1,
             ServiceFunction(
                 operation=name,
-                scenes=["native", "step"],
+                scenes=["native"] if name == HELPER else ["native", "step"],
                 required_permissions=[permission],
                 description=description,
                 input_schema={**inputs, "additionalProperties": False},
@@ -101,7 +120,13 @@ async def registered_helpers(repo, names):
 
 async def available_helpers(repo, runtime, tools):
     pins = runtime.get("helper_digests", {})
-    names = []
+    names = (
+        [HELPER]
+        if HELPER in pins
+        and not runtime.get("method")
+        and not runtime.get("formal_probe")
+        else []
+    )
     if tools and not runtime.get("formal_probe"):
         names.append("action_result")
     if runtime.get("packages"):
@@ -116,7 +141,7 @@ def descriptor(revision):
         "description": revision.contract.description,
         "inputSchema": revision.contract.input_schema,
         "annotations": {
-            "readOnlyHint": True,
+            "readOnlyHint": revision.name != HELPER,
             "destructiveHint": False,
             "openWorldHint": False,
         },

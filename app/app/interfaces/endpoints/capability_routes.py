@@ -27,6 +27,7 @@ from app.application.workbench import (
     connection_changes,
     mcp_refresh,
     operation_defaults,
+    operation_needs,
     resource_catalog,
     resource_grants,
     resource_handoffs,
@@ -107,6 +108,13 @@ from app.domain.workbench.operation_defaults import (
     DefaultChange,
     DefaultReceipt,
     OperationDefaults,
+)
+from app.domain.workbench.operation_needs import (
+    HELPER,
+    OperationDecision,
+    OperationNeed,
+    OperationNeeds,
+    OperationStop,
 )
 from app.domain.workbench.read_approvals import (
     ReadApproval,
@@ -1150,6 +1158,60 @@ async def skill_action(
 
 
 @router.get(
+    "/workbench/sessions/{session_id}/operation-needs", response_model=OperationNeeds
+)
+async def list_operation_needs(
+    session_id: UUID,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    try:
+        return await operation_needs.list_for_session(
+            svc, _actor(user), str(session_id)
+        )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.post(
+    "/workbench/sessions/{session_id}/operation-needs/{need_id}",
+    response_model=OperationNeed,
+)
+async def decide_operation_need(
+    session_id: UUID,
+    need_id: UUID,
+    body: OperationDecision,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    try:
+        return await operation_needs.decide(
+            svc, _actor(user), str(session_id), need_id, body
+        )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.post(
+    "/workbench/sessions/{session_id}/operation-needs/{need_id}/stop",
+    response_model=OperationNeed,
+)
+async def stop_waiting_operation(
+    session_id: UUID,
+    need_id: UUID,
+    body: OperationStop,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    try:
+        return await operation_needs.stop_waiting(
+            svc, _actor(user), str(session_id), need_id, body
+        )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.get(
     "/workbench/sessions/{session_id}/capabilities",
     response_model=Selection,
     response_model_exclude_unset=True,
@@ -1627,7 +1689,11 @@ async def capability_rpc(
             args = params.get("arguments") or {}
             if not isinstance(args, dict):
                 raise Forbidden("Invalid tool arguments")
-            if params.get("name") in ("skill_files", "skill_read"):
+            if params.get("name") == HELPER:
+                value = await operation_needs.propose(
+                    svc, str(session_id), token, args, params.get("_meta")
+                )
+            elif params.get("name") in ("skill_files", "skill_read"):
                 value = await svc.skill_resource(
                     str(session_id),
                     token,
@@ -1636,7 +1702,7 @@ async def capability_rpc(
                     listing=params["name"] == "skill_files",
                 )
             elif params.get("name") == "action_result":
-                async with svc.verified_read(
+                async with svc.verified_helper(
                     str(session_id), token, "action_result", args, params.get("_meta")
                 ) as (selected, revision, _):
                     if not selected["runtime"].get("tools") or selected["runtime"].get(

@@ -25,7 +25,25 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
-def native_binding(session: dict, sandbox: dict, payload: dict, dispatch: dict) -> dict:
+def native_binding(
+    session: dict,
+    sandbox: dict,
+    payload: dict,
+    dispatch: dict,
+    *,
+    scope: str | None,
+    tools: list[str] | None,
+) -> dict:
+    from app.domain.workbench.operation_needs import HELPER
+
+    if (
+        payload.get("operation_need")
+        or (not scope and tools is not None)
+        or (scope and tools not in ([], [HELPER]))
+    ):
+        raise ValueError(
+            "Only an ordinary conversation can have a text-only recovery binding"
+        )
     # Persist no duplicate user text, endpoint, token or host response.
     pinned = [
         str(session["id"]),
@@ -37,8 +55,13 @@ def native_binding(session: dict, sandbox: dict, payload: dict, dispatch: dict) 
         session["agent_target"],
         payload,
     ]
+    context = {}
+    if scope:
+        context = {"capability_scope": scope, "execution_tools": tools}
+        pinned.append(context)
     encoded = json.dumps(pinned, sort_keys=True, separators=(",", ":")).encode()
     return {
+        **context,
         "thread_id": session["thread_id"],
         "agent_dispatch": dispatch,
         "binding_digest": hashlib.sha256(encoded).hexdigest(),
@@ -68,7 +91,14 @@ def _matches(ticket: dict, session: dict, sandbox: dict) -> bool:
         and prior.model_copy(update={"definition_version": assigned.definition_version})
         == assigned
         and proof
-        == native_binding(session, sandbox, ticket["payload"], assigned.record())
+        == native_binding(
+            session,
+            sandbox,
+            ticket["payload"],
+            assigned.record(),
+            scope=proof.get("capability_scope"),
+            tools=proof.get("execution_tools"),
+        )
     )
 
 
@@ -224,6 +254,7 @@ async def recover(runner: Runner, ticket: dict) -> None:
                         "request_id": ticket["request_id"],
                         "by": "user",
                         "agent_dispatch": proof["agent_dispatch"],
+                        "execution_tools": proof.get("execution_tools"),
                         "turn": {"id": reply.turn_id},
                         "receipt_source": "thread_history",
                     },
@@ -257,6 +288,13 @@ async def recover(runner: Runner, ticket: dict) -> None:
                             "turn": {"id": reply.turn_id, "status": "completed"},
                         },
                     )
+                )
+            if scope := proof.get("capability_scope"):
+                await repo.capability_runtime_event(
+                    sid, scope, reply.turn_id, started=True
+                )
+                await repo.capability_runtime_event(
+                    sid, scope, reply.turn_id, started=False
                 )
             await repo.finish_turn_lookup(ticket, runner.runner_id)
         for event in events:

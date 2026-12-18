@@ -274,7 +274,11 @@ async def test_http_package_import_and_lazy_mcp_read(db):
             repo = WorkbenchRepository(session)
             [loaded] = (
                 await history(
-                    repo, OWNER, UsageFilters(resource="skill", asset_id=asset["id"])
+                    repo,
+                    OWNER,
+                    UsageFilters.model_validate(
+                        dict(resource="skill", asset_id=asset["id"])
+                    ),
                 )
             ).items
             assert loaded.status == "read" and loaded.mode == "codex"
@@ -311,7 +315,9 @@ async def test_skill_discovery_never_grants_tool_dependencies(db):
         p = await svc.prepare(OWNER, sid)
         with pytest.raises(Forbidden):
             await request_call(svc, sid, token(p), "shell", {"command": "echo unsafe"})
-        frozen = await svc.prepare(OWNER, sid, scene="method")
+        from app.domain.workbench.projects import ExecutionScene
+
+        frozen = await svc.prepare(OWNER, sid, scene=ExecutionScene.METHOD)
         assert (
             frozen["inputs"] == []
             and not frozen["config"]["mcp_servers.sunmoon_capabilities"]["enabled"]
@@ -361,6 +367,7 @@ async def test_runner_reuses_mcp_subscription_and_refreshes_turn_scope(db):
                     selected = await WorkbenchRepository(
                         session
                     ).capability_runtime_by_session(sid)
+                    assert selected
                     runtime = selected["runtime"]
                     return (
                         runtime["scope_id"] == scope
@@ -377,9 +384,20 @@ async def test_runner_reuses_mcp_subscription_and_refreshes_turn_scope(db):
                 == sum(r["method"] == "thread/unsubscribe" for r in fake.requests)
                 == (1 if index < 2 else 2)
             )
-            assert resumes[-1]["config"]["mcp_servers.sunmoon_capabilities"][
-                "enabled"
-            ] is (index < 2)
+            # A real user question can still ask for an operation after the Skill is disabled.
+            config = resumes[-1]["config"]["mcp_servers.sunmoon_capabilities"]
+            assert config["enabled"] is True
+            assert set(config["enabled_tools"]) == (
+                {"request_session_operation", "skill_files", "skill_read"}
+                if index < 2
+                else {"request_session_operation"}
+            )
+            async with db() as s:
+                current = await WorkbenchRepository(s).capability_runtime_by_session(
+                    sid
+                )
+                assert current and bool(current["runtime"]["packages"]) is (index < 2)
+                assert not current["runtime"]["tools"]
         assert len(set(scopes)) == 3
     finally:
         await fake.close()
@@ -501,7 +519,9 @@ async def test_delayed_runner_ack_cannot_bind_replacement_skill_scope(db):
         await link.record_capability_turn(thread, "late-ack", first)
         async with db() as session:
             repo = WorkbenchRepository(session)
-            current = (await repo.capability_runtime_by_session(sid))["runtime"]
+            selected = await repo.capability_runtime_by_session(sid)
+            assert selected
+            current = selected["runtime"]
             assert (
                 current["scope_id"] == replacement and current["status"] == "prepared"
             )

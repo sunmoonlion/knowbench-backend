@@ -106,6 +106,8 @@ class CapabilityRepositoryMixin(
     get_session: Callable[..., Awaitable[dict[str, Any]]]
 
     async def capability_context_exists(self, owner, session_id):
+        from app.domain.workbench.operation_needs import HELPER
+
         # Metadata-only fast path. Prior runtime state must still be reconciled,
         # even after all assets have been disabled or removed.
         return bool(
@@ -114,8 +116,12 @@ class CapabilityRepositoryMixin(
                     text("""SELECT
             EXISTS (SELECT 1 FROM workbench_capability_assets WHERE owner_actor_id=:o)
             OR EXISTS (SELECT 1 FROM workbench_capability_selections
-                WHERE session_id=:s AND runtime <> '{}'::jsonb)"""),
-                    {"o": owner, "s": session_id},
+                WHERE session_id=:s AND runtime <> '{}'::jsonb)
+            OR EXISTS(SELECT 1 FROM workbench_registry_service_functions f
+                JOIN workbench_sessions s ON s.id=:s AND s.owner_actor_id=:o
+                WHERE f.provider='knowbench' AND f.name=:helper AND s.kind IN ('chat','work')
+                AND s.wheel='user' AND s.archived_at IS NULL)"""),
+                    {"o": owner, "s": session_id, "helper": HELPER},
                 )
             ).scalar_one()
         )

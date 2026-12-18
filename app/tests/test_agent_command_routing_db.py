@@ -10,6 +10,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from test_workbench_ledger_db import OWNER, ROOT, handover, seed
 from test_workbench_ledger_db import db as db
+from test_workbench_ledger_db import empty_db as empty_db
 from test_workbench_runner_db import FakeAppServer, _started
 from test_workbench_task_runtime_db import close
 from turn_model_fixture import platform_turn
@@ -131,7 +132,7 @@ async def test_recovery_and_claim_follow_the_delegated_task(db, monkeypatch):
             "task_id"
         ]
         assignment, _ = await upper.assignment_for(repo, task_id)
-        assert assignment.definition_id == DELEGATE
+        assert assignment is not None and assignment.definition_id == DELEGATE
         async with repo.transaction():
             await repo.enqueue_command(
                 session_id=second,
@@ -225,16 +226,19 @@ async def test_routing_upgrade_binds_existing_sessions_and_requires_explicit_new
     revision = scripts.get_revision("20261213_0074").module
     native = scripts.get_revision("20261216_0092").module
     retire = scripts.get_revision("20261216_0095").module
+    meter = scripts.get_revision("20261218_0111").module
 
     def cycle(connection):
-        # Native grants observe agent_target and must be restored with it.
         with Operations.context(MigrationContext.configure(connection)):
+            # Both the metering view and native grants refer to the agent target.
+            meter.downgrade()
             retire.downgrade()
             native.downgrade()
             revision.downgrade()
             revision.upgrade()
             native.upgrade()
             retire.upgrade()
+            meter.upgrade()
 
     async with db() as s:
         repo = WorkbenchRepository(s)
@@ -332,8 +336,9 @@ async def test_unacknowledged_drive_is_not_recreated_by_reconciliation(db):
             assert not await repo.claim_commands(claimed_by="new")
 
 
-async def test_migration_never_assumes_pending_means_not_sent(db):
-    _, sb, sid = await seed(db)
+async def test_migration_never_assumes_pending_means_not_sent(empty_db):
+    # Roll back an empty installation. Published MCP receipts must block rollback.
+    sb, sid = str(uuid4()), str(uuid4())
     # The claim log depends on dispatch_state. Exercise the actual migration
     # sequence on each side of the legacy insert, including its guards.
     scripts = ScriptDirectory(str(ROOT / "alembic"))
@@ -345,11 +350,22 @@ async def test_migration_never_assumes_pending_means_not_sent(db):
             for rev in chain if direction == "downgrade" else reversed(chain):
                 getattr(rev.module, direction)()
 
-    async with db() as s:
+    async with empty_db() as s:
         repo = WorkbenchRepository(s)
         async with repo.transaction():
             conn = await s.connection()
             await conn.run_sync(migrate, "downgrade")
+            # Create the legacy rows on 0082. Today's session setup also persists
+            # exact Skill snapshots, which must prevent a destructive rollback.
+            keys = dict(sb=sb, sid=sid, env=str(uuid4()), owner=OWNER)
+            for statement in (
+                "INSERT INTO workbench_environments(id,owner_actor_id,name) VALUES(:env,:owner,'fixture')",
+                "INSERT INTO workbench_sandboxes(id,owner_actor_id,app_server_url,token_ref) "
+                "VALUES(:sb,:owner,'ws://localhost','fixture')",
+                "INSERT INTO workbench_sessions(id,owner_actor_id,environment_id,sandbox_id,project_root,kind,agent_target) "
+                "VALUES(:sid,:owner,:env,:sb,'/fixture','chat','knowbench.default')",
+            ):
+                await s.execute(text(statement), keys)
             await s.execute(
                 text("""insert into workbench_commands(id,session_id,sandbox_id,kind,payload,agent_target)
                 values(:id,:s,:sb,'turn.interrupt','{}','knowbench.default')"""),

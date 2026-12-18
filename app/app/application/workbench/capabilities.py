@@ -60,6 +60,7 @@ from app.domain.workbench.method_capabilities import (
 )
 from app.domain.workbench.models import InteractionPrompt
 from app.domain.workbench.operation_defaults import reviewed_operation
+from app.domain.workbench.operation_needs import HELPER
 from app.domain.workbench.platform_tools import DATA_PLANNING_TOOLS
 from app.domain.workbench.projects import ExecutionScene
 from app.domain.workbench.skill_dependencies import (
@@ -1120,6 +1121,7 @@ class Capabilities:
         *,
         scene: ExecutionScene = ExecutionScene.CONVERSATION,
         previous_gateway: str | None = None,
+        continuation: str | None = None,
     ):
         scene = ExecutionScene(scene)
         if scene == ExecutionScene.METHOD:
@@ -1159,9 +1161,9 @@ class Capabilities:
         )
         async with self.repo.transaction():
             if scene == ExecutionScene.CONVERSATION:
-                await self._conversation_session(owner, session_id)
+                session = await self._conversation_session(owner, session_id)
             else:
-                await self._locked_session(owner, session_id)
+                session = await self._locked_session(owner, session_id)
             selected = await self.repo.capability_selection(
                 owner, session_id, lock=True
             )
@@ -1173,6 +1175,32 @@ class Capabilities:
             if fresh["issues"] and scene == ExecutionScene.METHOD:
                 raise CapabilityError(
                     "Capability changed during preparation", issues=fresh["issues"]
+                )
+            if continuation:
+                from app.application.workbench.operation_needs import (
+                    ContinuationWithheld,
+                )
+
+                need = await self.repo.operation_need(owner, session_id, continuation)
+                if (
+                    scene != ExecutionScene.CONVERSATION
+                    or need.state != "queued"
+                    or need.blocked_reason
+                    or need.selected_revision != selected["revision"]
+                    or need.choice["key"] not in fresh["tools"]
+                    or any(
+                        issue["ref"] in ("runtime", need.choice["key"])
+                        for issue in fresh["issues"]
+                    )
+                ):
+                    raise ContinuationWithheld("not_loaded")
+                fresh.update(
+                    tools=[need.choice["key"]],
+                    purpose=need.demand["reason"],
+                    skills=[],
+                    skill_mode="explicit",
+                    formal_methods=[],
+                    issues=[],
                 )
             tools = {}
             inputs = []
@@ -1313,6 +1341,24 @@ class Capabilities:
                 raise CapabilityError(
                     "A required session tool is not registered; prepare again after registration"
                 )
+            if (
+                not continuation
+                and scene == ExecutionScene.CONVERSATION
+                and self.runtime_url
+                and session["kind"] in ("chat", "work")
+                and not session.get("archived_at")
+            ):
+                question = await self.repo.need_question(owner, session_id)
+                if (
+                    question
+                    and question.preparing
+                    and not question.parent
+                    and question.session_revision == session["state_version"]
+                ):
+                    requests = await registered_helpers(self.repo, [HELPER])
+                    if HELPER in requests:
+                        helper_names.append(HELPER)
+                        helpers.update(requests)
             helper_digests = {
                 name: revision.digest for name, revision in helpers.items()
             }
@@ -1431,7 +1477,7 @@ class Capabilities:
                 )
             await self.repo.capability_runtime(owner, session_id, runtime)
         config = disabled_mcp_config()
-        if tools or packages:
+        if tools or packages or HELPER in helper_names:
             config = {
                 "mcp_servers.sunmoon_capabilities": {
                     "enabled": True,
@@ -1500,7 +1546,7 @@ class Capabilities:
         return selected
 
     @asynccontextmanager
-    async def verified_read(self, session_id, token, name, arguments, meta):
+    async def verified_helper(self, session_id, token, name, arguments, meta):
         # Wait for the runner ACK outside locks. Recheck after serializing with
         # turn completion, selection changes and revocation before returning data.
         await self.verify_invocation(session_id, token, name, arguments, meta)
@@ -1546,7 +1592,7 @@ class Capabilities:
         self, session_id, token, arguments, *, meta=None, listing=False
     ):
         name = "skill_files" if listing else "skill_read"
-        async with self.verified_read(session_id, token, name, arguments, meta) as (
+        async with self.verified_helper(session_id, token, name, arguments, meta) as (
             selected,
             revision,
             invocation,

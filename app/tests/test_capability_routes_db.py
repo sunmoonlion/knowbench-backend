@@ -52,6 +52,12 @@ from app.domain.workbench.operation_defaults import (
     DefaultReceipt,
     OperationDefaults,
 )
+from app.domain.workbench.operation_needs import (
+    OperationDecision,
+    OperationNeed,
+    OperationNeeds,
+    OperationStop,
+)
 from app.domain.workbench.read_approvals import (
     ReadApproval,
     ReadWithdrawal,
@@ -127,6 +133,7 @@ async def test_http_contract_authentication_approval_and_mcp_scope(db):
         inventory = (
             await http.post(url, headers=auth, json={"id": 1, "method": "tools/list"})
         ).json()["result"]["tools"]
+        # No user question is preparing. This gateway cannot propose a continuation.
         assert {t["name"] for t in inventory} == {key, "action_result"}
         request = {
             "id": 2,
@@ -208,6 +215,10 @@ MODELS = (
     ConnectionResults,
     ConnectionCreate,
     OAuthStart,
+    OperationDecision,
+    OperationNeed,
+    OperationNeeds,
+    OperationStop,
     HandoffRequest,
     HandoffChoice,
     HandoffReceipt,
@@ -248,7 +259,9 @@ def test_provider_schema_export_is_current():
     assert artifact == {m.__name__: m.model_json_schema() for m in MODELS}
 
 
-@pytest.mark.parametrize("name", ["skill_files", "skill_read", "action_result"])
+@pytest.mark.parametrize(
+    "name", ["skill_files", "skill_read", "action_result", "request_session_operation"]
+)
 async def test_withdrawn_helper_disappears_from_active_gateway_and_cannot_read(
     db, name
 ):
@@ -256,7 +269,13 @@ async def test_withdrawn_helper_disappears_from_active_gateway_and_cannot_read(
     from test_skill_package_db import package, token
     from test_workbench_ledger_db import seed
 
-    if name == "action_result":
+    if name == "request_session_operation":
+        from test_operation_needs_db import original
+
+        sid, _, remote, auth = await original(db)
+        gateway_token = auth["Authorization"].split()[1]
+        args = {"operation": "send", "reason": "Notify"}
+    elif name == "action_result":
         sid, _, _, gateway_token, remote = await prepared(db)
         args = {"call_id": sid}
     else:

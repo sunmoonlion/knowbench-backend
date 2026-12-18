@@ -593,40 +593,61 @@ class SessionService:
                 )
                 .record()
             )
-            payload = {
-                "text": text,
-                "request_id": request_id,
-                "by": "user",
-                "agent_dispatch": assignment,
-            }
-            command = await self.repo.enqueue_command(
-                session_id=session_id,
-                sandbox_id=str(session["sandbox_id"]),
-                kind="turn.start",
-                payload=payload,
+            return await self.queue_round(
+                session, owner, text, request_id, assignment, entry, fingerprint
             )
-            await self.repo.touch_session(session_id)
+
+    async def queue_round(
+        self,
+        session: dict,
+        owner: str,
+        text: str,
+        request_id: str,
+        assignment: dict,
+        entry: str,
+        fingerprint: str,
+        *,
+        operation_need: str | None = None,
+    ) -> tuple[dict, dict]:
+        """The caller holds the original session and has admitted this exact new round."""
+        session_id = str(session["id"])
+        payload = {
+            "text": text,
+            "request_id": request_id,
+            "by": "user",
+            "agent_dispatch": assignment,
+        }
+        if operation_need:
+            payload["operation_need"] = operation_need
+        command = await self.repo.enqueue_command(
+            session_id=session_id,
+            sandbox_id=str(session["sandbox_id"]),
+            kind="turn.start",
+            payload=payload,
+        )
+        await self.repo.touch_session(session_id)
+        if not operation_need:
             await self.repo.set_session_title_if_empty(session_id, default_title(text))
-            event = await self.repo.append_event(
-                session_id=session_id,
-                kind="turn",
-                event_type="turn/requested",
-                payload={**payload, "command_id": command},
-            )
-            record = {
-                "owner": owner,
-                "request_id": request_id,
-                "request_digest": fingerprint,
-                "entry": entry,
-                "session_id": session_id,
-                "session_revision": session["state_version"],
-                "kind": session["kind"],
-                "project_id": session.get("project_id"),
-                "cursor": event["cursor"],
-                "command_id": command,
-            }
-            await self.repo.record_turn_request(record)
-            return session, self._turn_receipt(record)
+        event = await self.repo.append_event(
+            session_id=session_id,
+            kind="turn",
+            event_type="turn/requested",
+            payload={**payload, "command_id": command},
+        )
+        record = {
+            "owner": owner,
+            "request_id": request_id,
+            "request_digest": fingerprint,
+            "entry": entry,
+            "session_id": session_id,
+            "session_revision": session["state_version"],
+            "kind": session["kind"],
+            "project_id": session.get("project_id"),
+            "cursor": event["cursor"],
+            "command_id": command,
+        }
+        await self.repo.record_turn_request(record)
+        return session, self._turn_receipt(record)
 
     async def usage(self, session_id: str, *, owner_actor_id: str) -> dict[str, Any]:
         """这段对话到现在用了多少、花了多少（估算）。"""

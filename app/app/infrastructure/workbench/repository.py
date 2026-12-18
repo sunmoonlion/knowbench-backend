@@ -71,6 +71,7 @@ from app.infrastructure.workbench.model_connections import (
     ModelConnections,
     lock_model_identity,
 )
+from app.infrastructure.workbench.operation_needs import OperationNeedRepository
 from app.infrastructure.workbench.resource_grants import ResourceGrantsRepository
 from app.infrastructure.workbench.resource_handoffs import ResourceHandoffRepository
 from app.infrastructure.workbench.resource_history import ResourceHistoryRepository
@@ -170,6 +171,7 @@ _COMMAND_ROUTE = (
                 AND original.payload->>'by'='user' AND c.payload->>'by'='user'
                 AND original.payload->'agent_dispatch'=c.payload->'agent_dispatch'
                 AND original.payload->>'text'=c.payload->>'text'
+                AND original.payload->>'operation_need' IS NOT DISTINCT FROM c.payload->>'operation_need'
         )
     ))
 """
@@ -390,7 +392,12 @@ _LOOKUP_SOURCE = """
 _LOOKUP_BOUND = f"""
     h.outcome='check' AND h.native_binding IS NOT NULL AND h.recovered_at IS NULL
     AND c.status='failed' AND c.kind='turn.start' AND c.dispatch_state='check'
-    AND c.capability_scope IS NULL AND h.request_id=c.payload->>'request_id'
+    AND c.capability_scope IS NOT DISTINCT FROM (h.native_binding->>'capability_scope')
+    AND h.request_id=c.payload->>'request_id' AND NOT (c.payload ? 'operation_need')
+    AND NOT EXISTS (
+        SELECT FROM workbench_operation_needs n WHERE n.owner_actor_id=h.owner_actor_id
+            AND n.session_id=s.id AND n.request_id=h.request_id
+    )
     AND NOT EXISTS (
         SELECT 1 FROM workbench_interactions i WHERE i.session_id=s.id AND i.status='pending'
     )
@@ -571,6 +578,7 @@ class WorkbenchRepository(
     ResourceHistoryRepository,
     ResourceReturnRepository,
     ResourceHandoffRepository,
+    OperationNeedRepository,
     ResourceGrantsRepository,
     ExpertContinuityRepositoryMixin,
     CapabilityRepositoryMixin,
@@ -1519,7 +1527,7 @@ class WorkbenchRepository(
         latest_user_prompt: bool = False,
     ) -> list[dict[str, Any]]:
         prompt_filter = (
-            "AND e.event_type = 'turn/requested' AND coalesce(e.payload->>'by', 'user') = 'user'"
+            "AND e.event_type = 'turn/requested' AND NOT (e.payload ? 'operation_need') AND coalesce(e.payload->>'by', 'user') = 'user'"
             if latest_user_prompt
             else ""
         )
@@ -1600,7 +1608,7 @@ class WorkbenchRepository(
                            (select e.payload->>'text' from workbench_session_events e
                              where e.session_id = s.id
                                and {_visible_browser_event()} and e.event_type = 'turn/requested'
-                               and coalesce(e.payload->>'by', 'user') = 'user'
+                               and coalesce(e.payload->>'by', 'user') = 'user' and not (e.payload ? 'operation_need')
                              order by e.cursor limit 1) as first_message
                     from workbench_sessions s
                     where s.project_id = :p and s.owner_actor_id = :o and not {_retired_session("s")}
@@ -4966,6 +4974,11 @@ class WorkbenchRepository(
                      where c.status = 'pending' and c.dispatch_state='ready' and c.agent_target=any(:targets)
                        and {_DISPATCHABLE}
                      union
+                     -- A saved continuation can outlive the process that held the original lease.
+                     select s.sandbox_id from workbench_operation_needs n
+                     join workbench_sessions s on s.id=n.session_id and s.owner_actor_id=n.owner_actor_id
+                     where n.state='waiting' and s.agent_target=any(:targets) and {_SESSION_ROUTE}
+                     union
                      select h.sandbox_id {_LOOKUP_SOURCE}
                      where {_LOOKUP_DUE}
                        and not exists (
@@ -5402,7 +5415,7 @@ class WorkbenchRepository(
         claimed_at: datetime,
         lease_generation: str,
         error: str | None = None,
-        model_withheld: bool = False,
+        start_withheld: bool = False,
     ) -> bool:
         await self._lock_claimed_command(command_id)
         row = await self.session.scalar(
@@ -5425,11 +5438,11 @@ class WorkbenchRepository(
             {
                 "st": "failed" if error else "done",
                 "phase": "cancelled"
-                if model_withheld
+                if start_withheld
                 else "check"
                 if error
                 else "confirmed",
-                "withheld": model_withheld,
+                "withheld": start_withheld,
                 "e": error,
                 "id": command_id,
                 "by": claimed_by,

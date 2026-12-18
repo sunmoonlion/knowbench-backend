@@ -181,11 +181,13 @@ def digest(value: Any) -> str:
     ).hexdigest()
 
 
+def connection_prefix(connection_id: str) -> str:
+    return "c_" + connection_id.replace("-", "") + "_"
+
+
 def tool_key(connection_id: str, name: str) -> str:
     return (
-        "c_"
-        + connection_id.replace("-", "")
-        + "_"
+        connection_prefix(connection_id)
         + hashlib.sha256(name.encode()).hexdigest()[:16]
     )
 

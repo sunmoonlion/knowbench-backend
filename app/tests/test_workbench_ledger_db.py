@@ -47,6 +47,7 @@ def migrate(connection):
     with Operations.context(MigrationContext.configure(connection)):
         for path in sorted((ROOT / "alembic/versions").glob("20*.py")):
             spec = importlib.util.spec_from_file_location(path.stem, path)
+            assert spec is not None and spec.loader is not None
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
             module.upgrade()
@@ -87,7 +88,7 @@ async def workbench_database():
     )
     factory = make_session_factory(engine)
     try:
-        # A normal deployed gateway has published its three control/read operations.
+        # A normal deployed gateway has published the current control and read operations.
         # Registration tests can delete individual versions to exercise withdrawal.
         from app.application.workbench.gateway_helpers import helper_revisions
         from app.infrastructure.workbench.service_functions import register_revision
@@ -624,6 +625,7 @@ async def test_stale_error_after_resume(db):
             async with repo.transaction():
                 await repo.pause_duty(origin, paused)
         resumed = await repo.duty(origin)
+        assert before is not None and resumed is not None
         assert resumed["state_revision"] != before["state_revision"]
         assert resumed["problem"] is None and not resumed["paused"]
         async with repo.transaction():
@@ -634,5 +636,6 @@ async def test_stale_error_after_resume(db):
                 "prior_attempt_failed",
                 observed["state_revision"],
             )
-        assert (await repo.duty(origin))["problem"] is None
+        latest = await repo.duty(origin)
+        assert latest is not None and latest["problem"] is None
         assert await repo.due_duties(period)

@@ -1055,6 +1055,796 @@
     "title": "OAuthStart",
     "type": "object"
   },
+  "OperationDecision": {
+    "$defs": {
+      "TurnBudget": {
+        "additionalProperties": false,
+        "properties": {
+          "scene": {
+            "enum": [
+              "chat",
+              "work",
+              "expert"
+            ],
+            "title": "Scene",
+            "type": "string"
+          },
+          "currency": {
+            "const": "CNY",
+            "title": "Currency",
+            "type": "string"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "pattern": "^(?:0|[1-9][0-9]{0,11})(?:\\.[0-9]{1,6})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Limit"
+          }
+        },
+        "required": [
+          "scene",
+          "currency"
+        ],
+        "title": "TurnBudget",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "decision_id": {
+        "format": "uuid",
+        "title": "Decision Id",
+        "type": "string"
+      },
+      "action": {
+        "enum": [
+          "enable",
+          "decline"
+        ],
+        "title": "Action",
+        "type": "string"
+      },
+      "revision": {
+        "minimum": 0,
+        "title": "Revision",
+        "type": "integer"
+      },
+      "proof": {
+        "anyOf": [
+          {
+            "pattern": "^[a-f0-9]{64}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Proof"
+      },
+      "platform_budget": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/TurnBudget"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      }
+    },
+    "required": [
+      "decision_id",
+      "action",
+      "revision"
+    ],
+    "title": "OperationDecision",
+    "type": "object"
+  },
+  "OperationNeed": {
+    "$defs": {
+      "MissingOperation": {
+        "additionalProperties": false,
+        "properties": {
+          "operation": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Operation",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 360,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Reason",
+            "type": "string"
+          },
+          "service": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "pattern": "\\S",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Service"
+          },
+          "account": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "pattern": "\\S",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Account"
+          }
+        },
+        "required": [
+          "operation",
+          "reason"
+        ],
+        "title": "MissingOperation",
+        "type": "object"
+      },
+      "OperationOption": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "connection_id": {
+            "format": "uuid",
+            "title": "Connection Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "account": {
+            "title": "Account",
+            "type": "string"
+          },
+          "service": {
+            "title": "Service",
+            "type": "string"
+          },
+          "operation": {
+            "title": "Operation",
+            "type": "string"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "effect": {
+            "enum": [
+              "read",
+              "write",
+              "send"
+            ],
+            "title": "Effect",
+            "type": "string"
+          },
+          "proof": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Proof",
+            "type": "string"
+          },
+          "selected": {
+            "title": "Selected",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "connection_id",
+          "revision",
+          "name",
+          "account",
+          "service",
+          "operation",
+          "description",
+          "effect",
+          "proof",
+          "selected"
+        ],
+        "title": "OperationOption",
+        "type": "object"
+      },
+      "TurnBudget": {
+        "additionalProperties": false,
+        "properties": {
+          "scene": {
+            "enum": [
+              "chat",
+              "work",
+              "expert"
+            ],
+            "title": "Scene",
+            "type": "string"
+          },
+          "currency": {
+            "const": "CNY",
+            "title": "Currency",
+            "type": "string"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "pattern": "^(?:0|[1-9][0-9]{0,11})(?:\\.[0-9]{1,6})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Limit"
+          }
+        },
+        "required": [
+          "scene",
+          "currency"
+        ],
+        "title": "TurnBudget",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "format": "uuid",
+        "title": "Id",
+        "type": "string"
+      },
+      "request_id": {
+        "title": "Request Id",
+        "type": "string"
+      },
+      "turn_id": {
+        "title": "Turn Id",
+        "type": "string"
+      },
+      "raised_at": {
+        "format": "date-time",
+        "title": "Raised At",
+        "type": "string"
+      },
+      "demand": {
+        "$ref": "#/$defs/MissingOperation"
+      },
+      "status": {
+        "enum": [
+          "open",
+          "declined",
+          "waiting",
+          "queued",
+          "started",
+          "completed",
+          "cancelled",
+          "blocked",
+          "checking",
+          "replaced"
+        ],
+        "title": "Status",
+        "type": "string"
+      },
+      "reason": {
+        "anyOf": [
+          {
+            "enum": [
+              "stopped",
+              "replaced",
+              "control",
+              "account",
+              "operation",
+              "capacity",
+              "runtime",
+              "original_action",
+              "model",
+              "sandbox",
+              "not_loaded",
+              "dispatch",
+              "another",
+              "unconfirmed",
+              "selection",
+              "project"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Reason"
+      },
+      "revision": {
+        "title": "Revision",
+        "type": "integer"
+      },
+      "options": {
+        "items": {
+          "$ref": "#/$defs/OperationOption"
+        },
+        "title": "Options",
+        "type": "array"
+      },
+      "choice": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/OperationOption"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "decision_id": {
+        "anyOf": [
+          {
+            "format": "uuid",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Decision Id"
+      },
+      "platform_budget": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/TurnBudget"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "continuation_id": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Continuation Id"
+      },
+      "continuation_turn": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Continuation Turn"
+      },
+      "call_ids": {
+        "items": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "title": "Call Ids",
+        "type": "array"
+      }
+    },
+    "required": [
+      "id",
+      "request_id",
+      "turn_id",
+      "raised_at",
+      "demand",
+      "status",
+      "reason",
+      "revision",
+      "options",
+      "choice",
+      "decision_id",
+      "platform_budget",
+      "continuation_id",
+      "continuation_turn",
+      "call_ids"
+    ],
+    "title": "OperationNeed",
+    "type": "object"
+  },
+  "OperationNeeds": {
+    "$defs": {
+      "MissingOperation": {
+        "additionalProperties": false,
+        "properties": {
+          "operation": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Operation",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 360,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Reason",
+            "type": "string"
+          },
+          "service": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "pattern": "\\S",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Service"
+          },
+          "account": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "pattern": "\\S",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Account"
+          }
+        },
+        "required": [
+          "operation",
+          "reason"
+        ],
+        "title": "MissingOperation",
+        "type": "object"
+      },
+      "OperationNeed": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          },
+          "turn_id": {
+            "title": "Turn Id",
+            "type": "string"
+          },
+          "raised_at": {
+            "format": "date-time",
+            "title": "Raised At",
+            "type": "string"
+          },
+          "demand": {
+            "$ref": "#/$defs/MissingOperation"
+          },
+          "status": {
+            "enum": [
+              "open",
+              "declined",
+              "waiting",
+              "queued",
+              "started",
+              "completed",
+              "cancelled",
+              "blocked",
+              "checking",
+              "replaced"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "stopped",
+                  "replaced",
+                  "control",
+                  "account",
+                  "operation",
+                  "capacity",
+                  "runtime",
+                  "original_action",
+                  "model",
+                  "sandbox",
+                  "not_loaded",
+                  "dispatch",
+                  "another",
+                  "unconfirmed",
+                  "selection",
+                  "project"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/$defs/OperationOption"
+            },
+            "title": "Options",
+            "type": "array"
+          },
+          "choice": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/OperationOption"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "decision_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision Id"
+          },
+          "platform_budget": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TurnBudget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "continuation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Continuation Id"
+          },
+          "continuation_turn": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Continuation Turn"
+          },
+          "call_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Call Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "request_id",
+          "turn_id",
+          "raised_at",
+          "demand",
+          "status",
+          "reason",
+          "revision",
+          "options",
+          "choice",
+          "decision_id",
+          "platform_budget",
+          "continuation_id",
+          "continuation_turn",
+          "call_ids"
+        ],
+        "title": "OperationNeed",
+        "type": "object"
+      },
+      "OperationOption": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "connection_id": {
+            "format": "uuid",
+            "title": "Connection Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "account": {
+            "title": "Account",
+            "type": "string"
+          },
+          "service": {
+            "title": "Service",
+            "type": "string"
+          },
+          "operation": {
+            "title": "Operation",
+            "type": "string"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "effect": {
+            "enum": [
+              "read",
+              "write",
+              "send"
+            ],
+            "title": "Effect",
+            "type": "string"
+          },
+          "proof": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Proof",
+            "type": "string"
+          },
+          "selected": {
+            "title": "Selected",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "connection_id",
+          "revision",
+          "name",
+          "account",
+          "service",
+          "operation",
+          "description",
+          "effect",
+          "proof",
+          "selected"
+        ],
+        "title": "OperationOption",
+        "type": "object"
+      },
+      "TurnBudget": {
+        "additionalProperties": false,
+        "properties": {
+          "scene": {
+            "enum": [
+              "chat",
+              "work",
+              "expert"
+            ],
+            "title": "Scene",
+            "type": "string"
+          },
+          "currency": {
+            "const": "CNY",
+            "title": "Currency",
+            "type": "string"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "pattern": "^(?:0|[1-9][0-9]{0,11})(?:\\.[0-9]{1,6})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Limit"
+          }
+        },
+        "required": [
+          "scene",
+          "currency"
+        ],
+        "title": "TurnBudget",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "session_id": {
+        "format": "uuid",
+        "title": "Session Id",
+        "type": "string"
+      },
+      "items": {
+        "items": {
+          "$ref": "#/$defs/OperationNeed"
+        },
+        "title": "Items",
+        "type": "array"
+      }
+    },
+    "required": [
+      "session_id",
+      "items"
+    ],
+    "title": "OperationNeeds",
+    "type": "object"
+  },
+  "OperationStop": {
+    "additionalProperties": false,
+    "properties": {
+      "decision_id": {
+        "format": "uuid",
+        "title": "Decision Id",
+        "type": "string"
+      }
+    },
+    "required": [
+      "decision_id"
+    ],
+    "title": "OperationStop",
+    "type": "object"
+  },
   "HandoffRequest": {
     "additionalProperties": false,
     "properties": {

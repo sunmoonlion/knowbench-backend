@@ -33,7 +33,11 @@ def entry_of(event: dict[str, Any]) -> dict[str, Any] | None:
     at = event.get("created_at")
     if kind == "turn/requested":
         # 用户的话只从这里取。Codex 回显的 userMessage 里混着专家每一步的方法原文，不用
-        if payload.get("by", "user") != "user" or not payload.get("text"):
+        if (
+            payload.get("operation_need")
+            or payload.get("by", "user") != "user"
+            or not payload.get("text")
+        ):
             return None
         return {"at": at, "who": "user", "said": clip(payload["text"], TEXT_CHARS)}
     if kind == "task/received":

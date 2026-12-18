@@ -28,11 +28,12 @@ from app.application.ports.workbench import (
 from app.application.workbench import (
     cleanup_observation,
     collaboration_runtime,
+    operation_needs,
     runner_observation,
     turn_recovery,
 )
 from app.application.workbench.catalog import retirement_code
-from app.application.workbench.default_agent import Assignment
+from app.application.workbench.default_agent import Assignment, DefaultAgent
 from app.application.workbench.deliverable_check import DeliverableCheck
 from app.application.workbench.execution_evidence import tool_snapshot, with_family
 from app.application.workbench.execution_plan import (
@@ -614,7 +615,7 @@ class SandboxLink:
                     )
 
     async def prepare_capabilities(
-        self, thread_id: str, *, scene: ExecutionScene
+        self, thread_id: str, *, scene: ExecutionScene, continuation: str | None = None
     ) -> list[dict[str, Any]]:
         if self.runner.capabilities is None:
             return []
@@ -653,6 +654,7 @@ class SandboxLink:
                 str(session["id"]),
                 scene=scene,
                 previous_gateway=gateway or None,
+                **({"continuation": continuation} if continuation else {}),
             )
         self.capability_scopes[thread_id] = prepared.get("scope_id", "")
         config = prepared["config"]
@@ -3079,6 +3081,18 @@ def _note_of(response: dict[str, Any]) -> str | None:
     return None
 
 
+@dataclass(frozen=True)
+class PreparedStart:
+    agent: DefaultAgent
+    link: SandboxLink
+    client: AppServerConnection
+    thread_id: str
+    inputs: list[dict[str, Any]]
+    settings: dict[str, Any]
+    scope: str | None
+    tools: list[str] | None
+
+
 class Runner:
     def __init__(
         self,
@@ -3584,6 +3598,9 @@ class Runner:
                     if self.capabilities and held
                     else []
                 )
+                due = (
+                    await repo.waiting_needs(held) if held and self.capabilities else []
+                )
                 commands = await repo.claim_commands(claimed_by=self.runner_id)
                 lookup = None
                 if (
@@ -3593,6 +3610,13 @@ class Runner:
                 ):
                     lookup = await repo.take_turn_lookup(self.runner_id)
             self.leased = held
+        if due and self.capabilities:
+            for need in due:
+                try:
+                    async with self.stores() as writer:
+                        await operation_needs.schedule(self.capabilities(writer), need)
+                except Exception:
+                    log.exception("Could not check continuation %s", need.id)
         if lookup:
             self.turn_lookup = asyncio.create_task(
                 turn_recovery.recover(self, lookup), name="turn-history"
@@ -3676,6 +3700,7 @@ class Runner:
             error: str | None = None
             uncertain = False
             withheld = False
+            refusal = "model"
             try:
                 async with self.stores() as repo, repo.transaction():
                     try:
@@ -3691,8 +3716,13 @@ class Runner:
                 await self.handle(cmd)
             except Exception as exc:  # noqa: BLE001
                 withheld = (
-                    isinstance(exc, RouteWithheld) and cmd["kind"] == "turn.start"
+                    isinstance(
+                        exc, (RouteWithheld, operation_needs.ContinuationWithheld)
+                    )
+                    and cmd["kind"] == "turn.start"
                 )
+                if isinstance(exc, operation_needs.ContinuationWithheld):
+                    refusal = exc.reason
                 if not withheld:
                     log.exception(
                         "command failed id=%s kind=%s", cmd["id"], cmd["kind"]
@@ -3710,9 +3740,11 @@ class Runner:
                         claimed_at=cmd["claimed_at"],
                         lease_generation=str(cmd["lease_generation"]),
                         error=error,
-                        model_withheld=withheld,
+                        start_withheld=withheld,
                     )
                     if accepted and withheld:
+                        if cmd["payload"].get("operation_need"):
+                            await repo.block_queued_need(cmd["id"], refusal)
                         ev = await repo.append_event(
                             session_id=cmd["session_id"],
                             kind="turn",
@@ -3720,7 +3752,9 @@ class Runner:
                             payload={
                                 "request_id": cmd["payload"]["request_id"],
                                 "command_id": cmd["id"],
-                                "reason": "model_selection_changed",
+                                "reason": "continuation_blocked"
+                                if cmd["payload"].get("operation_need")
+                                else "model_selection_changed",
                             },
                         )
                     elif accepted and error:
@@ -3747,6 +3781,65 @@ class Runner:
 
     # ---- 命令 ----
     async def handle(self, cmd: dict[str, Any]) -> None:
+        try:
+            start = await self._handle_until_turn_start(cmd)
+        except (RouteWithheld, operation_needs.ContinuationWithheld):
+            raise
+        except Exception as exc:
+            if cmd["kind"] != "turn.start" or not cmd["payload"].get("operation_need"):
+                raise
+            if isinstance(exc, WheelHeldByOther):
+                reason = "control"
+            elif isinstance(exc, StaleStateVersion):
+                reason = "replaced"
+            elif isinstance(exc, (ConnectionError, TimeoutError, AppServerError)):
+                reason = "sandbox"
+            else:
+                log.exception("Continuation not prepared for command %s", cmd["id"])
+                reason = "not_loaded"
+            raise operation_needs.ContinuationWithheld(reason) from exc
+        if start is None:
+            return
+        # Once turn/start is attempted a lost response always needs the original receipt.
+        payload, session_id = cmd["payload"], cmd["session_id"]
+        result = await start.agent.start_turn(
+            start.client, start.thread_id, payload, start.inputs, start.settings
+        )
+        turn = _start_receipt(result, start.thread_id)
+        if turn is None:
+            raise RuntimeError("Turn start requires original receipt verification")
+        start.link._remember_turn(start.thread_id, turn["id"])
+        async with self.stores() as repo:
+            async with repo.transaction():
+                current = await repo.get_session(session_id, for_update=True)
+                await repo.require_dispatch(cmd)
+                ev = await repo.append_event(
+                    session_id=session_id,
+                    kind="turn",
+                    event_type="turn/accepted",
+                    payload={
+                        "agent_dispatch": start.agent.assignment.record(),
+                        "execution_tools": start.tools,
+                        "thread_id": start.thread_id,
+                        "command_id": cmd["id"],
+                        "request_id": payload.get("request_id"),
+                        "by": payload.get("by", "user"),
+                        "turn": turn,
+                    },
+                )
+                row = await repo.accepted_request(
+                    str(current["owner_actor_id"]), payload["request_id"]
+                )
+                if row and str(row["command_id"]) == cmd["id"]:
+                    await SessionService(repo).bind_user_interrupt(current, row)
+            await self.publisher.publish(self.publisher.session_channel(session_id), ev)
+        await start.link.record_capability_turn(
+            start.thread_id, turn["id"], start.scope
+        )
+
+    async def _handle_until_turn_start(
+        self, cmd: dict[str, Any]
+    ) -> PreparedStart | None:
         kind, payload, session_id = cmd["kind"], cmd["payload"], cmd["session_id"]
         async with self.stores() as repo:
             session = await repo.get_session(session_id)
@@ -3909,6 +4002,12 @@ class Runner:
         if kind == "turn.interrupt":
             await self._interrupt(cmd, link)
             return
+        if (
+            kind == "turn.start"
+            and payload.get("operation_need")
+            and not session["thread_id"]
+        ):
+            raise operation_needs.ContinuationWithheld("replaced")
         client = await link.ensure_connected()
         if kind == "session.start_thread" or (
             kind == "turn.start" and session["thread_id"] is None
@@ -3920,7 +4019,14 @@ class Runner:
                 session = await repo.get_session(session_id)
         if kind == "turn.start":
             assert agent is not None
-            session = await self._ensure_session_thread(link, client, session)
+            continuation = payload.get("operation_need")
+            if continuation:
+                try:
+                    await link.ensure_thread(session["thread_id"])
+                except Exception as exc:
+                    raise operation_needs.ContinuationWithheld("sandbox") from exc
+            else:
+                session = await self._ensure_session_thread(link, client, session)
             if session["wheel"] != payload["by"]:
                 raise RuntimeError(
                     f"wheel is held by {session['wheel']}; turn by {payload['by']} refused"
@@ -3931,7 +4037,9 @@ class Runner:
             plan = await plan.assigned(agent.assignment, self.stores, session)
             await link.announce(session["thread_id"], plan)
             capability_inputs = await link.prepare_capabilities(
-                session["thread_id"], scene=ExecutionScene.CONVERSATION
+                session["thread_id"],
+                scene=ExecutionScene.CONVERSATION,
+                **({"continuation": continuation} if continuation else {}),
             )
             prepared_scope = link.capability_scopes.get(session["thread_id"])
             execution_tools = (
@@ -3939,7 +4047,9 @@ class Runner:
                 if prepared_scope
                 else None
             )
-            await link.configure_search_scope(session["thread_id"], restricted=False)
+            await link.configure_search_scope(
+                session["thread_id"], restricted=bool(continuation)
+            )
             link.models[session["thread_id"]] = plan.settings["model"]
             async with self.stores() as repo, repo.transaction():
                 current = await repo.get_session(session_id, for_update=True)
@@ -3977,8 +4087,20 @@ class Runner:
                 await require_turn_route(
                     repo, current, agent.assignment, linked=link.sandbox
                 )
+                if continuation:
+                    if not self.capabilities:
+                        raise operation_needs.ContinuationWithheld("runtime")
+                    await operation_needs.require_prepared(
+                        self.capabilities(repo), current, payload, prepared_scope
+                    )
+                # A plain reply can still be verified if the only optional tool
+                # could propose a need. Native history rejects any actual tool item.
                 if (
-                    not prepared_scope
+                    (
+                        not prepared_scope
+                        or execution_tools in ([], [operation_needs.HELPER])
+                    )
+                    and not continuation
                     and not capability_inputs
                     and session["kind"] in ("chat", "work")
                     and link.sandbox.get("codex_version") == CODEX_VERSION
@@ -3986,46 +4108,24 @@ class Runner:
                     await repo.bind_native_turn(
                         cmd,
                         turn_recovery.native_binding(
-                            current, link.sandbox, payload, agent.assignment.record()
+                            current,
+                            link.sandbox,
+                            payload,
+                            agent.assignment.record(),
+                            scope=prepared_scope or None,
+                            tools=execution_tools,
                         ),
                     )
-            result = await agent.start_turn(
-                client, session["thread_id"], payload, capability_inputs, plan.settings
+            return PreparedStart(
+                agent=agent,
+                link=link,
+                client=client,
+                thread_id=session["thread_id"],
+                inputs=capability_inputs,
+                settings=plan.settings,
+                scope=prepared_scope,
+                tools=execution_tools,
             )
-            turn = _start_receipt(result, session["thread_id"])
-            if turn is None:
-                raise RuntimeError("Turn start requires original receipt verification")
-            link._remember_turn(session["thread_id"], turn["id"])
-            async with self.stores() as repo:
-                async with repo.transaction():
-                    current = await repo.get_session(session_id, for_update=True)
-                    await repo.require_dispatch(cmd)
-                    ev = await repo.append_event(
-                        session_id=session_id,
-                        kind="turn",
-                        event_type="turn/accepted",
-                        payload={
-                            "agent_dispatch": agent.assignment.record(),
-                            "execution_tools": execution_tools,
-                            "thread_id": session["thread_id"],
-                            "command_id": cmd["id"],
-                            "request_id": payload.get("request_id"),
-                            "by": payload.get("by", "user"),
-                            "turn": turn,
-                        },
-                    )
-                    row = await repo.accepted_request(
-                        str(current["owner_actor_id"]), payload["request_id"]
-                    )
-                    if row and str(row["command_id"]) == cmd["id"]:
-                        await SessionService(repo).bind_user_interrupt(current, row)
-                await self.publisher.publish(
-                    self.publisher.session_channel(session_id), ev
-                )
-            await link.record_capability_turn(
-                session["thread_id"], turn["id"], prepared_scope
-            )
-            return
         raise RuntimeError(f"unknown command kind {kind}")
 
     async def _verify_interrupt(self, repo: WorkbenchStore, cmd: dict) -> bool:
