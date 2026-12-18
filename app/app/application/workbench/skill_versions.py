@@ -42,6 +42,16 @@ def history(rows) -> dict:
     return dict(
         pin=pin(selected),
         source_url=selected["source_url"],
+        observation=dict(
+            tracking=selected["tracking"],
+            checked_at=selected["checked_at"],
+            last_success=selected["last_success"],
+            issue=selected["check_issue"],
+            commit=selected["observed_commit"],
+            digest=selected["observed_digest"],
+        )
+        if selected["source_url"]
+        else None,
         editions=[
             edition(r)
             for r in sorted(

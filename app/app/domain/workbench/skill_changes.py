@@ -9,7 +9,7 @@ from pydantic import UUID4, Field
 from app.domain.workbench.capabilities import Strict
 from app.domain.workbench.skill_installation import SkillPin
 
-Action = Literal["enable", "disable", "remove", "switch"]
+Action = Literal["enable", "disable", "remove", "switch", "follow", "unfollow"]
 
 
 class SkillSession(Strict):

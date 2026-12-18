@@ -85,7 +85,9 @@ def _item(row, connections, locale):
         revision=row["revision"],
         version=version,
         status=status,
-        attention=bool(
+        has_update=bool(row.get("has_update")),
+        attention=bool(row.get("has_update"))
+        or bool(
             (sync := row.get("mcp_sync"))
             and (
                 sync["pending"]

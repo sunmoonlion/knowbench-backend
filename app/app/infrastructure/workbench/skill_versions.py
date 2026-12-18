@@ -6,9 +6,10 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.workbench.errors import NotFound, StaleStateVersion
+from app.infrastructure.workbench.skill_checks import SkillChecks
 
 
-class SkillVersions:
+class SkillVersions(SkillChecks):
     session: AsyncSession
 
     async def skill_write_lock(self, owner):
@@ -27,7 +28,8 @@ class SkillVersions:
                 """
                 SELECT a.id::text id,a.name,a.status,a.revision,a.detail,a.created_at,
                     i.id::text installation_id,i.revision installation_revision,
-                    i.current_id::text current_id,i.source_url
+                    i.current_id::text current_id,i.source_url,i.tracking,i.checked_at,i.check_issue,i.last_success,
+                    i.observed_commit,i.observed_digest
                 FROM workbench_skill_installations i
                 JOIN workbench_skill_versions v ON v.installation_id=i.id
                 JOIN workbench_capability_assets a ON a.id=v.asset_id
@@ -72,8 +74,8 @@ class SkillVersions:
         if installation is None:
             await self.session.execute(
                 text("""
-                INSERT INTO workbench_skill_installations(id,current_id,source_url)
-                VALUES (:installation,:asset,:url)
+                INSERT INTO workbench_skill_installations(id,current_id,source_url,tracking,due_at)
+                VALUES (:installation,:asset,:url,cast(:url AS text) IS NOT NULL,CASE WHEN cast(:url AS text) IS NOT NULL THEN clock_timestamp() END)
             """),
                 params,
             )
@@ -85,7 +87,12 @@ class SkillVersions:
             text("""
             WITH changed AS (
                 UPDATE workbench_skill_installations i
-                SET current_id=:asset,revision=i.revision+1,updated_at=clock_timestamp()
+                SET current_id=:asset,revision=i.revision+1,updated_at=clock_timestamp(),
+                    tracking=CASE WHEN :action IN ('remove','unfollow') THEN false
+                                  WHEN :action='follow' THEN true ELSE i.tracking END,
+                    checking=NULL,
+                    due_at=CASE WHEN :action IN ('remove','unfollow') THEN NULL
+                                WHEN i.tracking OR :action='follow' THEN clock_timestamp() END
                 FROM workbench_capability_assets a
                 WHERE i.id=:installation AND i.current_id=:previous AND i.revision=:revision
                   AND a.id=:asset AND a.owner_actor_id=:owner

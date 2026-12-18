@@ -3752,7 +3752,9 @@
           "enable",
           "disable",
           "remove",
-          "switch"
+          "switch",
+          "follow",
+          "unfollow"
         ],
         "title": "Action",
         "type": "string"
@@ -3840,7 +3842,9 @@
           "enable",
           "disable",
           "remove",
-          "switch"
+          "switch",
+          "follow",
+          "unfollow"
         ],
         "title": "Action",
         "type": "string"
@@ -3950,7 +3954,9 @@
           "enable",
           "disable",
           "remove",
-          "switch"
+          "switch",
+          "follow",
+          "unfollow"
         ],
         "title": "Action",
         "type": "string"
@@ -8008,6 +8014,16 @@
       "SkillHistory": {
         "additionalProperties": false,
         "properties": {
+          "observation": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SkillObservation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "pin": {
             "$ref": "#/$defs/SkillPin"
           },
@@ -8031,11 +8047,93 @@
           }
         },
         "required": [
+          "observation",
           "pin",
           "source_url",
           "editions"
         ],
         "title": "SkillHistory",
+        "type": "object"
+      },
+      "SkillObservation": {
+        "additionalProperties": false,
+        "properties": {
+          "tracking": {
+            "title": "Tracking",
+            "type": "boolean"
+          },
+          "checked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checked At"
+          },
+          "last_success": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Success"
+          },
+          "issue": {
+            "anyOf": [
+              {
+                "enum": [
+                  "missing",
+                  "unavailable",
+                  "invalid"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Issue"
+          },
+          "commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commit"
+          },
+          "digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Digest"
+          }
+        },
+        "required": [
+          "tracking",
+          "checked_at",
+          "last_success",
+          "issue",
+          "commit",
+          "digest"
+        ],
+        "title": "SkillObservation",
         "type": "object"
       },
       "SkillPin": {

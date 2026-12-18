@@ -107,12 +107,17 @@ if os.environ.get("CELERY_BROKER_URL"):
 import app.tasks.agent_onboarding  # noqa: E402, F401 — expired pairing/install cleanup
 import app.tasks.durable_delivery  # noqa: E402, F401 — shared durable transport
 import app.tasks.ping  # noqa: E402, F401 — register tasks
+import app.tasks.skill_checks  # noqa: E402, F401 — public repository metadata
 
 celery_app.conf.beat_schedule = {
     **(celery_app.conf.beat_schedule or {}),
     "durable-delivery-reconcile": {
         "task": "app.tasks.durable_delivery.pump",
         "schedule": 5.0,
+    },
+    "skill-source-check": {
+        "task": "app.tasks.skill_checks.inspect_source",
+        "schedule": 60.0,
     },
     "agent-onboarding-cleanup": {
         "task": "app.tasks.agent_onboarding.cleanup",

@@ -123,7 +123,17 @@ class SkillEdition(Strict):
     imported_from: Literal["written", "markdown", "zip", "repository"] | None
 
 
+class SkillObservation(Strict):
+    tracking: bool
+    checked_at: datetime | None
+    last_success: datetime | None
+    issue: Literal["missing", "unavailable", "invalid"] | None
+    commit: str | None
+    digest: str | None
+
+
 class SkillHistory(Strict):
+    observation: SkillObservation | None
     pin: SkillPin
     source_url: str | None
     editions: list[SkillEdition]

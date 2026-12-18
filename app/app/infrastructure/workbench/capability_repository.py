@@ -142,7 +142,9 @@ class CapabilityRepositoryMixin(
         # current program per source. Exclude credentials, files and method graphs.
         rows = await self.session.execute(
             text("""
-            SELECT a.id::text AS id, kind, name, a.revision, status, greatest(a.updated_at,i.updated_at) updated_at, detail - 'files' AS detail
+            SELECT a.id::text AS id, kind, name, a.revision, status, greatest(a.updated_at,i.updated_at) updated_at, detail - 'files' AS detail,
+               coalesce(i.tracking AND status='active' AND i.check_issue IS NULL
+                        AND i.observed_digest<>detail->>'digest',false) has_update
               FROM workbench_capability_assets a
               LEFT JOIN workbench_skill_installations i ON i.current_id=a.id
              WHERE owner_actor_id=:owner
@@ -150,7 +152,7 @@ class CapabilityRepositoryMixin(
                     COALESCE(detail#>>'{oauth,protocol}','mcp')='mcp'))
             UNION ALL
             (SELECT DISTINCT ON (source_id) source_id::text, 'program', name, version,
-                    'active', registered_at, '{}'::jsonb
+                    'active', registered_at, '{}'::jsonb,false
                FROM workbench_registry_sources
               WHERE owner_actor_id=:owner AND kind='script' AND withdrawn_at IS NULL
               ORDER BY source_id, version DESC)

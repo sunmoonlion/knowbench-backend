@@ -48,6 +48,7 @@ class Resource(Strict):
         "no_operations",
     ]
     attention: bool = False
+    has_update: bool = False
     changed_at: datetime | None = None
 
 

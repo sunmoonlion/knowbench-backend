@@ -16,10 +16,17 @@ async def preview(svc, owner, asset_id, action, target=None, *, lock=False):
     if (
         action == "enable"
         and head["status"] != "disabled"
-        or action in ("disable", "switch")
+        or action == "disable"
         and head["status"] != "active"
     ):
         raise StaleStateVersion("Review Skill availability")
+    if action in ("follow", "unfollow") and (
+        not head["source_url"]
+        or head["tracking"] == (action == "follow")
+        or action == "follow"
+        and head["status"] != "active"
+    ):
+        raise StaleStateVersion("Check tracking on this repository first")
     target = str(target or asset_id)
     if (target != str(asset_id)) != (action == "switch") or not any(
         r["id"] == target for r in rows
@@ -96,7 +103,7 @@ async def change(svc, owner, asset_id, body):
                     row["detail"]["files"],
                     await repo.skill_package_files(owner, row["id"]),
                 )
-        if body.action != "switch":
+        if body.action in ("enable", "disable", "remove"):
             status = {
                 "enable": "active",
                 "disable": "disabled",

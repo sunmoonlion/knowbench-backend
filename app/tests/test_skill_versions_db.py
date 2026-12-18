@@ -166,8 +166,13 @@ async def test_old_receipt_lookup_cannot_reapply_or_replace_a_decision(db):
         assert {"ref": next_version["id"], "code": "skill_unavailable"} in (
             await svc.selection(OWNER, sid)
         )["issues"]
-        _, remove = await review(svc, first, "remove")
-        await skill_changes.change(svc, OWNER, first["id"], remove)
+        _, retained = await review(svc, first, "switch", next_version)
+        await skill_changes.change(svc, OWNER, first["id"], retained)
+        versions = await repo.skill_editions(OWNER, first["id"])
+        assert skill_versions.current(versions)["id"] == next_version["id"]
+        assert all(row["status"] == "disabled" for row in versions)
+        _, remove = await review(svc, next_version, "remove")
+        await skill_changes.change(svc, OWNER, next_version["id"], remove)
         assert await skill_changes.receipt(repo, OWNER, move.operation_id) == receipt
         with pytest.raises(NotFound):
             await review(svc, first, "enable")
