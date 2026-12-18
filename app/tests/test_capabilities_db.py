@@ -186,13 +186,18 @@ async def test_selection_conflicts_dependencies_disabled_revision_and_method_bou
             await svc.save_selection(
                 OWNER,
                 sid,
-                SelectionPut(revision=selection["revision"], skills=[skill["id"]]),
+                SelectionPut(
+                    revision=selection["revision"],
+                    skill_revisions={skill["id"]: skill["revision"]},
+                ),
             )
         selection = await svc.save_selection(
             OWNER,
             sid,
             SelectionPut(
-                revision=selection["revision"], tools=[key], skills=[skill["id"]]
+                revision=selection["revision"],
+                tools=[key],
+                skill_revisions={skill["id"]: skill["revision"]},
             ),
         )
         result = await svc.prepare(OWNER, sid)
@@ -570,7 +575,7 @@ async def test_new_runner_closes_persisted_scope_without_in_memory_scope(
             SelectionPut(
                 revision=selected["revision"],
                 tools=[key],
-                skills=[skill["id"]],
+                skill_revisions={skill["id"]: skill["revision"]},
             ),
         )
         prepared_scope = await svc.prepare(OWNER, sid)
@@ -681,6 +686,14 @@ async def test_migration_down_up_preserves_existing_sessions(db):
         revisions.append(module)
     async with db() as s:
         conn = await s.connection()
+
+        # Restore a pre-discovery empty conversation. A new pinned snapshot must not be downgraded.
+        await s.execute(
+            text(
+                "UPDATE workbench_capability_selections SET detail=detail-'skill_snapshot' WHERE session_id=:s"
+            ),
+            {"s": sid},
+        )
 
         def cycle(sync):
             with Operations.context(MigrationContext.configure(sync)):

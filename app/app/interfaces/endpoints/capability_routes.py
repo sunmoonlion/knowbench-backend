@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.application.workbench import (
     resource_catalog,
     resource_grants,
+    resource_handoffs,
     resource_history,
     resource_returns,
 )
@@ -65,6 +66,8 @@ from app.domain.workbench.capabilities import (
     CapabilityError,
     ConnectionCreate,
     ConnectionRenew,
+    DiscoverySettings,
+    DiscoveryUpdate,
     SelectionPut,
     SkillCreate,
 )
@@ -101,6 +104,11 @@ from app.domain.workbench.registry_sources import (
 )
 from app.domain.workbench.resource_catalog import PersonalResourcePage, ResourceSearch
 from app.domain.workbench.resource_grants import GrantFilters, Grants
+from app.domain.workbench.resource_handoffs import (
+    HandoffChoice,
+    HandoffReceipt,
+    HandoffRequest,
+)
 from app.domain.workbench.resource_history import (
     UsageDetail,
     UsageFilters,
@@ -505,11 +513,14 @@ async def formal_method_call_history(
 async def renew_connection(
     asset_id: UUID,
     body: ConnectionRenew,
+    handoff: UUID | None = None,
     user: Principal = Depends(get_web_current_user),
     svc=Depends(service),
 ):
     try:
-        return await svc.renew(_actor(user), str(asset_id), body)
+        return await resource_handoffs.maintain(
+            svc, _actor(user), handoff, "mcp", svc.renew, str(asset_id), body
+        )
     except WorkbenchError as exc:
         raise _http(exc) from exc
 
@@ -610,6 +621,105 @@ async def external_receipt(
         raise _http(exc) from exc
 
 
+@router.get(
+    "/workbench/method-skill-center/skill-discovery", response_model=DiscoverySettings
+)
+async def read_discovery(
+    response: Response,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    """The Skill tab shows the defaults for future chat and work sessions."""
+    response.headers["Cache-Control"] = "private, no-store"
+    return await svc.repo.discovery_settings(_actor(user))
+
+
+@router.put(
+    "/workbench/method-skill-center/skill-discovery", response_model=DiscoverySettings
+)
+async def change_discovery(
+    body: DiscoveryUpdate,
+    response: Response,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    """Save a reviewed revision from the Skill tab without touching open sessions."""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await svc.repo.update_discovery(_actor(user), body)
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.post("/workbench/method-skill-center/handoffs", response_model=HandoffReceipt)
+async def begin_maintenance(
+    body: HandoffRequest,
+    response: Response,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    """The conversation panel or a specific permission card opens maintenance."""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await resource_handoffs.issue(svc, _actor(user), body)
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.get(
+    "/workbench/method-skill-center/handoffs/{reference}", response_model=HandoffReceipt
+)
+async def maintenance_progress(
+    reference: UUID,
+    response: Response,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    """The center and original window check the same receipt on return."""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await resource_handoffs.resolve(svc, _actor(user), reference)
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.post(
+    "/workbench/method-skill-center/handoffs/{reference}/cancel",
+    response_model=HandoffReceipt,
+)
+async def cancel_maintenance(
+    reference: UUID,
+    response: Response,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    """The center closes an open request without changing the original selection."""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await resource_handoffs.cancel(svc, _actor(user), reference)
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.post(
+    "/workbench/method-skill-center/handoffs/{reference}/choice",
+    response_model=HandoffReceipt,
+)
+async def record_choice(
+    reference: UUID,
+    body: HandoffChoice,
+    response: Response,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    """The center records an explicitly reviewed version. Does not select it for execution."""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await resource_handoffs.choose(svc, _actor(user), reference, body)
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
 @router.post("/workbench/capabilities/oauth/start")
 async def start_connection_oauth(
     body: OAuthStart,
@@ -663,11 +773,14 @@ async def finish_connection_oauth(
 )
 async def create_connection(
     body: ConnectionCreate,
+    handoff: UUID | None = None,
     user: Principal = Depends(get_web_current_user),
     svc=Depends(service),
 ):
     try:
-        return await svc.create_connection(_actor(user), body)
+        return await resource_handoffs.maintain(
+            svc, _actor(user), handoff, "mcp", svc.create_connection, body
+        )
     except WorkbenchError as exc:
         raise _http(exc) from exc
 
@@ -694,11 +807,14 @@ async def preview_skill_source(
 )
 async def install_skill(
     body: SkillInstall,
+    handoff: UUID | None = None,
     user: Principal = Depends(get_web_current_user),
     svc=Depends(service),
 ):
     try:
-        return await svc.install_skill(_actor(user), body)
+        return await resource_handoffs.maintain(
+            svc, _actor(user), handoff, "skill", svc.install_skill, body
+        )
     except WorkbenchError as exc:
         raise _http(exc) from exc
 
@@ -727,11 +843,14 @@ async def installed_instructions(
 )
 async def create_skill(
     body: SkillCreate,
+    handoff: UUID | None = None,
     user: Principal = Depends(get_web_current_user),
     svc=Depends(service),
 ):
     try:
-        return await svc.create_skill(_actor(user), body)
+        return await resource_handoffs.maintain(
+            svc, _actor(user), handoff, "skill", svc.create_skill, body
+        )
     except WorkbenchError as exc:
         raise _http(exc) from exc
 
@@ -744,6 +863,7 @@ async def create_skill(
 )
 async def create_skill_package(
     request: Request,
+    handoff: UUID | None = None,
     user: Principal = Depends(get_web_current_user),
     svc=Depends(service),
 ):
@@ -754,7 +874,9 @@ async def create_skill_package(
             return Response(status_code=413)
     try:
         body = SkillPackageCreate.model_validate_json(raw)
-        return await svc.create_skill(_actor(user), body, package=True)
+        return await resource_handoffs.maintain(
+            svc, _actor(user), handoff, "skill", svc.create_skill, body, package=True
+        )
     except ValidationError:
         return JSONResponse(
             {"detail": "Invalid Skill package request"}, status_code=422

@@ -10,7 +10,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.domain.workbench.capabilities import default_selection
+from app.domain.workbench.capabilities import DiscoverySettings, default_selection
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
 
 # Both approval routes read the same original decision. Expose no answer token,
@@ -306,8 +306,70 @@ class CapabilityRepositoryMixin:
             raise StaleStateVersion("capability changed; reload before saving")
         return row(result)
 
-    async def capability_initialize(self, owner, session_id):
-        detail = default_selection(await self.capability_assets(owner))
+    async def discovery_settings(self, owner):
+        row = (
+            (
+                await self.session.execute(
+                    text("""
+            SELECT chat,work,revision FROM workbench_skill_discovery WHERE owner_actor_id=:owner ORDER BY revision DESC LIMIT 1
+        """),
+                    {"owner": owner},
+                )
+            )
+            .mappings()
+            .first()
+        )
+        return DiscoverySettings.model_validate(
+            row or {"chat": True, "work": True, "revision": 0}
+        )
+
+    async def update_discovery(self, owner, body):
+        async with self.transaction():
+            await self.session.execute(
+                text("SELECT pg_advisory_xact_lock(hashtextextended(:actor,120))"),
+                {"actor": str(owner)},
+            )
+            prior = (
+                (
+                    await self.session.execute(
+                        text("""
+                SELECT chat,work,revision FROM workbench_skill_discovery WHERE owner_actor_id=:owner AND operation_id=:operation_id
+            """),
+                        {"owner": owner, "operation_id": body.operation_id},
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            updated = DiscoverySettings(
+                chat=body.chat, work=body.work, revision=body.revision + 1
+            )
+            if prior:
+                if dict(prior) != updated.model_dump():
+                    raise IdempotencyConflict(
+                        "Discovery settings differ for this operation"
+                    )
+                return updated
+            if (await self.discovery_settings(owner)).revision != body.revision:
+                raise StaleStateVersion(
+                    "Check the current discovery settings before saving"
+                )
+            await self.session.execute(
+                text("""
+              INSERT INTO workbench_skill_discovery(owner_actor_id,revision,operation_id,chat,work)
+              VALUES (:owner,:revision,:operation_id,:chat,:work)
+            """),
+                {
+                    "owner": owner,
+                    "operation_id": body.operation_id,
+                    **updated.model_dump(),
+                },
+            )
+            return updated
+
+    async def capability_initialize(self, owner, session_id, kind):
+        settings = await self.discovery_settings(owner)
+        detail = default_selection(await self.capability_assets(owner), kind, settings)
         await self.session.execute(
             text("""INSERT INTO workbench_capability_selections
             (session_id,owner_actor_id,detail) VALUES (:s,:o,cast(:d as jsonb))"""),

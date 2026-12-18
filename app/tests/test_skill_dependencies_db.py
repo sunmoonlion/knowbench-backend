@@ -40,6 +40,8 @@ async def test_install_before_connecting_then_bind_current_account_and_revoke(db
             "asset"
         ]["detail"]["dependency_status"][0]["status"] == "connection_required"
         assert await svc.repo.capability_assets(OTHER) == []
+        assert not (await svc.selection(OWNER, sid))["skills"]
+        _, _, sid = await seed(db, root="/home/u/research/auto")
         # Auto discovery includes guidance without granting any connection tools.
         prepared = await svc.prepare(OWNER, sid)
         assert (
@@ -59,7 +61,10 @@ async def test_install_before_connecting_then_bind_current_account_and_revoke(db
             await svc.save_selection(
                 OWNER,
                 sid,
-                SelectionPut(revision=selection["revision"], skills=[skill["id"]]),
+                SelectionPut(
+                    revision=selection["revision"],
+                    skill_revisions={skill["id"]: skill["revision"]},
+                ),
             )
         first = await svc.create_connection(OWNER, body("portable-first-account"))
         second = await svc.create_connection(OWNER, body("portable-second-account"))
@@ -92,7 +97,9 @@ async def test_install_before_connecting_then_bind_current_account_and_revoke(db
             OWNER,
             sid,
             SelectionPut(
-                revision=selection["revision"], skills=[skill["id"]], tools=[second_key]
+                revision=selection["revision"],
+                skill_revisions={skill["id"]: skill["revision"]},
+                tools=[second_key],
             ),
         )
         dependency = selected["available_skills"][0]["detail"]["dependency_status"][0]

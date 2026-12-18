@@ -46,6 +46,7 @@ from app.domain.workbench.capabilities import (
     external_account,
     public_asset,
     require_open_protocol,
+    skill_snapshot,
     tool_key,
 )
 from app.domain.workbench.errors import Forbidden, WorkbenchError
@@ -135,7 +136,7 @@ class Capabilities:
         from app.application.workbench.connection_oauth import ConnectionOAuth
 
         self.oauth = ConnectionOAuth(
-            repo, oauth_providers, oauth_transport, remote, cipher, web_origin
+            self, oauth_providers, oauth_transport, remote, cipher, web_origin
         )
         self.formal_market = formal_market
         self.task_outputs_url = task_outputs_url
@@ -644,18 +645,12 @@ class Capabilities:
             except CapabilityError:
                 operation_unavailable.add(key)
         bindings = detail.get("bindings", {})
-        skill_mode = detail.get(
-            "skill_mode", "explicit" if detail.get("skills") else "auto"
-        )
-        skill_ids = (
-            [
-                a["id"]
-                for a in assets
-                if a["kind"] == "skill" and a["status"] == "active"
-            ]
-            if skill_mode == "auto"
-            else detail.get("skills", [])
-        )
+        snapshot = detail.get("skill_snapshot")
+        trusted = scope is not None or isinstance(snapshot, dict)
+        skill_mode = detail.get("skill_mode", "explicit") if trusted else "explicit"
+        skill_ids = detail.get("skills", []) if trusted else []
+        if not trusted and (detail.get("skill_mode") == "auto" or detail.get("skills")):
+            issues.append({"ref": "skills", "code": "scope_unverified"})
         for key in detail.get("tools", []):
             pair = by_tool.get(key)
             if not pair or pair[0]["status"] != "active":
@@ -668,7 +663,9 @@ class Capabilities:
             asset = by_id.get(key)
             if not asset or asset["kind"] != "skill" or asset["status"] != "active":
                 issues.append({"ref": key, "code": "skill_unavailable"})
-            elif skill_mode == "explicit" and bindings.get(key) != asset["revision"]:
+            elif bindings.get(key) != asset["revision"] or (
+                not scope and (snapshot or {}).get(key) != skill_snapshot(asset)
+            ):
                 issues.append({"ref": key, "code": "revision_changed"})
             elif skill_mode == "explicit" and missing_skill_dependencies(
                 asset, assets, detail.get("tools", [])
@@ -727,6 +724,9 @@ class Capabilities:
             "revision": selected["revision"],
             "tools": detail.get("tools", []),
             "skills": skill_ids,
+            "skill_revisions": {
+                key: bindings[key] for key in skill_ids if key in bindings
+            },
             "formal_methods": formal_methods,
             "delegations": detail.get("delegations", {}) if scope else {},
             "skill_mode": "explicit" if method else skill_mode,
@@ -852,9 +852,16 @@ class Capabilities:
                 )
                 self.operation(asset, tool)
                 chosen.append(by_tool[key])
-            for key in body.skills:
+            skill_pins = {str(k): v for k, v in body.skill_revisions.items()}
+            for key, revision in skill_pins.items():
                 if key not in by_id:
                     raise CapabilityError("Unknown or inaccessible skill")
+                if by_id[key]["revision"] != revision:
+                    from app.domain.workbench.errors import StaleStateVersion
+
+                    raise StaleStateVersion(
+                        "Review the current Skill and version before selecting"
+                    )
                 chosen.append(by_id[key])
             if any(a["status"] != "active" for a in chosen):
                 raise CapabilityError("Selected capability is not active")
@@ -866,7 +873,14 @@ class Capabilities:
                 raise CapabilityError(
                     "Select every required tool before selecting this skill"
                 )
-            detail = body.model_dump(mode="json", exclude={"revision"})
+            detail = body.model_dump(
+                mode="json", exclude={"revision", "skill_revisions"}
+            )
+            detail.update(
+                skill_mode="explicit",
+                skills=list(skill_pins),
+                skill_snapshot={k: skill_snapshot(by_id[k]) for k in skill_pins},
+            )
             detail["bindings"] = {a["id"]: a["revision"] for a in chosen}
             selected = await self.repo.capability_save_selection(
                 owner, session_id, body.revision, detail

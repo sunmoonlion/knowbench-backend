@@ -79,11 +79,7 @@ class OAuthStart(Strict):
     provider_id: str = Field(min_length=1, max_length=64)
     name: str = Field(min_length=1, max_length=100, pattern=r"\S")
     locale: Literal["zh-CN", "en"] = "zh-CN"
-    return_to: str | None = Field(
-        default=None,
-        max_length=500,
-        pattern=r"^/(zh-CN|en)/workbench/(chat/[a-zA-Z0-9-]+|projects/[a-zA-Z0-9-]+/c/[a-zA-Z0-9-]+)$",
-    )
+    handoff_id: UUID | None = None
     connection_id: UUID | None = None
     revision: int | None = Field(default=None, ge=1)
 

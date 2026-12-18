@@ -141,6 +141,7 @@ class Selection(Strict):
     formal_methods: tuple[MethodRef, ...] = Field(default=(), max_length=20)
     delegations: dict[str, ResourceAuthorityRef] = Field(default_factory=dict)
     skill_mode: Literal["auto", "explicit"]
+    skill_revisions: dict[str, int]
     purpose: str
     editable: bool
     applied_revision: int | None

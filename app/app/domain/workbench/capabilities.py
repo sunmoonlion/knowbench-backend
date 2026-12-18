@@ -110,13 +110,31 @@ class SkillCreate(Strict):
         return self
 
 
+class DiscoverySettings(Strict):
+    revision: int = Field(ge=0, strict=True)
+    chat: bool = Field(strict=True)
+    work: bool = Field(strict=True)
+
+
+class DiscoveryUpdate(DiscoverySettings):
+    operation_id: UUID
+
+
+def skill_snapshot(asset):
+    detail = asset["detail"]
+    return {
+        "version": detail["version"],
+        "digest": detail["digest"],
+        "revision": asset["revision"],
+    }
+
+
 class SelectionPut(Strict):
     revision: int = Field(ge=0)
     tools: list[str] = Field(default_factory=list, max_length=50)
-    skills: list[str] = Field(default_factory=list, max_length=10)
+    skill_revisions: dict[UUID, int] = Field(default_factory=dict, max_length=100)
     formal_methods: tuple[MethodRef, ...] = Field(default=(), max_length=20)
     purpose: str = Field(default="", max_length=1000)
-    skill_mode: Literal["auto", "explicit"] = "explicit"
 
     @model_validator(mode="after")
     def unique(self):
@@ -124,14 +142,10 @@ class SelectionPut(Strict):
             self.formal_methods
         ):
             raise ValueError("Select one exact version per formal method")
-        if len(set(self.tools)) != len(self.tools) or len(set(self.skills)) != len(
-            self.skills
-        ):
+        if len(set(self.tools)) != len(self.tools):
             raise ValueError("duplicate selection")
-        if self.skill_mode == "auto" and self.skills:
-            raise ValueError(
-                "Automatic Skill scope cannot include an explicit selection"
-            )
+        if any(v < 1 for v in self.skill_revisions.values()):
+            raise ValueError("Select exact Skill revisions")
         return self
 
 
@@ -199,12 +213,18 @@ def public_asset(asset: dict) -> dict:
     return public
 
 
-def default_selection(assets: list[dict]) -> dict:
+def default_selection(
+    assets: list[dict], kind: str, settings: DiscoverySettings
+) -> dict:
     """Freeze defaults once, when the conversation is created."""
     chosen = [
         a
         for a in assets
-        if a["status"] == "active" and a["default_selected"] and not external_account(a)
+        if kind in ("chat", "work")
+        and a["kind"] == "connection"
+        and a["status"] == "active"
+        and a["default_selected"]
+        and not external_account(a)
     ]
     tools = [
         tool_key(a["id"], t["name"])
@@ -212,10 +232,18 @@ def default_selection(assets: list[dict]) -> dict:
         if a["kind"] == "connection"
         for t in a["detail"].get("tools", [])
     ][:50]
+    discover = (kind == "chat" and settings.chat) or (kind == "work" and settings.work)
+    skills = {
+        a["id"]: skill_snapshot(a)
+        for a in assets
+        if discover and a["kind"] == "skill" and a["status"] == "active"
+    }
     return {
         "tools": tools,
-        "skills": [],
-        "skill_mode": "auto",
+        "skills": list(skills),
+        "skill_snapshot": skills,
+        "skill_mode": "auto" if discover else "explicit",
         "purpose": "",
-        "bindings": {a["id"]: a["revision"] for a in chosen},
+        "bindings": {a["id"]: a["revision"] for a in chosen}
+        | {k: v["revision"] for k, v in skills.items()},
     }

@@ -26,10 +26,11 @@ from app.domain.workbench.capabilities import (
 
 class ConnectionOAuth:
     def __init__(
-        self, repo, providers, transport, remote, cipher, web_origin, *, now=None
+        self, service, providers, transport, remote, cipher, web_origin, *, now=None
     ):
+        self.service = service
         self.repo, self.transport, self.remote, self.cipher = (
-            repo,
+            service.repo,
             transport,
             remote,
             cipher,
@@ -83,6 +84,13 @@ class ConnectionOAuth:
             "redirect": redirect,
         }
         async with self.repo.transaction():
+            if body.handoff_id:
+                from app.application.workbench.resource_handoffs import require_open
+
+                await require_open(self.service, owner, body.handoff_id, "mcp")
+                await self.repo.advance_handoff(
+                    owner, body.handoff_id, "open", "authorizing"
+                )
             if body.connection_id:
                 asset = await self.repo.capability_asset(
                     owner, str(body.connection_id), lock=True
@@ -187,31 +195,62 @@ class ConnectionOAuth:
             protocol=p.protocol,
         ).descriptors()
 
+    def _destination(self, ctx, status, asset_id=None):
+        query = {"kind": "mcp"}
+        if ctx.get("handoff_id"):
+            query["handoff"] = str(ctx["handoff_id"])
+        if asset_id:
+            query["asset"] = str(asset_id)
+        if status != "completed":
+            query["authorization"] = "incomplete" if status == "cancelled" else "check"
+        return f"{self.origin}/{ctx['locale']}/workbench/methods?" + urlencode(query)
+
     async def finish(self, owner, provider_id, state, issuer, code, denied):
         p = self.provider(provider_id)
         require_open_protocol(p.protocol)
+        state_hash = digest(state)
+        fingerprint = digest([issuer, code, denied])
         async with self.repo.transaction():
             tx = await self.repo.consume_connection_oauth(
-                owner, provider_id, digest(state)
+                owner, provider_id, state_hash
             )
-        if not tx:
-            raise CapabilityError("The authorization has expired or was already used")
+            if tx is None:
+                receipt = await self.repo.oauth_receipt(
+                    owner, provider_id, state_hash, fingerprint
+                )
+                if not receipt:
+                    raise CapabilityError(
+                        "The authorization has expired or was already used"
+                    )
+                return self._destination(
+                    receipt, receipt["status"], receipt["asset_id"]
+                )
+            ctx = tx["context"]
+            await self.repo.claim_oauth_callback(
+                owner, provider_id, state_hash, ctx, fingerprint
+            )
+        try:
+            if (
+                issuer is not None
+                and issuer != p.issuer
+                or p.binding() != ctx["binding"]
+                or self.callback(p) != ctx["redirect"]
+            ):
+                raise CapabilityError("The authorization did not complete")
+            if denied:
+                async with self.repo.transaction():
+                    await self.repo.record_oauth_result(owner, state_hash, "cancelled")
+                return self._destination(ctx, "cancelled")
+            if not code:
+                raise CapabilityError("The authorization did not complete")
+            return await self._exchange(owner, p, state, code, tx)
+        except Exception:
+            async with self.repo.transaction():
+                await self.repo.record_oauth_result(owner, state_hash, "unknown")
+            raise
+
+    async def _exchange(self, owner, p, state, code, tx):
         ctx = tx["context"]
-        if (
-            issuer is not None
-            and issuer != p.issuer
-            or p.binding() != ctx["binding"]
-            or self.callback(p) != ctx["redirect"]
-        ):
-            raise CapabilityError("The authorization did not complete")
-        location = f"{self.origin}/{ctx['locale']}/workbench/methods"
-        query = {"kind": "mcp"}
-        if ctx.get("return_to"):
-            query["returnTo"] = ctx["return_to"]
-        if denied:
-            return location + "?" + urlencode({**query, "authorization": "incomplete"})
-        if not code:
-            raise CapabilityError("The authorization did not complete")
         if ctx["connection_id"]:
             async with self.repo.transaction():
                 target = await self.repo.capability_asset(owner, ctx["connection_id"])
@@ -260,6 +299,8 @@ class ConnectionOAuth:
         }
         creds["binding"] = p.binding()
         asset_id = ctx["connection_id"] or str(uuid4())
+        changed = False
+        saved = None
         try:
             async with self.repo.transaction():
                 if ctx["connection_id"]:
@@ -271,7 +312,7 @@ class ConnectionOAuth:
                         or asset["status"] == "disconnected"
                     )
                     if not changed:
-                        await self.repo.capability_update(
+                        saved = await self.repo.capability_update(
                             owner,
                             asset["id"],
                             asset["revision"],
@@ -280,7 +321,7 @@ class ConnectionOAuth:
                             secret=self.encrypt(creds),
                         )
                 else:
-                    await self.repo.capability_insert(
+                    saved = await self.repo.capability_insert(
                         {
                             "id": asset_id,
                             "owner_actor_id": owner,
@@ -292,6 +333,10 @@ class ConnectionOAuth:
                             "request_id": "oauth:" + digest(state),
                             "request_digest": digest(ctx),
                         }
+                    )
+                if saved is not None:
+                    await self.repo.record_oauth_result(
+                        owner, digest(state), "completed", saved
                     )
         except Exception:
             if not ctx["connection_id"]:
@@ -308,7 +353,7 @@ class ConnectionOAuth:
             if asset["status"] == "disconnected":
                 await self.revoke(p, creds)
             raise CapabilityError("The connection changed during authorization")
-        return location + ("?" + urlencode(query) if query else "")
+        return self._destination(ctx, "completed", asset_id)
 
     async def invalidate(self, owner, asset, reason):
         detail = {**asset["detail"], "reauth_reason": reason}

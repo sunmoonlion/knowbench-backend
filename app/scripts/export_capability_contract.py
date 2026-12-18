@@ -17,6 +17,8 @@ from app.domain.workbench.capabilities import (  # noqa: E402
     AssetAction,
     ConnectionCreate,
     ConnectionRenew,
+    DiscoverySettings,
+    DiscoveryUpdate,
     SelectionPut,
     SkillCreate,
     tool_key,
@@ -46,6 +48,11 @@ from app.domain.workbench.read_approvals import (  # noqa: E402
     ReadWithdrawalReceipt,
 )
 from app.domain.workbench.resource_delegation import ResourceDelegation  # noqa: E402
+from app.domain.workbench.resource_handoffs import (  # noqa: E402
+    HandoffChoice,
+    HandoffReceipt,
+    HandoffRequest,
+)
 from app.domain.workbench.resource_permissions import (  # noqa: E402
     ResourceDecision,
     ResourcePage,
@@ -63,6 +70,9 @@ from app.domain.workbench.skill_package import SkillPackageCreate  # noqa: E402
 models = (
     ConnectionCreate,
     OAuthStart,
+    HandoffRequest,
+    HandoffChoice,
+    HandoffReceipt,
     HistoricalAccounts,
     HistoricalSubmissions,
     HistoricalSubmission,
@@ -75,6 +85,8 @@ models = (
     SkillInstall,
     AssetAction,
     SelectionPut,
+    DiscoverySettings,
+    DiscoveryUpdate,
     ActionDecision,
     ReadApproval,
     ReadWithdrawal,
@@ -172,6 +184,7 @@ selection = {
     "revision": 1,
     "tools": [key],
     "skills": [SK],
+    "skill_revisions": {SK: skill["revision"]},
     "skill_mode": "explicit",
     "purpose": "Notify reader",
     "editable": True,

@@ -105,6 +105,10 @@ async def setup(db, *, method=False):
                 step_id=pack["workflow"][0]["step_id"],
                 step_version="1",
             )
+        else:
+            from test_skill_package_db import select_skill
+
+            await select_skill(svc, sid, asset)
         prepared = await svc.prepare(
             OWNER, sid, scene="method" if method else "conversation"
         )

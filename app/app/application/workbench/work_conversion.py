@@ -73,8 +73,9 @@ class WorkConversion:
         if selection["runtime"].get("status") in ("prepared", "applied"):
             raise ProjectBusy("finish the current turn before changing conversations")
         detail = dict(selection["detail"])
-        if detail.get("skill_mode") == "auto":
+        if not isinstance(detail.get("skill_snapshot"), dict):
             detail["skills"] = []
+            detail["skill_snapshot"] = {}
         detail["skill_mode"] = "explicit"
         names = []
         if any(detail.get(k) for k in ("tools", "skills", "formal_methods")):

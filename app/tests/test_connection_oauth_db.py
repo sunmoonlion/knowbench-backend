@@ -333,11 +333,17 @@ async def test_callback_ownership_expiry_pkce_replay_and_account_switch(
         assert (await finish(state)).status_code == 409
         state = await start()
         result = await finish(state)
-        assert (
-            result.status_code == 303
-            and result.headers["location"] == ORIGIN + "/en/workbench/methods?kind=mcp"
+        assert result.status_code == 303 and result.headers["location"].startswith(
+            ORIGIN + "/en/workbench/methods?kind=mcp&asset="
         )
-        assert (await finish(state)).status_code == 409
+        issued = len(provider.grants)
+        repeated = await finish(state)
+        assert (
+            repeated.status_code == 303
+            and repeated.headers["location"] == result.headers["location"]
+        )
+        assert len(provider.grants) == issued
+        assert (await finish(state, code="changed")).status_code == 409
         [row] = (
             await http.post(
                 "/api/workbench/method-skill-center/resources/search",

@@ -37,6 +37,17 @@ def package(request="package-request-1"):
     )
 
 
+async def select_skill(svc, sid, skill):
+    view = await svc.selection(OWNER, sid)
+    return await svc.save_selection(
+        OWNER,
+        sid,
+        SelectionPut(
+            revision=view["revision"], skill_revisions={skill["id"]: skill["revision"]}
+        ),
+    )
+
+
 def token(prepared):
     return prepared["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
         "Authorization"
@@ -58,6 +69,14 @@ async def test_auto_discovery_late_install_lazy_reads_and_owner_isolation(
             "id"
         ]
         other = await svc.create_skill(OTHER, package(), package=True)
+        assert (await svc.selection(OWNER, sid))["skills"] == []
+        assert not (await svc.prepare(OWNER, sid))["config"][
+            "mcp_servers.sunmoon_capabilities"
+        ]["enabled"]
+        _, _, sid = await seed(db, root="/home/u/research/second")
+        assert (await svc.selection(OWNER, sid))["skill_revisions"] == {
+            first["id"]: first["revision"]
+        }
         prepared = await svc.prepare(OWNER, sid)
         assert "Design Agently workflows" in str(prepared["inputs"])
         assert "Read references/guide.md" not in str(prepared["inputs"])
@@ -103,16 +122,25 @@ async def test_auto_discovery_late_install_lazy_reads_and_owner_isolation(
                 svc, sid, auth, {"skill_id": late["id"], "path": "SKILL.md"}
             )
         new = await svc.prepare(OWNER, sid)
-        assert "Newly installed" in str(new["inputs"]) and "LATE_BODY" not in str(
+        assert "Newly installed" not in str(new["inputs"]) and "LATE_BODY" not in str(
             new["inputs"]
         )
         with pytest.raises(Forbidden):
             await read_skill(
                 svc, sid, auth, {"skill_id": first["id"], "path": "SKILL.md"}
             )
-        assert (
+        with pytest.raises(Forbidden):
             await read_skill(
                 svc, sid, token(new), {"skill_id": late["id"], "path": "SKILL.md"}
+            )
+        await select_skill(svc, sid, late)
+        limited = await svc.prepare(OWNER, sid)
+        assert "Newly installed" in str(limited["inputs"]) and "LATE_BODY" not in str(
+            limited["inputs"]
+        )
+        assert (
+            await read_skill(
+                svc, sid, token(limited), {"skill_id": late["id"], "path": "SKILL.md"}
             )
         )["text"] == "LATE_BODY"
 
@@ -123,6 +151,7 @@ async def test_revocation_expiry_recovery_and_explicit_scope(db):
         repo = WorkbenchRepository(s)
         svc = service(repo)
         a = await svc.create_skill(OWNER, package(), package=True)
+        await select_skill(svc, sid, a)
         auth = token(await svc.prepare(OWNER, sid))
     # A new service/repository instance reconstructs the scope from PostgreSQL.
     async with db() as s:
@@ -134,8 +163,16 @@ async def test_revocation_expiry_recovery_and_explicit_scope(db):
         await svc.action(OWNER, a["id"], AssetAction(revision=1, action="disable"))
         with pytest.raises(Forbidden):
             await read_skill(svc, sid, auth, {"skill_id": a["id"], "path": "SKILL.md"})
-        assert (await svc.prepare(OWNER, sid))["inputs"] == []
-        await svc.action(OWNER, a["id"], AssetAction(revision=2, action="enable"))
+        assert not (await svc.prepare(OWNER, sid))["config"][
+            "mcp_servers.sunmoon_capabilities"
+        ]["enabled"]
+        enabled = await svc.action(
+            OWNER, a["id"], AssetAction(revision=2, action="enable")
+        )
+        assert not (await svc.prepare(OWNER, sid))["config"][
+            "mcp_servers.sunmoon_capabilities"
+        ]["enabled"]
+        await select_skill(svc, sid, enabled)
         p = await svc.prepare(OWNER, sid)
         selected = await repo.capability_selection(OWNER, sid)
         expired = {
@@ -152,9 +189,7 @@ async def test_revocation_expiry_recovery_and_explicit_scope(db):
         await svc.save_selection(
             OWNER,
             sid,
-            SelectionPut(
-                revision=selected["revision"], skill_mode="explicit", skills=[]
-            ),
+            SelectionPut(revision=selected["revision"], skill_revisions={}),
         )
         with pytest.raises(Forbidden):
             await read_skill(
@@ -177,8 +212,14 @@ async def test_http_package_import_and_lazy_mcp_read(db):
         assert response.status_code == 201, response.text
         asset = response.json()
         assert {"resources", "content"}.isdisjoint(asset["detail"])
-        catalog = await http.get("/api/workbench/capabilities")
+        assert (await http.get("/api/workbench/capabilities")).status_code == 404
+        catalog = await http.get(
+            "/api/workbench/method-skill-center/installations/skill",
+            params={"asset_id": asset["id"], "revision": asset["revision"]},
+        )
         assert catalog.is_success and "Read references/guide.md" not in catalog.text
+        async with db() as s:
+            await select_skill(service(WorkbenchRepository(s)), sid, asset)
         instructions_url = (
             f"/api/workbench/capabilities/skills/{asset['id']}/instructions"
         )
@@ -264,6 +305,7 @@ async def test_skill_discovery_never_grants_tool_dependencies(db):
         svc = service(WorkbenchRepository(s))
         # No tool can be introduced by text in an archive.
         a = await svc.create_skill(OWNER, package(), package=True)
+        await select_skill(svc, sid, a)
         p = await svc.prepare(OWNER, sid)
         with pytest.raises(Forbidden):
             await request_call(svc, sid, token(p), "shell", {"command": "echo unsafe"})
@@ -295,6 +337,7 @@ async def test_runner_reuses_mcp_subscription_and_refreshes_turn_scope(db):
         async with db() as session:
             svc = service(WorkbenchRepository(session))
             skill = await svc.create_skill(OWNER, package(), package=True)
+            await select_skill(svc, sid, skill)
 
         scopes = []
         for index in range(3):
@@ -352,6 +395,7 @@ async def test_skill_read_cannot_follow_a_turn_change_while_waiting_for_lock(
     async with db() as session:
         svc = service(WorkbenchRepository(session))
         skill = await svc.create_skill(OWNER, package(), package=True)
+        await select_skill(svc, sid, skill)
         before = await svc.prepare(OWNER, sid)
         gateway = token(before)
         args = {"skill_id": skill["id"]}
@@ -397,7 +441,8 @@ async def test_skill_read_cannot_follow_a_turn_change_while_waiting_for_lock(
                     OWNER,
                     sid,
                     SelectionPut(
-                        revision=before["revision"], skills=[replacement["id"]]
+                        revision=before["revision"],
+                        skill_revisions={replacement["id"]: replacement["revision"]},
                     ),
                 )
                 after = await other_svc.prepare(OWNER, sid, previous_gateway=gateway)
@@ -446,6 +491,7 @@ async def test_delayed_runner_ack_cannot_bind_replacement_skill_scope(db):
         async with db() as session:
             svc = service(WorkbenchRepository(session))
             skill = await svc.create_skill(OWNER, package(), package=True)
+            await select_skill(svc, sid, skill)
         await link.prepare_capabilities(thread, scene=ExecutionScene.CONVERSATION)
         first = link.capability_scopes[thread]
         await link.prepare_capabilities(thread, scene=ExecutionScene.CONVERSATION)

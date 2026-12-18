@@ -16,6 +16,8 @@ from app.domain.workbench.capabilities import (
     AssetAction,
     ConnectionCreate,
     ConnectionRenew,
+    DiscoverySettings,
+    DiscoveryUpdate,
     SelectionPut,
     SkillCreate,
 )
@@ -42,6 +44,11 @@ from app.domain.workbench.read_approvals import (
     ReadApproval,
     ReadWithdrawal,
     ReadWithdrawalReceipt,
+)
+from app.domain.workbench.resource_handoffs import (
+    HandoffChoice,
+    HandoffReceipt,
+    HandoffRequest,
 )
 from app.domain.workbench.resource_permissions import (
     ResourceDecision,
@@ -178,6 +185,9 @@ ROOT = Path(__file__).resolve().parents[1]
 MODELS = (
     ConnectionCreate,
     OAuthStart,
+    HandoffRequest,
+    HandoffChoice,
+    HandoffReceipt,
     HistoricalAccounts,
     HistoricalSubmissions,
     HistoricalSubmission,
@@ -190,6 +200,8 @@ MODELS = (
     SkillInstall,
     AssetAction,
     SelectionPut,
+    DiscoverySettings,
+    DiscoveryUpdate,
     ActionDecision,
     ReadApproval,
     ReadWithdrawal,
@@ -230,6 +242,9 @@ async def test_withdrawn_helper_disappears_from_active_gateway_and_cannot_read(
         async with db() as session:
             svc = service(WorkbenchRepository(session), remote)
             skill = await svc.create_skill(OWNER, package(), package=True)
+            from test_skill_package_db import select_skill
+
+            await select_skill(svc, sid, skill)
             scope = await svc.prepare(OWNER, sid)
         gateway_token = token(scope)
         args = {"skill_id": skill["id"]}

@@ -75,11 +75,10 @@
         "title": "Locale",
         "type": "string"
       },
-      "return_to": {
+      "handoff_id": {
         "anyOf": [
           {
-            "maxLength": 500,
-            "pattern": "^/(zh-CN|en)/workbench/(chat/[a-zA-Z0-9-]+|projects/[a-zA-Z0-9-]+/c/[a-zA-Z0-9-]+)$",
+            "format": "uuid",
             "type": "string"
           },
           {
@@ -87,7 +86,7 @@
           }
         ],
         "default": null,
-        "title": "Return To"
+        "title": "Handoff Id"
       },
       "connection_id": {
         "anyOf": [
@@ -121,6 +120,280 @@
       "name"
     ],
     "title": "OAuthStart",
+    "type": "object"
+  },
+  "HandoffRequest": {
+    "additionalProperties": false,
+    "properties": {
+      "operation_id": {
+        "format": "uuid",
+        "title": "Operation Id",
+        "type": "string"
+      },
+      "kind": {
+        "enum": [
+          "mcp",
+          "skill"
+        ],
+        "title": "Kind",
+        "type": "string"
+      },
+      "session_id": {
+        "anyOf": [
+          {
+            "format": "uuid",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Session Id"
+      },
+      "selection_revision": {
+        "anyOf": [
+          {
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Selection Revision"
+      },
+      "task_id": {
+        "anyOf": [
+          {
+            "format": "uuid",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Task Id"
+      },
+      "request_id": {
+        "anyOf": [
+          {
+            "pattern": "^[a-f0-9]{64}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Request Id"
+      },
+      "request_revision": {
+        "anyOf": [
+          {
+            "pattern": "^[a-f0-9]{64}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Request Revision"
+      }
+    },
+    "required": [
+      "operation_id",
+      "kind"
+    ],
+    "title": "HandoffRequest",
+    "type": "object"
+  },
+  "HandoffChoice": {
+    "additionalProperties": false,
+    "properties": {
+      "asset_id": {
+        "format": "uuid",
+        "title": "Asset Id",
+        "type": "string"
+      },
+      "revision": {
+        "minimum": 1,
+        "title": "Revision",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "asset_id",
+      "revision"
+    ],
+    "title": "HandoffChoice",
+    "type": "object"
+  },
+  "HandoffReceipt": {
+    "$defs": {
+      "ReturnLocation": {
+        "additionalProperties": false,
+        "properties": {
+          "task_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "session_id": {
+            "format": "uuid",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
+          "commission_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commission Id"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Id"
+          }
+        },
+        "required": [
+          "task_id",
+          "session_id",
+          "project_id",
+          "commission_id",
+          "request_id"
+        ],
+        "title": "ReturnLocation",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "reference": {
+        "format": "uuid",
+        "title": "Reference",
+        "type": "string"
+      },
+      "kind": {
+        "enum": [
+          "mcp",
+          "skill"
+        ],
+        "title": "Kind",
+        "type": "string"
+      },
+      "expires_at": {
+        "format": "date-time",
+        "title": "Expires At",
+        "type": "string"
+      },
+      "source": {
+        "enum": [
+          "current",
+          "changed",
+          "closed",
+          "expired",
+          "unavailable"
+        ],
+        "title": "Source",
+        "type": "string"
+      },
+      "location": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ReturnLocation"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "status": {
+        "enum": [
+          "open",
+          "authorizing",
+          "cancelled",
+          "unknown",
+          "completed"
+        ],
+        "title": "Status",
+        "type": "string"
+      },
+      "result_revision": {
+        "title": "Result Revision",
+        "type": "integer"
+      },
+      "asset_id": {
+        "anyOf": [
+          {
+            "format": "uuid",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Asset Id"
+      },
+      "asset_revision": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Asset Revision"
+      }
+    },
+    "required": [
+      "reference",
+      "kind",
+      "expires_at",
+      "source",
+      "location",
+      "status",
+      "result_revision",
+      "asset_id",
+      "asset_revision"
+    ],
+    "title": "HandoffReceipt",
     "type": "object"
   },
   "HistoricalAccounts": {
@@ -1047,13 +1320,16 @@
         "title": "Tools",
         "type": "array"
       },
-      "skills": {
-        "items": {
-          "type": "string"
+      "skill_revisions": {
+        "additionalProperties": {
+          "type": "integer"
         },
-        "maxItems": 10,
-        "title": "Skills",
-        "type": "array"
+        "maxProperties": 100,
+        "propertyNames": {
+          "format": "uuid"
+        },
+        "title": "Skill Revisions",
+        "type": "object"
       },
       "formal_methods": {
         "default": [],
@@ -1069,21 +1345,68 @@
         "maxLength": 1000,
         "title": "Purpose",
         "type": "string"
-      },
-      "skill_mode": {
-        "default": "explicit",
-        "enum": [
-          "auto",
-          "explicit"
-        ],
-        "title": "Skill Mode",
-        "type": "string"
       }
     },
     "required": [
       "revision"
     ],
     "title": "SelectionPut",
+    "type": "object"
+  },
+  "DiscoverySettings": {
+    "additionalProperties": false,
+    "properties": {
+      "revision": {
+        "minimum": 0,
+        "title": "Revision",
+        "type": "integer"
+      },
+      "chat": {
+        "title": "Chat",
+        "type": "boolean"
+      },
+      "work": {
+        "title": "Work",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "revision",
+      "chat",
+      "work"
+    ],
+    "title": "DiscoverySettings",
+    "type": "object"
+  },
+  "DiscoveryUpdate": {
+    "additionalProperties": false,
+    "properties": {
+      "revision": {
+        "minimum": 0,
+        "title": "Revision",
+        "type": "integer"
+      },
+      "chat": {
+        "title": "Chat",
+        "type": "boolean"
+      },
+      "work": {
+        "title": "Work",
+        "type": "boolean"
+      },
+      "operation_id": {
+        "format": "uuid",
+        "title": "Operation Id",
+        "type": "string"
+      }
+    },
+    "required": [
+      "revision",
+      "chat",
+      "work",
+      "operation_id"
+    ],
+    "title": "DiscoveryUpdate",
     "type": "object"
   },
   "ActionDecision": {
@@ -4685,6 +5008,13 @@
         "title": "Skill Mode",
         "type": "string"
       },
+      "skill_revisions": {
+        "additionalProperties": {
+          "type": "integer"
+        },
+        "title": "Skill Revisions",
+        "type": "object"
+      },
       "purpose": {
         "title": "Purpose",
         "type": "string"
@@ -4737,6 +5067,7 @@
       "tools",
       "skills",
       "skill_mode",
+      "skill_revisions",
       "purpose",
       "editable",
       "applied_revision",

@@ -60,6 +60,9 @@
       "33333333-3333-4333-8333-333333333333"
     ],
     "skill_mode": "explicit",
+    "skill_revisions": {
+      "33333333-3333-4333-8333-333333333333": 1
+    },
     "purpose": "Notify reader",
     "editable": true,
     "applied_revision": null,
@@ -869,6 +872,9 @@
     ],
     "delegations": {},
     "skill_mode": "explicit",
+    "skill_revisions": {
+      "33333333-3333-4333-8333-333333333333": 1
+    },
     "purpose": "Notify reader",
     "editable": true,
     "applied_revision": null,
@@ -949,7 +955,7 @@
   "FormalModelSelectionPut": {
     "revision": 1,
     "tools": [],
-    "skills": [],
+    "skill_revisions": {},
     "formal_methods": [
       {
         "method_id": "88888888-8888-4888-8888-888888888888",
@@ -957,8 +963,7 @@
         "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
       }
     ],
-    "purpose": "",
-    "skill_mode": "explicit"
+    "purpose": ""
   },
   "FormalMethodInvocation": {
     "request_id": "99999999-9999-4999-8999-999999999999",
@@ -1199,6 +1204,9 @@
       }
     },
     "skill_mode": "explicit",
+    "skill_revisions": {
+      "33333333-3333-4333-8333-333333333333": 1
+    },
     "purpose": "Notify reader",
     "editable": true,
     "applied_revision": null,

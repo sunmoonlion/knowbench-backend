@@ -72,6 +72,7 @@ from app.infrastructure.workbench.model_connections import (
     lock_model_identity,
 )
 from app.infrastructure.workbench.resource_grants import ResourceGrantsRepository
+from app.infrastructure.workbench.resource_handoffs import ResourceHandoffRepository
 from app.infrastructure.workbench.resource_history import ResourceHistoryRepository
 from app.infrastructure.workbench.resource_returns import ResourceReturnRepository
 from app.infrastructure.workbench.script_holds import ScriptHolds, outcome, request_hold
@@ -569,6 +570,7 @@ class WorkbenchRepository(
     ModelConnections,
     ResourceHistoryRepository,
     ResourceReturnRepository,
+    ResourceHandoffRepository,
     ResourceGrantsRepository,
     ExpertContinuityRepositoryMixin,
     CapabilityRepositoryMixin,
@@ -1149,7 +1151,7 @@ class WorkbenchRepository(
                 "origin": origin,
             },
         )
-        await self.capability_initialize(owner_actor_id, sid)
+        await self.capability_initialize(owner_actor_id, sid, kind)
         return sid
 
     async def attach_session_project(self, session_id: str, *, project_id: str) -> None:
