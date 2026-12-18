@@ -1,11 +1,14 @@
 """Review an acquired, frozen revision from the original KnowLab handoff."""
 
+from decimal import Decimal
+
 from app.application.workbench.formal_expert_intake import DIRECTORY
 from app.application.workbench.formal_handoff import INTENT, RECEIPT
 from app.domain.workbench.errors import NotFound, StaleStateVersion
 from app.domain.workbench.formal_execution import host_snapshot
 from app.domain.workbench.formal_expert_match import frozen_scope
 from app.domain.workbench.formal_method_generated import Digest, MethodRef, Strict
+from app.domain.workbench.match_budget import MatchBudget
 from app.domain.workbench.match_requirements import digest
 from app.domain.workbench.ordinary_expert import CONFIRMED, ConsumerPlan
 
@@ -13,6 +16,7 @@ ADOPTED = "task/handoff_version_adopted"
 
 
 class AdoptVersion(Strict):
+    match_budget: MatchBudget
     reference: MethodRef
     review_digest: Digest
 
@@ -91,7 +95,9 @@ async def adopt(service, owner, origin, body):
     async def replay():
         for e in await repo.list_task_events(origin, types=(ADOPTED,)):
             saved = e["payload"]
-            if all(saved[k] == v for k, v in key.items()):
+            if saved["review_digest"] == body.review_digest:
+                if any(saved.get(k) != v for k, v in key.items()):
+                    raise StaleStateVersion("Check the original adoption receipt")
                 return saved
         return None
 
@@ -134,6 +140,7 @@ async def adopt(service, owner, origin, body):
             project_id=str(task["project_id"]),
             question=original["text"],
             idempotency_key="adopt:" + body.review_digest,
+            budget_limit=Decimal(body.match_budget.limit),
             match_contract="knowbench/expert-match/v5",
             reference=body.reference,
             source_session=original.get("source_session"),

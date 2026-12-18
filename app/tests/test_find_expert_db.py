@@ -2,11 +2,13 @@
 
 import os
 import uuid
+from decimal import Decimal
 
 import pytest
 from sqlalchemy import create_engine, inspect, text
 from test_knowbot_test_runs_db import ENV, WORKSPACE
-from test_workbench_ledger_db import OWNER, ROOT, migrate
+from test_schema_readiness import migrate
+from test_workbench_ledger_db import OWNER
 from test_workbench_ledger_db import db as db
 
 from app.application.workbench.find_expert import FindExpertRefused, FindExpertService
@@ -41,6 +43,7 @@ async def test_retired_match_refused_before_directory_session_or_spend(db, versi
                 project_id=str(uuid.uuid4()),
                 question="一份汇总表",
                 idempotency_key="retired-lookup",
+                budget_limit=Decimal("2"),
                 match_contract=f"knowbench/expert-match/v{version}",
             )
         assert (await session.execute(count)).one() == before
@@ -48,21 +51,10 @@ async def test_retired_match_refused_before_directory_session_or_spend(db, versi
 
 def test_the_migration_goes_down_and_up() -> None:
     """20261029_0032：对话加来源；downgrade 删列，再 upgrade 加回来。"""
-    import importlib.util
-
-    from alembic.migration import MigrationContext
-    from alembic.operations import Operations
-
     url = os.environ.get("AGENT_TEST_DATABASE_URL")
     if not url:
         pytest.skip("set AGENT_TEST_DATABASE_URL to run PostgreSQL workbench tests")
     assert url.rsplit("/", 1)[-1].endswith("_tests")
-    path = ROOT / "alembic/versions/20261029_0032_session_origin.py"
-    spec = importlib.util.spec_from_file_location(path.stem, path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    assert module.down_revision == "20261028_0031"
     schema = "wb_test_" + uuid.uuid4().hex
     sync = create_engine(url.replace("postgresql://", "postgresql+psycopg://"))
 
@@ -79,14 +71,24 @@ def test_the_migration_goes_down_and_up() -> None:
         with sync.begin() as connection:
             connection.execute(text(f'CREATE SCHEMA "{schema}"'))
             connection.execute(text(f'SET LOCAL search_path TO "{schema}"'))
-            migrate(connection)
+            migrate(connection, "20261029_0032")
         assert "origin" in columns()
-        for action, present in (("downgrade", False), ("upgrade", True)):
+        for revision, down in (
+            ("20261028_0031", True),
+            ("20261029_0032", False),
+            ("head", False),
+        ):
             with sync.begin() as connection:
                 connection.execute(text(f'SET LOCAL search_path TO "{schema}"'))
-                with Operations.context(MigrationContext.configure(connection)):
-                    getattr(module, action)()
-            assert ("origin" in columns()) is present
+                migrate(connection, revision, downgrade=down)
+                if revision != "head":
+                    assert (
+                        connection.scalar(
+                            text("SELECT version_num FROM alembic_version")
+                        )
+                        == revision
+                    )
+            assert ("origin" in columns()) is not down
     finally:
         with sync.begin() as connection:
             connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
@@ -106,6 +108,7 @@ async def test_named_formal_intake_requires_enabled_owner_before_accessing_regis
                 project_id=str(uuid.uuid4()),
                 question="核对差额",
                 idempotency_key="off-list-expert",
+                budget_limit=Decimal("2"),
                 match_contract="knowbench/expert-match/v5",
                 reference=MethodRef(
                     method_id=uuid.uuid4(), version=1, digest="sha256:" + "a" * 64

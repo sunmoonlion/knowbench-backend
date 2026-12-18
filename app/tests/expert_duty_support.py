@@ -65,6 +65,7 @@ async def verify_period(
     body = {
         "instruction": "Please return a receipt",
         "interval_hours": 1,
+        "match_budget": {"limit": "1.50", "currency": "CNY"},
         "output": output,
     }
     created = await client.put(path + "/duty", json=body)
@@ -138,6 +139,39 @@ async def verify_period(
     assert active != before
     (await client.put(path + "/duty/state", json={"paused": True})).raise_for_status()
     assert (await summary("attention", "paused")) != active
+    assert await trigger() is None
+    # Simulate a migrated, already released duty without an owner-confirmed limit.
+    from sqlalchemy import text
+
+    async with db() as session, session.begin():
+        await session.execute(
+            text("""UPDATE workbench_expert_duties
+          SET config=jsonb_set(config, '{match_budget}', 'null'::jsonb)
+          WHERE origin=:id AND paused"""),
+            {"id": origin},
+        )
+    pending_cap = (await client.get(path + "/duty")).json()
+    assert pending_cap["config"]["match_budget"] is None
+    assert (
+        await client.put(path + "/duty/state", json={"paused": False})
+    ).status_code == 409
+    confirm = path + "/duty/budget"
+    terms = {"match_budget": body["match_budget"], "revision": pending_cap["revision"]}
+    assert (
+        await client.put(
+            confirm, json={**terms, "revision": created.json()["revision"]}
+        )
+    ).status_code == 409
+    assert await trigger() is None
+    accepted = await client.put(confirm, json=terms)
+    assert accepted.status_code == 200, accepted.text
+    assert (
+        accepted.json()["paused"]
+        and accepted.json()["approved"] == pending_cap["approved"]
+    )
+    assert (await client.put(confirm, json=terms)).json() == accepted.json()
+    changed = {**terms, "match_budget": {"currency": "CNY", "limit": "3"}}
+    assert (await client.put(confirm, json=changed)).status_code == 409
     assert await trigger() is None
     (await client.put(path + "/duty/state", json={"paused": False})).raise_for_status()
     (await client.put(path + "/duty/withdrawal", json=release)).raise_for_status()

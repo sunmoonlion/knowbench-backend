@@ -83,7 +83,7 @@ async def test_normal_execution_uses_confirmed_revision_and_per_step_approval(
     ctx = await setup_recursive(db) if nested else await setup_plan(db)
     expert = await register_completed(db, ctx)
     ctx.remote.calls.clear()
-    qualified = {expert.reference, ctx.leaf.reference}
+    qualified = set((expert.reference, ctx.leaf.reference))
     if nested:
         qualified.update(e.reference for e in ctx.experts)
     steps = 4 if nested else 2
@@ -242,9 +242,11 @@ async def test_normal_execution_uses_confirmed_revision_and_per_step_approval(
                                     call["session_id"],
                                     node_key(task, ["first"]),
                                 )
+                                assert parent is not None
                                 auth = await repo.method_authorization(
                                     ctx.owner, parent["id"], lock=True
                                 )
+                                assert auth is not None
                                 await repo.save_method_authorization(
                                     ctx.owner,
                                     call["session_id"],
@@ -355,17 +357,20 @@ async def test_normal_execution_uses_confirmed_revision_and_per_step_approval(
                         row = await repo.call_by_key(
                             ctx.owner, call["session_id"], node_key(task, [name])
                         )
+                        assert row is not None
                         assert row["detail"]["exports"]["outputs"] == {
                             "final_receipt": "test@example.test"
                         }
                         assert row["status"] == "succeeded"
                         scope = await repo.method_authorization(ctx.owner, row["id"])
+                        assert scope is not None
                         assert datetime.fromisoformat(scope["expires_at"]) == deadline
                         child = await repo.call_by_key(
                             ctx.owner,
                             call["session_id"],
                             node_key(task, [name, "first"]),
                         )
+                        assert child is not None
                         assert child["parent_call_id"] == row["id"]
             assert len(model.turn_inputs) == 1
         finally:
@@ -529,6 +534,7 @@ async def selected_match(
                     "question": question,
                     "idempotency_key": "normal-expert-match",
                     **origin,
+                    "match_budget": {"limit": "2", "currency": "CNY"},
                     "match_contract": "knowbench/expert-match/v5",
                 },
             )

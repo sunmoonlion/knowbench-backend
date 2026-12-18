@@ -3,6 +3,7 @@
 import hashlib
 import json
 from datetime import timedelta
+from decimal import Decimal
 from uuid import UUID
 
 from pydantic import Field
@@ -13,10 +14,12 @@ from app.application.workbench.outputs import _basis_echoed, task_ref
 from app.domain.workbench.errors import NotFound, StaleStateVersion
 from app.domain.workbench.formal_execution import host_snapshot
 from app.domain.workbench.formal_method_generated import MethodRef, Strict
+from app.domain.workbench.match_budget import MatchBudget
 from app.domain.workbench.ordinary_expert import CONFIRMED, ConsumerPlan, MaterialPin
 
 
 class DutyConfig(Strict):
+    match_budget: MatchBudget
     instruction: str = Field(
         min_length=1,
         max_length=QUESTION_CHARS - len("\n9999-12-31T23:59:59.999999+00:00"),
@@ -25,6 +28,17 @@ class DutyConfig(Strict):
     interval_hours: int = Field(strict=True, ge=1)
     material_slot: str | None = Field(default=None, min_length=1, max_length=100)
     output: str = Field(min_length=1, max_length=100)
+
+
+class ConfirmDutyBudget(Strict):
+    match_budget: MatchBudget
+    revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+def budget_revision(row):
+    return hashlib.sha256(
+        f"{row['origin']}/{row['state_revision']}".encode()
+    ).hexdigest()
 
 
 class ReleaseOutput(Strict):
@@ -47,6 +61,7 @@ def view(row):
         "origin": str(row["origin"]),
         "current_match": str(row["current_match"]),
         "config": row["config"],
+        "revision": budget_revision(row),
         "approved": row["approved"],
         "paused": row["paused"],
         "next_at": row["next_at"].isoformat(),
@@ -228,12 +243,35 @@ async def withdraw(service, owner, origin, execution_id):
         return view(await repo.duty(origin))
 
 
+async def confirm_budget(service, owner, origin, body: ConfirmDutyBudget):
+    repo = service.repo
+    async with repo.transaction():
+        task = await repo.get_task(origin, owner_actor_id=owner)
+        project = await repo.get_project(
+            str(task["project_id"]), owner_actor_id=owner, for_update=True
+        )
+        row = await repo.duty(origin, lock=True)
+        if not row or project["archived_at"]:
+            raise NotFound("No such duty")
+        confirmed = row["config"]["match_budget"]
+        cap = body.match_budget.model_dump(mode="json")
+        if confirmed == cap:
+            return view(row)
+        if confirmed or not row["paused"] or body.revision != budget_revision(row):
+            raise StaleStateVersion("Check the original periodic matching cap")
+        await repo.confirm_duty_budget(origin, cap)
+        return view(await repo.duty(origin))
+
+
 async def set_paused(service, owner, origin, paused):
     repo = service.repo
     async with repo.transaction():
         await repo.get_task(origin, owner_actor_id=owner)
-        if not await repo.duty(origin, lock=True):
+        row = await repo.duty(origin, lock=True)
+        if not row:
             raise NotFound("No such duty")
+        if not paused and not row["config"]["match_budget"]:
+            raise StaleStateVersion("Confirm the matching cap before resuming")
         await repo.pause_duty(origin, paused)
         return view(await repo.duty(origin))
 
@@ -267,6 +305,9 @@ async def wake(service, owner, origin, period, library):
         ):
             return None
         config, prior = row["config"], row["approved"]
+        if not config["match_budget"]:
+            raise StaleStateVersion("Confirm a matching cap before scheduling")
+        cap = MatchBudget.model_validate(config["match_budget"])
         ref = MethodRef.model_validate(config["reference"])
         subject = await repo.subject_of_actor(owner)
     await check_released_output(library, subject, prior)
@@ -289,6 +330,7 @@ async def wake(service, owner, origin, period, library):
             question=config["instruction"] + "\n" + period.isoformat(),
             idempotency_key=f"duty:{origin}:{period.isoformat()}",
             reference=ref,
+            budget_limit=Decimal(cap.limit),
             match_contract="knowbench/expert-match/v5",
             source_session=task["original_input"]["input"].get("source_session"),
             followup={

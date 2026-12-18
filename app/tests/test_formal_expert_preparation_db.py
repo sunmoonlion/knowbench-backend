@@ -22,10 +22,14 @@ from app.infrastructure.workbench.repository import WorkbenchRepository
 from app.interfaces.http.web import workbench_expert as routes
 
 
+class PreparationRegistry(Registry):
+    methods: SimpleNamespace
+
+
 async def test_prepare_from_browser_rechecks_version_connection_budget_and_revision(
     db, monkeypatch
 ):
-    registry = Registry()
+    registry = PreparationRegistry()
     registry.methods = SimpleNamespace(operations=OperationCatalog((FORMAL_OPERATION,)))
     fake = ScriptedAppServer([json.dumps(proposal(registry))])
     await fake.start()
@@ -101,6 +105,7 @@ async def test_prepare_from_browser_rechecks_version_connection_budget_and_revis
                 json={
                     "idempotency_key": "prepare-question",
                     "question": "需要差异表",
+                    "match_budget": {"limit": "2", "currency": "CNY"},
                     "match_contract": "knowbench/expert-match/v5",
                 },
             )
@@ -282,6 +287,7 @@ async def test_prepare_from_browser_rechecks_version_connection_budget_and_revis
                     "question": "需要逐笔差异表",
                     "revises": tid,
                     "reference": selected["reference"],
+                    "match_budget": {"limit": "2", "currency": "CNY"},
                     "match_contract": "knowbench/expert-match/v5",
                 },
             )
@@ -306,7 +312,7 @@ async def test_prepare_from_browser_rechecks_version_connection_budget_and_revis
 
 
 async def test_edit_boolean_to_number_and_read_back(db, monkeypatch):
-    registry = Registry()
+    registry = PreparationRegistry()
     registry.methods = SimpleNamespace(operations=OperationCatalog(()))
     for old, definition in list(registry.definitions.items()):
         doc = definition.document()
@@ -340,6 +346,7 @@ async def test_edit_boolean_to_number_and_read_back(db, monkeypatch):
                 json={
                     "idempotency_key": "typed-preparation",
                     "question": "需要差异表",
+                    "match_budget": {"limit": "2", "currency": "CNY"},
                     "match_contract": "knowbench/expert-match/v5",
                 },
             )

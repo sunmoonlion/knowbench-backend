@@ -50,6 +50,7 @@ from app.domain.workbench.errors import (
     WorkbenchError,
 )
 from app.domain.workbench.formal_method_generated import MethodRef
+from app.domain.workbench.match_budget import MatchBudget
 from app.domain.workbench.ordinary_expert import MaterialPin
 from app.domain.workbench.supply_prematch import eta_of
 from app.infrastructure.repositories.subscription_index import project_duty
@@ -388,7 +389,7 @@ class FindExpertIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     idempotency_key: str = Field(min_length=8, max_length=128)
     question: str = Field(min_length=1, max_length=2000)
-    budget_limit: Decimal = Field(default=Decimal("2"), gt=0, le=Decimal("100"))
+    match_budget: MatchBudget
     match_contract: Literal["knowbench/expert-match/v5"]
     reference: MethodRef | None = None
     retain_empty: bool = Field(default=False, strict=True)
@@ -490,7 +491,7 @@ async def start_find_expert(
             project_id=project_id,
             question=body.question,
             idempotency_key=body.idempotency_key,
-            budget_limit=body.budget_limit,
+            budget_limit=Decimal(body.match_budget.limit),
             match_contract=body.match_contract,
             reference=body.reference,
             directory_offset=body.directory_offset,
@@ -987,6 +988,22 @@ async def withdraw_duty_output(
             _actor(principal),
             str(task_id),
             str(body.execution_id),
+        )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.put("/find-expert/{task_id}/duty/budget")
+async def confirm_expert_duty_budget(
+    task_id: UUID,
+    body: expert_duties.ConfirmDutyBudget,
+    principal: Principal = Depends(get_web_current_user),
+    session: AsyncSession = Depends(get_db_session),
+):
+    """The owner's periodic work panel can confirm a missing cap without resuming."""
+    try:
+        return await expert_duties.confirm_budget(
+            find_expert_service(session), _actor(principal), str(task_id), body
         )
     except WorkbenchError as exc:
         raise _http(exc) from exc

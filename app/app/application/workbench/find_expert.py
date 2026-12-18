@@ -21,7 +21,6 @@ from app.domain.workbench.ordinary_expert import MaterialPin
 from app.domain.workbench.packs import FIND_EXPERT
 from app.domain.workbench.states import TASK_TERMINAL, TaskState
 
-DEFAULT_BUDGET = Decimal("2")
 QUESTION_CHARS = 2000
 
 
@@ -137,7 +136,7 @@ class FindExpertService:
         project_id: str,
         question: str,
         idempotency_key: str,
-        budget_limit: Decimal = DEFAULT_BUDGET,
+        budget_limit: Decimal,
         match_contract: str | None = None,
         reference: MethodRef | None = None,
         directory_offset: int = 0,
@@ -158,8 +157,8 @@ class FindExpertService:
         text = question.strip()
         if not text or len(text) > QUESTION_CHARS:
             raise FindExpertRefused(f"the question is 1 to {QUESTION_CHARS} characters")
-        if budget_limit <= 0:
-            raise FindExpertRefused("the budget limit is more than zero")
+        if not budget_limit.is_finite() or not 0 < budget_limit <= 100:
+            raise FindExpertRefused("Check the confirmed matching cap")
         if followup is not None or checked_directory is not None:
             if (
                 not reference

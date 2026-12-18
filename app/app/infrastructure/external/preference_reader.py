@@ -8,6 +8,7 @@ from uuid import UUID
 import httpx
 from pydantic import BaseModel, ValidationError
 
+from app.application.dto.budget_default import BudgetDefault, BudgetScene
 from app.application.dto.shared_preferences import Snapshot
 from app.application.dto.visit_contract import PersonalCard, Visit, VisitReceipt
 from app.application.errors.exceptions import (
@@ -62,6 +63,16 @@ async def _request[T: BaseModel](
 
 async def read_snapshot(origin: str, token: str, digest: str) -> Snapshot:
     return await _request(origin, token, digest, "preferences", Snapshot)
+
+
+async def read_budget(
+    origin: str, token: str, digest: str, scene: BudgetScene
+) -> BudgetDefault:
+    path = f"budget-default/{scene}"
+    draft = await _request(origin, token, digest, path, BudgetDefault)
+    if draft.scene != scene:
+        raise ServiceUnavailableError(code="preferences_unavailable")
+    return draft
 
 
 async def read_card(origin: str, token: str, digest: str) -> PersonalCard:

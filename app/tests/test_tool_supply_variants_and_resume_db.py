@@ -58,7 +58,12 @@ from app.domain.workbench.formal_method_execution_generated import (
 )
 from app.domain.workbench.formal_method_generated import MethodRef
 from app.domain.workbench.method_search import PlanningQuery
-from app.domain.workbench.ordinary_expert import ConsumerMethod, ConsumerPlan
+from app.domain.workbench.ordinary_expert import (
+    BusinessAction,
+    ConsumerMethod,
+    ConsumerPlan,
+    ExecutionScope,
+)
 from app.domain.workbench.registry_sources import SourceDraft
 from app.domain.workbench.script_contract_generated import ScriptContainerMeter
 from app.domain.workbench.source_licenses import BusinessCoverageReview
@@ -500,7 +505,7 @@ async def _build_supply_ecosystem(db):
                 sha256=REPORT_SHA,
                 expires_at=datetime.now(UTC) + timedelta(minutes=5),
             ),
-            SimpleNamespace(actor_id=OWNER),
+            principal(OWNER),
             _author_token,
             svc,
         )
@@ -615,6 +620,7 @@ async def _build_supply_ecosystem(db):
         },
     )
     q01_req = FormalMethodExecutionRequest.model_validate(q01_raw)
+    assert q01_req.draft.source is not None
     reviews.append(
         BusinessCoverageReview(
             subject="author",
@@ -841,7 +847,7 @@ async def _build_supply_ecosystem(db):
                 sha256=REPORT_SHA,
                 expires_at=datetime.now(UTC) + timedelta(minutes=5),
             ),
-            SimpleNamespace(actor_id=OWNER),
+            principal(OWNER),
             _author_token,
             svc,
         )
@@ -939,7 +945,7 @@ async def test_slot_source_policy_enforced_in_consumer_plan(db):
             match_task_id=uuid4(),
             preparation_revision=1,
             preview_digest="sha256:" + "a" * 64,
-            resources={"raw_q01": {"scope_id": "sha256:" + "3" * 64}},
+            resources={"raw_q01": ExecutionScope(scope_id="sha256:" + "3" * 64)},
             reference=MethodRef(
                 method_id=uuid4(),
                 version=1,
@@ -954,7 +960,7 @@ async def test_slot_source_policy_enforced_in_consumer_plan(db):
                 ),
             ),
             business_actions={
-                "raw_q01": dict(
+                "raw_q01": BusinessAction(
                     action_id="sha256:" + "1" * 64,
                     scope_id="sha256:" + "2" * 64,
                     operation="execute",
@@ -980,7 +986,7 @@ async def test_slot_source_policy_enforced_in_consumer_plan(db):
             match_task_id=uuid4(),
             preparation_revision=1,
             preview_digest="sha256:" + "a" * 64,
-            resources={"raw_q01": {"scope_id": "sha256:" + "3" * 64}},
+            resources={"raw_q01": ExecutionScope(scope_id="sha256:" + "3" * 64)},
             reference=MethodRef(
                 method_id=uuid4(),
                 version=1,
@@ -995,7 +1001,7 @@ async def test_slot_source_policy_enforced_in_consumer_plan(db):
                 ),
             ),
             business_actions={
-                "raw_q01": dict(
+                "raw_q01": BusinessAction(
                     action_id="sha256:" + "1" * 64,
                     scope_id="sha256:" + "2" * 64,
                     operation="execute",
@@ -1129,8 +1135,8 @@ async def test_cross_account_buyer_executes_supply_variant_with_interrupt_resume
     handoff_submissions: list[dict] = []
 
     class FakeIncubations:
-        async def submit(self, payload: dict):
-            handoff_submissions.append(deepcopy(payload))
+        async def submit(self, request: dict):
+            handoff_submissions.append(deepcopy(request))
             return {
                 "handoff": "author_revision",
                 "request_id": str(uuid4()),
@@ -1278,6 +1284,7 @@ async def test_cross_account_buyer_executes_supply_variant_with_interrupt_resume
                     "reference": v_ref,
                     "question": "请根据我的 2025 年报计算 ROE",
                     "idempotency_key": "buyer-supply-run",
+                    "match_budget": {"limit": "2", "currency": "CNY"},
                     "match_contract": "knowbench/expert-match/v5",
                 },
             )
@@ -1427,6 +1434,7 @@ async def test_cross_account_buyer_executes_supply_variant_with_interrupt_resume
                     "reference": v_ref,
                     "question": "请补充扣非 ROE 口径",
                     "idempotency_key": "buyer-supply-handoff",
+                    "match_budget": {"limit": "2", "currency": "CNY"},
                     "match_contract": "knowbench/expert-match/v5",
                 },
             )

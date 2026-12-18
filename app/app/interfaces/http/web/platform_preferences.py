@@ -5,10 +5,11 @@ from typing import Annotated
 
 from fastapi import APIRouter, Cookie, Depends, Response
 
+from app.application.dto.budget_default import BudgetScene, LocalBudget
 from app.application.dto.shared_preferences import LocalSnapshot, identity_digest
 from app.application.errors.exceptions import ServiceUnavailableError, UnauthorizedError
 from app.domain.security import BrowserSession
-from app.infrastructure.external.preference_reader import read_snapshot
+from app.infrastructure.external.preference_reader import read_budget, read_snapshot
 from app.interfaces.http.middleware.auth import (
     get_web_browser_session,
     web_auth_service,
@@ -19,12 +20,7 @@ router = APIRouter(prefix="/web/v1")
 _cookie = get_settings().browser_profile("web").session_cookie_name
 
 
-@router.get("/preferences")
-async def platform_preferences(
-    response: Response,
-    session: Annotated[BrowserSession, Depends(get_web_browser_session)],
-    sid: str | None = Cookie(default=None, alias=_cookie),
-) -> LocalSnapshot:
+async def _context(response: Response, session: BrowserSession, sid: str | None):
     response.headers["Cache-Control"] = "private, no-store"
     owner = session.principal
     if owner.surface != "web" or not owner.actor_id:
@@ -34,11 +30,36 @@ async def platform_preferences(
     if not audience or not settings.knowservice_internal_url:
         raise ServiceUnavailableError(code="preferences_unconfigured")
     token = await web_auth_service.user_token(sid, audience=audience)
-    snapshot = await read_snapshot(
+    return (
+        owner.actor_id,
         settings.knowservice_internal_url,
         token,
         identity_digest(owner.issuer, owner.subject),
     )
+
+
+@router.get("/budget-default/{scene}")
+async def budget_default(
+    scene: BudgetScene,
+    response: Response,
+    session: Annotated[BrowserSession, Depends(get_web_browser_session)],
+    sid: str | None = Cookie(default=None, alias=_cookie),
+) -> LocalBudget:
+    actor, origin, token, digest = await _context(response, session, sid)
+    value = await read_budget(origin, token, digest, scene)
     if await web_auth_service.get_browser_session(sid) != session:
         raise UnauthorizedError()
-    return LocalSnapshot(actor_id=owner.actor_id, **snapshot.model_dump())
+    return LocalBudget(actor_id=actor, **value.model_dump())
+
+
+@router.get("/preferences")
+async def platform_preferences(
+    response: Response,
+    session: Annotated[BrowserSession, Depends(get_web_browser_session)],
+    sid: str | None = Cookie(default=None, alias=_cookie),
+) -> LocalSnapshot:
+    actor, origin, token, digest = await _context(response, session, sid)
+    snapshot = await read_snapshot(origin, token, digest)
+    if await web_auth_service.get_browser_session(sid) != session:
+        raise UnauthorizedError()
+    return LocalSnapshot(actor_id=actor, **snapshot.model_dump())

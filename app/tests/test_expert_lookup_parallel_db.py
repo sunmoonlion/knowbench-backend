@@ -3,6 +3,7 @@
 import asyncio
 import json
 import uuid
+from decimal import Decimal
 
 from test_expert_lookup_lane_db import lookup_owner, lookup_service
 from test_workbench_ledger_db import OWNER
@@ -113,6 +114,7 @@ async def test_lookup_has_its_own_thread_environment_budget_and_completion(db):
             repo = WorkbenchRepository(s)
             pid = str((await repo.get_session(sid))["project_id"])
             find = await lookup_service(repo).start(
+                budget_limit=Decimal("2"),
                 match_contract="knowbench/expert-match/v5",
                 owner_actor_id=OWNER,
                 project_id=pid,

@@ -1,6 +1,7 @@
 import asyncio
 import json
 from copy import deepcopy
+from decimal import Decimal
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -158,6 +159,7 @@ async def test_project_match_compares_pins_and_confirms_once(db, monkeypatch):
                     project_id=project,
                     question="需要差异表",
                     idempotency_key="formal-project-round",
+                    budget_limit=Decimal("2"),
                     match_contract="knowbench/expert-match/v5",
                 )
 
@@ -282,6 +284,7 @@ async def test_project_match_compares_pins_and_confirms_once(db, monkeypatch):
                 reference=pins[0],
                 revises=tid,
                 idempotency_key="formal-revision-2",
+                budget_limit=Decimal("2"),
                 match_contract="knowbench/expert-match/v5",
             )
             assert (await finder.result(OWNER, tid))["superseded_by"] == revision[
@@ -300,6 +303,7 @@ async def test_project_match_compares_pins_and_confirms_once(db, monkeypatch):
                     question="另一版本",
                     revises=tid,
                     idempotency_key="concurrent-revision",
+                    budget_limit=Decimal("2"),
                     match_contract="knowbench/expert-match/v5",
                 )
         with pytest.raises(StaleStateVersion, match="revised"):
@@ -353,10 +357,17 @@ async def test_web_intake_empty_directory_starts_no_model_and_named_match_reopen
             url = f"/api/workbench/projects/{project}/find-expert"
             body = {
                 "question": "差异表",
-                "budget_limit": "2",
                 "idempotency_key": "formal-route-1",
+                "match_budget": {"limit": "2", "currency": "CNY"},
                 "match_contract": "knowbench/expert-match/v5",
             }
+            old = {k: v for k, v in body.items() if k != "match_budget"}
+            assert (await client.post(url, json=old)).status_code == 422
+            legacy = {**old, "budget_limit": "2"}
+            assert (await client.post(url, json=legacy)).status_code == 422
+            for limit in ("0", "-1", "101", "0.0000001"):
+                bad = {**body, "match_budget": {"limit": limit, "currency": "CNY"}}
+                assert (await client.post(url, json=bad)).status_code == 422
             empty = await client.post(url, json=body)
             assert empty.status_code == 201 and empty.json()["empty"] is True
             assert empty.json()["next"] is None
@@ -442,6 +453,7 @@ async def test_end_verified_no_match_is_durable_and_fences_revisions(db, monkeyp
         start = {
             "question": "需要差异表",
             "idempotency_key": "no-match-history",
+            "match_budget": {"limit": "2", "currency": "CNY"},
             "match_contract": "knowbench/expert-match/v5",
         }
         async with AsyncClient(
@@ -567,6 +579,7 @@ async def test_remaining_candidate_can_be_selected_after_withdrawal(db, monkeypa
                 json={
                     "question": "需要差异表",
                     "idempotency_key": "withdraw-one-match",
+                    "match_budget": {"limit": "2", "currency": "CNY"},
                     "match_contract": "knowbench/expert-match/v5",
                 },
             )

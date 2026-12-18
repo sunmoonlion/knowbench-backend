@@ -130,18 +130,16 @@ async def test_empty_intake_temporary_plan_runs_only_after_confirmation(
             # A new planning Task continues the work. The final deterministic
             # call retains the link, without creating another AI attempt.
             planning_id = a.json()["planning_task"]
-            planning = (await repo.latest_task_payload(planning_id, "task/received"))[
-                "agent_dispatch"
-            ]
-            origin = (
-                await repo.latest_task_payload(planning["work_id"], "agent/assigned")
-            )["agent_dispatch"]
-            execution = (await repo.latest_task_payload(tid, "task/received"))[
-                "agent_dispatch"
-            ]
-            intake = (
-                await repo.latest_task_payload(planning["work_id"], "task/received")
-            )["agent_dispatch"]
+
+            async def load_dispatch(task_id, event):
+                fact = await repo.latest_task_payload(task_id, event)
+                assert fact is not None
+                return fact["agent_dispatch"]
+
+            planning = await load_dispatch(planning_id, "task/received")
+            origin = await load_dispatch(planning["work_id"], "agent/assigned")
+            execution = await load_dispatch(tid, "task/received")
+            intake = await load_dispatch(planning["work_id"], "task/received")
             assert intake["work_id"] == planning["work_id"]
             assert "ai_role" not in intake and "participant_id" not in intake
             assert "ai_role" not in planning and "ai_role" not in execution
@@ -296,6 +294,7 @@ async def test_empty_intake_temporary_plan_runs_only_after_confirmation(
                 "retain_empty": True,
                 "idempotency_key": "a-second-run",
                 "question": "Another receipt",
+                "match_budget": {"limit": "2", "currency": "CNY"},
                 "match_contract": "knowbench/expert-match/v5",
             },
         )
@@ -709,6 +708,7 @@ async def test_catalog_inspection_is_settled_and_resumed_before_user_confirmatio
             repo = WorkbenchRepository(session)
             tid = current["planning_task"]
             saved = await repo.latest_task_payload(tid, "planning/node_assessed")
+            assert saved is not None
             assert saved["shown"] == ["m1"] and saved["turns"] == 1
             attempts = await repo.list_attempts(tid)
             assert len(attempts) == 2 and all(

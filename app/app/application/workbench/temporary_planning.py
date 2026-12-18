@@ -1,7 +1,6 @@
 """Bounded planning in the owner's project. Accepting a sketch never dispatches its methods."""
 
 import json
-from decimal import Decimal
 from typing import Literal
 from uuid import UUID
 
@@ -470,7 +469,7 @@ async def start(service, owner, task_id, command, *, library=None, token=None):
                     "origin_task": task_id,
                     **({"authorized_column_probe": probe["result"]} if probe else {}),
                 },
-                budget_limit=Decimal("2"),
+                # The continuation shares the confirmed commission cap.
             )
             made = await Ledger(repo).handover(
                 req, owner_actor_id=owner, continuation_of=task_id

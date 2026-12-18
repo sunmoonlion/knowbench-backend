@@ -19,6 +19,7 @@ from app.infrastructure.workbench.repository import WorkbenchRepository
 from app.interfaces.http.web import workbench_expert
 
 BODY = {
+    "match_budget": {"limit": "2", "currency": "CNY"},
     "match_contract": "knowbench/expert-match/v5",
     "question": "核对这份文件里的条款",
     "idempotency_key": "find-retry-001",
@@ -64,6 +65,27 @@ async def counts(db):
                 )
             ]
         )
+
+
+async def test_only_explicit_valid_match_budget_can_create_work(make_client, db):
+    async with make_client(A) as http:
+        env = await machine(http)
+        pid = (await project(http, env)).json()["id"]
+        url = f"/api/workbench/projects/{pid}/find-expert"
+        before = await counts(db)
+        base = {k: v for k, v in BODY.items() if k != "match_budget"}
+        for changes in (
+            {},
+            {"budget_limit": "2"},
+            {"budget_limit": "2", "match_budget": BODY["match_budget"]},
+            {"match_budget": {"currency": "USD", "limit": "2"}},
+            {"match_budget": {"currency": "CNY", "limit": "0"}},
+            {"match_budget": {"currency": "CNY", "limit": "100.000001"}},
+            {"match_budget": {"currency": "CNY", "limit": "0.0000001"}},
+        ):
+            reply = await http.post(url, json=base | changes)
+            assert reply.status_code == 422, reply.text
+        assert await counts(db) == before
 
 
 async def test_retry_returns_the_original_task_session_and_only_one_command(
@@ -119,7 +141,9 @@ async def test_exact_retry_of_a_pre_upgrade_request_finds_the_existing_task(
         replay = await http.post(url, json=BODY)
         assert replay.status_code == 201 and replay.json() == first.json()
         assert (
-            await http.post(url, json=BODY | {"budget_limit": "4"})
+            await http.post(
+                url, json=BODY | {"match_budget": {"currency": "CNY", "limit": "4"}}
+            )
         ).status_code == 409
         assert await counts(db) == before
         # Without either a current key or the sealed receipt, do not infer an
@@ -146,7 +170,9 @@ async def test_changed_budget_conflicts_without_creating_an_empty_session(
         url = f"/api/workbench/projects/{pid}/find-expert"
         assert (await http.post(url, json=BODY)).status_code == 201
         before = await counts(db)
-        changed = await http.post(url, json=BODY | {"budget_limit": "3"})
+        changed = await http.post(
+            url, json=BODY | {"match_budget": {"currency": "CNY", "limit": "3"}}
+        )
         assert changed.status_code == 409
         assert changed.json()["code"] == "idempotency_conflict"
         assert await counts(db) == before

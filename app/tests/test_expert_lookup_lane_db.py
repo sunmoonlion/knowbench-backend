@@ -65,6 +65,7 @@ async def test_lookup_runs_beside_analysis_but_each_lane_remains_serial(db, wait
             )
         svc = lookup_service(repo)
         find = await svc.start(
+            budget_limit=Decimal("2"),
             match_contract="knowbench/expert-match/v5",
             owner_actor_id=OWNER,
             project_id=pid,
@@ -77,6 +78,7 @@ async def test_lookup_runs_beside_analysis_but_each_lane_remains_serial(db, wait
         assert (await repo.get_session(find["session_id"]))["wheel"] == "runtime"
         next_work = await execution(repo, pid, "work-lane-next")
         next_find = await svc.start(
+            budget_limit=Decimal("2"),
             match_contract="knowbench/expert-match/v5",
             owner_actor_id=OWNER,
             project_id=pid,
@@ -119,6 +121,7 @@ async def test_lookup_does_not_block_execution_or_interactive_work(db):
         repo = WorkbenchRepository(s)
         pid = str((await repo.get_session(sid))["project_id"])
         find = await lookup_service(repo).start(
+            budget_limit=Decimal("2"),
             match_contract="knowbench/expert-match/v5",
             owner_actor_id=OWNER,
             project_id=pid,
@@ -131,10 +134,8 @@ async def test_lookup_does_not_block_execution_or_interactive_work(db):
         await SessionService(repo).assert_user_may_drive(sid, owner_actor_id=OWNER)
         work = await Ledger(repo).handover(handover(sid), owner_actor_id=OWNER)
         assert work["queued_behind"] is None
-        assert (
-            str((await repo.active_task_of_project(pid, lane="lookup"))["id"])
-            == find["task_id"]
-        )
+        active = await repo.active_task_of_project(pid, lane="lookup")
+        assert active is not None and str(active["id"]) == find["task_id"]
 
 
 async def test_legacy_lookup_queued_behind_analysis_recovers_via_ledger(db):
@@ -159,10 +160,8 @@ async def test_legacy_lookup_queued_behind_analysis_recovers_via_ledger(db):
         task = await repo.get_task(pending["task_id"])
         assert task["state"] == "CANCELLED"
         assert not await repo.list_attempts(pending["task_id"])
-        assert (
-            str((await repo.active_task_of_project(pid, lane="execution"))["id"])
-            == work["task_id"]
-        )
+        active = await repo.active_task_of_project(pid, lane="execution")
+        assert active is not None and str(active["id"]) == work["task_id"]
 
 
 async def test_client_context_cannot_select_the_lookup_lane(db):
@@ -200,6 +199,7 @@ async def test_concurrent_lookup_submissions_take_only_one_lane_slot(db):
     async def submit(key):
         async with db() as s:
             return await lookup_service(WorkbenchRepository(s)).start(
+                budget_limit=Decimal("2"),
                 match_contract="knowbench/expert-match/v5",
                 owner_actor_id=OWNER,
                 project_id=pid,

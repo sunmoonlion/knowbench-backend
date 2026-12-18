@@ -34,6 +34,14 @@ class ExpertContinuityRepositoryMixin:
             {"id": origin, "pin": json.dumps(pin) if pin is not None else None},
         )
 
+    async def confirm_duty_budget(self, origin, budget):
+        await self.session.execute(
+            text("""UPDATE workbench_expert_duties
+            SET config=jsonb_set(config, '{match_budget}', CAST(:budget AS jsonb))
+            WHERE origin=:origin AND paused AND config->'match_budget'='null'::jsonb"""),
+            {"origin": origin, "budget": json.dumps(budget)},
+        )
+
     async def pause_duty(self, origin, paused):
         await self.session.execute(
             text("""UPDATE workbench_expert_duties
