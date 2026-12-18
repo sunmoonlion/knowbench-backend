@@ -12,7 +12,11 @@ from app.domain.workbench.capabilities import (
     external_account,
     tool_key,
 )
-from app.domain.workbench.tool_registry import ToolRegistration, connection_source
+from app.domain.workbench.tool_registry import (
+    ToolRegistration,
+    connection_source,
+    operation_held,
+)
 
 LIMIT = 50
 Mode = Literal["chat", "work"]
@@ -66,6 +70,8 @@ class DefaultReceipt(Strict):
 
 
 def reviewed_operation(catalog, asset, tool):
+    if operation_held(asset, tool["name"]):
+        raise CapabilityError("Check this operation before using it")
     return catalog.require(
         ToolRegistration.discover(
             connection_source(asset), asset["detail"]["url"], tool

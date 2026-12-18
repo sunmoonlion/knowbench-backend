@@ -77,7 +77,6 @@ class AssetAction(Strict):
         "enable",
         "disable",
         "disconnect",
-        "refresh",
         "remove",
     ]
 
@@ -197,7 +196,8 @@ def public_asset(asset: dict) -> dict:
     public = {
         k: v
         for k, v in asset.items()
-        if k not in {"secret", "request_id", "request_digest", "owner_actor_id"}
+        if k
+        not in {"secret", "request_id", "request_digest", "owner_actor_id", "mcp_sync"}
     }
 
     if asset["kind"] == "connection":

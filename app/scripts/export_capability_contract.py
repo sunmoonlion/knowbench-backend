@@ -42,6 +42,11 @@ from app.domain.workbench.formal_method_calls import (  # noqa: E402
     FormalMethodInvocation,
     FormalMethodInvocations,
 )
+from app.domain.workbench.mcp_refresh import (  # noqa: E402
+    RefreshPage,
+    RefreshReceipt,
+    RefreshRequest,
+)
 from app.domain.workbench.operation_defaults import (  # noqa: E402
     DefaultChange,
     DefaultReceipt,
@@ -89,6 +94,9 @@ models = (
     SkillSourcePreview,
     SkillInstall,
     AssetAction,
+    RefreshRequest,
+    RefreshPage,
+    RefreshReceipt,
     SelectionPut,
     DiscoverySettings,
     DiscoveryUpdate,

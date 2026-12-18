@@ -9,6 +9,7 @@ from pydantic import Field
 from app.domain.workbench.capabilities import Strict
 from app.domain.workbench.formal_method_admission_generated import FormalMethodSource
 from app.domain.workbench.formal_method_generated import MethodRef
+from app.domain.workbench.mcp_refresh import AffectedSession, RefreshReceipt
 from app.domain.workbench.method_capabilities import (
     AccessRequirement,
     McpRequirement,
@@ -112,10 +113,12 @@ class DependencyOption(Strict):
 class OperationEvidence(Strict):
     descriptor_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
     effect: Literal["read", "write", "send"] | None
-    eligibility: Literal["active", "inactive", "unverified"]
+    eligibility: Literal["active", "inactive", "unverified", "held"]
 
 
 class InstallationView(Strict):
+    refresh: RefreshReceipt | None = None
+    affected_sessions: list[AffectedSession] = Field(default_factory=list)
     operation_evidence: dict[str, OperationEvidence]
     asset: Asset | None
     services: list[Service]

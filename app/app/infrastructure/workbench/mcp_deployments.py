@@ -233,47 +233,11 @@ async def change(
     )
 
 
-async def stage_page(db, spec, attempt, number, batch, cursor):
-    from app.domain.workbench.capabilities import CapabilityError
-    from app.domain.workbench.tool_registry import ToolRegistration
+async def record_public_page(db, spec, attempt, number, batch, cursor):
+    from app.infrastructure.workbench.mcp_discovery import stage_page
 
     async with db.begin():
-        run = await one(
-            db,
-            """SELECT status FROM workbench_mcp_discoveries WHERE id=:id FOR UPDATE""",
-            id=attempt,
-        )
-        if not run or run.status != "fetching":
-            raise CapabilityError("This listing has already closed")
-        await db.execute(
-            text("""INSERT INTO workbench_mcp_pages(discovery_id,page_number,cursor_digest,item_count)
-          VALUES(:attempt,:page,:cursor,:count)"""),
-            dict(
-                attempt=attempt,
-                page=number,
-                cursor=digest(cursor) if cursor else None,
-                count=len(batch),
-            ),
-        )
-        if batch:
-            definitions = [
-                ToolRegistration.discover("mcp", spec.url, item) for item in batch
-            ]
-            await db.execute(
-                text("""INSERT INTO workbench_mcp_definitions
-              (discovery_id,page_number,native_name,descriptor_digest,descriptor)
-              VALUES (:run,:page,:name,:digest,cast(:descriptor as jsonb))"""),
-                [
-                    dict(
-                        run=attempt,
-                        page=number,
-                        name=d.name,
-                        digest=d.descriptor_digest,
-                        descriptor=d.descriptor_json,
-                    )
-                    for d in definitions
-                ],
-            )
+        await stage_page(db, spec, attempt, number, batch, cursor)
 
 
 async def verify(db, settings, ack):
@@ -284,6 +248,7 @@ async def verify(db, settings, ack):
         CapabilityError,
         CapabilityReauthRequired,
     )
+    from app.domain.workbench.mcp_refresh import fingerprint
     from app.infrastructure.workbench.capability_mcp import RemoteMcp
 
     spec = registry(settings).get(ack.service_id)
@@ -321,9 +286,11 @@ async def verify(db, settings, ack):
     count = None
     try:
         tools = await RemoteMcp((spec.url,)).discover(
-            spec.url, None, record_page=partial(stage_page, db, spec, ack.attempt)
+            spec.url,
+            None,
+            record_page=partial(record_public_page, db, spec, ack.attempt),
         )
-        content = digest(sorted(tools, key=lambda t: t["name"]))
+        content = fingerprint(tools)
         count = len(tools)
         result = "complete"
     except CapabilityReauthRequired:

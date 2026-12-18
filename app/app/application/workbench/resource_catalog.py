@@ -67,7 +67,15 @@ def _item(row, connections):
         revision=row["revision"],
         version=version,
         status=status,
-        attention=status
+        attention=bool(
+            (sync := row.get("mcp_sync"))
+            and (
+                sync["pending"]
+                or sync["held"]
+                or sync["status"] in ("incomplete", "stale", "unknown")
+            )
+        )
+        or status
         in ("reauth_required", "disconnected", "missing_dependency", "no_operations"),
         changed_at=row["updated_at"],
     )

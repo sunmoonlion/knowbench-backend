@@ -11,6 +11,7 @@ from app.domain.workbench.tool_registry import (
     ToolRegistry,
     connection_registration,
     connection_source,
+    operation_held,
 )
 
 
@@ -33,7 +34,7 @@ def mcp_catalog(url: str, tools: list[dict], *, protocol="mcp") -> ToolRegistry:
     return ToolRegistry.snapshot(protocol, url, tools)
 
 
-def operation_evidence(catalog, asset):
+def operation_evidence(catalog, asset, original):
     """Only an exact platform policy match can describe an operation's effect."""
     if not asset or asset["kind"] != "connection":
         return {}
@@ -51,6 +52,8 @@ def operation_evidence(catalog, asset):
             "effect": effect,
             "eligibility": "inactive"
             if asset["status"] != "active"
+            else "held"
+            if operation_held(original, tool["name"])
             else "active"
             if effect
             else "unverified",

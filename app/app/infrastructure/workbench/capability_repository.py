@@ -14,6 +14,7 @@ from app.domain.workbench.capabilities import DiscoverySettings, default_selecti
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
 from app.domain.workbench.operation_defaults import initial_operations
 from app.domain.workbench.tool_operations import OperationCatalog
+from app.infrastructure.workbench.mcp_refresh import RefreshRepository
 from app.infrastructure.workbench.operation_defaults import DefaultRepository
 
 # Both approval routes read the same original decision. Expose no answer token,
@@ -89,7 +90,7 @@ def row(value):
     return result
 
 
-class CapabilityRepositoryMixin(DefaultRepository):
+class CapabilityRepositoryMixin(DefaultRepository, RefreshRepository):
     default_catalog: OperationCatalog
     session: AsyncSession
     transaction: Callable[[], AbstractAsyncContextManager[Any]]
@@ -181,7 +182,15 @@ class CapabilityRepositoryMixin(DefaultRepository):
         ]
         if connections:
             directory = await self.personal_mcp_services(owner, lock=lock)
+            states = await self.refresh_states(owner, connections)
             for v in connections:
+                sync = states.get(v["id"])
+                if (
+                    sync
+                    and (sync["publication_revision"] or sync["revision"])
+                    == v["revision"]
+                ):
+                    v["mcp_sync"] = sync
                 if not current_service(directory, v["detail"]):
                     v["status"] = "disabled"
                     v["detail"] = {**v["detail"], "service_unavailable": True}

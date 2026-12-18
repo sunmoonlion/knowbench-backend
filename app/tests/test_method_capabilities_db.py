@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from uuid import uuid4
 
 import pytest
 from call_receipt_support import scan
@@ -20,6 +21,7 @@ from tool_invocation_support import (
 )
 
 from app.application.workbench.ledger import Ledger
+from app.application.workbench.mcp_refresh import refresh
 from app.domain.workbench.ai_roles import NO_AI
 from app.domain.workbench.capabilities import (
     AssetAction,
@@ -29,6 +31,7 @@ from app.domain.workbench.capabilities import (
     tool_key,
 )
 from app.domain.workbench.errors import Forbidden
+from app.domain.workbench.mcp_refresh import RefreshRequest
 from app.domain.workbench.packs import BUILTIN_PACKS, SMOKE
 from app.domain.workbench.states import TaskState
 from app.infrastructure.workbench.repository import WorkbenchRepository
@@ -151,7 +154,9 @@ async def test_refresh_of_required_connection_still_blocks_method_step(db):
     sid, _, _, conn, _, _, _, _, remote = await setup_method(db)
     async with db() as s:
         svc = service(WorkbenchRepository(s), remote)
-        await svc.action(OWNER, conn["id"], AssetAction(revision=1, action="refresh"))
+        await refresh(
+            svc, OWNER, conn["id"], RefreshRequest(operation_id=uuid4(), revision=1)
+        )
         with pytest.raises(CapabilityError, match="need attention"):
             await svc.prepare(OWNER, sid, scene="method")
         assert not remote.calls

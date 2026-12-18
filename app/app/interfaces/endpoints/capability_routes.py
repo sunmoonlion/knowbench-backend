@@ -24,6 +24,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationErro
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.workbench import (
+    mcp_refresh,
     operation_defaults,
     resource_catalog,
     resource_grants,
@@ -92,6 +93,7 @@ from app.domain.workbench.formal_method_calls import (
     FormalMethodInvocations,
 )
 from app.domain.workbench.formal_method_generated import MethodRef
+from app.domain.workbench.mcp_refresh import RefreshPage, RefreshReceipt, RefreshRequest
 from app.domain.workbench.method_search import DirectoryBrowse, PlanningQuery
 from app.domain.workbench.operation_defaults import (
     DefaultChange,
@@ -634,6 +636,82 @@ async def external_receipt(
         return await ExternalHistory(svc).act(
             _actor(user), str(connection_id), str(call_id), body
         )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.get(
+    "/workbench/method-skill-center/connections/{asset_id}/refreshes",
+    response_model=RefreshPage,
+)
+async def refresh_history(
+    asset_id: UUID,
+    response: Response,
+    before: UUID | None = None,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    """The account panel lists the owner's prior results, including older notices."""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        await svc.repo.capability_asset(_actor(user), str(asset_id))
+        return await svc.repo.refresh_page(_actor(user), asset_id, before)
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.post(
+    "/workbench/method-skill-center/connections/{asset_id}/refreshes/{discovery_id}/seen"
+)
+async def receive_refresh_notice(
+    asset_id: UUID,
+    discovery_id: UUID,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    """Acknowledge this change notice without retrying a listing or unblocking a tool."""
+    try:
+        async with svc.repo.transaction():
+            await svc.repo.receive_refresh(_actor(user), asset_id, discovery_id)
+        return {}
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.post(
+    "/workbench/method-skill-center/connections/{asset_id}/refresh",
+    response_model=RefreshReceipt,
+)
+async def refresh_connection(
+    asset_id: UUID,
+    body: RefreshRequest,
+    response: Response,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    """The account panel requests a new listing or recovers the original request."""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await mcp_refresh.refresh(svc, _actor(user), str(asset_id), body)
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.get(
+    "/workbench/method-skill-center/connections/{asset_id}/refresh/{operation_id}",
+    response_model=RefreshReceipt,
+)
+async def connection_refresh_receipt(
+    asset_id: UUID,
+    operation_id: UUID,
+    response: Response,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    """Read the original receipt after an interrupted response without discovery."""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await svc.repo.refresh_receipt(_actor(user), str(asset_id), operation_id)
     except WorkbenchError as exc:
         raise _http(exc) from exc
 

@@ -19,8 +19,10 @@ from test_capability_routes_db import application, principal
 from test_workbench_ledger_db import db as db
 from test_workbench_ledger_db import seed
 
+from app.application.workbench.mcp_refresh import refresh
 from app.application.workbench.operation_defaults import inspect
-from app.domain.workbench.capabilities import AssetAction, ConnectionRenew, tool_key
+from app.domain.workbench.capabilities import ConnectionRenew, tool_key
+from app.domain.workbench.mcp_refresh import RefreshRequest
 from app.domain.workbench.tool_registry import ToolRegistration
 from app.infrastructure.workbench.repository import WorkbenchRepository
 from app.interfaces.http.middleware.auth import get_web_current_user
@@ -144,7 +146,9 @@ async def test_limit_never_truncates_a_new_scope_and_policy_change_cannot_expand
             "description": "Send to a different destination",
         }
         remote.tools.append(dict(TOOLS[0], name="new_action"))
-        await svc.action(OWNER, asset["id"], AssetAction(revision=1, action="refresh"))
+        await refresh(
+            svc, OWNER, asset["id"], RefreshRequest(operation_id=uuid4(), revision=1)
+        )
         changed = tuple(reviewed(tool) for tool in remote.tools)
         updated = service(svc.repo, remote, operations=changed)
         view, _, _ = await inspect(updated, OWNER, asset["id"])

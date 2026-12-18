@@ -1269,7 +1269,6 @@
           "enable",
           "disable",
           "disconnect",
-          "refresh",
           "remove"
         ],
         "title": "Action",
@@ -1281,6 +1280,379 @@
       "action"
     ],
     "title": "AssetAction",
+    "type": "object"
+  },
+  "RefreshRequest": {
+    "additionalProperties": false,
+    "properties": {
+      "operation_id": {
+        "format": "uuid",
+        "title": "Operation Id",
+        "type": "string"
+      },
+      "revision": {
+        "minimum": 1,
+        "title": "Revision",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "operation_id",
+      "revision"
+    ],
+    "title": "RefreshRequest",
+    "type": "object"
+  },
+  "RefreshPage": {
+    "$defs": {
+      "OperationChange": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "added",
+              "removed",
+              "changed"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "fields": {
+            "items": {
+              "enum": [
+                "description",
+                "inputSchema",
+                "outputSchema",
+                "policy"
+              ],
+              "type": "string"
+            },
+            "title": "Fields",
+            "type": "array"
+          },
+          "previous": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous"
+          },
+          "current": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current"
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "fields",
+          "previous",
+          "current"
+        ],
+        "title": "OperationChange",
+        "type": "object"
+      },
+      "RefreshReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "connection_id": {
+            "format": "uuid",
+            "title": "Connection Id",
+            "type": "string"
+          },
+          "discovery_id": {
+            "format": "uuid",
+            "title": "Discovery Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "publication_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Publication Revision"
+          },
+          "status": {
+            "enum": [
+              "fetching",
+              "incomplete",
+              "complete",
+              "unknown",
+              "stale"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "last_checked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Checked At"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "changes": {
+            "items": {
+              "$ref": "#/$defs/OperationChange"
+            },
+            "title": "Changes",
+            "type": "array"
+          },
+          "held": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Held",
+            "type": "array"
+          },
+          "unread": {
+            "title": "Unread",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "connection_id",
+          "discovery_id",
+          "revision",
+          "publication_revision",
+          "status",
+          "last_checked_at",
+          "finished_at",
+          "changes",
+          "held",
+          "unread"
+        ],
+        "title": "RefreshReceipt",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "items": {
+        "items": {
+          "$ref": "#/$defs/RefreshReceipt"
+        },
+        "title": "Items",
+        "type": "array"
+      },
+      "before": {
+        "anyOf": [
+          {
+            "format": "uuid",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Before"
+      }
+    },
+    "required": [
+      "items",
+      "before"
+    ],
+    "title": "RefreshPage",
+    "type": "object"
+  },
+  "RefreshReceipt": {
+    "$defs": {
+      "OperationChange": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "added",
+              "removed",
+              "changed"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "fields": {
+            "items": {
+              "enum": [
+                "description",
+                "inputSchema",
+                "outputSchema",
+                "policy"
+              ],
+              "type": "string"
+            },
+            "title": "Fields",
+            "type": "array"
+          },
+          "previous": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous"
+          },
+          "current": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current"
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "fields",
+          "previous",
+          "current"
+        ],
+        "title": "OperationChange",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "connection_id": {
+        "format": "uuid",
+        "title": "Connection Id",
+        "type": "string"
+      },
+      "discovery_id": {
+        "format": "uuid",
+        "title": "Discovery Id",
+        "type": "string"
+      },
+      "revision": {
+        "title": "Revision",
+        "type": "integer"
+      },
+      "publication_revision": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Publication Revision"
+      },
+      "status": {
+        "enum": [
+          "fetching",
+          "incomplete",
+          "complete",
+          "unknown",
+          "stale"
+        ],
+        "title": "Status",
+        "type": "string"
+      },
+      "last_checked_at": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Last Checked At"
+      },
+      "finished_at": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Finished At"
+      },
+      "changes": {
+        "items": {
+          "$ref": "#/$defs/OperationChange"
+        },
+        "title": "Changes",
+        "type": "array"
+      },
+      "held": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Held",
+        "type": "array"
+      },
+      "unread": {
+        "title": "Unread",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "connection_id",
+      "discovery_id",
+      "revision",
+      "publication_revision",
+      "status",
+      "last_checked_at",
+      "finished_at",
+      "changes",
+      "held",
+      "unread"
+    ],
+    "title": "RefreshReceipt",
     "type": "object"
   },
   "SelectionPut": {
@@ -3555,6 +3927,77 @@
         "title": "AccountLink",
         "type": "object"
       },
+      "AffectedSession": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "kind": {
+            "enum": [
+              "chat",
+              "work",
+              "expert"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "operations": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Operations",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "title",
+          "kind",
+          "task_id",
+          "operations"
+        ],
+        "title": "AffectedSession",
+        "type": "object"
+      },
       "Asset": {
         "additionalProperties": false,
         "properties": {
@@ -3853,6 +4296,68 @@
         "title": "OAuthAccount",
         "type": "object"
       },
+      "OperationChange": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "added",
+              "removed",
+              "changed"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "fields": {
+            "items": {
+              "enum": [
+                "description",
+                "inputSchema",
+                "outputSchema",
+                "policy"
+              ],
+              "type": "string"
+            },
+            "title": "Fields",
+            "type": "array"
+          },
+          "previous": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous"
+          },
+          "current": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current"
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "fields",
+          "previous",
+          "current"
+        ],
+        "title": "OperationChange",
+        "type": "object"
+      },
       "OperationEvidence": {
         "additionalProperties": false,
         "properties": {
@@ -3881,7 +4386,8 @@
             "enum": [
               "active",
               "inactive",
-              "unverified"
+              "unverified",
+              "held"
             ],
             "title": "Eligibility",
             "type": "string"
@@ -3893,6 +4399,103 @@
           "eligibility"
         ],
         "title": "OperationEvidence",
+        "type": "object"
+      },
+      "RefreshReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "connection_id": {
+            "format": "uuid",
+            "title": "Connection Id",
+            "type": "string"
+          },
+          "discovery_id": {
+            "format": "uuid",
+            "title": "Discovery Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "publication_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Publication Revision"
+          },
+          "status": {
+            "enum": [
+              "fetching",
+              "incomplete",
+              "complete",
+              "unknown",
+              "stale"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "last_checked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Checked At"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "changes": {
+            "items": {
+              "$ref": "#/$defs/OperationChange"
+            },
+            "title": "Changes",
+            "type": "array"
+          },
+          "held": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Held",
+            "type": "array"
+          },
+          "unread": {
+            "title": "Unread",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "connection_id",
+          "discovery_id",
+          "revision",
+          "publication_revision",
+          "status",
+          "last_checked_at",
+          "finished_at",
+          "changes",
+          "held",
+          "unread"
+        ],
+        "title": "RefreshReceipt",
         "type": "object"
       },
       "RegisteredTool": {
@@ -4188,6 +4791,24 @@
     },
     "additionalProperties": false,
     "properties": {
+      "refresh": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/RefreshReceipt"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "affected_sessions": {
+        "items": {
+          "$ref": "#/$defs/AffectedSession"
+        },
+        "title": "Affected Sessions",
+        "type": "array"
+      },
       "operation_evidence": {
         "additionalProperties": {
           "$ref": "#/$defs/OperationEvidence"

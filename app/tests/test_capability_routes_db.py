@@ -40,6 +40,7 @@ from app.domain.workbench.formal_method_calls import (
     FormalMethodInvocation,
     FormalMethodInvocations,
 )
+from app.domain.workbench.mcp_refresh import RefreshPage, RefreshReceipt, RefreshRequest
 from app.domain.workbench.operation_defaults import (
     DefaultChange,
     DefaultReceipt,
@@ -188,6 +189,9 @@ async def test_http_contract_authentication_approval_and_mcp_scope(db):
 
 ROOT = Path(__file__).resolve().parents[1]
 MODELS = (
+    RefreshPage,
+    RefreshReceipt,
+    RefreshRequest,
     OperationDefaults,
     DefaultChange,
     DefaultReceipt,

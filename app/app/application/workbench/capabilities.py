@@ -51,6 +51,7 @@ from app.domain.workbench.capabilities import (
     tool_key,
 )
 from app.domain.workbench.errors import Forbidden, WorkbenchError
+from app.domain.workbench.mcp_refresh import selection_current, summary
 from app.domain.workbench.method_capabilities import (
     AccessRequirement,
     matches_skill,
@@ -90,12 +91,15 @@ from app.domain.workbench.tool_operations import McpOperation, OperationCatalog
 from app.domain.workbench.tool_registry import (
     ToolRegistration,
     check_session_entry,
+    operation_held,
 )
 from app.domain.workbench.tool_schema import schema_validator
 
 
 class McpPort(Protocol):
-    async def discover(self, url: str, token: str | None) -> list[dict]: ...
+    async def discover(
+        self, url: str, token: str | None, *, record_page=None
+    ) -> list[dict]: ...
     async def call(
         self, url: str, token: str | None, name: str, arguments: dict
     ) -> dict: ...
@@ -235,7 +239,7 @@ class Capabilities:
         services = []
         next_service = None
         options = {}
-        asset = None
+        asset = selected = None
         if kind == "connection" and not asset_id:
             directory = await self.repo.personal_mcp_services(owner)
             term = q.strip().casefold()
@@ -325,13 +329,27 @@ class Capabilities:
                         continue
                     url = a["detail"]["url"]
                     for tool in a["detail"].get("tools", []):
+                        if operation_held(a, tool["name"]):
+                            continue
                         options.setdefault(
                             (url, tool["name"]),
                             {"url": url, "name": tool["name"], "service": a["name"]},
                         )
+        affected = []
+        if selected and (sync := selected.get("mcp_sync")):
+            names = set(sync["held"])
+            if sync["status"] in ("unknown", "incomplete", "stale"):
+                names.update(tool["name"] for tool in selected["detail"]["tools"])
+            affected = await self.repo.connected_sessions(
+                owner,
+                selected["id"],
+                {tool_key(selected["id"], name): name for name in names},
+            )
         return {
             "asset": asset,
-            "operation_evidence": operation_evidence(self.operations, asset),
+            "affected_sessions": affected,
+            "operation_evidence": operation_evidence(self.operations, asset, selected),
+            "refresh": summary(selected),
             "services": services,
             "next_service": next_service,
             "requirements": list(options.values()),
@@ -344,14 +362,18 @@ class Capabilities:
         data = await self.repo.skill_file(owner, asset_id, "SKILL.md")
         return data.decode("utf-8")
 
-    async def _discover(self, owner, url, token):
+    async def _discover(self, owner, url, token, *, record_page=None):
         if url in self.oauth.urls:
             raise CapabilityError("This connection requires provider authorization")
         if self.task_outputs_url and url == self.task_outputs_url and not token:
             from app.application.workbench.task_output_reader import descriptor
 
-            return [descriptor()]
-        return await self.remote.discover(url, token)
+            tools = [descriptor()]
+            if record_page:
+                await record_page(1, tools, None)
+        else:
+            tools = await self.remote.discover(url, token, record_page=record_page)
+        return mcp_catalog(url, tools).descriptors()
 
     async def require_service(self, owner, detail, *, lock=False):
         from app.domain.workbench.mcp_services import current_service
@@ -376,7 +398,6 @@ class Capabilities:
         ):
             raise CapabilityError("This service or authentication type is unavailable")
         tools = await self._discover(owner, service.url, body.token)
-        tools = mcp_catalog(service.url, tools).descriptors()
         asset = {
             "id": str(uuid.uuid4()),
             "owner_actor_id": owner,
@@ -457,6 +478,7 @@ class Capabilities:
             for a in await self.repo.capability_assets(owner)
             if a["kind"] == "connection" and a["status"] == "active"
             for t in a["detail"].get("tools", [])
+            if not operation_held(a, t["name"])
         }
         if not set(body.dependencies) <= available:
             raise CapabilityError("Skill dependencies must refer to your active tools")
@@ -515,7 +537,6 @@ class Capabilities:
             owner, {**asset["detail"], "auth": "bearer" if body.token else "none"}
         )
         tools = await self._discover(owner, asset["detail"]["url"], body.token)
-        tools = mcp_catalog(asset["detail"]["url"], tools).descriptors()
         detail = {
             **asset["detail"],
             "tools": tools,
@@ -544,15 +565,7 @@ class Capabilities:
         detail = dict(asset["detail"])
         detail.pop("service_unavailable", None)
         status, secret = asset["status"], asset["secret"]
-        if body.action == "refresh":
-            if asset["kind"] != "connection" or status != "active":
-                raise CapabilityError("Only active connections can be checked")
-            detail["tools"] = await self._discover(
-                owner, detail["url"], self.secret(asset)
-            )
-            detail["tools"] = mcp_catalog(detail["url"], detail["tools"]).descriptors()
-            detail["checked_at"] = datetime.now(UTC).isoformat()
-        elif body.action == "disconnect":
+        if body.action == "disconnect":
             if asset["kind"] != "connection":
                 raise CapabilityError("Use remove to uninstall a Skill")
             status, secret = "disconnected", None
@@ -727,7 +740,12 @@ class Capabilities:
             pair = by_tool.get(key)
             if not pair or pair[0]["status"] != "active":
                 issues.append({"ref": key, "code": "connection_unavailable"})
-            elif bindings.get(pair[0]["id"]) != pair[0]["revision"]:
+            elif not selection_current(
+                pair[0],
+                pair[1]["name"],
+                bindings.get(pair[0]["id"]),
+                personal=not scope,
+            ):
                 issues.append({"ref": key, "code": "revision_changed"})
             elif key in operation_unavailable:
                 issues.append({"ref": key, "code": "operation_unavailable"})

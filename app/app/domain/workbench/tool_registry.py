@@ -153,7 +153,18 @@ def connection_source(asset: dict) -> Literal["mcp", "a2a"]:
     return protocol
 
 
+def operation_held(asset: dict, name: str) -> bool:
+    state = asset.get("mcp_sync", {})
+    return state.get("status") in {
+        "unknown",
+        "incomplete",
+        "stale",
+    } or name in state.get("held", [])
+
+
 def connection_registration(asset: dict, name: str) -> ToolRegistration:
+    if operation_held(asset, name):
+        raise CapabilityError("Check this operation before using it")
     if asset["kind"] != "connection":
         raise CapabilityError("Tool requires a connection")
     detail = asset["detail"]

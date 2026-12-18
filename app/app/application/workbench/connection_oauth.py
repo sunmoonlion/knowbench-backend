@@ -189,18 +189,26 @@ class ConnectionOAuth:
             f"{display} ({subject})" if display and display != subject else subject,
         )
 
-    async def tools(self, p, access, scopes):
+    async def tools(self, p, access, scopes, *, record_page=None):
         require_open_protocol(p.protocol)
-        tools = await self.remote.discover(p.service_url, access)
-        return mcp_catalog(
-            p.service_url,
-            [
+
+        def allowed(batch):
+            return [
                 t
-                for t in tools
+                for t in batch
                 if t["name"] in p.tool_scopes
                 and set(p.tool_scopes[t["name"]]) <= set(scopes)
-            ],
-            protocol=p.protocol,
+            ]
+
+        async def stage(number, batch, cursor):
+            if record_page:
+                await record_page(number, allowed(batch), cursor)
+
+        tools = await self.remote.discover(
+            p.service_url, access, record_page=stage if record_page else None
+        )
+        return mcp_catalog(
+            p.service_url, allowed(tools), protocol=p.protocol
         ).descriptors()
 
     def _destination(self, ctx, status, asset_id=None):
@@ -543,15 +551,6 @@ class ConnectionOAuth:
             return await self.disconnect(owner, asset_id, body.revision)
         if external_account(asset) and body.action != "disable":
             require_open_protocol("a2a")
-        if body.action == "refresh":
-            p, token, sealed = await self.credential(owner, asset_id, body.revision)
-            try:
-                tools = await self.tools(p, token, asset["detail"]["oauth"]["scopes"])
-            except CapabilityReauthRequired:
-                await self.reject(
-                    owner, asset_id, body.revision, sealed, "provider_rejected_token"
-                )
-                raise
         async with self.repo.transaction():
             current = await self.repo.capability_asset(owner, asset_id, lock=True)
             detail = dict(current["detail"])
@@ -559,10 +558,7 @@ class ConnectionOAuth:
                 raise CapabilityError("This service is unavailable or has changed")
             detail.pop("service_unavailable", None)
             secret = current["secret"]
-            if body.action == "refresh" and current["status"] == "active":
-                detail.update(tools=tools, checked_at=self.now().isoformat())
-                status = "active"
-            elif body.action == "disable" and current["status"] == "active":
+            if body.action == "disable" and current["status"] == "active":
                 if secret and "refresh_started" in self.decrypt(secret):
                     secret = None
                     detail["reauth_reason"] = "refresh_interrupted"

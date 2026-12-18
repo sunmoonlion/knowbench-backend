@@ -3,6 +3,7 @@
 from typing import Literal
 
 from app.domain.workbench.capabilities import Strict, public_asset, tool_key
+from app.domain.workbench.tool_registry import operation_held
 
 
 class DependencyCandidate(Strict):
@@ -58,7 +59,9 @@ def skill_dependencies(
                 "connection_id": a["id"],
                 "connection_name": a["name"],
                 "account_label": a["detail"]["account_label"],
-                "status": a["status"],
+                "status": "operation_unavailable"
+                if operation_held(a, t["name"])
+                else a["status"],
             }
             for a, t, key in tools
             if (

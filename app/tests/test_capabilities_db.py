@@ -18,6 +18,7 @@ from tool_invocation_support import read_skill, request_call
 from turn_model_fixture import platform_turn
 
 from app.application.workbench.capabilities import Capabilities
+from app.application.workbench.mcp_refresh import refresh
 from app.domain.workbench.capabilities import (
     ActionDecision,
     AssetAction,
@@ -32,6 +33,7 @@ from app.domain.workbench.errors import (
     NotFound,
     StaleStateVersion,
 )
+from app.domain.workbench.mcp_refresh import RefreshRequest
 from app.domain.workbench.tool_operations import McpOperation, ResourceBinding
 from app.domain.workbench.tool_registry import ToolRegistration
 from app.infrastructure.workbench.repository import WorkbenchRepository
@@ -63,7 +65,9 @@ class Remote:
         self.tools = deepcopy(TOOLS)
         self.fail = False
 
-    async def discover(self, url, token):
+    async def discover(self, url, token, *, record_page=None):
+        if record_page:
+            await record_page(1, deepcopy(self.tools), None)
         return deepcopy(self.tools)
 
     async def call(self, url, token, name, arguments):
@@ -392,8 +396,12 @@ async def test_changed_connection_does_not_block_chat_or_reuse_old_approval(db, 
             assert "default_selected" not in enabled
             assert not (await repo.connection_defaults(OWNER))[asset["id"]]["choices"]
         else:
-            await svc.action(
-                OWNER, asset["id"], AssetAction(revision=1, action="refresh")
+            remote.tools[0]["description"] += "changed"
+            await refresh(
+                svc,
+                OWNER,
+                asset["id"],
+                RefreshRequest(operation_id=uuid4(), revision=1),
             )
         with pytest.raises(CapabilityError):
             await svc.decide(OWNER, call["id"], approval(call))
@@ -875,10 +883,13 @@ async def test_changed_return_schema_revokes_prior_effect_and_default(db):
         remote.tools[0].update(
             outputSchema={"type": "object"}, annotations={"readOnlyHint": True}
         )
-        await svc.action(OWNER, asset["id"], AssetAction(revision=1, action="refresh"))
+        await refresh(
+            svc, OWNER, asset["id"], RefreshRequest(operation_id=uuid4(), revision=1)
+        )
         changed = await svc.installation(OWNER, "connection", asset["id"], 2)
         current = changed["operation_evidence"][key]
-        assert current["effect"] is None and current["eligibility"] == "unverified"
+        assert current["effect"] is None and current["eligibility"] == "held"
+        assert changed["refresh"].changes[0].fields == ["outputSchema"]
         assert current["descriptor_digest"] != facts["descriptor_digest"]
         tool = changed["asset"]["detail"]["tools"][0]
         assert tool["outputSchema"] == {"type": "object"} and "annotations" not in tool

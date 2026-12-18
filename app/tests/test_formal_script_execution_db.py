@@ -27,6 +27,7 @@ from test_workbench_ledger_db import seed
 from app.application.workbench.capabilities import Capabilities
 from app.application.workbench.formal_method_catalog import FormalMethodCatalog
 from app.application.workbench.formal_test_runs import FormalExecutions
+from app.application.workbench.mcp_refresh import refresh
 from app.application.workbench.resource_permissions import (
     decide_resource,
     resource_page,
@@ -38,6 +39,7 @@ from app.domain.workbench.formal_method_execution_generated import (
     FormalMethodExecutionRequest,
     FormalTestSuiteDraft,
 )
+from app.domain.workbench.mcp_refresh import RefreshRequest
 from app.domain.workbench.resource_permissions import ResourceDecision
 from app.domain.workbench.script_contract_generated import ScriptContainerMeter
 from app.domain.workbench.script_pricing import ScriptTariff, rated_usage
@@ -441,13 +443,14 @@ async def mixed_expert(
                 ),
             )
         else:
-            from app.domain.workbench.capabilities import AssetAction
-
             original = next(asset for asset in assets if asset["entry"] == "send")
-            await svc.action(
+            await refresh(
+                svc,
                 OWNER,
                 original["asset_id"],
-                AssetAction(revision=original["asset_revision"], action="refresh"),
+                RefreshRequest(
+                    operation_id=uuid4(), revision=original["asset_revision"]
+                ),
             )
         sources = (await svc.formal_sources.sources("author"))["items"]
         source_read = next(a for a in sources if a["entry"] == "lookup")
