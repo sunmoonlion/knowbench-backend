@@ -184,14 +184,14 @@ async def cancel(svc, owner, reference):
         return await resolve(svc, owner, reference)
 
 
-async def maintain(svc, owner, reference, kind, action, *args, **kwargs):
+async def install_skill(svc, owner, reference, action, *args, **kwargs):
     """Local actions commit their result in the same transaction as the installation."""
     if reference is None:
         return await action(owner, *args, **kwargs)
     async with svc.repo.transaction(independent=True):
-        await require_open(svc, owner, reference, kind)
+        await require_open(svc, owner, reference, "skill")
         asset = await action(owner, *args, **kwargs)
-        if asset["kind"] != ("connection" if kind == "mcp" else "skill"):
+        if asset["kind"] != "skill":
             raise StaleStateVersion("Unexpected resource category")
         await svc.repo.advance_handoff(owner, reference, "open", "completed", asset)
         return asset

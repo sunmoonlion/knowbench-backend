@@ -34,6 +34,7 @@ from app.domain.workbench.connection_changes import (
     ConnectionReceipt,
 )  # noqa: E402
 from app.domain.workbench.connection_oauth import OAuthStart
+from app.domain.workbench.connection_setup import ConnectionResult, ConnectionResults
 from app.domain.workbench.external_history import (  # noqa: E402
     HistoricalAccounts,
     HistoricalSubmission,
@@ -203,6 +204,8 @@ MODELS = (
     OperationDefaults,
     DefaultChange,
     DefaultReceipt,
+    ConnectionResult,
+    ConnectionResults,
     ConnectionCreate,
     OAuthStart,
     HandoffRequest,

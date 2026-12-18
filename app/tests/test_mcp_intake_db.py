@@ -319,7 +319,7 @@ async def test_directory_and_dispatch_stop_with_same_service(db):
     spec = body()
     root = "/api/workbench"
     picker = root + "/method-skill-center/installations/connection"
-    add = root + "/capabilities/connections"
+    add = root + "/method-skill-center/connections"
     async with AsyncClient(
         transport=ASGITransport(app=application(db, remote)),
         base_url="http://testserver",
@@ -360,7 +360,9 @@ async def test_directory_and_dispatch_stop_with_same_service(db):
             await confirm(svc, OWNER, account["id"], "resume", 1)
         with pytest.raises(CapabilityError):
             await svc.renew(
-                OWNER, account["id"], ConnectionRenew(token="new", revision=1)
+                OWNER,
+                account["id"],
+                ConnectionRenew(operation_id=uuid4(), token="new", revision=1),
             )
         with pytest.raises(CapabilityError):
             await request_call(svc, sid, token, key, {"to": "reader@example.test"})

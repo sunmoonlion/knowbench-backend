@@ -376,13 +376,356 @@
     "title": "ConnectionPreview",
     "type": "object"
   },
+  "ConnectionResult": {
+    "additionalProperties": false,
+    "properties": {
+      "operation_id": {
+        "format": "uuid",
+        "title": "Operation Id",
+        "type": "string"
+      },
+      "service_id": {
+        "format": "uuid",
+        "title": "Service Id",
+        "type": "string"
+      },
+      "service_revision": {
+        "title": "Service Revision",
+        "type": "integer"
+      },
+      "service_name": {
+        "title": "Service Name",
+        "type": "string"
+      },
+      "connection_name": {
+        "title": "Connection Name",
+        "type": "string"
+      },
+      "auth": {
+        "enum": [
+          "bearer",
+          "none"
+        ],
+        "title": "Auth",
+        "type": "string"
+      },
+      "target_id": {
+        "anyOf": [
+          {
+            "format": "uuid",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Target Id"
+      },
+      "target_revision": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Target Revision"
+      },
+      "handoff_id": {
+        "anyOf": [
+          {
+            "format": "uuid",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Handoff Id"
+      },
+      "status": {
+        "enum": [
+          "checking",
+          "discovering",
+          "unknown",
+          "connected",
+          "incomplete",
+          "rejected",
+          "different_account",
+          "changed",
+          "unavailable"
+        ],
+        "title": "Status",
+        "type": "string"
+      },
+      "connection_id": {
+        "anyOf": [
+          {
+            "format": "uuid",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Connection Id"
+      },
+      "revision": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Revision"
+      },
+      "discovery_id": {
+        "anyOf": [
+          {
+            "format": "uuid",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Discovery Id"
+      },
+      "started_at": {
+        "format": "date-time",
+        "title": "Started At",
+        "type": "string"
+      },
+      "finished_at": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Finished At"
+      }
+    },
+    "required": [
+      "operation_id",
+      "service_id",
+      "service_revision",
+      "service_name",
+      "connection_name",
+      "auth",
+      "target_id",
+      "target_revision",
+      "handoff_id",
+      "status",
+      "connection_id",
+      "revision",
+      "discovery_id",
+      "started_at",
+      "finished_at"
+    ],
+    "title": "ConnectionResult",
+    "type": "object"
+  },
+  "ConnectionResults": {
+    "$defs": {
+      "ConnectionResult": {
+        "additionalProperties": false,
+        "properties": {
+          "operation_id": {
+            "format": "uuid",
+            "title": "Operation Id",
+            "type": "string"
+          },
+          "service_id": {
+            "format": "uuid",
+            "title": "Service Id",
+            "type": "string"
+          },
+          "service_revision": {
+            "title": "Service Revision",
+            "type": "integer"
+          },
+          "service_name": {
+            "title": "Service Name",
+            "type": "string"
+          },
+          "connection_name": {
+            "title": "Connection Name",
+            "type": "string"
+          },
+          "auth": {
+            "enum": [
+              "bearer",
+              "none"
+            ],
+            "title": "Auth",
+            "type": "string"
+          },
+          "target_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Id"
+          },
+          "target_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Revision"
+          },
+          "handoff_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Handoff Id"
+          },
+          "status": {
+            "enum": [
+              "checking",
+              "discovering",
+              "unknown",
+              "connected",
+              "incomplete",
+              "rejected",
+              "different_account",
+              "changed",
+              "unavailable"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "connection_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Connection Id"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "discovery_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Discovery Id"
+          },
+          "started_at": {
+            "format": "date-time",
+            "title": "Started At",
+            "type": "string"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          }
+        },
+        "required": [
+          "operation_id",
+          "service_id",
+          "service_revision",
+          "service_name",
+          "connection_name",
+          "auth",
+          "target_id",
+          "target_revision",
+          "handoff_id",
+          "status",
+          "connection_id",
+          "revision",
+          "discovery_id",
+          "started_at",
+          "finished_at"
+        ],
+        "title": "ConnectionResult",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "items": {
+        "items": {
+          "$ref": "#/$defs/ConnectionResult"
+        },
+        "title": "Items",
+        "type": "array"
+      },
+      "before": {
+        "anyOf": [
+          {
+            "format": "uuid",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Before"
+      }
+    },
+    "required": [
+      "items",
+      "before"
+    ],
+    "title": "ConnectionResults",
+    "type": "object"
+  },
   "ConnectionCreate": {
     "additionalProperties": false,
     "properties": {
-      "request_id": {
-        "maxLength": 128,
-        "minLength": 8,
-        "title": "Request Id",
+      "operation_id": {
+        "format": "uuid",
+        "title": "Operation Id",
         "type": "string"
       },
       "name": {
@@ -440,7 +783,7 @@
       }
     },
     "required": [
-      "request_id",
+      "operation_id",
       "name",
       "service_id",
       "service_revision",
@@ -1285,6 +1628,11 @@
   "ConnectionRenew": {
     "additionalProperties": false,
     "properties": {
+      "operation_id": {
+        "format": "uuid",
+        "title": "Operation Id",
+        "type": "string"
+      },
       "revision": {
         "minimum": 1,
         "title": "Revision",
@@ -1299,6 +1647,7 @@
       }
     },
     "required": [
+      "operation_id",
       "revision",
       "token"
     ],

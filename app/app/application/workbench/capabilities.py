@@ -50,7 +50,7 @@ from app.domain.workbench.capabilities import (
     skill_snapshot,
     tool_key,
 )
-from app.domain.workbench.connection_credentials import seal, unseal
+from app.domain.workbench.connection_credentials import unseal
 from app.domain.workbench.errors import Forbidden, WorkbenchError
 from app.domain.workbench.mcp_refresh import selection_current, summary
 from app.domain.workbench.method_capabilities import (
@@ -404,55 +404,10 @@ class Capabilities:
             raise DifferentAccount("Use a new connection for a different account")
         return {"bearer_subject": key, "account_label": label}
 
-    async def create_connection(self, owner, body):
-        if body.token and self.cipher is None:
-            raise CapabilityError("Credential storage is unavailable")
-        directory = await self.repo.personal_mcp_services(owner)
-        service = directory.get(body.service_id)
-        auth = body.auth
-        if (
-            not service
-            or service.revision != body.service_revision
-            or auth not in service.authentication
-        ):
-            raise CapabilityError("This service or authentication type is unavailable")
-        if not body.name.strip() or (
-            not (service.account_url and body.token)
-            and not (body.account_label or "").strip()
-        ):
-            raise CapabilityError(
-                "Supply a name and an account label for unverified connections"
-            )
-        identity = await self.bearer_identity(service, body.token)
-        tools = await self._discover(owner, service.url, body.token)
-        asset = {
-            "id": str(uuid.uuid4()),
-            "owner_actor_id": owner,
-            "kind": "connection",
-            "name": body.name.strip(),
-            "status": "active",
-            "request_id": body.request_id,
-            "request_digest": digest(body.model_dump(mode="json")),
-            "detail": {
-                **service.binding(),
-                "url": service.url,
-                "account_label": body.account_label,
-                "auth": auth,
-                **identity,
-                "tools": tools,
-                "checked_at": datetime.now(UTC).isoformat(),
-            },
-        }
-        async with self.repo.transaction():
-            await self.require_service(owner, asset["detail"], lock=True)
-            credential = (
-                seal(self.cipher, owner, asset["id"], asset["detail"], body.token)
-                if body.token
-                else None
-            )
-            return public_asset(
-                await self.repo.capability_insert(asset, credential=credential)
-            )
+    async def create_connection(self, owner, body, *, handoff=None):
+        from app.application.workbench.connection_setup import connect
+
+        return await connect(self, owner, body, handoff=handoff)
 
     async def preview_skill_source(self, body):
         if self.skill_source is None:
@@ -554,48 +509,10 @@ class Capabilities:
             await self.repo.capability_insert(asset, resources=resources)
         )
 
-    async def renew(self, owner, asset_id, body):
-        asset = await self.repo.capability_asset(owner, asset_id)
-        if asset["kind"] != "connection" or asset["detail"].get("auth") == "oauth":
-            raise CapabilityError("This connection requires its own authorization flow")
-        if body.token and self.cipher is None:
-            raise CapabilityError("Credential storage is unavailable")
-        if asset["status"] == "disconnected":
-            raise CapabilityError("Use a new connection after disconnecting")
-        if asset["status"] == "disabled":
-            raise CapabilityError("Resume the account before changing credentials")
-        if asset["revision"] != body.revision:
-            raise CapabilityError("This connection has changed")
-        spec = await self.require_service(owner, asset["detail"])
-        expected = asset["detail"].get("bearer_subject")
-        if (
-            asset["detail"].get("auth") != "bearer"
-            or not spec.account_url
-            or not expected
-        ):
-            raise CapabilityError(
-                "The account cannot be verified. Use a new connection"
-            )
-        identity = await self.bearer_identity(spec, body.token, expected=expected)
-        tools = await self._discover(owner, spec.url, body.token)
-        detail = {
-            **asset["detail"],
-            "tools": tools,
-            **identity,
-            "checked_at": datetime.now(UTC).isoformat(),
-        }
-        async with self.repo.transaction():
-            await self.require_service(owner, detail, lock=True)
-            updated = await self.repo.capability_update(
-                owner,
-                asset_id,
-                body.revision,
-                status="active",
-                detail=detail,
-                credential=seal(self.cipher, owner, asset_id, detail, body.token),
-            )
-            await self.repo.clear_connection_defaults(owner, updated, "renewed")
-        return public_asset(updated)
+    async def renew(self, owner, asset_id, body, *, handoff=None):
+        from app.application.workbench.connection_setup import connect
+
+        return await connect(self, owner, body, target=asset_id, handoff=handoff)
 
     async def skill_action(self, owner, asset_id, body):
         async with self.repo.transaction():

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from copy import deepcopy
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import mcp_services_fixture as mcp_fixture
 import pytest
@@ -96,7 +96,7 @@ def service(repo, remote=None, *, operations=(OPERATION,)):
 
 def body(key="create-connection-1", **changes):
     return ConnectionCreate(
-        request_id=key,
+        operation_id=uuid5(NAMESPACE_URL, key),
         name="Office mail",
         account_label="office@example.test",
         service_id=mcp_fixture.service(URL).service_id,
@@ -368,7 +368,9 @@ async def test_disconnected_identity_cannot_be_revived_by_replacing_a_credential
                 OWNER,
                 asset["id"],
                 ConnectionRenew(
-                    revision=prior.publication_revision, token="replacement"
+                    operation_id=uuid4(),
+                    revision=prior.publication_revision,
+                    token="replacement",
                 ),
             )
         remote.discover.assert_not_awaited()
@@ -397,7 +399,9 @@ async def test_changed_connection_does_not_block_chat_or_reuse_old_approval(
         call = await repo.capability_call(OWNER, requested["call_id"])
         if change == "renew":
             await svc.renew(
-                OWNER, asset["id"], ConnectionRenew(revision=1, token="replacement")
+                OWNER,
+                asset["id"],
+                ConnectionRenew(operation_id=uuid4(), revision=1, token="replacement"),
             )
         elif change == "disable_enable":
             await choose_defaults(svc, OWNER, asset)
@@ -531,7 +535,11 @@ async def test_renew_requires_reconfirmation_and_completed_scope_cannot_stage_ca
         repo = WorkbenchRepository(s)
         svc = service(repo, remote)
         renewed = await svc.renew(
-            OWNER, a["id"], ConnectionRenew(revision=1, token="replacement-only-server")
+            OWNER,
+            a["id"],
+            ConnectionRenew(
+                operation_id=uuid4(), revision=1, token="replacement-only-server"
+            ),
         )
         assert renewed["revision"] == 2 and "replacement-only-server" not in str(
             renewed

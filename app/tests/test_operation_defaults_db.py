@@ -97,7 +97,9 @@ async def test_two_windows_two_accounts_replay_and_revocation(db, monkeypatch):
         async with db() as s:
             svc = service(WorkbenchRepository(s), remote)
             await svc.renew(
-                OWNER, first["id"], ConnectionRenew(revision=1, token="replacement")
+                OWNER,
+                first["id"],
+                ConnectionRenew(operation_id=uuid4(), revision=1, token="replacement"),
             )
         assert (await http.put(path, json=payload)).json() == saved
         view = (await http.get(path)).json()

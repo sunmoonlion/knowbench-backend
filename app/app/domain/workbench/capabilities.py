@@ -67,7 +67,7 @@ class Strict(BaseModel):
 
 
 class ConnectionCreate(Strict):
-    request_id: str = Field(min_length=8, max_length=128)
+    operation_id: UUID
     name: str = Field(min_length=1, max_length=100)
     service_id: UUID
     service_revision: int = Field(strict=True, ge=1)
@@ -96,6 +96,7 @@ class SkillAction(Strict):
 
 
 class ConnectionRenew(Strict):
+    operation_id: UUID
     revision: int = Field(ge=1, strict=True)
     token: str = Field(min_length=1, max_length=4096, repr=False, pattern=r"^[!-~]+$")
 

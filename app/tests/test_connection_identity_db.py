@@ -41,7 +41,7 @@ def test_bearer_lookup_cannot_target_another_origin_or_accept_ambient_credential
         with pytest.raises(ValidationError):
             ConnectionCreate.model_validate({**raw, **update})
     with pytest.raises(ValidationError):
-        ConnectionRenew.model_validate(dict(revision=1))
+        ConnectionRenew.model_validate(dict(operation_id=str(uuid4()), revision=1))
 
 
 @pytest.mark.parametrize("verified", [True, False])
@@ -63,7 +63,9 @@ async def test_new_identity_never_replaces_connection_or_reuses_rights(
         remote.discover = AsyncMock(wraps=remote.discover)
         with pytest.raises(CapabilityError, match="new connection") as failure:
             await svc.renew(
-                OWNER, uid, ConnectionRenew(revision=1, token="replacement")
+                OWNER,
+                uid,
+                ConnectionRenew(operation_id=uuid4(), revision=1, token="replacement"),
             )
         assert failure.value.code == (
             "capability_different_account" if verified else "capability_unavailable"
@@ -98,7 +100,7 @@ async def test_legacy_implicit_auth_and_empty_replacement_never_downgrade(db):
             OWNER, body()
         )
     remote.discover = AsyncMock(wraps=remote.discover)
-    root = "/api/workbench/capabilities/"
+    root = "/api/workbench/method-skill-center/"
     async with AsyncClient(
         transport=ASGITransport(application(db, remote)), base_url="http://testserver"
     ) as http:
@@ -106,13 +108,20 @@ async def test_legacy_implicit_auth_and_empty_replacement_never_downgrade(db):
         for path, data in [
             ("connections", old),
             ("connections", {**old, "auth": "none"}),
-            (asset["id"] + "/renew", dict(revision=1)),
-            (asset["id"] + "/renew", dict(revision=1, token="")),
+            (
+                "connections/" + asset["id"] + "/credential",
+                dict(operation_id=str(uuid4()), revision=1),
+            ),
+            (
+                "connections/" + asset["id"] + "/credential",
+                dict(operation_id=str(uuid4()), revision=1, token=""),
+            ),
         ]:
             response = await http.post(root + path, json=data)
             assert response.status_code == 422 and old["token"] not in response.text
         replaced = await http.post(
-            root + asset["id"] + "/renew", json=dict(revision=1, token="same-alias")
+            root + "connections/" + asset["id"] + "/credential",
+            json=dict(operation_id=str(uuid4()), revision=1, token="same-alias"),
         )
         assert replaced.status_code == 409
     remote.discover.assert_not_awaited()

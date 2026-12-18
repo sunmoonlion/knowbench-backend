@@ -364,7 +364,10 @@ async def test_callback_ownership_expiry_pkce_replay_and_account_switch(
         asset = public["asset"]
         assert asset["detail"]["oauth"]["account_id"] == "external-one"
         assert (
-            await http.post(BASE + "/connections", json=body().model_dump(mode="json"))
+            await http.post(
+                "/api/workbench/method-skill-center/connections",
+                json=body().model_dump(mode="json"),
+            )
         ).status_code == 409
     provider.account = "external-two"
     with pytest.raises(CapabilityError, match="different account"):

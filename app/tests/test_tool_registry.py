@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import mcp_services_fixture as mcp_fixture
 import pytest
+from test_workbench_ledger_db import db as db
 
 from app.application.workbench.capabilities import Capabilities
 from app.application.workbench.tool_registry import (
@@ -129,25 +130,32 @@ async def test_native_mcp_does_not_publish_colliding_data_definitions():
     relay.tools.assert_not_awaited()
 
 
-async def test_connection_registration_refuses_duplicate_tools_before_saving():
-    spec = mcp_fixture.service(URL)
-    repo = SimpleNamespace(
-        capability_insert=AsyncMock(),
-        personal_mcp_services=AsyncMock(return_value={spec.service_id: spec}),
-    )
-    remote = SimpleNamespace(discover=AsyncMock(return_value=[TOOL, TOOL]))
-    svc = Capabilities(repo, remote)
-    body = ConnectionCreate(
-        request_id="synthetic-create-1",
-        auth="none",
-        name="Synthetic",
-        account_label="Synthetic account",
-        service_id=spec.service_id,
-        service_revision=spec.revision,
-    )
-    with pytest.raises(CapabilityError, match="Duplicate"):
-        await svc.create_connection("owner", body)
-    repo.capability_insert.assert_not_called()
+async def test_connection_registration_refuses_duplicate_tools_before_saving(db):
+    from uuid import uuid4
+
+    from test_workbench_ledger_db import OWNER
+
+    from app.infrastructure.workbench.repository import WorkbenchRepository
+
+    spec = mcp_fixture.service(mcp_fixture.MAIL)
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        remote = SimpleNamespace(discover=AsyncMock(return_value=[TOOL, TOOL]))
+        svc = Capabilities(repo, remote)
+        body = ConnectionCreate(
+            operation_id=uuid4(),
+            auth="none",
+            name="Synthetic",
+            account_label="Synthetic account",
+            service_id=spec.service_id,
+            service_revision=spec.revision,
+        )
+        with pytest.raises(CapabilityError, match="Duplicate"):
+            await svc.create_connection(OWNER, body)
+        assert not await repo.capability_assets(OWNER)
+        assert (
+            await repo.setup_result(OWNER, body.operation_id)
+        ).status == "unavailable"
 
 
 def test_session_and_formal_resolution_reject_the_same_ambiguous_connector():

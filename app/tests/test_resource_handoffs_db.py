@@ -67,7 +67,7 @@ async def test_concurrent_return_and_no_change_to_selection(db):
         ).status_code == 409
         ref = item["reference"]
         receipt = ROOT + "/" + ref
-        create = CAP + "/connections?handoff=" + ref
+        create = "/api/workbench/method-skill-center/connections?handoff=" + ref
         app.dependency_overrides[get_web_current_user] = lambda: principal(OTHER)
         assert (await http.get(receipt)).status_code == 404
         assert (
@@ -156,7 +156,7 @@ async def test_invalidated_origin_blocks_new_install_but_keeps_receipt(db):
                 assert (await http.get(path)).json()["source"] == reason
             assert (
                 await http.post(
-                    CAP + "/connections?handoff=" + ref,
+                    "/api/workbench/method-skill-center/connections?handoff=" + ref,
                     json=body().model_dump(mode="json"),
                 )
             ).status_code == 409

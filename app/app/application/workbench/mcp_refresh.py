@@ -37,7 +37,7 @@ async def refresh(svc, owner, asset_id, body):
     return await repo.refresh_receipt(owner, asset_id, body.operation_id)
 
 
-async def discover_account(svc, owner, asset, spec, attempt, *, resume):
+async def discover_account(svc, owner, asset, spec, attempt, *, resume, setup=None):
     repo = svc.repo
     revision = asset["revision"]
     asset_id = asset["id"]
@@ -83,7 +83,7 @@ async def discover_account(svc, owner, asset, spec, attempt, *, resume):
             token = await svc.bearer(owner, asset, resume=resume)
             if asset["detail"]["auth"] == "bearer" and not token:
                 raise CapabilityReauthRequired("Use a valid credential")
-            if asset["detail"].get("bearer_subject"):
+            if not setup and asset["detail"].get("bearer_subject"):
                 await svc.bearer_identity(
                     spec, token, expected=asset["detail"]["bearer_subject"]
                 )
@@ -130,27 +130,39 @@ async def discover_account(svc, owner, asset, spec, attempt, *, resume):
                 changes, held, continuity = change_set(
                     fresh, tools, svc.operations, complete=True
                 )
+                if setup:
+                    changes = []
+                    for proof in continuity.values():
+                        proof["start"] = revision
                 if await repo.close_refresh(
                     attempt,
                     "complete",
-                    publication=revision + 1,
+                    publication=revision if setup else revision + 1,
                     tools=tools,
                     changes=changes,
                     held=held,
                     continuity=continuity,
                 ):
                     result = "active"
-                    publication = revision + 1
-                    await repo.capability_update(
-                        owner,
-                        asset_id,
-                        revision,
-                        status="active",
-                        detail={
-                            **fresh["detail"],
-                            "tools": listing,
-                            "checked_at": datetime.now(UTC).isoformat(),
-                        },
-                    )
+                    publication = revision if setup else revision + 1
+                    detail = {
+                        **fresh["detail"],
+                        "tools": listing,
+                        "checked_at": datetime.now(UTC).isoformat(),
+                    }
+                    if setup:
+                        await repo.publish_setup_tools(owner, fresh, detail)
+                    else:
+                        await repo.capability_update(
+                            owner, asset_id, revision, status="active", detail=detail
+                        )
+        if setup:
+            status = {
+                "active": "connected",
+                "stale": "changed",
+                "incomplete": "incomplete",
+                "reauth_required": "rejected",
+            }[result]
+            await repo.move_setup(owner, setup, status, discovery=attempt)
         if resume:
             await repo.finish_connection_resume(attempt, result, publication)

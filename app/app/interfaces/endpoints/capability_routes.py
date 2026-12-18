@@ -88,6 +88,7 @@ from app.domain.workbench.connection_changes import (
     ConnectionReceipt,
 )
 from app.domain.workbench.connection_oauth import OAuthStart
+from app.domain.workbench.connection_setup import ConnectionResult, ConnectionResults
 from app.domain.workbench.errors import Forbidden, TestManagedInKnowlab, WorkbenchError
 from app.domain.workbench.external_history import (
     HistoricalAccounts,
@@ -521,7 +522,7 @@ async def formal_method_call_history(
 
 
 @router.post(
-    "/workbench/capabilities/{asset_id}/renew",
+    "/workbench/method-skill-center/connections/{asset_id}/credential",
     response_model=Asset,
     response_model_exclude_unset=True,
 )
@@ -533,9 +534,7 @@ async def renew_connection(
     svc=Depends(service),
 ):
     try:
-        return await resource_handoffs.maintain(
-            svc, _actor(user), handoff, "mcp", svc.renew, str(asset_id), body
-        )
+        return await svc.renew(_actor(user), str(asset_id), body, handoff=handoff)
     except WorkbenchError as exc:
         raise _http(exc) from exc
 
@@ -967,8 +966,38 @@ async def finish_connection_oauth(
         raise _http(exc) from exc
 
 
+@router.get(
+    "/workbench/method-skill-center/connection-results",
+    response_model=ConnectionResults,
+)
+async def connection_results(
+    before: UUID | None = None,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    try:
+        return await svc.repo.setup_results(_actor(user), before)
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.get(
+    "/workbench/method-skill-center/connection-results/{operation_id}",
+    response_model=ConnectionResult,
+)
+async def connection_result(
+    operation_id: UUID,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    try:
+        return await svc.repo.setup_result(_actor(user), operation_id)
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
 @router.post(
-    "/workbench/capabilities/connections",
+    "/workbench/method-skill-center/connections",
     status_code=201,
     response_model=Asset,
     response_model_exclude_unset=True,
@@ -980,9 +1009,7 @@ async def create_connection(
     svc=Depends(service),
 ):
     try:
-        return await resource_handoffs.maintain(
-            svc, _actor(user), handoff, "mcp", svc.create_connection, body
-        )
+        return await svc.create_connection(_actor(user), body, handoff=handoff)
     except WorkbenchError as exc:
         raise _http(exc) from exc
 
@@ -1014,8 +1041,8 @@ async def install_skill(
     svc=Depends(service),
 ):
     try:
-        return await resource_handoffs.maintain(
-            svc, _actor(user), handoff, "skill", svc.install_skill, body
+        return await resource_handoffs.install_skill(
+            svc, _actor(user), handoff, svc.install_skill, body
         )
     except WorkbenchError as exc:
         raise _http(exc) from exc
@@ -1050,8 +1077,8 @@ async def create_skill(
     svc=Depends(service),
 ):
     try:
-        return await resource_handoffs.maintain(
-            svc, _actor(user), handoff, "skill", svc.create_skill, body
+        return await resource_handoffs.install_skill(
+            svc, _actor(user), handoff, svc.create_skill, body
         )
     except WorkbenchError as exc:
         raise _http(exc) from exc
@@ -1076,8 +1103,8 @@ async def create_skill_package(
             return Response(status_code=413)
     try:
         body = SkillPackageCreate.model_validate_json(raw)
-        return await resource_handoffs.maintain(
-            svc, _actor(user), handoff, "skill", svc.create_skill, body, package=True
+        return await resource_handoffs.install_skill(
+            svc, _actor(user), handoff, svc.create_skill, body, package=True
         )
     except ValidationError:
         return JSONResponse(

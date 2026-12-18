@@ -89,7 +89,9 @@ async def test_review_again_on_new_defaults_and_old_entry_removed(db):
         assert not (await repo.connection_defaults(OWNER))[uid]["choices"]
         with pytest.raises(CapabilityError):
             await svc.renew(
-                OWNER, uid, ConnectionRenew(revision=2, token="replacement")
+                OWNER,
+                uid,
+                ConnectionRenew(operation_id=uuid4(), revision=2, token="replacement"),
             )
         receipt = await confirm(svc, OWNER, uid, "resume", 2)
         assert receipt.status == "active" and receipt.discovery_id

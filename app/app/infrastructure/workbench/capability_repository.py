@@ -16,6 +16,7 @@ from app.domain.workbench.operation_defaults import initial_operations
 from app.domain.workbench.tool_operations import OperationCatalog
 from app.infrastructure.workbench.connection_changes import ConnectionRepository
 from app.infrastructure.workbench.connection_credentials import AccountCredentials
+from app.infrastructure.workbench.connection_setup import ConnectionSetups
 from app.infrastructure.workbench.mcp_refresh import RefreshRepository
 from app.infrastructure.workbench.operation_defaults import DefaultRepository
 
@@ -93,7 +94,11 @@ def row(value):
 
 
 class CapabilityRepositoryMixin(
-    DefaultRepository, RefreshRepository, ConnectionRepository, AccountCredentials
+    DefaultRepository,
+    RefreshRepository,
+    ConnectionRepository,
+    AccountCredentials,
+    ConnectionSetups,
 ):
     default_catalog: OperationCatalog
     session: AsyncSession
