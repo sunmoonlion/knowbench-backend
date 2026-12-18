@@ -1,0 +1,233 @@
+"""An installation owns a current pointer. Readers pinned to an asset retain its bytes."""
+
+import json
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.domain.workbench.errors import NotFound, StaleStateVersion
+
+
+class SkillVersions:
+    session: AsyncSession
+
+    async def skill_write_lock(self, owner):
+        await self.session.execute(
+            text(
+                "SELECT pg_advisory_xact_lock(hashtextextended('skill-import:' || CAST(:owner AS text),0))"
+            ),
+            {"owner": owner},
+        )
+
+    async def skill_editions(self, owner, asset_id=None, *, lock=False):
+        if lock:
+            await self.skill_write_lock(owner)
+        result = await self.session.execute(
+            text(
+                """
+                SELECT a.id::text id,a.name,a.status,a.revision,a.detail,a.created_at,
+                    i.id::text installation_id,i.revision installation_revision,
+                    i.current_id::text current_id,i.source_url
+                FROM workbench_skill_installations i
+                JOIN workbench_skill_versions v ON v.installation_id=i.id
+                JOIN workbench_capability_assets a ON a.id=v.asset_id
+                JOIN workbench_capability_assets root ON root.id=i.id
+                WHERE root.owner_actor_id=:owner AND a.owner_actor_id=:owner
+                  AND a.kind='skill' AND root.kind='skill'
+                  AND a.status<>'disconnected' AND root.status<>'disconnected'
+            """
+                + (
+                    " AND i.id=(SELECT installation_id FROM workbench_skill_versions WHERE asset_id=:asset)"
+                    if asset_id
+                    else " AND i.current_id=a.id"
+                )
+                + " ORDER BY a.id"
+                + (" FOR UPDATE OF i,a" if lock else "")
+            ),
+            {"owner": owner, "asset": asset_id},
+        )
+        items = [dict(r) for r in result.mappings()]
+        if asset_id and not any(i["id"] == str(asset_id) for i in items):
+            raise NotFound("Skill installation not found")
+        return items
+
+    async def register_skill_version(
+        self, owner, asset_id, installation=None, url=None
+    ):
+        params = dict(
+            owner=owner, asset=asset_id, installation=installation or asset_id, url=url
+        )
+        result = await self.session.scalar(
+            text("""
+            INSERT INTO workbench_skill_versions(asset_id,installation_id)
+            SELECT a.id,r.id FROM workbench_capability_assets a,workbench_capability_assets r
+            WHERE a.id=:asset AND r.id=:installation AND a.owner_actor_id=:owner AND r.owner_actor_id=:owner
+              AND a.kind='skill' AND r.kind='skill' AND a.status='active' AND r.status='active'
+            RETURNING asset_id
+        """),
+            params,
+        )
+        if result is None:
+            raise StaleStateVersion("Review the installed Skill")
+        if installation is None:
+            await self.session.execute(
+                text("""
+                INSERT INTO workbench_skill_installations(id,current_id,source_url)
+                VALUES (:installation,:asset,:url)
+            """),
+                params,
+            )
+
+    async def decide_skill(
+        self, owner, current, asset_id, operation, action, proof, evidence
+    ):
+        result = await self.session.scalar(
+            text("""
+            WITH changed AS (
+                UPDATE workbench_skill_installations i
+                SET current_id=:asset,revision=i.revision+1,updated_at=clock_timestamp()
+                FROM workbench_capability_assets a
+                WHERE i.id=:installation AND i.current_id=:previous AND i.revision=:revision
+                  AND a.id=:asset AND a.owner_actor_id=:owner
+                RETURNING i.id,i.revision
+            )
+            INSERT INTO workbench_skill_decisions
+                (installation_id,revision,operation_id,owner_actor_id,action,previous_id,asset_id,proof,evidence)
+            SELECT id,revision,:operation,:owner,:action,:previous,:asset,:proof,CAST(:evidence AS jsonb)
+            FROM changed RETURNING revision
+        """),
+            dict(
+                owner=owner,
+                asset=asset_id,
+                previous=current["id"],
+                installation=current["installation_id"],
+                revision=current["installation_revision"],
+                operation=operation,
+                action=action,
+                proof=proof,
+                evidence=json.dumps(evidence),
+            ),
+        )
+        if result is None:
+            raise StaleStateVersion("Review the current Skill again")
+        return result
+
+    async def skill_references(self, owner, installation):
+        from app.domain.workbench.states import TASK_TERMINAL
+
+        params = {
+            "owner": owner,
+            "installation": installation,
+            "terminal": [s.value for s in TASK_TERMINAL],
+        }
+        editions = """WITH editions AS (
+            SELECT a.id,a.detail->>'version' AS version
+            FROM workbench_capability_assets a JOIN workbench_skill_versions v ON a.id=v.asset_id
+            WHERE a.kind='skill' AND a.owner_actor_id=:owner AND v.installation_id=:installation
+        ) """
+        sessions = await self.session.execute(
+            text(
+                editions
+                + """
+            SELECT s.id session_id,s.title,e.id asset_id,e.version,coalesce(c.detail->>'skill_mode','explicit') AS mode
+            FROM workbench_capability_selections c JOIN workbench_sessions s ON c.session_id=s.id
+            JOIN editions e ON jsonb_exists(c.detail->'skills',e.id::text)
+            WHERE c.owner_actor_id=:owner AND s.owner_actor_id=:owner
+            ORDER BY s.id,e.id
+        """
+            ),
+            params,
+        )
+        methods = await self.session.execute(
+            text(
+                editions
+                + """
+            SELECT m.method_id,m.version method_version,
+              m.document#>>'{draft,definition,capability_declaration,title}' title,e.id asset_id,e.version
+            FROM workbench_formal_methods m JOIN editions e
+              ON m.document#>>'{draft,source,asset_id}'=e.id::text
+            WHERE m.owner_actor_id=:owner
+            UNION
+            SELECT b.method_id,b.version,m.document#>>'{draft,definition,capability_declaration,title}',e.id,e.version
+            FROM workbench_incubation_tool_bindings b JOIN editions e ON b.asset_id=e.id
+            LEFT JOIN workbench_formal_methods m ON m.method_id=b.method_id AND m.version=b.version
+                 AND m.digest=b.digest AND m.owner_actor_id=:owner
+            WHERE b.owner_actor_id=:owner
+            ORDER BY 1,2,4
+        """
+            ),
+            params,
+        )
+        pending = await self.session.execute(
+            text(
+                editions
+                + """, choices AS (
+            SELECT DISTINCT ON (d.task_id,b.key) d.task_id,b.key,b.value,t.session_id,t.current_step
+            FROM workbench_task_resource_decisions d JOIN workbench_tasks t ON t.id=d.task_id
+                CROSS JOIN LATERAL jsonb_each(d.bindings) b
+            WHERE t.owner_actor_id=:owner AND d.actor_id=:owner AND t.state<>ALL(CAST(:terminal AS text[]))
+            ORDER BY d.task_id,b.key,d.revision DESC
+        )
+            SELECT DISTINCT c.task_id,c.session_id,NULL::uuid call_id,c.current_step::text step,
+                'selected' status,e.id asset_id,e.version
+            FROM choices c JOIN editions e ON jsonb_exists(c.value->'skills',e.id::text)
+            ORDER BY 1,2,4,6
+        """
+            ),
+            params,
+        )
+        return {
+            name: [dict(r) for r in result.mappings()]
+            for name, result in (
+                ("sessions", sessions),
+                ("methods", methods),
+                ("uses", pending),
+            )
+        }
+
+    async def skill_calls(self, owner, installation, ids=None):
+        rows = await self.session.execute(
+            text(
+                """
+            SELECT c.task_id,c.session_id,c.id call_id,p.step_id::text step,c.status,
+                a.id asset_id,a.detail->>'version' AS version
+            FROM workbench_calls c
+            JOIN workbench_skill_versions v ON v.asset_id=c.source_asset_id
+            JOIN workbench_capability_assets a ON a.id=v.asset_id
+            LEFT JOIN workbench_attempts p ON p.id=c.attempt_id AND p.session_id=c.session_id
+            WHERE c.owner_actor_id=:owner AND a.owner_actor_id=:owner AND v.installation_id=:installation
+        """
+                + (
+                    " AND c.status IN ('awaiting_approval','dispatching','unknown')"
+                    if ids is None
+                    else " AND c.id=ANY(CAST(:ids AS uuid[]))"
+                )
+                + " ORDER BY c.id"
+            ),
+            {"owner": owner, "installation": installation, "ids": ids},
+        )
+        return [dict(r) for r in rows.mappings()]
+
+    async def skill_decision(self, owner, operation):
+        result = await self.session.execute(
+            text("""
+            SELECT * FROM workbench_skill_decisions WHERE owner_actor_id=:owner AND operation_id=:operation
+        """),
+            {"owner": owner, "operation": operation},
+        )
+        return result.mappings().one_or_none()
+
+    async def change_skill_status(self, owner, installation, previous, status):
+        updated = await self.session.execute(
+            text("""
+            UPDATE workbench_capability_assets a
+            SET status=:status,revision=revision+1,updated_at=clock_timestamp()
+            FROM workbench_skill_versions v WHERE v.asset_id=a.id AND v.installation_id=:installation
+              AND a.owner_actor_id=:owner AND kind='skill' AND a.status=:previous
+            RETURNING a.id
+        """),
+            dict(
+                status=status, previous=previous, owner=owner, installation=installation
+            ),
+        )
+        return {str(x) for x in updated.scalars()}

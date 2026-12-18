@@ -142,10 +142,11 @@ class CapabilityRepositoryMixin(
         # current program per source. Exclude credentials, files and method graphs.
         rows = await self.session.execute(
             text("""
-            SELECT id::text AS id, kind, name, revision, status, updated_at, detail - 'files' AS detail
-              FROM workbench_capability_assets
+            SELECT a.id::text AS id, kind, name, a.revision, status, greatest(a.updated_at,i.updated_at) updated_at, detail - 'files' AS detail
+              FROM workbench_capability_assets a
+              LEFT JOIN workbench_skill_installations i ON i.current_id=a.id
              WHERE owner_actor_id=:owner
-               AND (kind='skill' OR (kind='connection' AND
+               AND ((kind='skill' AND i.id IS NOT NULL AND status<>'disconnected') OR (kind='connection' AND
                     COALESCE(detail#>>'{oauth,protocol}','mcp')='mcp'))
             UNION ALL
             (SELECT DISTINCT ON (source_id) source_id::text, 'program', name, version,
@@ -209,13 +210,19 @@ class CapabilityRepositoryMixin(
 
         return await personal_services(self.session, owner, lock=lock)
 
-    async def capability_assets(self, owner, *, lock=False):
+    async def capability_assets(self, owner, *, lock=False, current_only=False):
         rows = (
             await self.session.execute(
                 text(
                     "SELECT id,owner_actor_id,kind,name,revision,status,"
                     "detail,created_at,updated_at FROM workbench_capability_assets "
-                    "WHERE owner_actor_id=:o ORDER BY id"
+                    "WHERE owner_actor_id=:o "
+                    + (
+                        "AND (kind<>'skill' OR id IN (SELECT current_id FROM workbench_skill_installations)) "
+                        if current_only
+                        else ""
+                    )
+                    + "ORDER BY id"
                     + (" FOR UPDATE" if lock else "")
                 ),
                 {"o": owner},
@@ -332,7 +339,7 @@ class CapabilityRepositoryMixin(
                     text("""UPDATE workbench_capability_assets
           SET revision=revision+1,status=:status,detail=cast(:detail as jsonb),updated_at=now(),
             credential_ref=CASE WHEN :erase THEN NULL ELSE coalesce(cast(:ref as uuid),credential_ref) END
-          WHERE id=:id AND owner_actor_id=:o AND revision=:revision
+          WHERE id=:id AND owner_actor_id=:o AND revision=:revision AND kind='connection'
             AND (status!='disconnected' OR :status='disconnected')
           RETURNING *"""),
                     dict(
@@ -424,7 +431,11 @@ class CapabilityRepositoryMixin(
         records = (
             await self.connection_defaults(owner) if kind in ("chat", "work") else {}
         )
-        assets = await self.capability_assets(owner) if kind in ("chat", "work") else []
+        assets = (
+            await self.capability_assets(owner, current_only=True)
+            if kind in ("chat", "work")
+            else []
+        )
         operations = initial_operations(self.default_catalog, assets, records, kind)
         detail = default_selection(assets, kind, settings, operations)
         await self.session.execute(

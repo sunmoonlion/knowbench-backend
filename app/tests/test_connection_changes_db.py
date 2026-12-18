@@ -49,7 +49,7 @@ async def test_review_again_on_new_defaults_and_old_entry_removed(db):
                 "/api/workbench/method-skill-center/skills/" + uid + "/actions",
                 json=old,
             )
-        ).status_code == 409
+        ).status_code == 404
         url = root + "/impact?action=pause"
         first = (await http.get(url)).json()
         assert first["affected"][0]["id"] == sid and first["impact"]["sessions"] == 1

@@ -23,7 +23,7 @@ from app.domain.workbench.resource_delegation import (
     ResourceAuthorityRef,
 )
 from app.domain.workbench.skill_dependencies import SkillDependency
-from app.domain.workbench.skill_installation import SkillFile, SkillSource
+from app.domain.workbench.skill_installation import SkillFile, SkillHistory, SkillSource
 
 
 class Tool(Strict):
@@ -182,6 +182,7 @@ class OperationEvidence(Strict):
 
 
 class InstallationView(Strict):
+    history: SkillHistory | None = None
     authorization: AuthorizationTerms | None
     refresh: RefreshReceipt | None = None
     connection_change: ConnectionReceipt | None = None

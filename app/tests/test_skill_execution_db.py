@@ -9,7 +9,7 @@ import zipfile
 
 import pytest
 from resource_support import decide_current
-from skill_import_fixture import Example, install_example
+from skill_import_fixture import Example, decide_example, install_example
 from sqlalchemy import text
 from test_capabilities_db import service
 from test_workbench_ledger_db import OWNER, seed
@@ -20,7 +20,6 @@ from app.domain.workbench.ai_roles import NO_AI
 from app.domain.workbench.capabilities import (
     ActionDecision,
     CapabilityError,
-    SkillAction,
     tool_key,
 )
 from app.domain.workbench.skill_installation import ArchiveInput
@@ -198,11 +197,7 @@ async def test_disabled_skill_stops_running_script(db, method):
         svc = service(WorkbenchRepository(s))
         svc.script_executor = executor
         call, _ = await approve(svc, sid, key, token)
-        await svc.skill_action(
-            OWNER,
-            asset["id"],
-            SkillAction(action="disable", revision=asset["revision"]),
-        )
+        await decide_example(svc, OWNER, asset["id"], "disable")
         await svc.reconcile_scripts()
         assert (await svc.repo.capability_call(OWNER, call["id"]))["status"] == "failed"
         assert executor.cancelled and len(executor.started) == 1

@@ -10,7 +10,7 @@ from connection_change_fixture import confirm
 from httpx import AsyncClient
 from method_access_support import ACCESS
 from resource_support import decide_current
-from skill_import_fixture import Example, install_example
+from skill_import_fixture import Example, decide_example, install_example
 from sqlalchemy import text
 from test_capabilities_db import OWNER, URL, Remote, approval, body, service
 from test_capability_routes_db import application
@@ -27,7 +27,6 @@ from app.application.workbench.mcp_refresh import refresh
 from app.domain.workbench.ai_roles import NO_AI
 from app.domain.workbench.capabilities import (
     CapabilityError,
-    SkillAction,
     digest,
     tool_key,
 )
@@ -418,11 +417,7 @@ async def test_author_catalog_is_owned_active_and_excludes_secrets_and_bodies(db
             "tools": [],
             "skills": [],
         }
-        await service(repo, remote).skill_action(
-            OWNER,
-            skill["id"],
-            SkillAction(action="disable", revision=skill["revision"]),
-        )
+        await decide_example(service(repo, remote), OWNER, skill["id"], "disable")
         assert [
             v["name"]
             for v in (await KnowbotTestService(repo).author_capabilities("author"))[

@@ -207,11 +207,40 @@ class WorkbenchStore(Protocol):
         self, owner: str, *, lock: bool = False
     ) -> dict: ...
     async def capability_assets(
-        self, owner: str, *, lock: bool = False
+        self, owner: str, *, lock: bool = False, current_only: bool = False
     ) -> list[dict[str, Any]]: ...
     async def capability_asset(
         self, owner: str, asset_id: str, *, lock: bool = False
     ) -> dict[str, Any]: ...
+    async def skill_references(self, owner: str, installation: str) -> dict: ...
+    async def skill_calls(
+        self, owner: str, installation: str, ids: list[str] | None = None
+    ) -> list[dict]: ...
+    async def skill_decision(self, owner: str, operation: UUID) -> Mapping | None: ...
+    async def change_skill_status(
+        self, owner: str, installation: str, previous: str, status: str
+    ) -> set[str]: ...
+    async def skill_write_lock(self, owner: str) -> None: ...
+    async def skill_editions(
+        self, owner: str, asset_id: str | None = None, *, lock: bool = False
+    ) -> list[dict]: ...
+    async def register_skill_version(
+        self,
+        owner: str,
+        asset_id: str,
+        installation: str | None = None,
+        url: str | None = None,
+    ) -> None: ...
+    async def decide_skill(
+        self,
+        owner: str,
+        current: dict,
+        asset_id: str,
+        operation: UUID,
+        action: str,
+        proof: str,
+        evidence: dict,
+    ) -> int: ...
     async def skill_import(
         self, owner: str, preview_id: UUID, *, lock: bool = False
     ) -> Mapping | None: ...

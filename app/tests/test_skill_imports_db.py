@@ -2,7 +2,7 @@ from uuid import uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from skill_import_fixture import BASE
+from skill_import_fixture import BASE, decide_example
 from sqlalchemy import text
 from test_capabilities_db import OTHER, OWNER, service
 from test_capability_routes_db import application
@@ -12,7 +12,7 @@ from test_workbench_ledger_db import db as db
 from test_workbench_ledger_db import seed
 
 from app.application.workbench import skill_imports
-from app.domain.workbench.capabilities import CapabilityError, SkillAction
+from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
 from app.domain.workbench.skill_installation import SkillConfirmation, SkillPreview
 from app.infrastructure.workbench.repository import WorkbenchRepository
@@ -223,9 +223,7 @@ async def test_repository_scope_search_change_and_disabled_reimport(db):
         assert len(asset["detail"]["files"]) == 1
         assert await skill_imports.install(svc, OWNER, source.preview_id, body) == asset
         assert remote.calls == 3
-        await svc.skill_action(
-            OWNER, asset["id"], SkillAction(action="disable", revision=1)
-        )
+        await decide_example(svc, OWNER, asset["id"], "disable")
         again = source.model_copy(update={"preview_id": uuid4()})
         await skill_imports.preview(svc, OWNER, again)
         same = await skill_imports.install(svc, OWNER, again.preview_id, decision(item))

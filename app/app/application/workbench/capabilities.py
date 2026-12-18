@@ -46,7 +46,6 @@ from app.domain.workbench.capabilities import (
     digest,
     disabled_mcp_config,
     external_account,
-    public_asset,
     require_open_protocol,
     skill_snapshot,
     tool_key,
@@ -342,6 +341,17 @@ class Capabilities:
                             (url, tool["name"]),
                             {"url": url, "name": tool["name"], "service": a["name"]},
                         )
+        history = None
+        if selected and kind == "skill" and selected["status"] != "disconnected":
+            from app.application.workbench.skill_versions import (
+                history as edition_history,
+            )
+
+            history = edition_history(
+                await self.repo.skill_editions(owner, selected["id"])
+            )
+            if history["pin"]["asset_id"] != selected["id"]:
+                raise StaleStateVersion("Review the current installation")
         affected = []
         if selected and (sync := selected.get("mcp_sync")):
             names = set(sync["held"])
@@ -354,6 +364,7 @@ class Capabilities:
             )
         return {
             "asset": asset,
+            "history": history,
             "authorization": self.oauth.terms(
                 (selected["detail"].get("oauth") or {}).get("provider_id")
             )
@@ -434,25 +445,6 @@ class Capabilities:
         from app.application.workbench.connection_setup import connect
 
         return await connect(self, owner, body, target=asset_id, handoff=handoff)
-
-    async def skill_action(self, owner, asset_id, body):
-        async with self.repo.transaction():
-            asset = await self.repo.capability_asset(owner, asset_id, lock=True)
-            if asset["kind"] != "skill" or asset["status"] == "disconnected":
-                raise CapabilityError("Select an installed Skill")
-            status = {
-                "enable": "active",
-                "disable": "disabled",
-                "remove": "disconnected",
-            }[body.action]
-            updated = await self.repo.capability_update(
-                owner,
-                asset_id,
-                body.revision,
-                status=status,
-                detail=asset["detail"],
-            )
-            return public_asset(updated)
 
     async def selection(self, owner, session_id):
         async with self.repo.transaction():

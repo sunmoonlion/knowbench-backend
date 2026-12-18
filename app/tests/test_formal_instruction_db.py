@@ -8,7 +8,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from skill_import_fixture import Example, install_example
+from skill_import_fixture import Example, decide_example, install_example
 from test_capabilities_db import OWNER, service
 from test_formal_method_admission_db import setup
 from test_formal_method_routes import validation_body
@@ -16,7 +16,7 @@ from test_source_licenses import license_record
 from test_workbench_ledger_db import db as db
 
 from app.application.workbench.formal_methods import FormalMethods
-from app.domain.workbench.capabilities import CapabilityError, SkillAction
+from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.errors import NotFound
 from app.domain.workbench.formal_adapter import host_kind, retained_registration
 from app.domain.workbench.formal_execution import validate_values
@@ -161,11 +161,7 @@ async def test_instruction_preparation_rechecks_stored_run_owner_rights_and_entr
         await svc.validate(two, caller="knowlab")
         with pytest.raises(CapabilityError, match="single-turn"):
             await prepare("author", two.run_id, ARGS, caller="knowlab")
-        await service(repo).skill_action(
-            OWNER,
-            asset["id"],
-            SkillAction(action="disable", revision=asset["revision"]),
-        )
+        await decide_example(service(repo), OWNER, asset["id"], "disable")
         with pytest.raises(CapabilityError, match="Installed source changed"):
             await prepare("author", req.run_id, ARGS, caller="knowlab")
 

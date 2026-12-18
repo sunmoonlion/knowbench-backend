@@ -19,7 +19,6 @@ from app.domain.workbench.capabilities import (  # noqa: E402
     DiscoverySettings,
     DiscoveryUpdate,
     SelectionPut,
-    SkillAction,
     digest,
     tool_key,
 )
@@ -84,6 +83,11 @@ from app.domain.workbench.resource_permissions import (  # noqa: E402
     ResourcePage,
     ResourceReceipt,
 )
+from app.domain.workbench.skill_changes import (  # noqa: E402
+    SkillChange,
+    SkillImpact,
+    SkillReceipt,
+)
 from app.domain.workbench.skill_dependencies import public_skill_asset  # noqa: E402
 from app.domain.workbench.skill_execution import public_call  # noqa: E402
 from app.domain.workbench.skill_installation import (  # noqa: E402
@@ -115,7 +119,9 @@ models = (
     SkillPreview,
     SkillPage,
     SkillConfirmation,
-    SkillAction,
+    SkillImpact,
+    SkillChange,
+    SkillReceipt,
     RefreshRequest,
     RefreshPage,
     RefreshReceipt,

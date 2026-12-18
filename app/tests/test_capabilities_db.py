@@ -11,7 +11,7 @@ import pytest
 from connection_change_fixture import confirm
 from cryptography.fernet import Fernet
 from operation_defaults_fixture import choose_defaults
-from skill_import_fixture import Example, install_example
+from skill_import_fixture import Example, decide_example, install_example
 from sqlalchemy import text
 from test_workbench_ledger_db import OTHER, OWNER, seed
 from test_workbench_ledger_db import db as db
@@ -26,7 +26,6 @@ from app.domain.workbench.capabilities import (
     CapabilityError,
     ConnectionCreate,
     SelectionPut,
-    SkillAction,
     tool_key,
 )
 from app.domain.workbench.errors import (
@@ -229,9 +228,7 @@ async def test_selection_conflicts_dependencies_disabled_revision_and_method_bou
             frozen["inputs"] == []
             and frozen["config"]["mcp_servers.sunmoon_capabilities"]["enabled"] is False
         )
-        await svc.skill_action(
-            OWNER, skill["id"], SkillAction(revision=1, action="disable")
-        )
+        await decide_example(svc, OWNER, skill["id"], "disable")
         degraded = await svc.prepare(OWNER, sid)
         assert skill["id"] not in str(degraded["config"])
         assert "excluded from this turn" in str(degraded["inputs"])

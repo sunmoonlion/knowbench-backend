@@ -85,15 +85,6 @@ class ConnectionCreate(Strict):
         return self
 
 
-class SkillAction(Strict):
-    revision: int = Field(ge=1)
-    action: Literal[
-        "enable",
-        "disable",
-        "remove",
-    ]
-
-
 class ConnectionRenew(Strict):
     operation_id: UUID
     revision: int = Field(ge=1, strict=True)

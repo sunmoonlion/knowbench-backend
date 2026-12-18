@@ -50,3 +50,39 @@ async def install_example(svc, owner, example: Example):
     return await skill_imports.install(
         svc, owner, example.preview_id, example.confirm(page)
     )
+
+
+async def decide_example(svc, owner, asset_id, action):
+    from app.application.workbench import skill_changes
+    from app.domain.workbench.skill_changes import SkillChange
+
+    review, _, _ = await skill_changes.preview(svc, owner, asset_id, action)
+    await skill_changes.change(
+        svc,
+        owner,
+        asset_id,
+        SkillChange(
+            pin=review.pin,
+            operation_id=uuid4(),
+            action=action,
+            target=review.target,
+            basis=review.basis,
+        ),
+    )
+    return await svc.repo.capability_asset(owner, asset_id)
+
+
+async def review_and_decide(http, asset, action):
+    root = "/api/workbench/method-skill-center/skills/"
+    url = root + asset["id"]
+    impact = await http.get(url + "/impact", params={"action": action})
+    assert impact.is_success, impact.text
+    fields = {k: impact.json()[k] for k in ("action", "pin", "basis", "target")}
+    key = str(uuid4())
+    request = dict(operation_id=key, **fields)
+    response = await http.post(url + "/decisions", json=request)
+    assert response.is_success, response.text
+    assert response.json()["action"] == action
+    assert (await http.get(root + "decisions/" + key)).json() == response.json()
+    assert (await http.post(url + "/decisions", json=request)).json() == response.json()
+    return response.json()

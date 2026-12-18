@@ -1,0 +1,163 @@
+"""Keep immutable package identity separate from the owner's current choice."""
+
+from app.domain.workbench.capabilities import digest
+from app.domain.workbench.errors import StaleStateVersion
+
+
+def pin(row):
+    return dict(
+        installation_id=row["installation_id"],
+        revision=row["installation_revision"],
+        asset_id=row["id"],
+    )
+
+
+def edition(row):
+    detail = row["detail"]
+    return dict(
+        id=row["id"],
+        name=detail.get("display_name") or row["name"],
+        description=detail["description"],
+        version=detail["version"],
+        digest=detail["digest"],
+        files=detail["files"],
+        source=detail.get("source"),
+        imported_from=detail.get("imported_from"),
+        tools=[
+            dict(url=t["url"], name=t["name"])
+            for t in detail.get("tool_requirements", [])
+        ],
+    )
+
+
+def current(rows):
+    for row in rows:
+        if row["id"] == row["current_id"]:
+            return row
+    raise StaleStateVersion("The current Skill is unavailable")
+
+
+def history(rows) -> dict:
+    selected = current(rows)
+    return dict(
+        pin=pin(selected),
+        source_url=selected["source_url"],
+        editions=[
+            edition(r)
+            for r in sorted(
+                rows, key=lambda a: (a["created_at"], a["id"]), reverse=True
+            )
+        ],
+    )
+
+
+def match_target(rows, target):
+    head = current(rows)
+    if pin(head) != target or head["status"] != "active":
+        raise StaleStateVersion("Refresh the installation before comparing editions")
+    return head
+
+
+def same_source(rows, data, path):
+    matching = []
+    for row in rows:
+        source = row["detail"].get("source")
+        if source and (source["repository"].casefold(), source["path"]) == (
+            data["repository"].casefold(),
+            path,
+        ):
+            matching.append(row)
+    if len(matching) > 1:
+        raise StaleStateVersion("Choose an unambiguous installation before comparing")
+    return matching[0] if matching else None
+
+
+def compatible_source(head, source):
+    origin = head["detail"].get("imported_from")
+    kind = source["kind"]
+    if (
+        origin == "repository"
+        and kind == "repository"
+        and head["source_url"] == source["url"]
+    ):
+        return
+    if origin in ("zip", "markdown") and kind in ("zip", "markdown"):
+        return
+    if origin == "written" and kind == "written":
+        return
+    raise StaleStateVersion("Use the original installation source")
+
+
+def comparison(head, data, item):
+    old = edition(head)
+    selected = {k: v for k, v in item.items() if k != "comparison"}
+    return dict(
+        current=old,
+        switch=dict(
+            pin=pin(head),
+            difference=digest(
+                dict(
+                    current=old,
+                    revision=head["revision"],
+                    candidate=selected,
+                    commit=data.get("commit"),
+                    repository=data.get("repository"),
+                    kind=data["source"]["kind"],
+                )
+            ),
+        ),
+    )
+
+
+async def compare_import(repo, owner, target, data):
+    source = data["source"]
+    if target:
+        rows = await repo.skill_editions(owner, str(target.asset_id))
+        head = match_target(rows, target.model_dump(mode="json"))
+        compatible_source(head, source)
+        if source["kind"] == "repository":
+            path = head["detail"]["source"]["path"]
+            data["candidates"] = [i for i in data["candidates"] if i["path"] == path]
+            if not data["candidates"] or not same_source([head], data, path):
+                raise StaleStateVersion("The original repository path disappeared")
+        for item in data["candidates"]:
+            item["comparison"] = comparison(head, data, item)
+    elif source["kind"] == "repository":
+        installed = await repo.skill_editions(owner)
+        for item in data["candidates"]:
+            other = same_source(installed, data, item["path"])
+            if other and other["detail"]["source"]["commit"] != data["commit"]:
+                item["comparison"] = comparison(other, data, item)
+
+
+async def change_target(repo, owner, data, item, body):
+    changes = item.get("comparison")
+    if (body.switch.model_dump(mode="json") if body.switch else None) != (
+        changes and changes["switch"]
+    ):
+        raise StaleStateVersion("Confirm the reviewed installation and difference")
+    if not changes:
+        return None, []
+    target = changes["switch"]["pin"]
+    rows = await repo.skill_editions(owner, target["asset_id"], lock=True)
+    head = match_target(rows, target)
+    if comparison(head, data, item) != changes:
+        raise StaleStateVersion("The original version changed")
+    return head, rows
+
+
+def identical_version(rows, fields, label):
+    for row in rows:
+        old = row["detail"]
+        if fields.get("source"):
+            if fields["source"] != old.get("source"):
+                continue
+        elif (fields["version"], fields["digest"]) != (old["version"], old["digest"]):
+            continue
+        if (
+            any(old.get(k) != v for k, v in fields.items())
+            or (old.get("display_name") or row["name"]) != label
+        ):
+            raise StaleStateVersion("Review the existing version and dependencies")
+        return row
+    return None

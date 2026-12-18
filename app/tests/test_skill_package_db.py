@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from httpx import AsyncClient
-from skill_import_fixture import BASE, Example, install_example
+from skill_import_fixture import BASE, Example, decide_example, install_example
 from test_capabilities_db import OTHER, OWNER, service
 from test_capability_routes_db import application
 from test_skill_package import archive
@@ -21,7 +21,6 @@ from turn_model_fixture import platform_turn
 from app.application.workbench import skill_imports
 from app.domain.workbench.capabilities import (
     SelectionPut,
-    SkillAction,
 )
 from app.domain.workbench.errors import Forbidden
 from app.domain.workbench.skill_installation import ArchiveInput, WrittenInput
@@ -162,17 +161,13 @@ async def test_revocation_expiry_recovery_and_explicit_scope(db):
         assert (
             await read_skill(svc, sid, auth, {"skill_id": a["id"], "path": "SKILL.md"})
         )["text"].startswith("Read")
-        await svc.skill_action(
-            OWNER, a["id"], SkillAction(revision=1, action="disable")
-        )
+        await decide_example(svc, OWNER, a["id"], "disable")
         with pytest.raises(Forbidden):
             await read_skill(svc, sid, auth, {"skill_id": a["id"], "path": "SKILL.md"})
         assert not (await svc.prepare(OWNER, sid))["config"][
             "mcp_servers.sunmoon_capabilities"
         ]["enabled"]
-        enabled = await svc.skill_action(
-            OWNER, a["id"], SkillAction(revision=2, action="enable")
-        )
+        enabled = await decide_example(svc, OWNER, a["id"], "enable")
         assert not (await svc.prepare(OWNER, sid))["config"][
             "mcp_servers.sunmoon_capabilities"
         ]["enabled"]
@@ -290,14 +285,11 @@ async def test_http_package_import_and_lazy_mcp_read(db):
             assert loaded.status == "read" and loaded.mode == "codex"
             row = await detail(repo, OWNER, loaded.record_id)
             assert row.turn_id and "REFERENCE_SENTINEL" not in row.model_dump_json()
-        actions = f"/api/workbench/method-skill-center/skills/{asset['id']}/actions"
-        assert (
-            await http.post(actions, json={"revision": 1, "action": "disable"})
-        ).is_success
+        from skill_import_fixture import review_and_decide
+
+        await review_and_decide(http, asset, "disable")
         assert (await http.get(instructions_url)).json() == "Read references/guide.md"
-        assert (
-            await http.post(actions, json={"revision": 2, "action": "remove"})
-        ).is_success
+        await review_and_decide(http, asset, "remove")
         assert (await http.get(instructions_url)).status_code == 404
         bad = await http.post(
             BASE,
@@ -362,9 +354,7 @@ async def test_runner_reuses_mcp_subscription_and_refreshes_turn_scope(db):
             async with db() as session:
                 repo = WorkbenchRepository(session)
                 if index == 2:
-                    await service(repo).skill_action(
-                        OWNER, skill["id"], SkillAction(revision=1, action="disable")
-                    )
+                    await decide_example(service(repo), OWNER, skill["id"], "disable")
                 await platform_turn(
                     SessionService(repo), sid, OWNER, "hello", request_id
                 )

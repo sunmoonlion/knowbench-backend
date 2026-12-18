@@ -2877,6 +2877,33 @@
         "title": "RepositoryInput",
         "type": "object"
       },
+      "SkillPin": {
+        "additionalProperties": false,
+        "properties": {
+          "installation_id": {
+            "format": "uuid4",
+            "title": "Installation Id",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "asset_id": {
+            "format": "uuid4",
+            "title": "Asset Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "installation_id",
+          "revision",
+          "asset_id"
+        ],
+        "title": "SkillPin",
+        "type": "object"
+      },
       "WrittenInput": {
         "additionalProperties": false,
         "properties": {
@@ -2905,6 +2932,17 @@
     },
     "additionalProperties": false,
     "properties": {
+      "update": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/SkillPin"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
       "preview_id": {
         "format": "uuid4",
         "title": "Preview Id",
@@ -2969,6 +3007,17 @@
       "SkillCandidate": {
         "additionalProperties": false,
         "properties": {
+          "comparison": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SkillComparison"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "path": {
             "title": "Path",
             "type": "string"
@@ -3058,6 +3107,103 @@
         "title": "SkillCandidate",
         "type": "object"
       },
+      "SkillComparison": {
+        "additionalProperties": false,
+        "properties": {
+          "current": {
+            "$ref": "#/$defs/SkillEdition"
+          },
+          "switch": {
+            "$ref": "#/$defs/SkillSwitch"
+          }
+        },
+        "required": [
+          "current",
+          "switch"
+        ],
+        "title": "SkillComparison",
+        "type": "object"
+      },
+      "SkillEdition": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "format": "uuid4",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          },
+          "digest": {
+            "title": "Digest",
+            "type": "string"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/$defs/SkillFile"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "tools": {
+            "items": {
+              "$ref": "#/$defs/McpRequirement"
+            },
+            "title": "Tools",
+            "type": "array"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SkillSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "imported_from": {
+            "anyOf": [
+              {
+                "enum": [
+                  "written",
+                  "markdown",
+                  "zip",
+                  "repository"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Imported From"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "description",
+          "version",
+          "digest",
+          "files",
+          "tools",
+          "source",
+          "imported_from"
+        ],
+        "title": "SkillEdition",
+        "type": "object"
+      },
       "SkillFile": {
         "additionalProperties": false,
         "properties": {
@@ -3085,6 +3231,77 @@
           "media_type"
         ],
         "title": "SkillFile",
+        "type": "object"
+      },
+      "SkillPin": {
+        "additionalProperties": false,
+        "properties": {
+          "installation_id": {
+            "format": "uuid4",
+            "title": "Installation Id",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "asset_id": {
+            "format": "uuid4",
+            "title": "Asset Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "installation_id",
+          "revision",
+          "asset_id"
+        ],
+        "title": "SkillPin",
+        "type": "object"
+      },
+      "SkillSource": {
+        "additionalProperties": false,
+        "properties": {
+          "repository": {
+            "title": "Repository",
+            "type": "string"
+          },
+          "commit": {
+            "pattern": "^[a-f0-9]{40}$",
+            "title": "Commit",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repository",
+          "commit",
+          "path"
+        ],
+        "title": "SkillSource",
+        "type": "object"
+      },
+      "SkillSwitch": {
+        "additionalProperties": false,
+        "properties": {
+          "pin": {
+            "$ref": "#/$defs/SkillPin"
+          },
+          "difference": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Difference",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pin",
+          "difference"
+        ],
+        "title": "SkillSwitch",
         "type": "object"
       }
     },
@@ -3185,10 +3402,67 @@
         ],
         "title": "McpRequirement",
         "type": "object"
+      },
+      "SkillPin": {
+        "additionalProperties": false,
+        "properties": {
+          "installation_id": {
+            "format": "uuid4",
+            "title": "Installation Id",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "asset_id": {
+            "format": "uuid4",
+            "title": "Asset Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "installation_id",
+          "revision",
+          "asset_id"
+        ],
+        "title": "SkillPin",
+        "type": "object"
+      },
+      "SkillSwitch": {
+        "additionalProperties": false,
+        "properties": {
+          "pin": {
+            "$ref": "#/$defs/SkillPin"
+          },
+          "difference": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Difference",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pin",
+          "difference"
+        ],
+        "title": "SkillSwitch",
+        "type": "object"
       }
     },
     "additionalProperties": false,
     "properties": {
+      "switch": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/SkillSwitch"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
       "operation_id": {
         "format": "uuid4",
         "title": "Operation Id",
@@ -3274,29 +3548,464 @@
     "title": "SkillConfirmation",
     "type": "object"
   },
-  "SkillAction": {
+  "SkillImpact": {
+    "$defs": {
+      "SkillBinding": {
+        "additionalProperties": false,
+        "properties": {
+          "method_id": {
+            "format": "uuid",
+            "title": "Method Id",
+            "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "method_version": {
+            "title": "Method Version",
+            "type": "integer"
+          },
+          "asset_id": {
+            "format": "uuid",
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "method_id",
+          "title",
+          "method_version",
+          "asset_id",
+          "version"
+        ],
+        "title": "SkillBinding",
+        "type": "object"
+      },
+      "SkillPin": {
+        "additionalProperties": false,
+        "properties": {
+          "installation_id": {
+            "format": "uuid4",
+            "title": "Installation Id",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "asset_id": {
+            "format": "uuid4",
+            "title": "Asset Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "installation_id",
+          "revision",
+          "asset_id"
+        ],
+        "title": "SkillPin",
+        "type": "object"
+      },
+      "SkillSession": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "format": "uuid",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "asset_id": {
+            "format": "uuid",
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "auto",
+              "explicit"
+            ],
+            "title": "Mode",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "title",
+          "asset_id",
+          "version",
+          "mode"
+        ],
+        "title": "SkillSession",
+        "type": "object"
+      },
+      "SkillUse": {
+        "additionalProperties": false,
+        "properties": {
+          "task_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "session_id": {
+            "format": "uuid",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "call_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Call Id"
+          },
+          "step": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Step"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "asset_id": {
+            "format": "uuid",
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_id",
+          "session_id",
+          "call_id",
+          "step",
+          "status",
+          "asset_id",
+          "version"
+        ],
+        "title": "SkillUse",
+        "type": "object"
+      }
+    },
     "additionalProperties": false,
     "properties": {
-      "revision": {
-        "minimum": 1,
-        "title": "Revision",
-        "type": "integer"
+      "pin": {
+        "$ref": "#/$defs/SkillPin"
+      },
+      "target": {
+        "format": "uuid4",
+        "title": "Target",
+        "type": "string"
       },
       "action": {
         "enum": [
           "enable",
           "disable",
-          "remove"
+          "remove",
+          "switch"
         ],
         "title": "Action",
+        "type": "string"
+      },
+      "sessions": {
+        "items": {
+          "$ref": "#/$defs/SkillSession"
+        },
+        "title": "Sessions",
+        "type": "array"
+      },
+      "methods": {
+        "items": {
+          "$ref": "#/$defs/SkillBinding"
+        },
+        "title": "Methods",
+        "type": "array"
+      },
+      "uses": {
+        "items": {
+          "$ref": "#/$defs/SkillUse"
+        },
+        "title": "Uses",
+        "type": "array"
+      },
+      "basis": {
+        "title": "Basis",
         "type": "string"
       }
     },
     "required": [
-      "revision",
-      "action"
+      "pin",
+      "target",
+      "action",
+      "sessions",
+      "methods",
+      "uses",
+      "basis"
     ],
-    "title": "SkillAction",
+    "title": "SkillImpact",
+    "type": "object"
+  },
+  "SkillChange": {
+    "$defs": {
+      "SkillPin": {
+        "additionalProperties": false,
+        "properties": {
+          "installation_id": {
+            "format": "uuid4",
+            "title": "Installation Id",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "asset_id": {
+            "format": "uuid4",
+            "title": "Asset Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "installation_id",
+          "revision",
+          "asset_id"
+        ],
+        "title": "SkillPin",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "pin": {
+        "$ref": "#/$defs/SkillPin"
+      },
+      "operation_id": {
+        "format": "uuid4",
+        "title": "Operation Id",
+        "type": "string"
+      },
+      "action": {
+        "enum": [
+          "enable",
+          "disable",
+          "remove",
+          "switch"
+        ],
+        "title": "Action",
+        "type": "string"
+      },
+      "target": {
+        "format": "uuid4",
+        "title": "Target",
+        "type": "string"
+      },
+      "basis": {
+        "pattern": "^[a-f0-9]{64}$",
+        "title": "Basis",
+        "type": "string"
+      }
+    },
+    "required": [
+      "pin",
+      "operation_id",
+      "action",
+      "target",
+      "basis"
+    ],
+    "title": "SkillChange",
+    "type": "object"
+  },
+  "SkillReceipt": {
+    "$defs": {
+      "SkillUse": {
+        "additionalProperties": false,
+        "properties": {
+          "task_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "session_id": {
+            "format": "uuid",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "call_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Call Id"
+          },
+          "step": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Step"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "asset_id": {
+            "format": "uuid",
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_id",
+          "session_id",
+          "call_id",
+          "step",
+          "status",
+          "asset_id",
+          "version"
+        ],
+        "title": "SkillUse",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "operation_id": {
+        "format": "uuid",
+        "title": "Operation Id",
+        "type": "string"
+      },
+      "action": {
+        "enum": [
+          "enable",
+          "disable",
+          "remove",
+          "switch"
+        ],
+        "title": "Action",
+        "type": "string"
+      },
+      "installation_id": {
+        "format": "uuid",
+        "title": "Installation Id",
+        "type": "string"
+      },
+      "revision": {
+        "title": "Revision",
+        "type": "integer"
+      },
+      "previous_id": {
+        "format": "uuid",
+        "title": "Previous Id",
+        "type": "string"
+      },
+      "asset_id": {
+        "format": "uuid",
+        "title": "Asset Id",
+        "type": "string"
+      },
+      "changed_at": {
+        "format": "date-time",
+        "title": "Changed At",
+        "type": "string"
+      },
+      "uses": {
+        "items": {
+          "$ref": "#/$defs/SkillUse"
+        },
+        "title": "Uses",
+        "type": "array"
+      },
+      "current_uses": {
+        "items": {
+          "$ref": "#/$defs/SkillUse"
+        },
+        "title": "Current Uses",
+        "type": "array"
+      }
+    },
+    "required": [
+      "operation_id",
+      "action",
+      "installation_id",
+      "revision",
+      "previous_id",
+      "asset_id",
+      "changed_at",
+      "uses",
+      "current_uses"
+    ],
+    "title": "SkillReceipt",
     "type": "object"
   },
   "RefreshRequest": {
@@ -5750,10 +6459,10 @@
             "anyOf": [
               {
                 "enum": [
-                  "repository",
-                  "markdown",
                   "written",
-                  "zip"
+                  "markdown",
+                  "zip",
+                  "repository"
                 ],
                 "type": "string"
               },
@@ -6582,6 +7291,29 @@
         "title": "InstalledRequirement",
         "type": "object"
       },
+      "McpRequirement": {
+        "additionalProperties": false,
+        "properties": {
+          "url": {
+            "maxLength": 1000,
+            "minLength": 8,
+            "title": "Url",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "name"
+        ],
+        "title": "McpRequirement",
+        "type": "object"
+      },
       "OAuthAccount": {
         "additionalProperties": false,
         "properties": {
@@ -7099,10 +7831,10 @@
             "anyOf": [
               {
                 "enum": [
-                  "repository",
-                  "markdown",
                   "written",
-                  "zip"
+                  "markdown",
+                  "zip",
+                  "repository"
                 ],
                 "type": "string"
               },
@@ -7164,6 +7896,86 @@
         "title": "SkillDetail",
         "type": "object"
       },
+      "SkillEdition": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "format": "uuid4",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          },
+          "digest": {
+            "title": "Digest",
+            "type": "string"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/$defs/SkillFile"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "tools": {
+            "items": {
+              "$ref": "#/$defs/McpRequirement"
+            },
+            "title": "Tools",
+            "type": "array"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SkillSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "imported_from": {
+            "anyOf": [
+              {
+                "enum": [
+                  "written",
+                  "markdown",
+                  "zip",
+                  "repository"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Imported From"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "description",
+          "version",
+          "digest",
+          "files",
+          "tools",
+          "source",
+          "imported_from"
+        ],
+        "title": "SkillEdition",
+        "type": "object"
+      },
       "SkillFile": {
         "additionalProperties": false,
         "properties": {
@@ -7191,6 +8003,66 @@
           "media_type"
         ],
         "title": "SkillFile",
+        "type": "object"
+      },
+      "SkillHistory": {
+        "additionalProperties": false,
+        "properties": {
+          "pin": {
+            "$ref": "#/$defs/SkillPin"
+          },
+          "source_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Url"
+          },
+          "editions": {
+            "items": {
+              "$ref": "#/$defs/SkillEdition"
+            },
+            "title": "Editions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "pin",
+          "source_url",
+          "editions"
+        ],
+        "title": "SkillHistory",
+        "type": "object"
+      },
+      "SkillPin": {
+        "additionalProperties": false,
+        "properties": {
+          "installation_id": {
+            "format": "uuid4",
+            "title": "Installation Id",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "asset_id": {
+            "format": "uuid4",
+            "title": "Asset Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "installation_id",
+          "revision",
+          "asset_id"
+        ],
+        "title": "SkillPin",
         "type": "object"
       },
       "SkillSource": {
@@ -7221,6 +8093,17 @@
     },
     "additionalProperties": false,
     "properties": {
+      "history": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/SkillHistory"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
       "authorization": {
         "anyOf": [
           {
@@ -8681,10 +9564,10 @@
             "anyOf": [
               {
                 "enum": [
-                  "repository",
-                  "markdown",
                   "written",
-                  "zip"
+                  "markdown",
+                  "zip",
+                  "repository"
                 ],
                 "type": "string"
               },

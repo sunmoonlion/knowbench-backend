@@ -3,6 +3,7 @@
 import asyncio
 from uuid import uuid4
 
+from app.application.workbench import skill_versions as versions
 from app.application.workbench.resource_handoffs import require_open
 from app.domain.workbench.capabilities import CapabilityError, digest, public_asset
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
@@ -91,6 +92,7 @@ async def preview(svc, owner, body: SkillPreview):
         item = await asyncio.to_thread(lambda: candidate(local_package(source)))
         data["candidates"] = [item]
     async with svc.repo.transaction():
+        await versions.compare_import(svc.repo, owner, body.update, data)
         return page(
             await svc.repo.stage_skill_import(owner, body.preview_id, fingerprint, data)
         )
@@ -179,7 +181,9 @@ async def install(svc, owner, preview_id, body, *, handoff=None):
             return previous
         data = active(row)
         item, fields = selected_skill(data, body)
-    material = await materialize(svc, preview_id, data, item)
+    material = await materialize(
+        svc, preview_id, data, {k: v for k, v in item.items() if k != "comparison"}
+    )
     resources = material.pop("resources")
     material.pop("content", None)
     label = fields.pop("name")
@@ -189,37 +193,27 @@ async def install(svc, owner, preview_id, body, *, handoff=None):
         previous = await receipt(svc, owner, body.operation_id, proof)
         if previous:
             return previous
+        if await svc.repo.skill_decision(owner, body.operation_id):
+            raise IdempotencyConflict("Review the original Skill decision")
         if active(current) != data:
             raise StaleStateVersion("Review the new Skill preview")
         await require_open(svc, owner, handoff, "skill")
-        asset = None
-        if body.kind == "repository":
-            origin = fields["source"]
-            for existing in await svc.repo.capability_assets(owner, lock=True):
-                if existing["kind"] != "skill" or existing["status"] == "disconnected":
-                    continue
-                detail = existing["detail"]
-                other = detail.get("source")
-                if not other or (other["repository"].casefold(), other["path"]) != (
-                    origin["repository"].casefold(),
-                    origin["path"],
-                ):
-                    continue
-                if other["commit"] != origin["commit"]:
-                    raise StaleStateVersion(
-                        "Compare versions before changing the installed Skill"
-                    )
-                if (
-                    asset
-                    or detail["digest"] != item["digest"]
-                    or detail.get("tool_requirements", [])
-                    != fields["tool_requirements"]
-                ):
-                    raise StaleStateVersion(
-                        "Review the installed package and its requirements"
-                    )
-                asset = existing
-        if asset is None:
+        head, rows = await versions.change_target(svc.repo, owner, data, item, body)
+        if head and handoff is not None:
+            raise StaleStateVersion("Switch the version separately before choosing it")
+        fields["digest"] = item["digest"]
+        if not head and body.kind == "repository":
+            other = versions.same_source(
+                await svc.repo.skill_editions(owner), data, item["path"]
+            )
+            if other:
+                rows = [other]
+                if other["detail"]["source"]["commit"] != data["commit"]:
+                    raise StaleStateVersion("Review the new version before switching")
+        existing = versions.identical_version(rows, fields, label)
+        if existing:
+            asset = await svc.repo.capability_asset(owner, existing["id"])
+        else:
             asset = await svc.repo.capability_insert(
                 dict(
                     id=str(uuid4()),
@@ -229,9 +223,25 @@ async def install(svc, owner, preview_id, body, *, handoff=None):
                     status="active",
                     request_id="skill-import:" + str(body.operation_id),
                     request_digest=proof,
-                    detail=dict(**material, **fields, display_name=label),
+                    detail=material | fields | dict(display_name=label),
                 ),
                 resources=resources,
+            )
+            await svc.repo.register_skill_version(
+                owner,
+                asset["id"],
+                head["installation_id"] if head else None,
+                data["source"].get("url"),
+            )
+        if head and asset["id"] != head["id"]:
+            await svc.repo.decide_skill(
+                owner,
+                head,
+                asset["id"],
+                body.operation_id,
+                "switch",
+                proof,
+                item["comparison"]["switch"],
             )
         await svc.repo.finish_skill_import(
             owner, preview_id, body.operation_id, proof, asset["id"]

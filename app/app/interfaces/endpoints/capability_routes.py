@@ -33,6 +33,7 @@ from app.application.workbench import (
     resource_handoffs,
     resource_history,
     resource_returns,
+    skill_changes,
     skill_imports,
 )
 from app.application.workbench.artifact_read_authority import (
@@ -73,7 +74,6 @@ from app.domain.workbench.capabilities import (
     DiscoverySettings,
     DiscoveryUpdate,
     SelectionPut,
-    SkillAction,
 )
 from app.domain.workbench.capability_contract import (
     Asset,
@@ -150,6 +150,14 @@ from app.domain.workbench.resource_returns import (
     ResourceLocation,
     ResourceReturn,
     ResourceTarget,
+)
+from app.domain.workbench.skill_changes import (
+    Action as SkillDecision,
+)
+from app.domain.workbench.skill_changes import (
+    SkillChange,
+    SkillImpact,
+    SkillReceipt,
 )
 from app.domain.workbench.skill_execution import observed_status, public_result
 from app.domain.workbench.skill_installation import (
@@ -1198,19 +1206,54 @@ async def installed_instructions(
         raise _http(exc) from exc
 
 
-@router.post(
-    "/workbench/method-skill-center/skills/{asset_id}/actions",
-    response_model=Asset,
-    response_model_exclude_unset=True,
-)
-async def skill_action(
+_SKILLS = "/workbench/method-skill-center/skills"
+
+
+@router.get(_SKILLS + "/{asset_id}/impact", response_model=SkillImpact)
+async def skill_impact(
     asset_id: UUID,
-    body: SkillAction,
+    action: SkillDecision,
+    response: Response,
+    target: UUID | None = None,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        async with svc.repo.transaction():
+            return (
+                await skill_changes.preview(
+                    svc, _actor(user), str(asset_id), action, target
+                )
+            )[0]
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.post(_SKILLS + "/{asset_id}/decisions", response_model=SkillReceipt)
+async def change_skill(
+    asset_id: UUID,
+    body: SkillChange,
     user: Principal = Depends(get_web_current_user),
     svc=Depends(service),
 ):
     try:
-        return await svc.skill_action(_actor(user), str(asset_id), body)
+        return await skill_changes.change(svc, _actor(user), str(asset_id), body)
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.get(_SKILLS + "/decisions/{operation_id}", response_model=SkillReceipt)
+async def find_skill_decision(
+    operation_id: UUID,
+    response: Response,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        async with svc.repo.transaction():
+            return await skill_changes.receipt(svc.repo, _actor(user), operation_id)
     except WorkbenchError as exc:
         raise _http(exc) from exc
 

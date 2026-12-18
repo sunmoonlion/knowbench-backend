@@ -90,11 +90,10 @@ async def test_preview_install_retry_then_remove_and_scope_rejection(db):
             await http.get(f"/api/workbench/sessions/{later}/capabilities")
         ).json()
         assert pinned["skill_revisions"] == {asset["id"]: asset["revision"]}
-        removed = await http.post(
-            f"/api/workbench/method-skill-center/skills/{asset['id']}/actions",
-            json={"action": "remove", "revision": asset["revision"]},
-        )
-        assert removed.status_code == 200 and removed.json()["status"] == "disconnected"
+        from skill_import_fixture import review_and_decide
+
+        removed = await review_and_decide(http, asset, "remove")
+        assert removed["asset_id"] == asset["id"]
         selection = (
             await http.get(f"/api/workbench/sessions/{sid}/capabilities")
         ).json()
@@ -111,11 +110,10 @@ async def test_preview_install_retry_then_remove_and_scope_rejection(db):
                 await http.get(f"/api/workbench/sessions/{last}/capabilities")
             ).json()["skills"]
         )
-        cannot_enable = await http.post(
-            f"/api/workbench/method-skill-center/skills/{asset['id']}/actions",
-            json={"action": "enable", "revision": removed.json()["revision"]},
+        cannot_enable = await http.get(
+            f"/api/workbench/method-skill-center/skills/{asset['id']}/impact?action=enable"
         )
-        assert cannot_enable.status_code == 409
+        assert cannot_enable.status_code == 404
         # A fresh installation creates a new account asset while preserving old history.
         second_id = str(uuid4())
         second = await http.post(

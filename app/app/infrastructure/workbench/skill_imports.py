@@ -6,21 +6,17 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.workbench.errors import IdempotencyConflict, StaleStateVersion
+from app.infrastructure.workbench.skill_versions import SkillVersions
 
 
-class SkillImports:
+class SkillImports(SkillVersions):
     session: AsyncSession
 
     async def skill_import(self, owner, preview_id, *, lock=False):
         params = {"owner": owner, "preview": preview_id}
         if lock:
             # Serialize matching versions, confirmations and cancellation across tabs.
-            await self.session.execute(
-                text(
-                    "SELECT pg_advisory_xact_lock(hashtextextended('skill-import:' || CAST(:owner AS text),0))"
-                ),
-                params,
-            )
+            await self.skill_write_lock(owner)
         result = await self.session.execute(
             text(
                 """

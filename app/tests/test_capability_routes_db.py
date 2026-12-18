@@ -19,7 +19,6 @@ from app.domain.workbench.capabilities import (
     DiscoverySettings,
     DiscoveryUpdate,
     SelectionPut,
-    SkillAction,
 )
 from app.domain.workbench.capability_contract import (
     Asset,
@@ -74,6 +73,7 @@ from app.domain.workbench.resource_permissions import (
     ResourcePage,
     ResourceReceipt,
 )
+from app.domain.workbench.skill_changes import SkillChange, SkillImpact, SkillReceipt
 from app.domain.workbench.skill_installation import (
     SkillConfirmation,
     SkillPage,
@@ -230,7 +230,9 @@ MODELS = (
     SkillPreview,
     SkillPage,
     SkillConfirmation,
-    SkillAction,
+    SkillImpact,
+    SkillChange,
+    SkillReceipt,
     SelectionPut,
     DiscoverySettings,
     DiscoveryUpdate,

@@ -92,7 +92,14 @@ class ArchiveInput(Strict):
     archive_base64: str = Field(min_length=4, max_length=2796204, repr=False)
 
 
+class SkillPin(Strict):
+    installation_id: UUID4
+    revision: int = Field(ge=1, strict=True)
+    asset_id: UUID4
+
+
 class SkillPreview(Strict):
+    update: SkillPin | None = None
     preview_id: UUID4
     source: RepositoryInput | WrittenInput | ArchiveInput = Field(discriminator="kind")
 
@@ -104,7 +111,36 @@ class SkillFile(Strict):
     media_type: str
 
 
+class SkillEdition(Strict):
+    id: UUID4
+    name: str
+    description: str
+    version: str
+    digest: str
+    files: list[SkillFile]
+    tools: list[McpRequirement]
+    source: SkillSource | None
+    imported_from: Literal["written", "markdown", "zip", "repository"] | None
+
+
+class SkillHistory(Strict):
+    pin: SkillPin
+    source_url: str | None
+    editions: list[SkillEdition]
+
+
+class SkillSwitch(Strict):
+    pin: SkillPin
+    difference: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class SkillComparison(Strict):
+    current: SkillEdition
+    switch: SkillSwitch
+
+
 class SkillCandidate(Strict):
+    comparison: SkillComparison | None = None
     path: str
     name: str | None
     description: str | None
@@ -129,6 +165,7 @@ class SkillPage(Strict):
 
 
 class SkillConfirmation(Strict):
+    switch: SkillSwitch | None = None
     operation_id: UUID4
     kind: Literal["repository", "written", "markdown", "zip"]
     path: str = Field(max_length=500)
@@ -257,7 +294,7 @@ def candidate(package: dict, *, path: str = "", repository=False) -> dict:
             )
         ],
         nested=[p for p in paths if p.casefold().endswith("/skill.md")],
-    ).model_dump()
+    ).model_dump(exclude_unset=True)
 
 
 def repository_packages(
