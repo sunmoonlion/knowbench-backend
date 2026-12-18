@@ -35,6 +35,7 @@ def generate(consumer):
         "mcp": ui.MCP,
         "archive": ui.ARCHIVE,
         "files": ui.FILES,
+        "views": ui.VIEWS,
         "tools": {
             name: {key: ui.FIELD_TYPES[key] for key in keys}
             for name, keys in ui.TOOLS.items()

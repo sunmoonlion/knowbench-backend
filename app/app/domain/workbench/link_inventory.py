@@ -49,6 +49,7 @@ DESKTOP = {
         "window_id",
         "include_screenshot",
         "include_accessibility_tree",
+        "tree_format",
     ],
     "click": ["session", "pid", "window_id", "element_token", "ui_tree_revision"],
     "type_text": [
@@ -61,6 +62,18 @@ DESKTOP = {
     ],
 }
 TOOLS = {**COMMON, **BROWSER, **DESKTOP}
+# Only these structured views can supply a scoped control without a screenshot.
+VIEWS = {
+    "get_browser_state": {
+        "snapshot_format": "semantic_v2",
+        "include_screenshot": False,
+    },
+    "get_window_state": {
+        "tree_format": "elements",
+        "include_screenshot": False,
+        "include_accessibility_tree": True,
+    },
+}
 FIELD_TYPES = {
     **dict.fromkeys(
         [
@@ -68,6 +81,7 @@ FIELD_TYPES = {
             "target_id",
             "tab_id",
             "snapshot_format",
+            "tree_format",
             "ref",
             "text",
             "element_token",
