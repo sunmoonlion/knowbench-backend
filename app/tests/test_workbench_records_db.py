@@ -12,6 +12,7 @@ from decimal import Decimal
 import pytest
 from bound_session_fixture import seed_bound_project
 from internal_task_fixture import seed_task
+from pricing_fixture import SAMPLE_PRICES
 from sample_replies import ALL, PROFILE, SCOPE, say
 from test_workbench_ledger_db import OWNER
 from test_workbench_ledger_db import db as db
@@ -125,6 +126,7 @@ async def world(db, replies, *, records=False):
         publisher=RedisPublisher(None, "t"),
         runner_id="r",
         poll_seconds=0.05,
+        prices=SAMPLE_PRICES,
         records=records,
     )
     await drive(runner)

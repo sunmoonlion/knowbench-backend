@@ -377,7 +377,9 @@ async def test_callback_ownership_expiry_pkce_replay_and_account_switch(
             stored["revision"] == asset["revision"]
             and stored["detail"]["oauth"]["account_id"] == "external-one"
         )
-        assert "test-access-" not in stored["secret"]
+        assert "secret" not in stored and stored["credential_ref"]
+        record, _ = await WorkbenchRepository(s).account_credential(OWNER, stored)
+        assert "test-access-" not in record.ciphertext
     provider.account = "external-one"
     again = await provider.connect("mcp", asset)
     assert again["revision"] == asset["revision"] + 1
@@ -484,7 +486,9 @@ async def test_expired_or_revoked_grant_cannot_authorize_next_call(
                 {"revision": 1, "tool": TOOLS[0], "arguments": {"to": "one"}},
             )
         current = await svc.repo.capability_asset(OWNER, asset["id"])
-        assert current["status"] == "reauth_required" and current["secret"] is None
+        assert (
+            current["status"] == "reauth_required" and current["credential_ref"] is None
+        )
         assert not any(
             (await svc.repo.connection_defaults(OWNER))[asset["id"]]["choices"].values()
         )
@@ -568,9 +572,10 @@ async def test_rewrap_preserves_pending_authorization_rotating_claim_and_old_bea
         assert (await svc.oauth.credential(OWNER, asset["id"], 1))[1] == "test-access-2"
         await svc.oauth.finish(OWNER, "mcp", pending, None, pending, False)
         raw = await svc.repo.capability_asset(OWNER, bearer["id"])
-        assert svc.secret(raw) == "only-server-knows"
+        assert await svc.bearer(OWNER, raw) == "only-server-knows"
+        record, _ = await svc.repo.account_credential(OWNER, raw)
         with pytest.raises(InvalidToken):
-            old.decrypt(raw["secret"].encode())
+            old.decrypt(record.ciphertext.encode())
 
 
 async def test_interrupted_rotation_is_never_replayed(db, monkeypatch):
@@ -856,33 +861,33 @@ async def historical(p, sid, *, remote_id="remote-id", status=None):
             "account_id": account,
             "scopes": ["use"],
         }
-        secret = svc.oauth.encrypt(
-            {
-                "binding": provider.binding(),
-                "access": "test-access-old",
-                "refresh": "test-refresh-old",
-                "expires": (p.now + timedelta(seconds=60)).timestamp(),
-            }
-        )
+        from app.domain.workbench.connection_credentials import seal
+
+        creds = {
+            "binding": provider.binding(),
+            "access": "test-access-old",
+            "refresh": "test-refresh-old",
+            "expires": (p.now + timedelta(seconds=60)).timestamp(),
+        }
+        entry = {
+            "id": aid,
+            "owner_actor_id": OWNER,
+            "kind": "connection",
+            "name": "Account",
+            "status": "active",
+            "request_id": "old:" + aid,
+            "request_digest": digest(aid),
+            "detail": {
+                "account_label": account,
+                "url": A2A,
+                "oauth": auth,
+                "tools": list(A2A_TOOLS.values()),
+                "auth": "oauth",
+                "checked_at": p.now.isoformat(),
+            },
+        }
         asset = await svc.repo.capability_insert(
-            {
-                "id": aid,
-                "owner_actor_id": OWNER,
-                "kind": "connection",
-                "name": "Account",
-                "status": "active",
-                "secret": secret,
-                "request_id": "old:" + aid,
-                "request_digest": digest(aid),
-                "detail": {
-                    "account_label": account,
-                    "url": A2A,
-                    "oauth": auth,
-                    "tools": list(A2A_TOOLS.values()),
-                    "auth": "oauth",
-                    "checked_at": p.now.isoformat(),
-                },
-            }
+            entry, credential=seal(svc.oauth.cipher, OWNER, aid, entry["detail"], creds)
         )
         tool = A2A_TOOLS["a2a_submit_task"]
         detail = {

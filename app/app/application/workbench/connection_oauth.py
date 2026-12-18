@@ -21,6 +21,7 @@ from app.domain.workbench.capabilities import (
     external_account,
     require_open_protocol,
 )
+from app.domain.workbench.connection_credentials import seal, unseal
 
 
 class ConnectionOAuth:
@@ -60,11 +61,22 @@ class ConnectionOAuth:
                 "The connection credential key is unavailable"
             ) from None
 
-    def same_credential(self, current, expected):
-        # A maintenance re-encryption preserves the credential and any refresh claim.
-        return current == expected or bool(
-            current and expected and self.decrypt(current) == self.decrypt(expected)
+    async def read_credentials(self, owner, asset, *, maintenance=False):
+        stored, version = await self.repo.account_credential(
+            owner, asset, maintenance=maintenance
         )
+        value = unseal(self.cipher, owner, asset["id"], asset["detail"], stored)
+        if not isinstance(value, dict):
+            raise CapabilityError("Expected a verified provider credential")
+        return value, version
+
+    async def maintenance_credentials(self, owner, asset):
+        # An unreadable grant must never prevent local withdrawal.
+        try:
+            creds, _ = await self.read_credentials(owner, asset, maintenance=True)
+            return creds
+        except CapabilityError:
+            return None
 
     async def start(self, owner, body):
         spec = (await self.repo.personal_mcp_services(owner)).get(body.service_id)
@@ -349,7 +361,9 @@ class ConnectionOAuth:
                             asset["revision"],
                             status="active",
                             detail=detail,
-                            secret=self.encrypt(creds),
+                            credential=seal(
+                                self.cipher, owner, asset_id, detail, creds
+                            ),
                         )
                 else:
                     saved = await self.repo.capability_insert(
@@ -360,10 +374,10 @@ class ConnectionOAuth:
                             "name": ctx["name"],
                             "status": "active",
                             "detail": detail,
-                            "secret": self.encrypt(creds),
                             "request_id": "oauth:" + digest(state),
                             "request_digest": digest(ctx),
-                        }
+                        },
+                        credential=seal(self.cipher, owner, asset_id, detail, creds),
                     )
                 if saved is not None:
                     await self.repo.record_oauth_result(
@@ -394,7 +408,6 @@ class ConnectionOAuth:
             asset["revision"],
             status="reauth_required",
             detail=detail,
-            secret=None,
         )
 
     async def credential(self, owner, asset_id, revision, tool=None):
@@ -410,7 +423,7 @@ class ConnectionOAuth:
                     )
                 info = asset["detail"]["oauth"]
                 p = self.provider(info["provider_id"])
-                creds = self.decrypt(asset["secret"])
+                creds, version = await self.read_credentials(owner, asset)
                 if (
                     creds["binding"] != p.binding()
                     or info.get("issuer") != p.issuer
@@ -427,14 +440,21 @@ class ConnectionOAuth:
                     )
                 now = self.now().timestamp()
                 if creds["expires"] > now and "refresh_started" not in creds:
-                    return p, creds["access"], asset["secret"]
+                    return p, creds["access"], version
                 if not creds["refresh"] or now - creds.get("refresh_started", now) > 60:
                     await self.invalidate(owner, asset, "refresh_unavailable")
                     expired = True
                 elif "refresh_started" not in creds:
-                    claim = self.encrypt({**creds, "refresh_started": now})
-                    await self.repo.rotate_connection_secret(
-                        owner, asset_id, revision, claim
+                    pending = seal(
+                        self.cipher,
+                        owner,
+                        asset_id,
+                        asset["detail"],
+                        {**creds, "refresh_started": now},
+                        ref=asset["credential_ref"],
+                    )
+                    claim = await self.repo.rotate_account_credential(
+                        owner, asset, version, pending
                     )
                     break
             if expired:
@@ -452,7 +472,14 @@ class ConnectionOAuth:
                 await self.revoke(p, renewed)
                 raise CapabilityReauthRequired("The external account or scopes changed")
             renewed["binding"] = p.binding()
-            sealed = self.encrypt(renewed)
+            sealed = seal(
+                self.cipher,
+                owner,
+                asset_id,
+                asset["detail"],
+                renewed,
+                ref=asset["credential_ref"],
+            )
         except CapabilityError as exc:
             reason = (
                 "grant_invalid"
@@ -466,17 +493,17 @@ class ConnectionOAuth:
             won = (
                 current["status"] == "active"
                 and current["revision"] == revision
-                and self.same_credential(current["secret"], claim)
+                and await self.repo.credential_matches(owner, current, claim)
             )
             if won:
-                await self.repo.rotate_connection_secret(
-                    owner, asset_id, revision, sealed
+                version = await self.repo.rotate_account_credential(
+                    owner, current, claim, sealed
                 )
         if not won:
             if current["status"] in ("disconnected", "disabled", "reauth_required"):
                 await self.revoke(p, renewed)
             raise CapabilityReauthRequired("Connection changed during token renewal")
-        return p, renewed["access"], sealed
+        return p, renewed["access"], version
 
     async def reject(self, owner, asset_id, revision, expected, reason):
         async with self.repo.transaction():
@@ -484,7 +511,7 @@ class ConnectionOAuth:
             if (
                 current["status"] == "active"
                 and current["revision"] == revision
-                and self.same_credential(current["secret"], expected)
+                and await self.repo.credential_matches(owner, current, expected)
             ):
                 await self.invalidate(owner, current, reason)
 
@@ -503,16 +530,12 @@ class ConnectionOAuth:
             confirmed = confirmed and accepted
         return confirmed
 
-    def pause_safe(self, secret):
-        try:
-            return bool(secret and "refresh_started" not in self.decrypt(secret))
-        except CapabilityError:
-            return False
-
-    async def resume_account(self, asset):
+    async def resume_account(self, owner, asset):
         info = asset["detail"]["oauth"]
         provider = self.provider(info["provider_id"])
-        creds = self.decrypt(asset["secret"])
+        creds = await self.maintenance_credentials(owner, asset)
+        if not creds:
+            raise CapabilityReauthRequired("Authorize this account again")
         if (
             creds["binding"] != provider.binding()
             or info["issuer"] != provider.issuer
@@ -527,13 +550,12 @@ class ConnectionOAuth:
             raise CapabilityReauthRequired("Account changed while paused")
         return provider, creds["access"]
 
-    async def revoke_disconnected(self, asset):
+    async def revoke_disconnected(self, asset, creds):
         # The local fence has already committed. Only this invocation has the old secret.
         p = self.providers.get(asset["detail"]["oauth"]["provider_id"])
-        if not p or not asset["secret"] or not self.cipher:
+        if not p or not creds or not self.cipher:
             return False
         try:
-            creds = self.decrypt(asset["secret"])
             return (
                 p.binding() == creds["binding"]
                 and await self.revoke(p, creds)
@@ -548,7 +570,7 @@ class ConnectionOAuth:
             (connection["detail"].get("oauth") or {}).get("protocol", ""), name
         )
         require_open_protocol(intent.get("execution_kind", ""))
-        p, token, sealed = await self.credential(
+        p, token, generation = await self.credential(
             owner, connection["id"], intent["revision"], name
         )
         try:
@@ -566,7 +588,7 @@ class ConnectionOAuth:
                 owner,
                 connection["id"],
                 intent["revision"],
-                sealed,
+                generation,
                 "provider_rejected_token",
             )
             raise

@@ -50,6 +50,7 @@ from app.domain.workbench.capabilities import (
     skill_snapshot,
     tool_key,
 )
+from app.domain.workbench.connection_credentials import seal, unseal
 from app.domain.workbench.errors import Forbidden, WorkbenchError
 from app.domain.workbench.mcp_refresh import selection_current, summary
 from app.domain.workbench.method_capabilities import (
@@ -211,19 +212,16 @@ class Capabilities:
             available[key] = spec
         return available
 
-    def secret(self, asset):
-        if asset["detail"].get("auth") == "oauth":
-            raise CapabilityError("OAuth credentials require a live connection binding")
-        if not asset.get("secret"):
+    async def bearer(self, owner, asset, *, resume=False):
+        if asset["detail"].get("auth") == "none":
             return None
-        if self.cipher is None:
-            raise CapabilityError("Credential storage is unavailable")
-        from cryptography.fernet import InvalidToken
-
-        try:
-            return self.cipher.decrypt(asset["secret"].encode()).decode()
-        except (InvalidToken, UnicodeDecodeError) as exc:
-            raise CapabilityError("The connection credential is unavailable") from exc
+        if asset["detail"].get("auth") != "bearer":
+            raise CapabilityError("OAuth credentials require a live connection binding")
+        record, _ = await self.repo.account_credential(owner, asset, maintenance=resume)
+        value = unseal(self.cipher, owner, asset["id"], asset["detail"], record)
+        if not isinstance(value, str):
+            raise CapabilityError("Expected a bearer credential")
+        return value
 
     async def installation(
         self, owner, kind, asset_id, revision, *, q="", after=None, service_id=None
@@ -409,9 +407,6 @@ class Capabilities:
             "kind": "connection",
             "name": body.name.strip(),
             "status": "active",
-            "secret": self.cipher.encrypt(body.token.encode()).decode()
-            if body.token
-            else None,
             "request_id": body.request_id,
             "request_digest": digest(body.model_dump(mode="json")),
             "detail": {
@@ -425,7 +420,14 @@ class Capabilities:
         }
         async with self.repo.transaction():
             await self.require_service(owner, asset["detail"], lock=True)
-            return public_asset(await self.repo.capability_insert(asset))
+            credential = (
+                seal(self.cipher, owner, asset["id"], asset["detail"], body.token)
+                if body.token
+                else None
+            )
+            return public_asset(
+                await self.repo.capability_insert(asset, credential=credential)
+            )
 
     async def preview_skill_source(self, body):
         if self.skill_source is None:
@@ -502,7 +504,6 @@ class Capabilities:
             "kind": "skill",
             "name": body.name,
             "status": "active",
-            "secret": None,
             "request_id": body.request_id,
             "request_digest": digest(
                 {**body.model_dump(), **({"source": source} if source else {})}
@@ -558,7 +559,7 @@ class Capabilities:
                 body.revision,
                 status="active",
                 detail=detail,
-                secret=self.cipher.encrypt(body.token.encode()).decode()
+                credential=seal(self.cipher, owner, asset_id, detail, body.token)
                 if body.token
                 else None,
             )
@@ -581,7 +582,6 @@ class Capabilities:
                 body.revision,
                 status=status,
                 detail=asset["detail"],
-                secret=None,
             )
             return public_asset(updated)
 
@@ -2571,7 +2571,7 @@ class Capabilities:
                     result = await send_mcp(
                         self.remote,
                         connection["detail"]["url"],
-                        self.secret(connection),
+                        await self.bearer(owner, connection),
                         intent["tool"]["name"],
                         intent["arguments"],
                         before_send=before_send,

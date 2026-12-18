@@ -100,10 +100,10 @@ async def _verify(svc, owner, call, grants):
     asset, read = await svc._verified_adapter(owner, call, intent, grants=grants)
     if asset and external_account(asset):
         require_open_protocol("a2a")
-    if asset and asset.get("secret") and asset["detail"].get("auth") != "oauth":
+    if asset and asset["detail"].get("auth") == "bearer":
         # Verify local credential availability before committing the send claim.
         # Do not keep a decrypted credential in the queue or projection.
-        svc.secret(asset)
+        await svc.bearer(owner, asset)
     script_input = None
     if kind == "skill_script":
         resources = await svc.repo.skill_package_files(owner, asset["id"])

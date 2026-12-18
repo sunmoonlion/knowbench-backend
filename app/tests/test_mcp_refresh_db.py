@@ -191,7 +191,7 @@ async def test_disconnect_beats_late_page(db):
         result = await task
         assert result.status == "stale" and result.publication_revision is None
         final = await svc.repo.capability_asset(OWNER, asset["id"])
-        assert final["status"] == "disconnected" and final["secret"] is None
+        assert final["status"] == "disconnected" and final["credential_ref"] is None
         assert (
             await s.scalar(
                 text("SELECT count(*) FROM workbench_mcp_pages WHERE discovery_id=:id"),

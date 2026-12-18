@@ -66,29 +66,29 @@ async def discover_account(svc, owner, asset, spec, attempt, *, resume):
             await repo.record_refresh_page(spec, attempt, number, batch, cursor, held)
 
     listing = None
-    sealed = None
+    generation = None
     reauth = False
     try:
         if asset["detail"]["auth"] == "oauth":
             if resume:
-                provider, token = await svc.oauth.resume_account(asset)
+                provider, token = await svc.oauth.resume_account(owner, asset)
             else:
-                provider, token, sealed = await svc.oauth.credential(
+                provider, token, generation = await svc.oauth.credential(
                     owner, asset_id, revision
                 )
             listing = await svc.oauth.tools(
                 provider, token, asset["detail"]["oauth"]["scopes"], record_page=stage
             )
         else:
-            token = svc.secret(asset)
+            token = await svc.bearer(owner, asset, resume=resume)
             if asset["detail"]["auth"] == "bearer" and not token:
                 raise CapabilityReauthRequired("Use a valid credential")
             listing = await svc._discover(owner, spec.url, token, record_page=stage)
     except CapabilityReauthRequired:
         reauth = True
-        if sealed:
+        if generation:
             await svc.oauth.reject(
-                owner, asset_id, revision, sealed, "provider_rejected_token"
+                owner, asset_id, revision, generation, "provider_rejected_token"
             )
     except CapabilityError:
         # Failed listing, never a partial replacement or an inferred removal.
@@ -109,7 +109,6 @@ async def discover_account(svc, owner, asset, spec, attempt, *, resume):
                 revision,
                 status=result,
                 detail={**fresh["detail"], "reauth_reason": "account_check_failed"},
-                secret=None,
             )
             publication = updated["revision"]
         else:
@@ -148,7 +147,6 @@ async def discover_account(svc, owner, asset, spec, attempt, *, resume):
                             "tools": listing,
                             "checked_at": datetime.now(UTC).isoformat(),
                         },
-                        secret=fresh["secret"],
                     )
         if resume:
             await repo.finish_connection_resume(attempt, result, publication)

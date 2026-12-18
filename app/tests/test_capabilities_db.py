@@ -143,9 +143,11 @@ async def test_connection_ownership_encryption_idempotence_and_defaults(db):
         assert a["id"] == (await svc.create_connection(OWNER, body()))["id"]
         raw = await repo.capability_asset(OWNER, a["id"])
         assert (
-            raw["secret"] != "only-server-knows"
-            and svc.secret(raw) == "only-server-knows"
+            "secret" not in raw and "credential_ref" not in a and raw["credential_ref"]
         )
+        sealed, _ = await repo.account_credential(OWNER, raw)
+        assert "only-server-knows" not in sealed.ciphertext
+        assert await svc.bearer(OWNER, raw) == "only-server-knows"
         with pytest.raises(NotFound):
             await repo.capability_asset(OTHER, a["id"])
         assert await svc.repo.capability_assets(OTHER) == []
@@ -271,7 +273,7 @@ async def test_revocation_after_prompt_rejects_call_and_does_not_resend(db):
             await request_call(svc, sid, token, key, {"to": "other@example.test"})
         assert (
             not remote.calls
-            and (await repo.capability_asset(OWNER, a["id"]))["secret"] is None
+            and (await repo.capability_asset(OWNER, a["id"]))["credential_ref"] is None
         )
         assert (await svc.decide(OWNER, call["id"], approval(call, "decline")))[
             "status"
@@ -364,7 +366,7 @@ async def test_disconnected_identity_cannot_be_revived_by_replacing_a_credential
             )
         remote.discover.assert_not_awaited()
         old = await svc.repo.capability_asset(OWNER, asset["id"])
-        assert old["status"] == "disconnected" and old["secret"] is None
+        assert old["status"] == "disconnected" and old["credential_ref"] is None
         assert old["revision"] == prior.publication_revision
         fresh = await svc.create_connection(OWNER, body("create-new-connection"))
         assert fresh["id"] != asset["id"] and fresh["revision"] == 1

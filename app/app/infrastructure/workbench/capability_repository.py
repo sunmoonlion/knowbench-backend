@@ -15,6 +15,7 @@ from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStat
 from app.domain.workbench.operation_defaults import initial_operations
 from app.domain.workbench.tool_operations import OperationCatalog
 from app.infrastructure.workbench.connection_changes import ConnectionRepository
+from app.infrastructure.workbench.connection_credentials import AccountCredentials
 from app.infrastructure.workbench.mcp_refresh import RefreshRepository
 from app.infrastructure.workbench.operation_defaults import DefaultRepository
 
@@ -92,7 +93,7 @@ def row(value):
 
 
 class CapabilityRepositoryMixin(
-    DefaultRepository, RefreshRepository, ConnectionRepository
+    DefaultRepository, RefreshRepository, ConnectionRepository, AccountCredentials
 ):
     default_catalog: OperationCatalog
     session: AsyncSession
@@ -127,14 +128,6 @@ class CapabilityRepositoryMixin(
             {"state": state, "owner": owner, "provider": provider},
         )
         return result.mappings().first()
-
-    async def rotate_connection_secret(self, owner, asset_id, revision, secret):
-        # Caller holds the current asset lock. Rotation preserves its authorization revision.
-        await self.session.execute(
-            text("""UPDATE workbench_capability_assets SET secret=:secret,updated_at=now()
-            WHERE id=:id AND owner_actor_id=:owner AND revision=:revision AND status='active'"""),
-            {"secret": secret, "id": asset_id, "owner": owner, "revision": revision},
-        )
 
     async def capability_context_exists(self, owner, session_id):
         # Metadata-only fast path. Prior runtime state must still be reconciled,
@@ -273,22 +266,30 @@ class CapabilityRepositoryMixin(
         )
         return {path: bytes(data) for path, data in rows}
 
-    async def capability_insert(self, asset, *, resources=None):
+    async def capability_insert(self, asset, *, resources=None, credential=None):
         async with self.transaction():
             result = (
                 (
                     await self.session.execute(
                         text("""INSERT INTO workbench_capability_assets
-            (id,owner_actor_id,kind,name,status,detail,secret,request_id,request_digest)
-            VALUES (:id,:owner_actor_id,:kind,:name,:status,cast(:detail as jsonb),:secret,:request_id,:request_digest)
+            (id,owner_actor_id,kind,name,status,detail,credential_ref,request_id,request_digest)
+            VALUES (:id,:owner_actor_id,:kind,:name,:status,cast(:detail as jsonb),:ref,:request_id,:request_digest)
             ON CONFLICT (owner_actor_id,request_id) DO NOTHING RETURNING *"""),
-                        {**asset, "detail": json.dumps(asset["detail"])},
+                        {
+                            **asset,
+                            "detail": json.dumps(asset["detail"]),
+                            "ref": credential.ref if credential else None,
+                        },
                     )
                 )
                 .mappings()
                 .first()
             )
             if result:
+                if credential:
+                    await self.save_account_credential(
+                        asset["owner_actor_id"], asset["id"], credential
+                    )
                 if resources:
                     await self.session.execute(
                         text("""
@@ -318,16 +319,23 @@ class CapabilityRepositoryMixin(
             return row(existing)
 
     async def capability_update(
-        self, owner, asset_id, revision, *, status, detail, secret
+        self, owner, asset_id, revision, *, status, detail, credential=None
     ):
+        erase = (
+            status in ("disconnected", "reauth_required")
+            or detail.get("auth") == "none"
+        )
+        if erase and credential:
+            raise ValueError("Cannot keep credentials for an inactive account")
         detail = {k: v for k, v in detail.items() if k != "service_unavailable"}
         result = (
             (
                 await self.session.execute(
                     text("""UPDATE workbench_capability_assets
-          SET revision=revision+1,status=:status,detail=cast(:detail as jsonb),secret=:secret,updated_at=now()
+          SET revision=revision+1,status=:status,detail=cast(:detail as jsonb),updated_at=now(),
+            credential_ref=CASE WHEN :erase THEN NULL ELSE coalesce(cast(:ref as uuid),credential_ref) END
           WHERE id=:id AND owner_actor_id=:o AND revision=:revision
-            AND (status!='disconnected' OR (:status='disconnected' AND CAST(:secret AS text) IS NULL))
+            AND (status!='disconnected' OR :status='disconnected')
           RETURNING *"""),
                     dict(
                         id=asset_id,
@@ -335,7 +343,8 @@ class CapabilityRepositoryMixin(
                         revision=revision,
                         status=status,
                         detail=json.dumps(detail),
-                        secret=secret,
+                        erase=erase,
+                        ref=credential.ref if credential else None,
                     ),
                 )
             )
@@ -345,6 +354,8 @@ class CapabilityRepositoryMixin(
         if not result:
             raise StaleStateVersion("capability changed; reload before saving")
         updated = row(result)
+        if updated["kind"] == "connection" and (erase or credential):
+            await self.save_account_credential(owner, asset_id, credential)
         if status != "active":
             await self.clear_connection_defaults(owner, updated, "inactive")
         return updated

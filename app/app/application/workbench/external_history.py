@@ -52,14 +52,25 @@ class ExternalHistory:
             calls = await self.repo.external_submissions(
                 owner, connection, at, after, limit + 1
             )
+            binding = await self.binding(owner, asset)
             return {
                 "submissions": [
-                    await self.view(owner, asset, c) for c in calls[:limit]
+                    await self.view(owner, asset, c, binding=binding)
+                    for c in calls[:limit]
                 ],
                 "next": page(calls, limit, "created_at"),
             }
 
-    def allowed(self, asset, name):
+    async def binding(self, owner, asset):
+        if asset["status"] != "active":
+            return ""
+        try:
+            creds, _ = await self.oauth.read_credentials(owner, asset)
+            return creds["binding"]
+        except CapabilityError:
+            return ""
+
+    def allowed(self, asset, name, binding):
         detail = asset["detail"]
         info = detail["oauth"]
         try:
@@ -67,10 +78,9 @@ class ExternalHistory:
             descriptors = [d for d in detail.get("tools", []) if d.get("name") == name]
             if (
                 provider.protocol != "a2a"
-                or not asset.get("secret")
                 or provider.issuer != info["issuer"]
                 or provider.service_url != detail["url"]
-                or self.oauth.decrypt(asset["secret"])["binding"] != provider.binding()
+                or binding != provider.binding()
                 or name not in provider.tool_scopes
                 or not set(provider.tool_scopes[name]) <= set(info["scopes"])
                 or len(descriptors) != 1
@@ -83,7 +93,9 @@ class ExternalHistory:
             return False
         return True
 
-    async def view(self, owner, asset, call):
+    async def view(self, owner, asset, call, *, binding=None):
+        if binding is None:
+            binding = await self.binding(owner, asset)
         proof = await self.repo.external_evidence(call)
         remote, state = original_receipt(call)
         identifiers = {
@@ -157,14 +169,15 @@ class ExternalHistory:
             if proof["status"] == "checking" and not pending
             else proof["status"],
             "snapshot": snapshot,
-            "can_check": available and self.allowed(asset, operation("check", remote)),
+            "can_check": available
+            and self.allowed(asset, operation("check", remote), binding),
             "can_cancel": bool(
                 available
                 and not canceled
                 and remote
                 and state in IN_FLIGHT
                 and proof["status"] in (None, "confirmed")
-                and self.allowed(asset, operation("cancel", remote))
+                and self.allowed(asset, operation("cancel", remote), binding)
             ),
         }
 
@@ -191,7 +204,7 @@ class ExternalHistory:
         async with self.repo.transaction():
             asset, view = await self.validated(owner, connection, call_id, body)
         name = operation(body.action, view["remote_id"])
-        provider, token, sealed = await self.oauth.credential(
+        provider, token, generation = await self.oauth.credential(
             owner, connection, body.revision, name
         )
         try:
@@ -201,8 +214,8 @@ class ExternalHistory:
             async with self.repo.transaction():
                 current, view = await self.validated(owner, connection, call_id, body)
                 check_id = str(uuid4())
-                if not self.oauth.same_credential(
-                    current["secret"], sealed
+                if not await self.repo.credential_matches(
+                    owner, current, generation
                 ) or not await self.repo.claim_external_check(check_id, call_id, body):
                     raise CapabilityError("External account or receipt changed")
             receipt = None
@@ -215,7 +228,7 @@ class ExternalHistory:
                     await self.repo.finish_external_check(check_id, receipt)
         except (CapabilityReauthRequired, CapabilityAuthOutcomeUnknown):
             await self.oauth.reject(
-                owner, connection, body.revision, sealed, "provider_rejected_token"
+                owner, connection, body.revision, generation, "provider_rejected_token"
             )
             raise
         async with self.repo.transaction():

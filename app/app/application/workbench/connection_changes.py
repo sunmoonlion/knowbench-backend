@@ -93,10 +93,11 @@ async def change(svc, owner, connection, body):
             )
         else:
             status = "disabled"
-            secret = asset["secret"]
+            credentials = (
+                await svc.oauth.maintenance_credentials(owner, asset) if oauth else None
+            )
             if body.action == "disconnect":
                 status = "disconnected"
-                secret = None
                 if oauth:
                     external = "unconfirmed"
                     detail["revocation"] = (
@@ -107,8 +108,7 @@ async def change(svc, owner, connection, body):
                     detail["revocation"] = (
                         "local_access_removed; revoke bearer credential at provider if required"
                     )
-            elif oauth and not svc.oauth.pause_safe(secret):
-                secret = None
+            elif oauth and (not credentials or "refresh_started" in credentials):
                 status = "reauth_required"
                 detail["reauth_reason"] = "refresh_interrupted"
             saved = await repo.capability_update(
@@ -117,7 +117,6 @@ async def change(svc, owner, connection, body):
                 body.revision,
                 status=status,
                 detail=detail,
-                secret=secret,
             )
             await repo.record_connection_change(
                 owner,
@@ -134,7 +133,7 @@ async def change(svc, owner, connection, body):
     elif (
         body.action == "disconnect"
         and oauth
-        and await svc.oauth.revoke_disconnected(asset)
+        and await svc.oauth.revoke_disconnected(asset, credentials)
     ):
         async with repo.transaction(independent=True):
             updated = await repo.capability_update(
@@ -143,7 +142,6 @@ async def change(svc, owner, connection, body):
                 saved["revision"],
                 status="disconnected",
                 detail={**detail, "revocation": "provider_revoked"},
-                secret=None,
             )
             await repo.confirm_connection_revocation(
                 owner, body.operation_id, updated["revision"]

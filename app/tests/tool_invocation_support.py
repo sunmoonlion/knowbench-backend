@@ -26,6 +26,8 @@ async def running_platform_world(db, replies, *, extra_tools=()):
     async with db() as s:
         repo = WorkbenchRepository(s)
         row = await repo.get_task(ids["task"])
+        session = await repo.get_session(ids["current"])
+        assert str(session["active_task_id"]) == str(row["id"]), row["state"]
         pack = pack_for_task(row)
         index = int(row["current_step"])
         step = pack.step(index)

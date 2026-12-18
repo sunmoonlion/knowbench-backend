@@ -196,7 +196,13 @@ def public_asset(asset: dict) -> dict:
         k: v
         for k, v in asset.items()
         if k
-        not in {"secret", "request_id", "request_digest", "owner_actor_id", "mcp_sync"}
+        not in {
+            "credential_ref",
+            "request_id",
+            "request_digest",
+            "owner_actor_id",
+            "mcp_sync",
+        }
     }
 
     if asset["kind"] == "connection":

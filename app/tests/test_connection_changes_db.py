@@ -127,7 +127,7 @@ async def test_no_late_resume_after_local_disconnect_and_no_extra_listing(db):
         assert stale.status == "stale" and (await change(svc, OWNER, uid, cmd)) == stale
         assert remote.scans == 1
         current = await svc.repo.capability_asset(OWNER, uid)
-        assert current["status"] == "disconnected" and current["secret"] is None
+        assert current["status"] == "disconnected" and current["credential_ref"] is None
 
 
 async def test_incomplete_resume_and_explicit_retry_retain_restrictions(db):
@@ -167,7 +167,7 @@ async def test_reject_account_switch_before_loading_operations(db, monkeypatch):
         assert result.status == "reauth_required" and result.publication_revision == 3
         updated = await svc.repo.capability_asset(OWNER, uid)
         assert (
-            not updated["secret"]
+            not updated["credential_ref"]
             and updated["detail"]["oauth"]["account_id"] != provider.account
         )
 
@@ -180,7 +180,7 @@ async def test_local_disconnect_commits_before_revoke_no_resend(db, monkeypatch)
     async def uncertain(*args):
         async with db() as read:
             item = await WorkbenchRepository(read).capability_asset(OWNER, uid)
-            assert item["status"] == "disconnected" and item["secret"] is None
+            assert item["status"] == "disconnected" and item["credential_ref"] is None
         revoked.append(1)
         raise CapabilityError("unconfirmed")
 

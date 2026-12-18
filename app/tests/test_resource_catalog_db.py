@@ -126,11 +126,20 @@ async def test_personal_accounts_and_repair_filter(db):
             OWNER, body("second-owner").model_copy(update={"account_label": "Archive"})
         )
         async with svc.repo.transaction():
-            await s.execute(
+            item = await svc.repo.capability_asset(OWNER, a["id"])
+            a = await svc.repo.capability_update(
+                OWNER,
+                a["id"],
+                a["revision"],
+                status="reauth_required",
+                detail=item["detail"],
+            )
+            assert a["credential_ref"] is None
+            assert not await s.scalar(
                 text(
-                    "UPDATE workbench_capability_assets SET status='reauth_required' WHERE id=:id"
+                    "SELECT count(*) FROM workbench_mcp_credentials WHERE connection_id=:id"
                 ),
-                {"id": a["id"]},
+                dict(id=a["id"]),
             )
     app = application(db, None)
     async with AsyncClient(

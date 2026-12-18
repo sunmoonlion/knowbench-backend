@@ -16,6 +16,7 @@ from uuid import UUID
 
 from app.domain.workbench.collaboration_rules import CollaborationRules
 from app.domain.workbench.commission_budget import CommissionBudget
+from app.domain.workbench.connection_credentials import Credential
 from app.domain.workbench.model_connections import (
     CreateConnection,
     EditConnection,
@@ -205,7 +206,11 @@ class WorkbenchStore(Protocol):
         self, owner: str, asset_id: str
     ) -> dict[str, bytes]: ...
     async def capability_insert(
-        self, asset: dict[str, Any], *, resources: dict[str, bytes] | None = None
+        self,
+        asset: dict[str, Any],
+        *,
+        resources: dict[str, bytes] | None = None,
+        credential: Credential | None = None,
     ) -> dict[str, Any]: ...
     async def capability_update(
         self,
@@ -215,7 +220,7 @@ class WorkbenchStore(Protocol):
         *,
         status: str,
         detail: dict[str, Any],
-        secret: str | None,
+        credential: Credential | None = None,
     ) -> dict[str, Any]: ...
     async def connection_defaults(self, owner: str) -> dict[str, dict]: ...
     async def clear_connection_defaults(

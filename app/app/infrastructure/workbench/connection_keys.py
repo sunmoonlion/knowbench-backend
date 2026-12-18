@@ -36,10 +36,10 @@ async def rotate_connection_keys(session, keys):
     changed = 0
     for table, identity, column, condition in (
         (
-            "workbench_capability_assets",
-            "id",
-            "secret",
-            "kind='connection' AND secret IS NOT NULL",
+            "workbench_mcp_credentials",
+            "ref",
+            "ciphertext",
+            "true",
         ),
         ("workbench_connection_oauth", "state_hash", "verifier", "expires_at>now()"),
     ):
