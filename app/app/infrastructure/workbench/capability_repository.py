@@ -166,7 +166,45 @@ class CapabilityRepositoryMixin(DefaultRepository):
         """),
             {"owner": owner},
         )
-        return [dict(r) for r in rows.mappings()]
+        return await self._visible(owner, [dict(r) for r in rows.mappings()])
+
+    async def _visible(self, owner, items, *, lock=False):
+        from app.domain.workbench.capabilities import external_account
+        from app.domain.workbench.mcp_services import current_service
+
+        connections = [
+            v
+            for v in items
+            if v["kind"] == "connection"
+            and not external_account(v)
+            and v["status"] != "disconnected"
+        ]
+        if connections:
+            directory = await self.personal_mcp_services(owner, lock=lock)
+            for v in connections:
+                if not current_service(directory, v["detail"]):
+                    v["status"] = "disabled"
+                    v["detail"] = {**v["detail"], "service_unavailable": True}
+        return items
+
+    async def mcp_account_links(self, owner, services):
+        rows = await self.session.execute(
+            text("""
+          SELECT id::text,name,detail->>'account_label' account_label,
+            detail->>'service_id' service_id,detail->'service_revision' service_revision
+          FROM workbench_capability_assets
+          WHERE owner_actor_id=:owner AND kind='connection' AND status!='disconnected'
+            AND detail->>'service_id'=ANY(CAST(:services AS text[]))
+            AND COALESCE(detail#>>'{oauth,protocol}','mcp')='mcp'
+          ORDER BY updated_at DESC,id"""),
+            dict(owner=owner, services=services),
+        )
+        return [dict(row) for row in rows.mappings()]
+
+    async def personal_mcp_services(self, owner, *, lock=False):
+        from app.infrastructure.workbench.mcp_deployments import personal_services
+
+        return await personal_services(self.session, owner, lock=lock)
 
     async def capability_assets(self, owner, *, lock=False):
         rows = (
@@ -180,7 +218,7 @@ class CapabilityRepositoryMixin(DefaultRepository):
                 {"o": owner},
             )
         ).mappings()
-        return [row(r) for r in rows]
+        return await self._visible(owner, [row(r) for r in rows], lock=lock)
 
     async def capability_asset(self, owner, asset_id, *, lock=False):
         q = (
@@ -194,7 +232,7 @@ class CapabilityRepositoryMixin(DefaultRepository):
         )
         if not r:
             raise NotFound("capability not found")
-        return row(r)
+        return (await self._visible(owner, [row(r)], lock=lock))[0]
 
     async def skill_file(self, owner, asset_id, path):
         data = (
@@ -270,6 +308,7 @@ class CapabilityRepositoryMixin(DefaultRepository):
     async def capability_update(
         self, owner, asset_id, revision, *, status, detail, secret
     ):
+        detail = {k: v for k, v in detail.items() if k != "service_unavailable"}
         result = (
             (
                 await self.session.execute(

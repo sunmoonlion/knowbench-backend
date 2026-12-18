@@ -57,11 +57,38 @@ ACTIONS = {
     "special_receipt": [
         "knowbench.runtime"
     ],
-    "functions": [
-        "knowbench.integration"
+    "intake_desk": [
+        "knowbench.integration",
+        "knowbench.manager",
+        "knowbench.operations"
     ],
-    "detail": [
-        "knowbench.integration"
+    "intake_review": [
+        "knowbench.integration",
+        "knowbench.manager",
+        "knowbench.operations"
+    ],
+    "intake_receipt": [
+        "knowbench.integration",
+        "knowbench.manager",
+        "knowbench.operations"
+    ],
+    "intake_reviewers": [
+        "knowbench.integration",
+        "knowbench.manager"
+    ],
+    "intake_registry": [
+        "knowbench.integration",
+        "knowbench.operations"
+    ],
+    "intake_seen": [
+        "knowbench.integration",
+        "knowbench.operations"
+    ],
+    "intake_deploy": [
+        "knowbench.operations"
+    ],
+    "intake_deployment_receipt": [
+        "knowbench.operations"
     ],
     "audit_records": [
         "knowbench.audit"
@@ -110,8 +137,10 @@ PAGES = {
     "runtime-issues": [
         "knowbench.runtime"
     ],
-    "method-skill-center": [
-        "knowbench.integration"
+    "mcp-requests": [
+        "knowbench.integration",
+        "knowbench.manager",
+        "knowbench.operations"
     ]
 }
-VERSION = "d4a74c107e9dc539bf6391762cfc522cbb0c6dbfc16ccecf2c6aa724c1ce9f8a"
+VERSION = "d802924ca20844ebd7a73f13528e935b295667819487df221ab1ad61c4c60ee8"

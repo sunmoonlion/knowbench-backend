@@ -21,6 +21,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from app.domain.cross_app import APP, Source, Target, parse_sources, parse_targets
 from app.domain.workbench.connection_oauth import OAuthProvider
 from app.domain.workbench.instruction_requests import InstructionRoute
+from app.domain.workbench.mcp_services import McpService, verify_registry
 from app.domain.workbench.provider_url import validate_provider_base_url
 from app.domain.workbench.resource_delegation import (
     ResourceDelegation,
@@ -408,10 +409,7 @@ class Settings(BaseSettings):
     workbench_connection_oauth_providers: tuple[OAuthProvider, ...] = Field(
         default=(), max_length=64
     )
-    workbench_capability_mcp_urls: list[str] = Field(
-        default_factory=list,
-        description="Reviewed HTTPS MCP service URLs; no arbitrary server-side endpoints",
-    )
+    workbench_mcp_services: tuple[McpService, ...] = Field(default=(), max_length=512)
     workbench_capability_mcp_url: str = Field(
         default="",
         description="Internal URL of /api/mcp/capabilities for sandbox clients; empty disables remote capability execution",
@@ -564,11 +562,12 @@ class Settings(BaseSettings):
             {p.provider_id for p in providers}
         ) != len(providers):
             raise ValueError("Duplicate OAuth provider identity or resource")
-        if any(
-            operation.service_url not in set(self.workbench_capability_mcp_urls) | urls
-            for operation in self.workbench_capability_operations
-        ):
-            raise ValueError("Operation endpoint is not in the reviewed MCP URL list")
+        verify_registry(
+            self.workbench_mcp_services,
+            self.env,
+            providers,
+            self.workbench_capability_operations,
+        )
         release = self.workbench_agent_download
         if release and release.mode == "object-storage":
             if self.workbench_agent_release_storage is None:

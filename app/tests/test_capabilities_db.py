@@ -6,12 +6,14 @@ import asyncio
 from copy import deepcopy
 from uuid import uuid4
 
+import mcp_services_fixture as mcp_fixture
 import pytest
 from cryptography.fernet import Fernet
 from operation_defaults_fixture import choose_defaults
 from sqlalchemy import text
 from test_workbench_ledger_db import OTHER, OWNER, seed
 from test_workbench_ledger_db import db as db
+from test_workbench_ledger_db import empty_db as empty_db
 from tool_invocation_support import read_skill, request_call
 from turn_model_fixture import platform_turn
 
@@ -56,8 +58,6 @@ OPERATION = McpOperation(
 
 
 class Remote:
-    allowed_urls: tuple[str, ...] = (URL,)
-
     def __init__(self):
         self.calls = []
         self.tools = deepcopy(TOOLS)
@@ -88,7 +88,8 @@ def body(key="create-connection-1", **changes):
         request_id=key,
         name="Office mail",
         account_label="office@example.test",
-        url=URL,
+        service_id=mcp_fixture.service(URL).service_id,
+        service_revision=1,
         token="only-server-knows",
         **changes,
     )
@@ -666,7 +667,8 @@ async def test_new_runner_closes_persisted_scope_without_in_memory_scope(
                 await svc.runtime(sid, token)
 
 
-async def test_migration_down_up_preserves_existing_sessions(db):
+async def test_migration_down_up_preserves_existing_sessions(empty_db):
+    db = empty_db
     import importlib.util
     from pathlib import Path
 

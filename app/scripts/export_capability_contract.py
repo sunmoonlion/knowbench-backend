@@ -144,6 +144,8 @@ asset = {
     "revision": 1,
     "status": "active",
     "detail": {
+        "service_id": "a470cd7f-288f-4b56-bea0-14c1e955fabc",
+        "service_revision": 1,
         "url": "https://tools.example.test/mcp",
         "account_label": "office@example.test",
         "auth": "bearer",
@@ -181,7 +183,18 @@ skill = {
 installation = {
     "operation_evidence": {},
     "asset": None,
-    "services": [{"url": asset["detail"]["url"], "authentication": ["none", "bearer"]}],
+    "services": [
+        {
+            "service_id": asset["detail"]["service_id"],
+            "revision": 1,
+            "name": "Mail",
+            "provider": "Office",
+            "purpose": "Read mail",
+            "protocol": "mcp",
+            "accounts": [],
+            "authentication": ["none", "bearer"],
+        }
+    ],
     "requirements": [],
     "runtime_enabled": True,
     "script_execution_enabled": False,

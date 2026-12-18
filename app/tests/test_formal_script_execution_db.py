@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from uuid import uuid4
 
+import mcp_services_fixture as mcp_fixture
 import pytest
 from formal_plan_support import freeze
 from method_access_support import ACCESS
@@ -409,7 +410,6 @@ async def mixed_expert(
         source_url = "https://records.example.test/mcp"
         if shared_connector is None:
             remote.tools = [lookup]
-            remote.allowed_urls = (URL, source_url)
         else:
             source_url = URL
         read_policy = FORMAL_OPERATION.model_copy(
@@ -436,7 +436,9 @@ async def mixed_expert(
         if shared_connector is None:
             await svc.create_connection(
                 OWNER,
-                body(key="read-connection").model_copy(update={"url": source_url}),
+                body(key="read-connection").model_copy(
+                    update={"service_id": mcp_fixture.service(source_url).service_id}
+                ),
             )
         else:
             from app.domain.workbench.capabilities import AssetAction

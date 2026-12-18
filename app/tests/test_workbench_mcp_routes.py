@@ -8,7 +8,7 @@ import uuid
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sample_replies import PROFILE, SCOPE
-from test_service_function_management_db import (
+from test_service_function_sources_db import (
     input_listing_revision,
     material_read_revision,
     revision,

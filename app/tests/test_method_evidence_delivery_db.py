@@ -147,7 +147,7 @@ class Files:
 async def test_selected_methods_deliver_only_verified_values_quotes_and_file(
     db, tmp_path, fault, batch_mode
 ):
-    from test_service_function_management_db import material_read_revision, revision
+    from test_service_function_sources_db import material_read_revision, revision
 
     from app.infrastructure.workbench.service_functions import register_revision
 

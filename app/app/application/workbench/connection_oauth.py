@@ -68,8 +68,13 @@ class ConnectionOAuth:
         )
 
     async def start(self, owner, body):
-        p = self.provider(body.provider_id)
+        spec = (await self.repo.personal_mcp_services(owner)).get(body.service_id)
+        if not spec or not spec.provider_id or spec.revision != body.service_revision:
+            raise CapabilityError("This service is unavailable or has changed")
+        p = self.provider(spec.provider_id)
         require_open_protocol(p.protocol)
+        if p.service_url != spec.url:
+            raise CapabilityError("The provider configuration changed")
         verifier, state = secrets.token_urlsafe(48), secrets.token_urlsafe(32)
         origin = urlsplit(self.origin)
         if origin.scheme != "https" and not (
@@ -97,7 +102,9 @@ class ConnectionOAuth:
                 )
                 info = asset["detail"].get("oauth") or {}
                 if (
-                    info.get("protocol") != p.protocol
+                    asset["detail"].get("service_id") != str(body.service_id)
+                    or asset["detail"].get("service_revision") != body.service_revision
+                    or info.get("protocol") != p.protocol
                     or info.get("provider_id") != p.provider_id
                     or info.get("issuer") != p.issuer
                     or asset["detail"]["url"] != p.service_url
@@ -105,6 +112,7 @@ class ConnectionOAuth:
                     or asset["revision"] != body.revision
                 ):
                     raise CapabilityError("The connection has changed")
+            await self._service(owner, p, context, lock=True)
             await self.repo.start_connection_oauth(
                 owner,
                 p.provider_id,
@@ -249,8 +257,22 @@ class ConnectionOAuth:
                 await self.repo.record_oauth_result(owner, state_hash, "unknown")
             raise
 
+    async def _service(self, owner, p, ctx, *, lock=False):
+        return await self.service.require_service(
+            owner,
+            dict(
+                url=p.service_url,
+                auth="oauth",
+                oauth=dict(provider_id=p.provider_id),
+                service_id=ctx.get("service_id"),
+                service_revision=ctx.get("service_revision"),
+            ),
+            lock=lock,
+        )
+
     async def _exchange(self, owner, p, state, code, tx):
         ctx = tx["context"]
+        spec = await self._service(owner, p, ctx)
         if ctx["connection_id"]:
             async with self.repo.transaction():
                 target = await self.repo.capability_asset(owner, ctx["connection_id"])
@@ -284,6 +306,7 @@ class ConnectionOAuth:
                 await self.revoke(p, creds)
             raise
         detail = {
+            **spec.binding(),
             "url": p.service_url,
             "account_label": label,
             "auth": "oauth",
@@ -303,6 +326,7 @@ class ConnectionOAuth:
         saved = None
         try:
             async with self.repo.transaction():
+                await self._service(owner, p, ctx, lock=True)
                 if ctx["connection_id"]:
                     asset = await self.repo.capability_asset(
                         owner, ctx["connection_id"], lock=True
@@ -531,6 +555,9 @@ class ConnectionOAuth:
         async with self.repo.transaction():
             current = await self.repo.capability_asset(owner, asset_id, lock=True)
             detail = dict(current["detail"])
+            if detail.get("service_unavailable") and body.action != "disable":
+                raise CapabilityError("This service is unavailable or has changed")
+            detail.pop("service_unavailable", None)
             secret = current["secret"]
             if body.action == "refresh" and current["status"] == "active":
                 detail.update(tools=tools, checked_at=self.now().isoformat())

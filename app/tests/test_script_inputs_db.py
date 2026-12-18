@@ -9,7 +9,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import text
 from test_capabilities_db import approval, service
-from test_service_function_management_db import material_read_revision
+from test_service_function_sources_db import material_read_revision
 from test_skill_execution_db import setup
 from test_workbench_ledger_db import OWNER
 from test_workbench_ledger_db import db as db

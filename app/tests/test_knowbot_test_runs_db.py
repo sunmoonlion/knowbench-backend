@@ -1681,7 +1681,7 @@ async def test_knowlab_cancels_a_running_test(db):
 async def test_a_case_lists_pinned_inputs_with_its_test_set_grant(db):
     from uuid import uuid4
 
-    from test_service_function_management_db import input_listing_revision
+    from test_service_function_sources_db import input_listing_revision
 
     from app.application.workbench.records import ProjectRecords
     from app.application.workbench.scoped_data_functions import ScopedDataFunctions

@@ -4,6 +4,7 @@ from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import mcp_services_fixture as mcp_fixture
 import pytest
 
 from app.application.workbench.capabilities import Capabilities
@@ -129,14 +130,19 @@ async def test_native_mcp_does_not_publish_colliding_data_definitions():
 
 
 async def test_connection_registration_refuses_duplicate_tools_before_saving():
-    repo = SimpleNamespace(capability_insert=AsyncMock())
+    spec = mcp_fixture.service(URL)
+    repo = SimpleNamespace(
+        capability_insert=AsyncMock(),
+        personal_mcp_services=AsyncMock(return_value={spec.service_id: spec}),
+    )
     remote = SimpleNamespace(discover=AsyncMock(return_value=[TOOL, TOOL]))
     svc = Capabilities(repo, remote)
     body = ConnectionCreate(
         request_id="synthetic-create-1",
         name="Synthetic",
         account_label="Synthetic account",
-        url=URL,
+        service_id=spec.service_id,
+        service_revision=spec.revision,
     )
     with pytest.raises(CapabilityError, match="Duplicate"):
         await svc.create_connection("owner", body)

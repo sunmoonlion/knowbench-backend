@@ -63,11 +63,11 @@ async def public_address(url: str) -> tuple[str, str]:
 
 class RemoteMcp:
     def __init__(self, allowed_urls: tuple[str, ...] = ()):
-        self.allowed_urls = allowed_urls
+        self._approved_urls = allowed_urls
 
     @asynccontextmanager
     async def connect(self, url, token):
-        if url not in self.allowed_urls:
+        if url not in self._approved_urls:
             raise CapabilityError(
                 "This MCP endpoint is not in the reviewed service directory"
             )
@@ -219,14 +219,14 @@ class RemoteMcp:
             await rpc("notifications/initialized", notification=True)
             yield rpc
 
-    async def discover(self, url, token):
+    async def discover(self, url, token, *, record_page=None):
         """A cursor belongs to one authenticated listing. Never merge attempts."""
         tools, cursor = [], None
         names: set[str] = set()
         cursors: set[str] = set()
         try:
             async with asyncio.timeout(45), self.connect(url, token) as rpc:
-                for _ in range(MAX_PAGES):
+                for number in range(1, MAX_PAGES + 1):
                     page = await rpc("tools/list", {"cursor": cursor} if cursor else {})
                     if not isinstance(page.get("tools"), list):
                         raise CapabilityError("MCP tool list is missing")
@@ -240,6 +240,14 @@ class RemoteMcp:
                         names.add(registered.name)
                         batch.append(registered.descriptor())
                     cursor = page.get("nextCursor")
+                    if record_page:
+                        await record_page(
+                            number,
+                            batch,
+                            cursor
+                            if isinstance(cursor, str) and len(cursor) <= MAX_CURSOR
+                            else None,
+                        )
                     if "nextCursor" in page:
                         if (
                             not isinstance(cursor, str)

@@ -13,7 +13,7 @@ from test_capabilities_db import OWNER, Remote
 from test_formal_execution_db import approve, settle, status
 from test_formal_host_calls_db import FORMAL_OPERATION, host_service
 from test_formal_method_admission_db import setup as admission_setup
-from test_service_function_management_db import pin, revision
+from test_service_function_sources_db import pin, revision
 from test_source_licenses import license_record
 from test_workbench_ledger_db import db as db
 from test_workbench_ledger_db import seed

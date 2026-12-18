@@ -231,7 +231,7 @@ API 内的 `application/workbench/tool_registry.py` 统一投影平台内置定�
 
 例如发送工具的 `to` 参数可绑定为 `{"resource_role":"recipients","argument_path":["to"],"cardinality":"many","allowed_values":["approved@example.test"]}`。必须按服务真实语义核定全部资源字段（包含可能的抄送、密送、查询范围等）；复杂查询、目录层级或别名不能假装成通用精确匹配，需要专门适配。工具名相同不代表适配成立，刷新后的描述摘要变化也须重新核定。
 
-新配置为 JSON 数组，默认 `[]`。端点不在 `WORKBENCH_CAPABILITY_MCP_URLS`、重复绑定、未知字段或不支持的条件均在配置解析期拒绝。配置由原有部署配置真源提供，API 与 runner 同批更新；没有新增管理接口或另一份数据库策略主档。没有操作定义时仍可安装连接、发现工具和保留记录，但不能选用或执行该工具；本次能力显示原因，已选工具可移除。聊天准备排除不可用工具后继续，方法缺必需项则拒绝准备。
+新配置为 JSON 数组，默认 `[]`。端点未在 `WORKBENCH_MCP_SERVICES` 登记、重复绑定、未知字段或不支持的条件均在配置解析期拒绝。配置由原有部署配置真源提供，API 与 runner 同批更新；没有新增管理接口或另一份数据库策略主档。没有操作定义时仍可安装连接、发现工具和保留记录，但不能选用或执行该工具；本次能力显示原因，已选工具可移除。聊天准备排除不可用工具后继续，方法缺必需项则拒绝准备。
 
 准备时冻结操作定义摘要；新调用核真实宿主身份，再解析资源和平台上限，超范围请求不生成审批。实际操作、资源、数据去向及完整参数摘要保存在已有调用记录中并参与原审批摘要。即使是读取，发往服务的查询参数也记录为数据外发。批准前再次核当前定义与精确请求；移除、收窄、扩大或升级定义均使旧批准不能继续执行，仍可拒绝该请求。旧记录缺操作快照不能现场补造后派发。`tools/list` 和 Skill 正文中的已选依赖提示也排除操作定义失效的工具；已有模型上下文无法追溯删除，实际调用仍会拒绝。
 
@@ -304,13 +304,21 @@ KnowBase 仍经过各自资源所有者检查；远端自报的只读属性不�
 
 连接器与 MCP、Skill、安装及方法步骤共同设计，规范见[连接器方案 §10.14](../../../sunmoonun/docs/总纲/连接器方案.md#1014-连接器mcpskill-与安装一起设计2026-11-13-实施纠偏)及[接入实施方案 §17](../../../sunmoonun/docs/总纲/mcp和skill接入实施方案.md#17-连接器与安装mcpskill方法步骤的共同实施)。后续契约要区分能力资产、连接器定义、用户账号和运行授权；公开回执以 `source_asset_id` 表示来源资产，脚本的 `connection_id` 为 null，MCP 操作保留真实连接 ID。已发布 0040 的持久列仍混用两类资产；下述 0041 开发候选已分开。发布时一次性迁移并核对证据，不保留旧列双写；这不等于已实现嵌套方法授权。
 
+## 服务接入与账号连接
+
+KnowBench 与 KnowLab 均进入工作台的同一「连接服务」页。查找服务、提交公开说明和查看进度都使用本人的工作台身份。操作号只用于核对原申请，提交后失联先按号查回。说明地址不参与服务发现。
+
+管理端按接入审核、主管、运维岗位办理同一申请。先执行迁移 `20261218_0118`。登记服务要指定稳定编号、递增修订、实际运行环境和开放范围。`restricted` 仅向 `allowed_actors` 中的本人开放。`supply` 仅供平台供给使用。仅声明配置不开放个人连接。运维在原申请核对部署与公共清单，失败时查明缺页或登录要求。停用后原申请和回执保留。
+
+普通连接和 OAuth 起办均指定 `service_id`、`service_revision`。工作台按本人资格和当前服务修订查地址及认证方式。OAuth 服务须与同一提供方登记匹配。未经准入的历史连接不能供新调用使用。
+
 ## 部署输入与升级
 
 API 与 runner 使用相同配置和原有 `WORKBENCH_CREDENTIAL_KEY`（Fernet Secret），新增：
 
 ```dotenv
-# JSON 数组；精确匹配；审核后的公网 HTTPS:443 地址，禁止认证信息、查询串与片段。
-WORKBENCH_CAPABILITY_MCP_URLS=["https://your-reviewed-service.example/mcp"]
+# 审核后的服务登记。示例仅用于 test 环境，实名凭据另存。
+WORKBENCH_MCP_SERVICES=[{"service_id":"3fdcaaa6-5ed2-4734-86ed-0c11df4f8b73","revision":1,"environment":"test","name":"文档查询","provider":"示例服务","purpose":"查询公开文档","audience":"personal","authentication":["bearer"],"url":"https://your-reviewed-service.example/mcp"}]
 # 沙箱可达的本平台受限网关地址，不是外部 MCP 服务地址。
 WORKBENCH_CAPABILITY_MCP_URL=https://your-platform.example/api/mcp/capabilities
 # 未发布的 C2 候选新增：审核过的操作映射；空数组只允许安装发现，不能执行外部工具。

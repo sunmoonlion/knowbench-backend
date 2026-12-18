@@ -6,6 +6,7 @@ import asyncio
 import importlib.util
 import os
 import uuid
+from contextlib import asynccontextmanager
 from datetime import UTC
 from decimal import Decimal
 from pathlib import Path
@@ -53,6 +54,23 @@ def migrate(connection):
 
 @pytest_asyncio.fixture
 async def db():
+    from mcp_services_fixture import publish
+
+    async with workbench_database() as factory:
+        with pytest.MonkeyPatch.context() as overrides:
+            async with factory.begin() as session:
+                await publish(session, overrides)
+            yield factory
+
+
+@pytest_asyncio.fixture
+async def empty_db():
+    async with workbench_database() as factory:
+        yield factory
+
+
+@asynccontextmanager
+async def workbench_database():
     url = os.environ.get("AGENT_TEST_DATABASE_URL")
     if not url:
         pytest.skip("set AGENT_TEST_DATABASE_URL to run PostgreSQL workbench tests")

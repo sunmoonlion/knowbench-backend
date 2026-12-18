@@ -95,8 +95,6 @@ from app.domain.workbench.tool_schema import schema_validator
 
 
 class McpPort(Protocol):
-    allowed_urls: tuple[str, ...]
-
     async def discover(self, url: str, token: str | None) -> list[dict]: ...
     async def call(
         self, url: str, token: str | None, name: str, arguments: dict
@@ -223,29 +221,82 @@ class Capabilities:
         except (InvalidToken, UnicodeDecodeError) as exc:
             raise CapabilityError("The connection credential is unavailable") from exc
 
-    async def installation(self, owner, kind, asset_id, revision):
+    async def installation(
+        self, owner, kind, asset_id, revision, *, q="", after=None, service_id=None
+    ):
         from app.domain.workbench.errors import NotFound, StaleStateVersion
 
         if (asset_id is None) != (revision is None):
             raise CapabilityError("Choose an installation and its revision together")
+        if (q or after or service_id) and (
+            kind != "connection" or asset_id or (service_id and (after or q))
+        ):
+            raise CapabilityError("Invalid service filters")
         services = []
+        next_service = None
         options = {}
         asset = None
         if kind == "connection" and not asset_id:
-            services = [
-                {"url": url, "authentication": ["none", "bearer"]}
-                for url in self.remote.allowed_urls
-                if url not in self.oauth.urls
-            ] + [
-                {
-                    "url": p.service_url,
-                    "authentication": ["oauth"],
-                    "provider_id": p.provider_id,
-                    "protocol": "mcp",
-                }
-                for p in self.oauth.providers.values()
-                if self.cipher is not None and p.protocol == "mcp"
-            ]
+            directory = await self.repo.personal_mcp_services(owner)
+            term = q.strip().casefold()
+            for s in sorted(
+                directory.values(),
+                key=lambda spec: (
+                    spec.name.casefold() != term,
+                    spec.provider.casefold(),
+                    spec.service_id,
+                ),
+            ):
+                if service_id and s.service_id != service_id:
+                    continue
+                if (
+                    term
+                    and term not in s.name.casefold()
+                    and term not in s.purpose.casefold()
+                ):
+                    continue
+                auth = [
+                    method
+                    for method in s.authentication
+                    if method == "none" or self.cipher is not None
+                ]
+                if not auth or (
+                    s.provider_id and s.provider_id not in self.oauth.providers
+                ):
+                    continue
+                services.append(
+                    dict(
+                        service_id=str(s.service_id),
+                        revision=s.revision,
+                        name=s.name,
+                        provider=s.provider,
+                        purpose=s.purpose,
+                        authentication=auth,
+                        accounts=[],
+                        protocol="mcp",
+                    )
+                )
+            if after:
+                offset = next(
+                    (
+                        j + 1
+                        for j, v in enumerate(services)
+                        if v["service_id"] == str(after)
+                    ),
+                    None,
+                )
+                if offset is None:
+                    raise StaleStateVersion("The directory changed. Read it again.")
+                services = services[offset:]
+            if len(services) > 12:
+                services = services[:12]
+                next_service = services[-1]["service_id"]
+            if services:
+                by_id = {s["service_id"]: s for s in services}
+                for link in await self.repo.mcp_account_links(owner, list(by_id)):
+                    item = by_id[link.pop("service_id")]
+                    if item["revision"] == link.pop("service_revision"):
+                        item["accounts"].append(link)
         if asset_id or kind == "skill":
             assets = [
                 a
@@ -282,6 +333,7 @@ class Capabilities:
             "asset": asset,
             "operation_evidence": operation_evidence(self.operations, asset),
             "services": services,
+            "next_service": next_service,
             "requirements": list(options.values()),
             "runtime_enabled": bool(self.runtime_url),
             "script_execution_enabled": self.script_executor is not None,
@@ -301,11 +353,30 @@ class Capabilities:
             return [descriptor()]
         return await self.remote.discover(url, token)
 
+    async def require_service(self, owner, detail, *, lock=False):
+        from app.domain.workbench.mcp_services import current_service
+
+        service = current_service(
+            await self.repo.personal_mcp_services(owner, lock=lock), detail
+        )
+        if not service:
+            raise CapabilityError("This service is unavailable or has changed")
+        return service
+
     async def create_connection(self, owner, body):
         if body.token and self.cipher is None:
             raise CapabilityError("Credential storage is unavailable")
-        tools = await self._discover(owner, body.url, body.token)
-        tools = mcp_catalog(body.url, tools).descriptors()
+        directory = await self.repo.personal_mcp_services(owner)
+        service = directory.get(body.service_id)
+        auth = "bearer" if body.token else "none"
+        if (
+            not service
+            or service.revision != body.service_revision
+            or auth not in service.authentication
+        ):
+            raise CapabilityError("This service or authentication type is unavailable")
+        tools = await self._discover(owner, service.url, body.token)
+        tools = mcp_catalog(service.url, tools).descriptors()
         asset = {
             "id": str(uuid.uuid4()),
             "owner_actor_id": owner,
@@ -316,16 +387,19 @@ class Capabilities:
             if body.token
             else None,
             "request_id": body.request_id,
-            "request_digest": digest(body.model_dump()),
+            "request_digest": digest(body.model_dump(mode="json")),
             "detail": {
-                "url": body.url,
+                **service.binding(),
+                "url": service.url,
                 "account_label": body.account_label,
                 "auth": "bearer" if body.token else "none",
                 "tools": tools,
                 "checked_at": datetime.now(UTC).isoformat(),
             },
         }
-        return public_asset(await self.repo.capability_insert(asset))
+        async with self.repo.transaction():
+            await self.require_service(owner, asset["detail"], lock=True)
+            return public_asset(await self.repo.capability_insert(asset))
 
     async def preview_skill_source(self, body):
         if self.skill_source is None:
@@ -433,6 +507,11 @@ class Capabilities:
             raise CapabilityError("This connection requires its own authorization flow")
         if body.token and self.cipher is None:
             raise CapabilityError("Credential storage is unavailable")
+        if asset["revision"] != body.revision:
+            raise CapabilityError("This connection has changed")
+        await self.require_service(
+            owner, {**asset["detail"], "auth": "bearer" if body.token else "none"}
+        )
         tools = await self._discover(owner, asset["detail"]["url"], body.token)
         tools = mcp_catalog(asset["detail"]["url"], tools).descriptors()
         detail = {
@@ -443,6 +522,7 @@ class Capabilities:
         }
         detail.pop("revocation", None)
         async with self.repo.transaction():
+            await self.require_service(owner, detail, lock=True)
             updated = await self.repo.capability_update(
                 owner,
                 asset_id,
@@ -461,6 +541,7 @@ class Capabilities:
         if asset["detail"].get("auth") == "oauth":
             return await self.oauth.action(owner, asset, body)
         detail = dict(asset["detail"])
+        detail.pop("service_unavailable", None)
         status, secret = asset["status"], asset["secret"]
         if body.action == "refresh":
             if asset["kind"] != "connection" or status != "active":
@@ -491,6 +572,8 @@ class Capabilities:
         else:
             raise CapabilityError("Unsupported capability action")
         async with self.repo.transaction():
+            if asset["kind"] == "connection" and status == "active":
+                await self.require_service(owner, detail, lock=True)
             updated = await self.repo.capability_update(
                 owner,
                 asset_id,

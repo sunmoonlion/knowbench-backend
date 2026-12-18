@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from test_service_function_management_db import revision
+from test_service_function_sources_db import revision
 from test_workbench_mcp_routes import ISSUER
 
 from app.application.workbench.data_function import DataFunction

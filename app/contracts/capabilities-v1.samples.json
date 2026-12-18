@@ -6,6 +6,8 @@
     "revision": 1,
     "status": "active",
     "detail": {
+      "service_id": "a470cd7f-288f-4b56-bea0-14c1e955fabc",
+      "service_revision": 1,
       "url": "https://tools.example.test/mcp",
       "account_label": "office@example.test",
       "auth": "bearer",
@@ -46,11 +48,17 @@
     "asset": null,
     "services": [
       {
-        "url": "https://tools.example.test/mcp",
+        "service_id": "a470cd7f-288f-4b56-bea0-14c1e955fabc",
+        "revision": 1,
+        "name": "Mail",
+        "provider": "Office",
+        "purpose": "Read mail",
         "authentication": [
           "none",
           "bearer"
-        ]
+        ],
+        "protocol": "mcp",
+        "accounts": []
       }
     ],
     "requirements": [],

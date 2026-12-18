@@ -321,7 +321,11 @@ async def test_unknown_api_returns_stable_error_envelope() -> None:
     assert response.json()["instance"] == "/api/not-found"
 
 
-async def test_staff_operations_does_not_inherit_method_access(monkeypatch):
+async def test_staff_operations_does_not_inherit_review_access(monkeypatch):
+    from app.infrastructure.storage.postgres import get_db_session
+
+    # The operations job can open the desk but may never read the reviewer queue.
+    monkeypatch.setitem(app.dependency_overrides, get_db_session, lambda: object())
     base = session("admin", "knowbench:admin").model_copy(
         update={"selected_job": OPS, "staff_version": VERSION}
     )
@@ -357,6 +361,9 @@ async def test_staff_operations_does_not_inherit_method_access(monkeypatch):
         assert (await client.post(ping, headers=headers)).status_code == 503
         assert (
             await client.get("/api/admin/v1/method-skill-center/functions")
+        ).status_code == 404
+        assert (
+            await client.get("/api/admin/v1/mcp-requests?queue=mine")
         ).status_code == 403
         jobs[:] = ["knowbench.integration"]
         assert (await client.post(ping, headers=headers)).status_code == 403

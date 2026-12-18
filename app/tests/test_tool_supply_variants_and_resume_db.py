@@ -26,8 +26,8 @@ from test_formal_method_admission_db import setup as admission_setup
 from test_formal_method_admission_db import validation_request
 from test_formal_script_execution_db import TARIFF, collect_script
 from test_knowbot_test_runs_db import runner_for
-from test_service_function_management_db import pin as fn_pin
-from test_service_function_management_db import revision as fn_revision
+from test_service_function_sources_db import pin as fn_pin
+from test_service_function_sources_db import revision as fn_revision
 from test_skill_package import archive
 from test_skill_package_db import package
 from test_source_licenses import license_record

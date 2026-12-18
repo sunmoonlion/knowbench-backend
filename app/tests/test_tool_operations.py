@@ -133,7 +133,6 @@ def test_settings_reject_ambiguous_or_unapproved_bindings_and_unknown_conditions
     with pytest.raises(ValueError, match="Duplicate"):
         Settings(
             _env_file=None,
-            workbench_capability_mcp_urls=[URL],
             workbench_capability_operations=(policy, policy),
         )
     for changes in [
@@ -154,7 +153,27 @@ def test_settings_reject_ambiguous_or_unapproved_bindings_and_unknown_conditions
             definition(resources=[{**resource, **changes}])
     with pytest.raises(ValidationError, match="Duplicate"):
         definition(resources=[resource, deepcopy(resource)])
-    monkeypatch.setenv("WORKBENCH_CAPABILITY_MCP_URLS", '["' + URL + '"]')
+    import json
+
+    monkeypatch.setenv("ENV", "test")
+    monkeypatch.setenv(
+        "WORKBENCH_MCP_SERVICES",
+        json.dumps(
+            [
+                dict(
+                    service_id="a98a84ed-121c-44c1-8dc2-909c40174c14",
+                    name="Synthetic",
+                    provider="Fixture",
+                    environment="test",
+                    revision=1,
+                    purpose="Review",
+                    url=URL,
+                    audience="personal",
+                    authentication=["bearer"],
+                )
+            ]
+        ),
+    )
     monkeypatch.setenv(
         "WORKBENCH_CAPABILITY_OPERATIONS", "[" + policy.model_dump_json() + "]"
     )

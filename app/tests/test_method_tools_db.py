@@ -297,7 +297,7 @@ async def test_selected_http_call_still_uses_the_existing_data_grant(
     from app.interfaces.mcp import workbench_mcp
 
     ctx = await context(db)
-    from test_service_function_management_db import material_read_revision
+    from test_service_function_sources_db import material_read_revision
 
     from app.infrastructure.workbench.service_functions import register_revision
 

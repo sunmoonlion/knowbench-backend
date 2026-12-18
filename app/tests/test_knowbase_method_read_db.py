@@ -240,7 +240,7 @@ def wrap(request, frozen, *, material_slot="material_id"):
 
 async def read_candidate(db, reader_peer):
     issuer, peer = reader_peer
-    from test_service_function_management_db import pin, revision
+    from test_service_function_sources_db import pin, revision
 
     from app.application.workbench.data_function import DataFunction
     from app.domain.workbench.data_function import descriptor, destination

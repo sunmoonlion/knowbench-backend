@@ -65,7 +65,8 @@ class Strict(BaseModel):
 class ConnectionCreate(Strict):
     request_id: str = Field(min_length=8, max_length=128)
     name: str = Field(min_length=1, max_length=100)
-    url: str = Field(min_length=8, max_length=1000)
+    service_id: UUID
+    service_revision: int = Field(strict=True, ge=1)
     account_label: str = Field(min_length=1, max_length=100)
     token: str | None = Field(default=None, min_length=1, max_length=4096, repr=False)
 

@@ -556,16 +556,9 @@ def capability_service(repo):
         repo,
         RemoteMcp(
             tuple(
-                dict.fromkeys(
-                    [
-                        *settings.workbench_capability_mcp_urls,
-                        *(
-                            p.service_url
-                            for p in settings.workbench_connection_oauth_providers
-                            if p.protocol == "mcp"
-                        ),
-                    ]
-                )
+                service.url
+                for service in settings.workbench_mcp_services
+                if service.audience != "supply"
             )
         ),
         cipher,

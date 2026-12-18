@@ -43,6 +43,9 @@ class OAuthAccount(Strict):
 
 
 class ConnectionDetail(Strict):
+    service_id: UUID | None = None
+    service_revision: int | None = None
+    service_unavailable: bool = False
     url: str
     account_label: str
     auth: Literal["none", "bearer", "oauth"]
@@ -83,11 +86,21 @@ class Asset(Strict):
     updated_at: datetime
 
 
+class AccountLink(Strict):
+    id: UUID
+    name: str
+    account_label: str
+
+
 class Service(Strict):
-    url: str
-    authentication: list[str]
-    provider_id: str | None = None
-    protocol: Literal["mcp", "a2a"] | None = None
+    service_id: UUID
+    revision: int
+    name: str
+    provider: str
+    purpose: str
+    authentication: list[Literal["none", "bearer", "oauth"]]
+    protocol: Literal["mcp"]
+    accounts: list[AccountLink]
 
 
 class DependencyOption(Strict):
@@ -106,6 +119,7 @@ class InstallationView(Strict):
     operation_evidence: dict[str, OperationEvidence]
     asset: Asset | None
     services: list[Service]
+    next_service: UUID | None = None
     requirements: list[DependencyOption]
     runtime_enabled: bool
     script_execution_enabled: bool

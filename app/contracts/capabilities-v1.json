@@ -14,11 +14,15 @@
         "title": "Name",
         "type": "string"
       },
-      "url": {
-        "maxLength": 1000,
-        "minLength": 8,
-        "title": "Url",
+      "service_id": {
+        "format": "uuid",
+        "title": "Service Id",
         "type": "string"
+      },
+      "service_revision": {
+        "minimum": 1,
+        "title": "Service Revision",
+        "type": "integer"
       },
       "account_label": {
         "maxLength": 100,
@@ -44,7 +48,8 @@
     "required": [
       "request_id",
       "name",
-      "url",
+      "service_id",
+      "service_revision",
       "account_label"
     ],
     "title": "ConnectionCreate",
@@ -53,11 +58,15 @@
   "OAuthStart": {
     "additionalProperties": false,
     "properties": {
-      "provider_id": {
-        "maxLength": 64,
-        "minLength": 1,
-        "title": "Provider Id",
+      "service_id": {
+        "format": "uuid",
+        "title": "Service Id",
         "type": "string"
+      },
+      "service_revision": {
+        "minimum": 1,
+        "title": "Service Revision",
+        "type": "integer"
       },
       "name": {
         "maxLength": 100,
@@ -116,7 +125,8 @@
       }
     },
     "required": [
-      "provider_id",
+      "service_id",
+      "service_revision",
       "name"
     ],
     "title": "OAuthStart",
@@ -3019,6 +3029,36 @@
       "ConnectionDetail": {
         "additionalProperties": false,
         "properties": {
+          "service_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Service Id"
+          },
+          "service_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Service Revision"
+          },
+          "service_unavailable": {
+            "default": false,
+            "title": "Service Unavailable",
+            "type": "boolean"
+          },
           "url": {
             "title": "Url",
             "type": "string"
@@ -3490,6 +3530,31 @@
   },
   "InstallationView": {
     "$defs": {
+      "AccountLink": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "account_label": {
+            "title": "Account Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "account_label"
+        ],
+        "title": "AccountLink",
+        "type": "object"
+      },
       "Asset": {
         "additionalProperties": false,
         "properties": {
@@ -3562,6 +3627,36 @@
       "ConnectionDetail": {
         "additionalProperties": false,
         "properties": {
+          "service_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Service Id"
+          },
+          "service_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Service Revision"
+          },
+          "service_unavailable": {
+            "default": false,
+            "title": "Service Unavailable",
+            "type": "boolean"
+          },
           "url": {
             "title": "Url",
             "type": "string"
@@ -3846,49 +3941,61 @@
       "Service": {
         "additionalProperties": false,
         "properties": {
-          "url": {
-            "title": "Url",
+          "service_id": {
+            "format": "uuid",
+            "title": "Service Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "purpose": {
+            "title": "Purpose",
             "type": "string"
           },
           "authentication": {
             "items": {
+              "enum": [
+                "none",
+                "bearer",
+                "oauth"
+              ],
               "type": "string"
             },
             "title": "Authentication",
             "type": "array"
           },
-          "provider_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Provider Id"
-          },
           "protocol": {
-            "anyOf": [
-              {
-                "enum": [
-                  "mcp",
-                  "a2a"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Protocol"
+            "const": "mcp",
+            "title": "Protocol",
+            "type": "string"
+          },
+          "accounts": {
+            "items": {
+              "$ref": "#/$defs/AccountLink"
+            },
+            "title": "Accounts",
+            "type": "array"
           }
         },
         "required": [
-          "url",
-          "authentication"
+          "service_id",
+          "revision",
+          "name",
+          "provider",
+          "purpose",
+          "authentication",
+          "protocol",
+          "accounts"
         ],
         "title": "Service",
         "type": "object"
@@ -4104,6 +4211,19 @@
         },
         "title": "Services",
         "type": "array"
+      },
+      "next_service": {
+        "anyOf": [
+          {
+            "format": "uuid",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Next Service"
       },
       "requirements": {
         "items": {
@@ -4356,6 +4476,36 @@
       "ConnectionDetail": {
         "additionalProperties": false,
         "properties": {
+          "service_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Service Id"
+          },
+          "service_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Service Revision"
+          },
+          "service_unavailable": {
+            "default": false,
+            "title": "Service Unavailable",
+            "type": "boolean"
+          },
           "url": {
             "title": "Url",
             "type": "string"

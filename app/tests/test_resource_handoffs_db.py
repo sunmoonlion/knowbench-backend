@@ -3,6 +3,7 @@
 import asyncio
 from uuid import uuid4
 
+import mcp_services_fixture as mcp_fixture
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 from test_capabilities_db import Remote, body
@@ -202,7 +203,7 @@ async def test_oauth_late_return_replays_only_result(db, monkeypatch):
         data = await original(db, http)
         ref = (await http.post(ROOT, json=data)).json()["reference"]
         request = {
-            "provider_id": "mcp",
+            **mcp_fixture.oauth(),
             "name": "account",
             "locale": "en",
             "handoff_id": ref,

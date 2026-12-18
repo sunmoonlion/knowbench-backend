@@ -76,7 +76,8 @@ class OAuthProvider(Strict):
 
 
 class OAuthStart(Strict):
-    provider_id: str = Field(min_length=1, max_length=64)
+    service_id: UUID
+    service_revision: int = Field(strict=True, ge=1)
     name: str = Field(min_length=1, max_length=100, pattern=r"\S")
     locale: Literal["zh-CN", "en"] = "zh-CN"
     handoff_id: UUID | None = None

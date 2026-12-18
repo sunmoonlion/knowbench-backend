@@ -13,12 +13,13 @@ from app.interfaces.endpoints.knowbot_runtime_routes import (
 from app.interfaces.endpoints.knowfeed_status_routes import (
     router as knowfeed_status_router,
 )
+from app.interfaces.endpoints.mcp_intake import router as personal_intake_router
 from app.interfaces.endpoints.workbench_routes import router as workbench_router
 from app.interfaces.http.admin.auth import router as admin_auth_router
 from app.interfaces.http.admin.diagnostics import router as admin_diagnostics_router
+from app.interfaces.http.admin.mcp_intake import router as admin_intake_router
 from app.interfaces.http.admin.runtime_issues import router as issues_router
 from app.interfaces.http.admin.selection import router as staff_router
-from app.interfaces.http.admin.service_functions import router as admin_functions_router
 from app.interfaces.http.admin.special_agents import router as special_router
 from app.interfaces.http.internal.center_pending import router as center_pending_router
 from app.interfaces.http.internal.delivery_metrics import (
@@ -58,7 +59,8 @@ router.include_router(admin_auth_router)
 router.include_router(staff_router)
 router.include_router(web_auth_router)
 router.include_router(admin_diagnostics_router)
-router.include_router(admin_functions_router)
+router.include_router(personal_intake_router)
+router.include_router(admin_intake_router)
 router.include_router(delivery_metrics_router)
 router.include_router(center_pending_router)
 router.include_router(instruction_control_router)

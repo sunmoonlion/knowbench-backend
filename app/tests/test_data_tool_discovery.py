@@ -3,7 +3,7 @@
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from test_service_function_management_db import material_read_revision
+from test_service_function_sources_db import material_read_revision
 
 from app.application.workbench.tool_registry import registered_functions
 from app.domain.workbench.native_functions import BINDINGS

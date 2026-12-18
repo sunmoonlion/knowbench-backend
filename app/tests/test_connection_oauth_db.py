@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, urlsplit
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import httpx
+import mcp_services_fixture as mcp_fixture
 import pytest
 from sqlalchemy import text
 from test_capabilities_db import CIPHER, OPERATION, TOOLS, URL, Remote, approval, body
@@ -106,6 +107,7 @@ AGENT_OP = OPERATION.model_copy(
 
 class Provider:
     def __init__(self, db, monkeypatch):
+        mcp_fixture.directory(monkeypatch, mcp_fixture.service(URL, oauth=True))
         self.db = db
         self.remote = Remote()
         self.now = datetime.now(UTC)
@@ -247,7 +249,7 @@ class Provider:
             )
             state = self.grant(
                 await svc.oauth.start(
-                    OWNER, OAuthStart(provider_id=protocol, name="Account", **target)
+                    OWNER, OAuthStart(**mcp_fixture.oauth(), name="Account", **target)
                 )
             )
             await svc.oauth.finish(OWNER, protocol, state, None, state, False)
@@ -297,7 +299,7 @@ async def test_callback_ownership_expiry_pkce_replay_and_account_switch(
         async def start():
             res = await http.post(
                 BASE + "/oauth/start",
-                json={"provider_id": "mcp", "name": "MCP", "locale": "en"},
+                json={**mcp_fixture.oauth(), "name": "MCP", "locale": "en"},
             )
             assert res.status_code == 200, res.text
             return provider.grant(res.json())
@@ -522,15 +524,25 @@ async def test_rewrap_preserves_pending_authorization_rotating_claim_and_old_bea
         svc = p.service(s)
         svc.oauth.cipher = old
         pending = p.grant(
-            await svc.oauth.start(OWNER, OAuthStart(provider_id="mcp", name="Pending"))
+            await svc.oauth.start(
+                OWNER, OAuthStart(**mcp_fixture.oauth(), name="Pending")
+            )
         )
         first = p.grant(
-            await svc.oauth.start(OWNER, OAuthStart(provider_id="mcp", name="First"))
+            await svc.oauth.start(
+                OWNER, OAuthStart(**mcp_fixture.oauth(), name="First")
+            )
         )
         await svc.oauth.finish(OWNER, "mcp", first, None, first, False)
         asset = (await svc.repo.capability_assets(OWNER))[0]
         legacy = Capabilities(WorkbenchRepository(s), Remote(), old)
-        bearer = await legacy.create_connection(OWNER, body())
+        records = mcp_fixture.service(mcp_fixture.RECORDS)
+        mcp_fixture.directory(
+            monkeypatch, mcp_fixture.service(URL, oauth=True), records
+        )
+        bearer = await legacy.create_connection(
+            OWNER, body().model_copy(update={"service_id": records.service_id})
+        )
     p.expire()
     p.resume.clear()
 
@@ -1035,8 +1047,8 @@ async def test_closed_a2a_rejects_new_and_queued_actions(db, monkeypatch):
     async with db() as session:
         svc = p.service(session)
         oauth = svc.oauth
-        with pytest.raises(CapabilityError, match="External delegation"):
-            await oauth.start(OWNER, OAuthStart(provider_id="a2a", name="Closed"))
+        with pytest.raises(ValueError):
+            OAuthStart.model_validate(dict(provider_id="a2a", name="Closed"))
         with pytest.raises(CapabilityError, match="External delegation"):
             await oauth.finish(OWNER, "a2a", "old", None, "code", False)
         with pytest.raises(CapabilityError):
@@ -1102,7 +1114,7 @@ async def test_first_connection_returns_issued_tokens_after_local_failure(
         svc = provider.service(session)
         state = provider.grant(
             await svc.oauth.start(
-                OWNER, OAuthStart(provider_id="mcp", name="Incomplete")
+                OWNER, OAuthStart(**mcp_fixture.oauth(), name="Incomplete")
             )
         )
         target = svc.repo if stage == "capability_insert" else svc.oauth
@@ -1149,7 +1161,7 @@ async def test_external_history_routes_limit_to_exact_work_account_and_current_r
             await http.post(
                 BASE + "/oauth/start", json={"provider_id": "a2a", "name": "x"}
             )
-        ).status_code == 409
+        ).status_code == 422
         response = await http.get(path, params={"status": "active", "limit": 1})
         assert response.status_code == 200, response.text
         assert response.headers["cache-control"] == "no-store"

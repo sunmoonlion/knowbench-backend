@@ -4,6 +4,7 @@ import json
 from types import SimpleNamespace
 from uuid import uuid4
 
+import mcp_services_fixture as mcp_fixture
 import pytest
 from formal_model_support import ModelServer, model_runner, pending_model_call
 from formal_plan_support import advance, freeze, setup_plan
@@ -107,7 +108,10 @@ async def reader(db):
         asset = await svc.create_connection(
             OWNER,
             body(key="read-platform-output").model_copy(
-                update={"url": URL, "token": None}
+                update={
+                    "service_id": mcp_fixture.service(URL).service_id,
+                    "token": None,
+                }
             ),
         )
         [source] = (await catalog.sources("author"))["items"]

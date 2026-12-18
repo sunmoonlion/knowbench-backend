@@ -25,7 +25,7 @@ pytestmark = pytest.mark.asyncio
 async def test_runner_observation_authorizes_only_the_current_method_data_grant(
     served, db, monkeypatch
 ):
-    from test_service_function_management_db import material_read_revision
+    from test_service_function_sources_db import material_read_revision
 
     from app.infrastructure.workbench.service_functions import register_revision
     from app.interfaces.mcp import workbench_mcp

@@ -539,6 +539,9 @@ async def renew_connection(
 async def installation_view(
     kind: Literal["connection", "skill"],
     response: Response,
+    q: str = Query("", max_length=110),
+    after: UUID | None = None,
+    service_id: UUID | None = None,
     asset_id: UUID | None = None,
     revision: int | None = Query(None, ge=1),
     user: Principal = Depends(get_web_current_user),
@@ -547,7 +550,15 @@ async def installation_view(
     """Only the shared center opens one account or Skill, or its matching add form."""
     response.headers["Cache-Control"] = "private, no-store"
     try:
-        return await svc.installation(_actor(user), kind, asset_id, revision)
+        return await svc.installation(
+            _actor(user),
+            kind,
+            asset_id,
+            revision,
+            q=q,
+            after=after,
+            service_id=service_id,
+        )
     except WorkbenchError as exc:
         raise _http(exc) from exc
 
