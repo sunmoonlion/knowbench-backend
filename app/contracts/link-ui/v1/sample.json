@@ -1,0 +1,28 @@
+{
+  "request": {
+    "protocol": "link-ui/v1",
+    "device_id": "10000000-0000-4000-8000-000000000001",
+    "challenge": "20000000-0000-4000-8000-000000000002"
+  },
+  "report": {
+    "protocol": "link-ui/v1",
+    "device_id": "10000000-0000-4000-8000-000000000001",
+    "challenge": "20000000-0000-4000-8000-000000000002",
+    "status": "inspected",
+    "driver": "cua-driver",
+    "version": "0.76.8",
+    "binary": "eba788d346fbc61325d14f4b4bdc772b65a5a26683687008e7baa8599ef64503",
+    "mcp": "2025-06-18",
+    "tools": [
+      "start_session",
+      "end_session",
+      "list_windows",
+      "get_browser_state",
+      "browser_click",
+      "browser_type",
+      "get_window_state",
+      "click",
+      "type_text"
+    ]
+  }
+}

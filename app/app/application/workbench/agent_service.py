@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from typing import Any, Protocol
 
-from app.domain.workbench.errors import WorkbenchError
+from app.domain.workbench.errors import MachineNotConnected, WorkbenchError
 
 SERVICE_PROTOCOL = 1
 SERVICE_SOFTWARE = "workbench"
@@ -145,3 +145,68 @@ class AgentService(Protocol):
         *,
         wait_seconds: float | None = None,
     ) -> dict[str, Any]: ...
+
+
+async def relay_target(
+    repo,
+    actor: str,
+    environment_id: str,
+    *,
+    connected: bool = False,
+    expected_device: str | None = None,
+) -> tuple[str, str]:
+    """这台电脑是不是他的、他有没有配对过的会合点身份。都对才知道该连谁。
+
+    connected：经会合点转过去的（远程看文件、新建项目），还要这台此刻正连着——一个人同一
+    时刻只连得上一份本地 link，选了 B、连着的却是 A，就会落到 A 上（Fable 评审 P2-11）。
+    哪台连着由对账（MachineSync，按设备编号认）每 10 秒记一次。
+    """
+    environment = await repo.get_environment(environment_id, owner_actor_id=actor)
+    if connected and environment.get("status") != "online":
+        raise MachineNotConnected(
+            "this computer is not the one connected now", environment_id=environment_id
+        )
+    identity = await repo.get_relay_identity(actor)
+    if not identity or not identity.get("relay_user"):
+        raise AgentOffline("no agent has been paired for this account")
+    device = environment.get("device_id")
+    if expected_device is not None and (
+        device != expected_device
+        or (
+            environment.get("first_host")
+            and environment["first_host"] != environment.get("host")
+        )
+    ):
+        raise MachineNotConnected("The selected device or workstation changed")
+    if not device:
+        raise MachineNotConnected(
+            "device identity not confirmed", environment_id=environment_id
+        )
+    return str(identity["relay_user"]), str(device)
+
+
+async def inspect_link(
+    repo, service: AgentService, owner: str, environment: str, device: str
+):
+    """The center probes on explicit request. Never retry or assume a missing tool."""
+    from uuid import uuid4
+
+    from app.domain.workbench.link_inventory import inspect_receipt, inspect_request
+
+    async def current():
+        async with repo.transaction():
+            return await relay_target(
+                repo, owner, environment, connected=True, expected_device=device
+            )
+
+    target = await current()
+    request = inspect_request(device, uuid4())
+    response = await service.call(
+        target[0], "ui/inventory", request.model_dump(), wait_seconds=15
+    )
+    if await current() != target:
+        raise MachineNotConnected("Link identity changed during inspection")
+    try:
+        return inspect_receipt(request, response)
+    except ValueError as exc:
+        raise AgentServiceFailed("Invalid Link inventory") from exc

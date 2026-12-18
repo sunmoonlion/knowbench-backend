@@ -15,7 +15,7 @@ from typing import Annotated, Any, Literal
 import anyio
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import UUID4, BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
@@ -30,10 +30,11 @@ from app.application.workbench.agent_service import (
     CLONE_TIMEOUT_SECONDS,
     MAX_PATH_CHARS,
     MAX_READ_BYTES,
-    AgentOffline,
     AgentService,
     AgentServiceFailed,
     AgentServiceUnconfigured,
+    inspect_link,
+    relay_target,
     validate_file_revision,
     validate_path,
 )
@@ -381,31 +382,6 @@ async def register_environment(
 
 
 # ---------------- 代理（0022，账 87）：服务流给云端自用；本机访问票给网页敲回环口 ----------------
-async def _relay_target(
-    repo, actor: str, environment_id: str, *, connected: bool = False
-) -> tuple[str, str]:
-    """这台电脑是不是他的、他有没有配对过的会合点身份。都对才知道该连谁。
-
-    connected：经会合点转过去的（远程看文件、新建项目），还要这台此刻正连着——一个人同一
-    时刻只连得上一份本地 link，选了 B、连着的却是 A，就会落到 A 上（Fable 评审 P2-11）。
-    哪台连着由对账（MachineSync，按设备编号认）每 10 秒记一次。
-    """
-    environment = await repo.get_environment(environment_id, owner_actor_id=actor)
-    if connected and environment.get("status") != "online":
-        raise MachineNotConnected(
-            "this computer is not the one connected now", environment_id=environment_id
-        )
-    identity = await repo.get_relay_identity(actor)
-    if not identity or not identity.get("relay_user"):
-        raise AgentOffline("no agent has been paired for this account")
-    device = environment.get("device_id")
-    if not device:
-        raise MachineNotConnected(
-            "device identity not confirmed", environment_id=environment_id
-        )
-    return str(identity["relay_user"]), str(device)
-
-
 async def _ask_agent(
     service: AgentService,
     session: AsyncSession,
@@ -418,7 +394,7 @@ async def _ask_agent(
 ) -> dict[str, Any]:
     repo = workbench_store(session)
     try:
-        relay_user, device = await _relay_target(
+        relay_user, device = await relay_target(
             repo, _actor(principal), environment_id, connected=True
         )
         params = {**(params or {}), "device_id": device}
@@ -452,6 +428,33 @@ async def remove_environment(
         "environment_id": environment_id,
         "removed": True,
     }
+
+
+class LinkCheck(Strict):
+    device_id: UUID4
+
+
+@router.post("/environments/{environment_id}/ui-inventory")
+async def link_ui_inventory(
+    environment_id: uuid.UUID,
+    body: LinkCheck,
+    response: Response,
+    principal: Principal = Depends(get_web_current_user),
+    session: AsyncSession = Depends(get_db_session),
+    service: AgentService = Depends(agent_service),
+):
+    """方法技能中心由本人选择已配对的电脑，只查驱动和工具能力。"""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await inspect_link(
+            workbench_store(session),
+            service,
+            _actor(principal),
+            str(environment_id),
+            str(body.device_id),
+        )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
 
 
 @router.get("/environments/{environment_id}/service")
@@ -719,9 +722,7 @@ async def local_agent_ticket(
         raise _http(AgentServiceUnconfigured("ticket signing is not configured"))
     repo = workbench_store(session)
     try:
-        relay_user, device = await _relay_target(
-            repo, _actor(principal), environment_id
-        )
+        relay_user, device = await relay_target(repo, _actor(principal), environment_id)
     except WorkbenchError as exc:
         raise _http(exc) from exc
     issued = issuer.local_agent_ticket(relay_user, device_id=device)

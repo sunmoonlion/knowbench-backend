@@ -1,0 +1,119 @@
+{
+  "$defs": {
+    "Inspected": {
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {
+          "const": "link-ui/v1",
+          "title": "Protocol",
+          "type": "string"
+        },
+        "device_id": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "title": "Device Id",
+          "type": "string"
+        },
+        "challenge": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "title": "Challenge",
+          "type": "string"
+        },
+        "status": {
+          "const": "inspected",
+          "title": "Status",
+          "type": "string"
+        },
+        "driver": {
+          "const": "cua-driver",
+          "title": "Driver",
+          "type": "string"
+        },
+        "version": {
+          "maxLength": 32,
+          "minLength": 1,
+          "title": "Version",
+          "type": "string"
+        },
+        "binary": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Binary",
+          "type": "string"
+        },
+        "mcp": {
+          "maxLength": 16,
+          "minLength": 1,
+          "title": "Mcp",
+          "type": "string"
+        },
+        "tools": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 9,
+          "title": "Tools",
+          "type": "array"
+        }
+      },
+      "required": [
+        "protocol",
+        "device_id",
+        "challenge",
+        "status",
+        "driver",
+        "version",
+        "binary",
+        "mcp",
+        "tools"
+      ],
+      "title": "Inspected",
+      "type": "object"
+    },
+    "NotInspected": {
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {
+          "const": "link-ui/v1",
+          "title": "Protocol",
+          "type": "string"
+        },
+        "device_id": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "title": "Device Id",
+          "type": "string"
+        },
+        "challenge": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "title": "Challenge",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "unsupported",
+            "missing",
+            "unverified",
+            "unavailable",
+            "busy"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol",
+        "device_id",
+        "challenge",
+        "status"
+      ],
+      "title": "NotInspected",
+      "type": "object"
+    }
+  },
+  "anyOf": [
+    {
+      "$ref": "#/$defs/Inspected"
+    },
+    {
+      "$ref": "#/$defs/NotInspected"
+    }
+  ]
+}

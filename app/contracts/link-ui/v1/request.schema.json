@@ -1,0 +1,27 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "protocol": {
+      "const": "link-ui/v1",
+      "title": "Protocol",
+      "type": "string"
+    },
+    "device_id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Device Id",
+      "type": "string"
+    },
+    "challenge": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Challenge",
+      "type": "string"
+    }
+  },
+  "required": [
+    "protocol",
+    "device_id",
+    "challenge"
+  ],
+  "title": "Inspection",
+  "type": "object"
+}
