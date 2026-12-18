@@ -6363,6 +6363,55 @@
         "title": "OperationEvidence",
         "type": "object"
       },
+      "PublicListing": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "enum": [
+              "complete",
+              "login"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "checked_at": {
+            "format": "date-time",
+            "title": "Checked At",
+            "type": "string"
+          },
+          "count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Count"
+          },
+          "digest": {
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Digest"
+          }
+        },
+        "required": [
+          "status",
+          "checked_at",
+          "count",
+          "digest"
+        ],
+        "title": "PublicListing",
+        "type": "object"
+      },
       "RefreshReceipt": {
         "additionalProperties": false,
         "properties": {
@@ -6506,6 +6555,16 @@
       "Service": {
         "additionalProperties": false,
         "properties": {
+          "public_listing": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PublicListing"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "authorization": {
             "anyOf": [
               {
@@ -6567,6 +6626,7 @@
           }
         },
         "required": [
+          "public_listing",
           "authorization",
           "service_id",
           "revision",
@@ -6871,6 +6931,183 @@
       "script_execution_enabled"
     ],
     "title": "InstallationView",
+    "type": "object"
+  },
+  "PublicOperations": {
+    "$defs": {
+      "PublicListing": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "enum": [
+              "complete",
+              "login"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "checked_at": {
+            "format": "date-time",
+            "title": "Checked At",
+            "type": "string"
+          },
+          "count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Count"
+          },
+          "digest": {
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Digest"
+          }
+        },
+        "required": [
+          "status",
+          "checked_at",
+          "count",
+          "digest"
+        ],
+        "title": "PublicListing",
+        "type": "object"
+      },
+      "PublicOperation": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "inputSchema": {
+            "additionalProperties": true,
+            "title": "Inputschema",
+            "type": "object"
+          },
+          "outputSchema": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Outputschema"
+          },
+          "descriptor_digest": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Descriptor Digest",
+            "type": "string"
+          },
+          "reviewed": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ReviewedOperation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "description",
+          "inputSchema",
+          "descriptor_digest",
+          "reviewed"
+        ],
+        "title": "PublicOperation",
+        "type": "object"
+      },
+      "ReviewedOperation": {
+        "additionalProperties": false,
+        "properties": {
+          "operation": {
+            "title": "Operation",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          },
+          "effect": {
+            "enum": [
+              "read",
+              "write",
+              "send"
+            ],
+            "title": "Effect",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation",
+          "version",
+          "effect"
+        ],
+        "title": "ReviewedOperation",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "service_id": {
+        "format": "uuid",
+        "title": "Service Id",
+        "type": "string"
+      },
+      "revision": {
+        "title": "Revision",
+        "type": "integer"
+      },
+      "listing": {
+        "$ref": "#/$defs/PublicListing"
+      },
+      "total": {
+        "title": "Total",
+        "type": "integer"
+      },
+      "offset": {
+        "title": "Offset",
+        "type": "integer"
+      },
+      "items": {
+        "items": {
+          "$ref": "#/$defs/PublicOperation"
+        },
+        "title": "Items",
+        "type": "array"
+      }
+    },
+    "required": [
+      "service_id",
+      "revision",
+      "listing",
+      "total",
+      "offset",
+      "items"
+    ],
+    "title": "PublicOperations",
     "type": "object"
   },
   "Selection": {

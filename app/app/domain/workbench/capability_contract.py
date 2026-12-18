@@ -96,7 +96,35 @@ class AccountLink(Strict):
     account_label: str
 
 
+class PublicListing(Strict):
+    status: Literal["complete", "login"]
+    checked_at: datetime
+    count: int | None
+    digest: str | None = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class ReviewedOperation(Strict):
+    operation: str
+    version: str
+    effect: Literal["read", "write", "send"]
+
+
+class PublicOperation(Tool):
+    descriptor_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+    reviewed: ReviewedOperation | None
+
+
+class PublicOperations(Strict):
+    service_id: UUID
+    revision: int
+    listing: PublicListing
+    total: int
+    offset: int
+    items: list[PublicOperation]
+
+
 class Service(Strict):
+    public_listing: PublicListing | None
     authorization: AuthorizationTerms | None
     service_id: UUID
     revision: int

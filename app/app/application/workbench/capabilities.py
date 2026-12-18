@@ -26,6 +26,7 @@ from app.application.workbench.method_capabilities import (
     method_scope,
     selection_issues,
 )
+from app.application.workbench.public_operations import listing_summary
 from app.application.workbench.resource_permissions import (
     active_bindings,
     resource_request_id,
@@ -298,6 +299,12 @@ class Capabilities:
                 next_service = services[-1]["service_id"]
             if services:
                 by_id = {s["service_id"]: s for s in services}
+                specs = [directory[uuid.UUID(key)] for key in by_id]
+                public = await self.repo.public_mcp_listings(specs)
+                for service in specs:
+                    by_id[str(service.service_id)]["public_listing"] = listing_summary(
+                        public.get(service.service_id)
+                    )
                 for link in await self.repo.mcp_account_links(owner, list(by_id)):
                     item = by_id[link.pop("service_id")]
                     if item["revision"] == link.pop("service_revision"):

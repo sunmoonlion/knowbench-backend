@@ -26,6 +26,7 @@ from app.domain.workbench.capability_contract import (
     Call,
     Calls,
     InstallationView,
+    PublicOperations,
     Selection,
 )
 from app.domain.workbench.connection_changes import (
@@ -245,6 +246,7 @@ MODELS = (
     ResourceReceipt,
     Asset,
     InstallationView,
+    PublicOperations,
     Selection,
     Call,
     Calls,

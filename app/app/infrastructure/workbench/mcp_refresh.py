@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.workbench.errors import IdempotencyConflict, NotFound
 from app.domain.workbench.mcp_refresh import RefreshReceipt, fingerprint
-from app.infrastructure.workbench.mcp_discovery import stage_page
+from app.infrastructure.workbench.mcp_discovery import stage_page, staged_operations
 from app.infrastructure.workbench.mcp_intake import one
 
 FIELDS = """
@@ -126,38 +126,7 @@ class RefreshRepository:
         )
 
     async def staged_operations(self, attempt):
-        rows = (
-            (
-                await self.session.execute(
-                    text("""
-            SELECT page_number,cursor_digest,item_count FROM workbench_mcp_pages
-            WHERE discovery_id=:id ORDER BY page_number
-            """),
-                    dict(id=attempt),
-                )
-            )
-            .mappings()
-            .all()
-        )
-        if not rows or any(
-            row.page_number != n or bool(row.cursor_digest) != (n < len(rows))
-            for n, row in enumerate(rows, 1)
-        ):
-            return None
-        tools = (
-            (
-                await self.session.execute(
-                    text("""
-            SELECT descriptor FROM workbench_mcp_definitions
-            WHERE discovery_id=:id ORDER BY page_number,native_name
-            """),
-                    dict(id=attempt),
-                )
-            )
-            .scalars()
-            .all()
-        )
-        return list(tools) if sum(r.item_count for r in rows) == len(tools) else None
+        return await staged_operations(self.session, attempt)
 
     async def close_refresh(
         self,

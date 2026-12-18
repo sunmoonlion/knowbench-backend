@@ -80,6 +80,7 @@ from app.domain.workbench.capability_contract import (
     Call,
     Calls,
     InstallationView,
+    PublicOperations,
     Selection,
 )
 from app.domain.workbench.connection_changes import (
@@ -543,6 +544,33 @@ async def renew_connection(
 ):
     try:
         return await svc.renew(_actor(user), str(asset_id), body, handoff=handoff)
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.get(
+    "/workbench/method-skill-center/services/{service_id}/operations",
+    response_model=PublicOperations,
+    response_model_exclude_unset=True,
+)
+async def public_operations(
+    service_id: UUID,
+    response: Response,
+    revision: int = Query(ge=1),
+    basis: str = Query(pattern=r"^[a-f0-9]{64}$"),
+    q: str = Query("", max_length=110),
+    offset: int = Query(0, ge=0, le=100),
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    """The shared center inspects a reviewed service before connecting any account."""
+    from app.application.workbench.public_operations import personal_page
+
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await personal_page(
+            svc, _actor(user), service_id, revision, basis, q, offset
+        )
     except WorkbenchError as exc:
         raise _http(exc) from exc
 

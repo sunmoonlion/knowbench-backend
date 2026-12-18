@@ -50,6 +50,12 @@
     "asset": null,
     "services": [
       {
+        "public_listing": {
+          "status": "complete",
+          "checked_at": "2026-11-13T00:00:00Z",
+          "count": 1,
+          "digest": "12ce94b639b0fbeeb13d48a044851474494db9c74913b9a0d2e5a1a36a1762a9"
+        },
         "authorization": null,
         "service_id": "a470cd7f-288f-4b56-bea0-14c1e955fabc",
         "revision": 1,
@@ -68,6 +74,50 @@
     "requirements": [],
     "runtime_enabled": true,
     "script_execution_enabled": false
+  },
+  "PublicOperations": {
+    "service_id": "a470cd7f-288f-4b56-bea0-14c1e955fabc",
+    "revision": 1,
+    "listing": {
+      "status": "complete",
+      "checked_at": "2026-11-13T00:00:00Z",
+      "count": 1,
+      "digest": "12ce94b639b0fbeeb13d48a044851474494db9c74913b9a0d2e5a1a36a1762a9"
+    },
+    "total": 1,
+    "offset": 0,
+    "items": [
+      {
+        "name": "send",
+        "description": "Send one notice",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "to": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "to"
+          ],
+          "additionalProperties": false
+        },
+        "outputSchema": {
+          "type": "object",
+          "properties": {
+            "receipt": {
+              "type": "string"
+            }
+          }
+        },
+        "descriptor_digest": "a4b4973975cd8f73a7bfc396672b6c3506fe5a69c2fcf15aca80cf9a131ea778",
+        "reviewed": {
+          "operation": "send_mail",
+          "version": "1",
+          "effect": "send"
+        }
+      }
+    ]
   },
   "Selection": {
     "session_id": "22222222-2222-4222-8222-222222222222",

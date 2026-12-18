@@ -12,6 +12,7 @@ from app.application.errors.exceptions import (
 )
 from app.domain.security.staff_policy import VERSION
 from app.domain.workbench.capabilities import digest
+from app.infrastructure.workbench.mcp_discovery import stage_page, staged_operations
 from app.infrastructure.workbench.mcp_intake import OPS, actor, independent, one
 from core.config import get_settings
 
@@ -234,8 +235,6 @@ async def change(
 
 
 async def record_public_page(db, spec, attempt, number, batch, cursor):
-    from app.infrastructure.workbench.mcp_discovery import stage_page
-
     async with db.begin():
         await stage_page(db, spec, attempt, number, batch, cursor)
 
@@ -302,6 +301,11 @@ async def verify(db, settings, ack):
         if not job or job.attempt != ack.attempt or state(spec, job) != "checking":
             result = "stale"
             count = content = None
+        elif result == "complete":
+            staged = await staged_operations(db, ack.attempt)
+            if staged is None or fingerprint(staged) != content:
+                result = "incomplete"
+                count = content = None
         updated = await one(
             db,
             """UPDATE workbench_mcp_discoveries SET status=:result,finished_at=clock_timestamp(),

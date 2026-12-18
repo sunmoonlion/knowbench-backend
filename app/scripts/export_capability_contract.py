@@ -21,6 +21,7 @@ from app.domain.workbench.capabilities import (  # noqa: E402
     SelectionPut,
     SkillAction,
     SkillCreate,
+    digest,
     tool_key,
 )
 from app.domain.workbench.capability_contract import (  # noqa: E402
@@ -28,6 +29,7 @@ from app.domain.workbench.capability_contract import (  # noqa: E402
     Call,
     Calls,
     InstallationView,
+    PublicOperations,
     Selection,
 )
 from app.domain.workbench.connection_changes import (  # noqa: E402
@@ -136,6 +138,7 @@ models = (
     ResourceReceipt,
     Asset,
     InstallationView,
+    PublicOperations,
     Selection,
     Call,
     Calls,
@@ -213,6 +216,26 @@ skill = {
     "created_at": now,
     "updated_at": now,
 }
+listing = {
+    "status": "complete",
+    "checked_at": now,
+    "count": 1,
+    "digest": digest([tool]),
+}
+public_operations = {
+    "service_id": asset["detail"]["service_id"],
+    "revision": 1,
+    "listing": listing,
+    "total": 1,
+    "offset": 0,
+    "items": [
+        {
+            **tool,
+            "descriptor_digest": digest(tool),
+            "reviewed": {"effect": "send", "operation": "send_mail", "version": "1"},
+        }
+    ],
+}
 installation = {
     "authorization": None,
     "operation_evidence": {},
@@ -224,6 +247,7 @@ installation = {
             "name": "Mail",
             "provider": "Office",
             "purpose": "Read mail",
+            "public_listing": listing,
             "protocol": "mcp",
             "accounts": [],
             "authentication": ["none", "bearer"],
@@ -300,6 +324,7 @@ examples = {
     for m, v in [
         (Asset, asset),
         (InstallationView, installation),
+        (PublicOperations, public_operations),
         (Selection, selection),
         (Call, call),
         (Calls, {"calls": [call]}),

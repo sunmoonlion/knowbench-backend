@@ -174,6 +174,11 @@ class CapabilityRepositoryMixin(
                     v["detail"] = {**v["detail"], "service_unavailable": True}
         return items
 
+    async def public_mcp_listings(self, specs):
+        from app.infrastructure.workbench.mcp_discovery import public_listings
+
+        return await public_listings(self.session, specs)
+
     async def mcp_account_links(self, owner, services):
         rows = await self.session.execute(
             text("""
