@@ -1874,6 +1874,19 @@
         "default": null,
         "title": "Session Id"
       },
+      "need_id": {
+        "anyOf": [
+          {
+            "format": "uuid",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Need Id"
+      },
       "selection_revision": {
         "anyOf": [
           {
@@ -1960,6 +1973,18 @@
       "ReturnLocation": {
         "additionalProperties": false,
         "properties": {
+          "need_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Need Id"
+          },
           "task_id": {
             "anyOf": [
               {
@@ -2015,6 +2040,7 @@
           }
         },
         "required": [
+          "need_id",
           "task_id",
           "session_id",
           "project_id",

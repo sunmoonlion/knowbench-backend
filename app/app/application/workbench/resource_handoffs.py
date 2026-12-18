@@ -19,7 +19,7 @@ from app.domain.workbench.resource_handoffs import (
 )
 
 
-async def _origin(svc, owner, sid, task_id, key):
+async def _origin(svc, owner, sid, task_id, key, need_id):
     repo = svc.repo
     project = commission = None
     group_revision = selection_revision = None
@@ -69,6 +69,16 @@ async def _origin(svc, owner, sid, task_id, key):
                 raise NotFound("Project unavailable")
         elif session["kind"] != "chat":
             raise NotFound("Project unavailable")
+        if need_id:
+            from app.application.workbench.operation_needs import origin_hold
+
+            need = await repo.operation_need(owner, sid, need_id)
+            question = await repo.need_question(owner, sid, need.request_id)
+            closed = bool(
+                need.state != "open"
+                or await repo.decided_need(owner, need.request_id)
+                or await origin_hold(repo, session, need, question)
+            )
     context = await repo.handoff_context(owner, sid)
     if not task_id:
         selection_revision = context["revision"]
@@ -79,11 +89,12 @@ async def _origin(svc, owner, sid, task_id, key):
             project_id=project,
             commission_id=commission,
             request_id=key,
+            need_id=need_id,
         )
     )
     facts = digest(
         [
-            where.model_dump(mode="json"),
+            where.model_dump(mode="json", exclude=set() if need_id else {"need_id"}),
             task_facts,
             group_revision,
             {k: str(v) for k, v in context.items()},
@@ -116,7 +127,12 @@ async def resolve(svc, owner, reference):
     row = await svc.repo.resource_handoff(owner, reference)
     try:
         location, basis, closed, _, _ = await _origin(
-            svc, owner, row["session_id"], row["task_id"], row["request_id"]
+            svc,
+            owner,
+            row["session_id"],
+            row["task_id"],
+            row["request_id"],
+            row["need_id"],
         )
     except (NotFound, Forbidden, TestManagedInKnowlab):
         return _receipt(row, None, "unavailable")
@@ -142,7 +158,7 @@ async def issue(svc, owner, body: HandoffRequest):
                 )
             return await resolve(svc, owner, prior["reference"])
         location, basis, closed, revision, group = await _origin(
-            svc, owner, body.session_id, body.task_id, body.request_id
+            svc, owner, body.session_id, body.task_id, body.request_id, body.need_id
         )
         if (
             closed
@@ -159,6 +175,7 @@ async def issue(svc, owner, body: HandoffRequest):
                 session_id=location.session_id,
                 task_id=body.task_id,
                 request_id=body.request_id,
+                need_id=body.need_id,
                 basis_digest=basis,
             )
         )

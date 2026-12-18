@@ -16,6 +16,7 @@ class HandoffRequest(Strict):
     operation_id: UUID
     kind: Kind
     session_id: UUID | None = None
+    need_id: UUID | None = Field(default=None, exclude_if=lambda value: value is None)
     selection_revision: int | None = Field(default=None, ge=0, strict=True)
     task_id: UUID | None = None
     request_id: Key | None = None
@@ -23,6 +24,10 @@ class HandoffRequest(Strict):
 
     @model_validator(mode="after")
     def origin(self):
+        if self.need_id and (self.task_id or self.kind != "mcp"):
+            raise ValueError(
+                "A missing operation belongs to a conversation MCP connection"
+            )
         if self.task_id:
             if (
                 self.session_id
@@ -46,6 +51,7 @@ class HandoffChoice(Strict):
 
 
 class ReturnLocation(Strict):
+    need_id: UUID | None
     task_id: UUID | None
     session_id: UUID
     project_id: UUID | None

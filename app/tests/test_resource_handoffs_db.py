@@ -248,3 +248,93 @@ async def test_oauth_late_return_replays_only_result(db, monkeypatch):
         assert (await http.get(url(data["session_id"]))).json()["revision"] == data[
             "selection_revision"
         ]
+
+
+async def test_repair_returns_to_the_exact_operation_without_enabling_or_continuing(db):
+    from test_operation_needs_db import ask, client, path
+    from test_operation_needs_db import original as question
+
+    sid, _, remote, headers = await question(db, accounts=())
+    async with client(db, remote) as http:
+        await ask(db, http, sid, headers)
+        await ask(
+            db,
+            http,
+            sid,
+            headers,
+            args=dict(operation="another", reason="Check"),
+            call="different",
+        )
+        needs = (await http.get(path(sid))).json()["items"]
+        main, other = [
+            next(n for n in needs if n["demand"]["operation"] == op)
+            for op in ("send", "another")
+        ]
+        assert main["reason"] == other["reason"] == "account"
+        request = dict(
+            kind="mcp",
+            operation_id=str(uuid4()),
+            session_id=sid,
+            selection_revision=main["revision"],
+            need_id=main["id"],
+        )
+        for invalid, code in [
+            (dict(kind="skill"), 422),
+            (dict(need_id=str(uuid4())), 404),
+            (dict(session_id=str(uuid4())), 404),
+        ]:
+            assert (
+                await http.post(ROOT, json={**request, **invalid})
+            ).status_code == code
+        first = await http.post(ROOT, json=request)
+        assert first.status_code == 200, first.text
+        assert (
+            await http.post(ROOT, json=dict(request, need_id=other["id"]))
+        ).status_code == 409
+        receipt = ROOT + "/" + first.json()["reference"]
+        assert first.json()["location"]["need_id"] == main["id"]
+        second = await http.post(
+            ROOT, json=dict(request, operation_id=str(uuid4()), need_id=other["id"])
+        )
+        assert second.json()["location"]["need_id"] == other["id"]
+        create = (
+            "/api/workbench/method-skill-center/connections?handoff="
+            + first.json()["reference"]
+        )
+        connected = await http.post(create, json=body().model_dump(mode="json"))
+        assert connected.status_code == 201, connected.text
+        saved = (await http.get(receipt)).json()
+        assert (
+            saved["status"] == "completed"
+            and saved["location"]["need_id"] == main["id"]
+        )
+        assert (await http.get(ROOT + "/" + second.json()["reference"])).json()[
+            "status"
+        ] == "open"
+        refreshed = (await http.get(path(sid))).json()["items"]
+        match = next(n for n in refreshed if n["id"] == main["id"])
+        assert (
+            match["status"] == "open"
+            and len(match["options"]) == 1
+            and not match["options"][0]["selected"]
+        )
+        assert not next(n for n in refreshed if n["id"] == other["id"])["options"]
+        assert (await http.get(url(sid))).json()["tools"] == []
+        decline = await http.post(
+            path(sid) + "/" + main["id"],
+            json=dict(
+                action="decline", decision_id=str(uuid4()), revision=match["revision"]
+            ),
+        )
+        assert decline.status_code == 200
+        assert (await http.get(receipt)).json()["source"] == "closed"
+        assert (
+            await http.post(ROOT, json=dict(request, operation_id=str(uuid4())))
+        ).status_code == 409
+        assert not remote.calls
+        async with db() as s:
+            assert (
+                await s.scalar(text("SELECT count(*) FROM workbench_turn_requests"))
+                == 1
+            )
+            assert not await s.scalar(text("SELECT count(*) FROM workbench_calls"))

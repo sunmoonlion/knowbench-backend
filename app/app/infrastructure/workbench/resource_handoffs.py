@@ -50,8 +50,8 @@ class ResourceHandoffRepository:
                 await self.session.execute(
                     text("""
           INSERT INTO workbench_resource_handoffs
-            (owner_actor_id,operation_id,request_digest,kind,session_id,task_id,request_id,basis_digest)
-          VALUES (:owner,:operation_id,:request_digest,:kind,:session_id,:task_id,:request_id,:basis_digest)
+            (owner_actor_id,operation_id,request_digest,kind,session_id,task_id,request_id,need_id,basis_digest)
+          VALUES (:owner,:operation_id,:request_digest,:kind,:session_id,:task_id,:request_id,:need_id,:basis_digest)
           RETURNING *
         """),
                     values,
