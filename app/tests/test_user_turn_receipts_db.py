@@ -45,6 +45,18 @@ async def test_acceptance_and_queue(db, monkeypatch, retry):
         assert first == second
         from app.application.errors.exceptions import AppException
 
+        changed_budget = proof.platform_budget.model_copy(update={"limit": "1"})
+        body = body.model_copy(
+            update={
+                "model_choice": proof.model_copy(
+                    update={"platform_budget": changed_budget}
+                )
+            }
+        )
+        with pytest.raises(AppException) as stale:
+            await submit()
+        assert stale.value.status_code == 409
+
         body = routes.StartTurn(
             text="different request", request_id=body.request_id, model_choice=proof
         )
@@ -65,6 +77,11 @@ async def test_acceptance_and_queue(db, monkeypatch, retry):
             {"s": sid},
         )
         assert (len(events), commands) == ((1, 1) if retry else (0, 0))
+        if retry:
+            assert (
+                events[0]["payload"]["agent_dispatch"]["platform_budget"]
+                == proof.platform_budget.model_dump()
+            )
 
 
 @pytest.mark.parametrize(
@@ -138,7 +155,9 @@ async def test_only_the_accepted_request_can_bind_a_retry(db):
         assert event["payload"]["agent_dispatch"]
 
 
-@pytest.mark.parametrize("change", ["unbound", "wrong_sender", "different_text"])
+@pytest.mark.parametrize(
+    "change", ["unbound", "wrong_sender", "different_text", "no_cap", "wrong_scene"]
+)
 async def test_an_unbound_turn_never_gets_dispatched(db, change):
     from app.application.workbench.session_service import SessionService
 
@@ -153,6 +172,22 @@ async def test_an_unbound_turn_never_gets_dispatched(db, change):
                 await session.execute(
                     text("delete from workbench_turn_requests where command_id=:id"),
                     {"id": receipt["command_id"]},
+                )
+            elif change in ("no_cap", "wrong_scene"):
+                # The event and command agree, but neither authorizes this scene.
+                stmt = (
+                    "payload #- '{agent_dispatch,platform_budget}'"
+                    if change == "no_cap"
+                    else """jsonb_set(payload,'{agent_dispatch,platform_budget,scene}','"expert"')"""
+                )
+                await session.execute(
+                    text(f"update workbench_commands set payload={stmt} where id=:id"),
+                    {"id": receipt["command_id"]},
+                )
+                await session.execute(
+                    text(f"""update workbench_session_events set payload={stmt}
+                    where session_id=:sid and cursor=:cursor"""),
+                    dict(sid=sid, cursor=receipt["cursor"]),
                 )
             else:
                 field, value = (

@@ -41,11 +41,14 @@ class PriceList:
         return self.models.get((provider, model or ""))
 
 
-PriceSource = PriceList | Callable[[], Awaitable[PriceList]]
+ModelPair = tuple[str, str]
+PriceSource = PriceList | Callable[[ModelPair | None], Awaitable[PriceList]]
 
 
-async def resolve_prices(source: PriceSource) -> PriceList:
-    return source if isinstance(source, PriceList) else await source()
+async def resolve_prices(
+    source: PriceSource, key: ModelPair | None = None
+) -> PriceList:
+    return source if isinstance(source, PriceList) else await source(key)
 
 
 def from_catalog(catalog: Catalog) -> PriceList:

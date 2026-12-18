@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
@@ -75,7 +76,8 @@ async def test_current_price_scope(monkeypatch, issue):
     if issue != "new":
         assert not current.models
         return
-    assert current.of("one", "a").source == rid and current.of("two", "a") is None
+    price = current.of("one", "a")
+    assert price and price.source == rid and current.of("two", "a") is None
 
 
 async def test_old_turn_reuses_evidence_even_if_a_new_offer_exists():
@@ -85,7 +87,7 @@ async def test_old_turn_reuses_evidence_even_if_a_new_offer_exists():
     from pricing_fixture import SAMPLE_PRICES, SAMPLE_RATE
 
     runner = Runner(
-        None, connector=None, runner_id="r", publisher=None, prices=SAMPLE_PRICES
+        Mock(), connector=Mock(), runner_id="r", publisher=Mock(), prices=SAMPLE_PRICES
     )
     link = SandboxLink(runner, {"id": "s"})
     link.models["t"] = "kimi-k3"
@@ -103,6 +105,7 @@ async def test_old_turn_reuses_evidence_even_if_a_new_offer_exists():
             ),
             history=history,
         )
+        assert event is not None
         cost = event["cost"]
         history.insert(
             0,
@@ -132,3 +135,77 @@ async def test_old_turn_reuses_evidence_even_if_a_new_offer_exists():
     assert [turn["cost"] for turn in result["turns"]] == ["0.040000", "0.010000"]
     events[0]["payload"]["cost"]["currency"] = None
     assert conversation_usage(events)["cost"] is None
+
+
+async def test_meter_requests_only_actual_provider_and_retains_unpriced_turn(
+    monkeypatch,
+):
+    requests = []
+    rid = str(uuid4())
+
+    async def request(method, path, *, json):
+        requests.append(json["models"])
+        key = json["models"][0]
+        clock = datetime.now(UTC)
+        return 200, dict(
+            query=json,
+            checked_at=clock.isoformat(),
+            prices=[
+                None
+                if len(requests) == 1
+                else dict(
+                    id=rid,
+                    version=2,
+                    key=key,
+                    starts_at=(clock - timedelta(days=1)).isoformat(),
+                    ends_at=None,
+                    rates=dict(
+                        unit="million_tokens",
+                        input="2",
+                        cached_input="1",
+                        cache_write="1",
+                        output="3",
+                    ),
+                )
+            ],
+        )
+
+    monkeypatch.setattr(catalog, "client", lambda: SimpleNamespace(request=request))
+    runner = Runner(
+        Mock(),
+        connector=Mock(),
+        runner_id="r",
+        publisher=Mock(),
+        prices=catalog.model_prices,
+    )
+    link = SandboxLink(runner, {"id": "s"})
+    link.provider = "personal"
+    link.models["t"] = "my-model:7b"
+    history, costs = [], []
+    for n, turn in enumerate(("a", "a", "b"), 1):
+        event = await link.priced(
+            "thread/tokenUsage/updated",
+            dict(
+                threadId="t",
+                turnId=turn,
+                tokenUsage=dict(
+                    last=dict(inputTokens=1000), total=dict(inputTokens=n * 1000)
+                ),
+            ),
+            history=history,
+        )
+        assert event is not None
+        cost = event["cost"]
+        history.insert(
+            0,
+            dict(
+                turn_id=turn,
+                report=event["tokenUsage"],
+                call_tokens=cost["call_tokens"],
+                price=cost["price"],
+            ),
+        )
+        costs.append(cost)
+    assert requests == [[{"provider": "personal", "model": "my-model:7b"}]] * 2
+    assert [cost["call"] for cost in costs] == [None, None, "0.002000"]
+    assert costs[2]["price"]["source"] == rid

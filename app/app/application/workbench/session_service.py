@@ -421,7 +421,7 @@ class SessionService:
                 project_id=project_id,
                 session=session,
             )
-            return choices.summary()
+            return choices.summary(kind)
 
     async def lookup_turn(self, owner: str, request_id: str) -> dict:
         async with self.repo.transaction():
@@ -563,6 +563,10 @@ class SessionService:
                 else None,
                 session=None if first else session,
             )
+            if model_choice.platform_budget.scene != session["kind"]:
+                raise ConversationChangeRefused(
+                    "Confirm the cap for this conversation type"
+                )
             connection, revision = choices.resolve(model_choice)
             if connection and not await self.repo.lock_active_credential(
                 owner, str(connection.credential_id)
@@ -583,6 +587,7 @@ class SessionService:
                     else "default",
                     revision=revision,
                     basis=choices.basis,
+                    platform_budget=model_choice.platform_budget,
                     sandbox_revision=str(sandbox["provision_revision"]),
                 )
                 .record()

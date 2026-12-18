@@ -6,7 +6,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
-BudgetScene = Literal["expert", "scheduled"]
+BudgetScene = Literal["chat", "work", "expert", "scheduled"]
 
 
 class BudgetDefault(BaseModel):

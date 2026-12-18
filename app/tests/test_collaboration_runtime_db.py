@@ -37,6 +37,7 @@ from app.domain.workbench.ai_roles import (
 )
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
 from app.domain.workbench.states import AttemptRole, TaskState
+from app.domain.workbench.turn_budget import TurnBudget
 from app.infrastructure.workbench.repository import (
     SqlWorkbenchStores,
     WorkbenchRepository,
@@ -389,6 +390,9 @@ async def test_conversation_uses_the_accepted_model_and_checks_its_connection(
                     text="hello",
                     request_id=key,
                     model_choice=routes.TurnChoice(
+                        platform_budget=TurnBudget(
+                            scene="work", currency="CNY", limit="0.10"
+                        ),
                         basis=(
                             await routes.SessionService(
                                 WorkbenchRepository(s)
@@ -715,6 +719,9 @@ async def test_turn_override_is_scoped_to_one_recipient_and_original_request(
             with pytest.raises(NotFound):
                 await service.preview_turn_models(OTHER, session_id=sid)
             original = TurnChoice(
+                platform_budget=TurnBudget(
+                    scene=preview["budget_scene"], currency="CNY", limit="0.10"
+                ),
                 basis=preview["basis"],
                 selected=Selection(
                     credential_id=UUID(str(row["id"])), model="test-model"
@@ -736,6 +743,7 @@ async def test_turn_override_is_scoped_to_one_recipient_and_original_request(
                 with pytest.raises(RoleUnavailable):
                     await submit(
                         TurnChoice(
+                            platform_budget=original.platform_budget,
                             basis=original.basis,
                             selected=Selection(credential_id=account, model=model),
                         )
@@ -743,7 +751,13 @@ async def test_turn_override_is_scoped_to_one_recipient_and_original_request(
             _, accepted = await submit(original)
             assert (await submit(original))[1]["command_id"] == accepted["command_id"]
             with pytest.raises(IdempotencyConflict):
-                await submit(TurnChoice(basis=original.basis, selected=None))
+                await submit(
+                    TurnChoice(
+                        basis=original.basis,
+                        selected=None,
+                        platform_budget=original.platform_budget,
+                    )
+                )
             if replace:
                 async with repo.transaction():
                     other = await register_model(

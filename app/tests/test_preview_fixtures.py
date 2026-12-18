@@ -38,6 +38,7 @@ from preview_samples import (
     fin_review_tools,
     missing_dataset_call,
 )
+from pricing_fixture import SAMPLE_PRICES
 from sqlalchemy import text
 from test_workbench_ledger_db import db as db  # noqa: F401
 from test_workbench_provisioning import FakeProvisionerApi, FakeRelayAdmin
@@ -395,7 +396,7 @@ class World:
         question: str,
         replies: list[Any],
         tools: dict[str, list[dict[str, Any]]],
-        budget: str | None = None,  # 页面不填上限（所有者 2026-10-04）
+        budget: str | None = None,
         tokens: int = 5000,
         until: str,
     ) -> str:
@@ -866,6 +867,7 @@ async def run(
         db,
         publisher=RedisPublisher(None, "preview"),
         runner_id=f"preview-{scenario}",
+        prices=SAMPLE_PRICES,
         poll_seconds=0.05,
     )
     recorder = Recorder(scenario, title=title, description=description)

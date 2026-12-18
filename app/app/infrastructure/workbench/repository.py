@@ -150,6 +150,8 @@ _COMMAND_ROUTE = (
     AND (c.kind <> 'turn.start' OR (
         c.payload->'agent_dispatch'->>'definition_id'=c.agent_target
         AND length(c.payload->'agent_dispatch'->>'definition_version')>0
+        AND c.payload#>>'{agent_dispatch,platform_budget,scene}'=s.kind
+        AND c.payload#>>'{agent_dispatch,platform_budget,currency}'='CNY'
         AND (c.dispatch_state <> 'ready' OR (c.dispatched_at IS NULL AND NOT EXISTS (
             SELECT 1 FROM workbench_session_events ack
             WHERE ack.session_id=c.session_id AND ack.event_type='turn/accepted'

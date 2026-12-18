@@ -729,7 +729,11 @@ class SandboxLink:
             (r for r in history if r.get("turn_id") == params.get("turnId")), None
         )
         if previous_report is None:
-            prices = await resolve_prices(self.runner.prices)
+            prices = (
+                await resolve_prices(self.runner.prices, (provider, model))
+                if provider and model
+                else PriceList("", "CNY", {})
+            )
         else:
             earlier = previous_report.get("price") or {}
             units = earlier.get("per_million")

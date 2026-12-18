@@ -12,6 +12,7 @@ from app.domain.workbench.ai_roles import DEFAULT_MODEL, INTERACTOR, RoleUnavail
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import StaleStateVersion
 from app.domain.workbench.review_routes import Identifier, ModelConnection
+from app.domain.workbench.turn_budget import TurnBudget, TurnScene
 
 
 class Selection(BaseModel):
@@ -24,6 +25,7 @@ class TurnChoice(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     basis: str = Field(pattern=r"^[a-f0-9]{64}$")
     selected: Selection | None
+    platform_budget: TurnBudget
 
 
 class ChangedChoice(StaleStateVersion):
@@ -31,6 +33,7 @@ class ChangedChoice(StaleStateVersion):
 
 
 class TurnPreview(TypedDict):
+    budget_scene: TurnScene
     basis: str
     role: str
     role_version: str
@@ -46,8 +49,9 @@ class TurnModels:
     inherited: dict[str, Any] | None
     personal: bool
 
-    def summary(self) -> TurnPreview:
+    def summary(self, scene: TurnScene) -> TurnPreview:
         return TurnPreview(
+            budget_scene=scene,
             basis=self.basis,
             role=INTERACTOR.id,
             role_version=INTERACTOR.version,
@@ -177,6 +181,11 @@ class RouteWithheld(RoleUnavailable):
 
 async def require_turn_route(repo, session, assignment, *, linked=None):
     """Validate the original choice again at the dispatch boundary."""
+    if (
+        assignment.platform_budget
+        and assignment.platform_budget.scene != session["kind"]
+    ):
+        raise RouteWithheld()
     owner = str(session["owner_actor_id"])
     sandbox = await repo.get_sandbox(
         str(session["sandbox_id"]), owner_actor_id=owner, for_update=linked is not None

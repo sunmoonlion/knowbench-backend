@@ -20,6 +20,7 @@ from app.domain.workbench.ai_roles import (
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.collaboration_rules import CollaborationRules
 from app.domain.workbench.review_routes import ModelConnection, RouteKey
+from app.domain.workbench.turn_budget import TurnBudget
 
 
 class Assignment(BaseModel):
@@ -41,6 +42,7 @@ class Assignment(BaseModel):
     model_source: Literal["default", "personal", "turn", "task"] | None = None
     credential_revision: int | None = Field(default=None, ge=1)
     sandbox_revision: str | None = None
+    platform_budget: TurnBudget | None = None
     model_basis: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
     def bind_turn(
@@ -51,6 +53,7 @@ class Assignment(BaseModel):
         revision: int | None,
         basis: str,
         sandbox_revision: str,
+        platform_budget: TurnBudget | None = None,
     ) -> Assignment:
         route = (
             RouteKey(provider=connection.provider, model=connection.model)
@@ -64,6 +67,7 @@ class Assignment(BaseModel):
                 "model_source": source,
                 "credential_revision": revision,
                 "model_basis": basis,
+                "platform_budget": platform_budget,
                 "sandbox_revision": sandbox_revision,
             }
         )
@@ -141,6 +145,7 @@ class Assignment(BaseModel):
                 "model_source": self.model_source if same else None,
                 "credential_revision": self.credential_revision if same else None,
                 "model_basis": self.model_basis if same else None,
+                "platform_budget": self.platform_budget if same else None,
                 "sandbox_revision": self.sandbox_revision if same else None,
                 "planned_model": self.planned_model if same else None,
                 "model_connection": self.model_connection if same else None,

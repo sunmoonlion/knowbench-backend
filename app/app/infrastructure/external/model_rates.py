@@ -6,7 +6,7 @@ from functools import lru_cache
 from app.application.errors.exceptions import AppException
 from app.domain.model_rates import Catalog, ModelKey, Query
 from app.domain.workbench.ai_roles import DEFAULT_MODEL
-from app.domain.workbench.pricing import PriceList, from_catalog
+from app.domain.workbench.pricing import ModelPair, PriceList, from_catalog
 from app.infrastructure.external.service_client import ServiceClient, service_relation
 from core.config import get_settings
 
@@ -17,10 +17,7 @@ def client():
     return ServiceClient(relation, timeout=5) if relation else None
 
 
-async def model_prices() -> PriceList:
-    # Lack of a verified catalog blocks new bounded model quotes. Usage queries
-    # and previously accepted receipts do not depend on this network call.
-    missing = PriceList("", "CNY", {})
+def configured_models() -> set[ModelPair]:
     settings = get_settings()
     keys = {
         (
@@ -30,6 +27,14 @@ async def model_prices() -> PriceList:
     }
     keys.update((r.provider, r.model) for r in settings.workbench_instruction_routes)
     keys.update((r.provider, r.model) for r in settings.workbench_review_routes)
+    return keys
+
+
+async def model_prices(key: ModelPair | None = None) -> PriceList:
+    # Lack of a verified catalog blocks new bounded model quotes. Usage queries
+    # and previously accepted receipts do not depend on this network call.
+    missing = PriceList("", "CNY", {})
+    keys = {key} if key is not None else configured_models()
     try:
         service = client()
         if not service:

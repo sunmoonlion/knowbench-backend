@@ -5,6 +5,7 @@ from uuid import uuid4
 from model_connection_fixture import register_model
 
 from app.application.workbench.turn_models import TurnChoice
+from app.domain.workbench.turn_budget import TurnBudget
 
 
 async def turn_preview(http, *, session=None, kind=None, project=None):
@@ -13,7 +14,15 @@ async def turn_preview(http, *, session=None, kind=None, project=None):
         params["project_id"] = project
     response = await http.get("/api/workbench/turn-models", params=params)
     assert response.status_code == 200, response.text
-    return {"basis": response.json()["basis"], "selected": None}
+    return {
+        "basis": response.json()["basis"],
+        "selected": None,
+        "platform_budget": {
+            "scene": response.json()["budget_scene"],
+            "currency": "CNY",
+            "limit": "0.10",
+        },
+    }
 
 
 async def turn_body(http, session, question, request=None):
@@ -28,7 +37,13 @@ async def default_choice(service, owner, session_id, *, kind=None, project_id=No
     preview = await service.preview_turn_models(
         owner, session_id=session_id, kind=kind, project_id=project_id
     )
-    return TurnChoice(basis=preview["basis"], selected=None)
+    return TurnChoice(
+        basis=preview["basis"],
+        selected=None,
+        platform_budget=TurnBudget(
+            scene=preview["budget_scene"], currency="CNY", limit="0.10"
+        ),
+    )
 
 
 async def platform_turn(service, session_id, owner, text, request_id, **kwargs):
