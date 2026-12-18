@@ -246,6 +246,43 @@ class CapabilityRepositoryMixin(
             raise NotFound("capability not found")
         return (await self._visible(owner, [row(r)], lock=lock))[0]
 
+    async def instruction_read(
+        self, owner, session_id, scope, turn, skill, revision, digest
+    ):
+        # Only nonempty slices actually returned by the verified reader count.
+        # Anchor to the first slice at offset zero, even after a later reread.
+        return (
+            await self.session.execute(
+                text("""
+            WITH parts AS (
+                SELECT e.id,e.cursor,(payload->>'offset')::int AS start_at,
+                       (payload->>'text_end')::int AS end_at,
+                       payload->>'eof'='true' AS finished
+                FROM workbench_session_events e
+                JOIN workbench_sessions s ON s.id=e.session_id
+                WHERE s.owner_actor_id=:owner AND e.session_id=:session_id
+                  AND e.event_type='capability/skill_read'
+                  AND e.payload->>'path'='SKILL.md' AND e.payload ? 'text_end'
+                  AND e.payload->>'skill_id'=:skill AND e.payload->>'digest'=:digest
+                  AND e.payload->>'revision'=:revision AND e.payload->>'scope_id'=:scope
+                  AND e.payload#>>'{invocation,turn_id}'=:turn
+            )
+            SELECT (array_agg(id ORDER BY cursor) FILTER (WHERE start_at=0))[1]::text
+            FROM parts HAVING range_agg(int4range(start_at,end_at)) @>
+                int4range(0,max(end_at) FILTER (WHERE finished))
+        """),
+                dict(
+                    owner=owner,
+                    session_id=session_id,
+                    scope=scope,
+                    turn=turn,
+                    skill=skill,
+                    revision=str(revision),
+                    digest=digest,
+                ),
+            )
+        ).scalar_one_or_none()
+
     async def skill_file(self, owner, asset_id, path):
         data = (
             await self.session.execute(

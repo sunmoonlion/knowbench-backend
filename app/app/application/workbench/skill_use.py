@@ -1,0 +1,91 @@
+"""Evidence of applying a selected Skill belongs to the broker, never to the provider."""
+
+from app.domain.workbench.capabilities import CapabilityError
+from app.domain.workbench.errors import Forbidden
+
+FIELD = "sunmoon_skill_id"
+
+
+def supports_basis(spec, packages):
+    schema = spec["tool"]["inputSchema"]
+    properties = schema.get("properties")
+    # Do not mask provider fields, extend an open object, or alter formal parameters.
+    return (
+        bool(packages)
+        and spec.get("execution_kind") in (None, "skill_script")
+        and schema.get("type") == "object"
+        and schema.get("additionalProperties") is False
+        and isinstance(properties, dict)
+        and FIELD not in properties
+        and not schema.get("patternProperties")
+    )
+
+
+def input_schema(spec, packages):
+    schema = spec["tool"]["inputSchema"]
+    if not supports_basis(spec, packages):
+        return schema
+    return {
+        **schema,
+        "properties": {
+            **schema["properties"],
+            FIELD: {
+                "type": "string",
+                "format": "uuid",
+                "description": "Only when following a selected Skill. Read all of SKILL.md this turn first. This ID stays with the broker and grants no permission.",
+            },
+        },
+    }
+
+
+def separate(spec, runtime, arguments):
+    if FIELD not in arguments or not supports_basis(spec, runtime.get("packages")):
+        return arguments, None
+    native = arguments.copy()
+    skill = native.pop(FIELD)
+    if not isinstance(skill, str) or skill not in runtime["packages"]:
+        raise Forbidden("Skill is outside this turn")
+    return native, skill
+
+
+async def basis(repo, owner, runtime, intent, skill_id):
+    """Validate the original read at approval and before each actual send."""
+    pin = runtime.get("packages", {}).get(skill_id)
+    invocation = intent["invocation"]
+    if (
+        not pin
+        or skill_id not in runtime["skills"]
+        or invocation["turn_id"] != runtime["turn_id"]
+    ):
+        raise Forbidden("Skill is outside this turn")
+    asset = await repo.capability_asset(owner, skill_id, lock=True)
+    detail = asset["detail"]
+    if (
+        asset["kind"] != "skill"
+        or asset["status"] != "active"
+        or asset["revision"] != pin["revision"]
+        or detail["digest"] != pin["digest"]
+    ):
+        raise CapabilityError("Selected Skill changed or was disabled")
+    platform = detail.get("platform")
+    if platform:
+        browser = (intent.get("operation") or {}).get("browser")
+        if platform["slug"] != "web-interaction" or not browser:
+            raise Forbidden("Skill does not apply to this operation")
+    if (
+        intent.get("execution_kind") == "skill_script"
+        and skill_id != intent["source_asset_id"]
+    ):
+        raise Forbidden("Skill script belongs to another package")
+    read_id = await repo.instruction_read(
+        owner,
+        invocation["session_id"],
+        runtime["scope_id"],
+        invocation["turn_id"],
+        skill_id,
+        pin["revision"],
+        pin["digest"],
+    )
+    if not read_id:
+        raise Forbidden("Read the complete SKILL.md in this turn before applying it")
+    return {"skill_id": skill_id, "read_id": read_id, "digest": pin["digest"]}

@@ -35,6 +35,7 @@ from app.application.workbench import (
     resource_returns,
     skill_changes,
     skill_imports,
+    skill_use,
 )
 from app.application.workbench.artifact_read_authority import (
     ArtifactConsent,
@@ -1769,7 +1770,9 @@ async def capability_rpc(
                             in {"skill_script", "formal_probe", "formal_method_model"}
                             else " This stages the operation only; use action_result after approval. Never claim success while awaiting approval."
                         ),
-                        "inputSchema": spec["tool"]["inputSchema"],
+                        "inputSchema": skill_use.input_schema(
+                            spec, selected["runtime"].get("packages")
+                        ),
                         # This broker only stages a local approval record. It does not
                         # run the remote operation or modify external resources.
                         "annotations": {

@@ -28,6 +28,7 @@ class UsageFilters(Strict):
             "cancelled",
             "unknown",
             "read",
+            "used",
         ]
         | None
     ) = None
@@ -38,6 +39,7 @@ class UsageFilters(Strict):
     step: str | None = Field(None, min_length=1, max_length=256)
     purpose: str | None = Field(None, min_length=1, max_length=160)
     record_id: UUID | None = None
+    skill_read_id: UUID | None = None
     task_id: UUID | None = None
     approval_id: UUID | None = None
     decision_id: UUID | None = None
@@ -103,6 +105,7 @@ class UsagePage(Strict):
 
 
 class UsageDetail(UsageItem):
+    skill_read_id: UUID | None
     approval: ConnectorApproval | None
     read_withdrawn: bool
     project_id: UUID | None

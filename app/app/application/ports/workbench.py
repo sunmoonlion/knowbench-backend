@@ -258,6 +258,17 @@ class WorkbenchStore(Protocol):
         confirmation: str,
         asset_id: str,
     ) -> None: ...
+    async def instruction_read(
+        self,
+        owner: str,
+        session_id: str,
+        scope: str,
+        turn: str,
+        skill: str,
+        revision: int,
+        digest: str,
+    ) -> str | None: ...
+
     async def skill_file(self, owner: str, asset_id: str, path: str) -> bytes: ...
     async def skill_package_files(
         self, owner: str, asset_id: str

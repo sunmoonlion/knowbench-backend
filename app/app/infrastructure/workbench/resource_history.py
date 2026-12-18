@@ -45,8 +45,15 @@ _USAGE = """WITH source_rows AS (
         AND (s.project_id IS NULL OR EXISTS(SELECT FROM workbench_projects p
              WHERE p.id=s.project_id AND p.owner_actor_id=:owner AND p.purpose<>'knowlab-test'))
         AND r.at<=:as_of
+), applied AS (
+    SELECT DISTINCT session_id, d#>>'{{skill_basis,read_id}}' AS read_id,
+           d#>>'{{skill_basis,skill_id}}' AS skill_id, d#>>'{{skill_basis,digest}}' AS digest,
+           d#>>'{{invocation,turn_id}}' AS turn_id
+    FROM scoped
+    WHERE origin='managed' AND d ? 'skill_basis' AND raw_status='succeeded'
+      AND receipt_at<=:as_of AND jsonb_typeof(d->'result')='object' AND d#>>'{{result,isError}}' IS DISTINCT FROM 'true'
 ), identified AS (
-    SELECT q.*, x.id AS installed_id,x.status AS asset_state,x.revision AS asset_revision,
+    SELECT q.*,d#>>'{{skill_basis,read_id}}' AS skill_read_id, x.id AS installed_id,x.status AS asset_state,x.revision AS asset_revision,
            x.detail->>'digest' AS installed_digest,
            reg.source_id, reg.withdrawn_at,
            COALESCE(x.id,reg.source_id) AS asset_id,
@@ -54,7 +61,7 @@ _USAGE = """WITH source_rows AS (
                 WHEN execution IN ('registry_script','skill_script','formal_script') OR src->>'kind' IN ('script','registered_script') THEN 'program'
                 ELSE 'mcp' END AS resource,
            CASE WHEN d ? 'invocation' OR origin='skill' THEN 'codex' ELSE 'direct' END AS mode,
-           CASE WHEN raw_status='read' THEN 'read'
+           CASE WHEN used.read_id IS NOT NULL THEN 'used' WHEN raw_status='read' THEN 'read'
                 WHEN raw_status='awaiting_approval' AND (question IN ('cancelled','expired') OR question_until<=statement_timestamp()) THEN 'blocked'
                 WHEN raw_status IN ('awaiting_approval','pending_dispatch','WAITING','QUEUED','CREATED','READY') THEN 'pending'
                 WHEN raw_status IN ('dispatching','RUNNING') THEN 'running'
@@ -75,6 +82,9 @@ _USAGE = """WITH source_rows AS (
            d->>'purpose' AS purpose,
            COALESCE(pref.revision,0) AS revision, COALESCE(pref.hidden,false) AS hidden
     FROM scoped q
+    LEFT JOIN applied used ON q.origin='skill' AND used.session_id=q.session_id
+          AND used.read_id=q.record_id::text AND used.skill_id=q.asset_key
+          AND used.digest=q.d->>'digest' AND used.turn_id=q.d#>>'{{invocation,turn_id}}'
     LEFT JOIN workbench_capability_assets x ON x.id::text=q.asset_key AND x.owner_actor_id=:owner
     LEFT JOIN workbench_registry_sources reg ON reg.owner_actor_id=:owner
          AND reg.source_id::text=coalesce(src->>'source_id',src->>'source') AND reg.version::text=src->>'version'
@@ -108,6 +118,9 @@ def _conditions(filters, args):
         if value is not None:
             terms.append(f"{key}=:{key}")
             args[key] = value
+    if filters.skill_read_id:
+        terms.append("skill_read_id=:skill_read_id")
+        args["skill_read_id"] = str(filters.skill_read_id)
     for key in ("account", "purpose"):
         if value := getattr(filters, key):
             terms.append(f"strpos(lower({key}),lower(:{key}))>0")

@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
+from app.application.workbench import skill_use
 from app.application.workbench.call_policy import authorize_operation, send_mcp
 from app.application.workbench.calls import call_context
 from app.application.workbench.gateway_helpers import check_output, registered_helpers
@@ -1312,6 +1313,7 @@ class Capabilities:
                             + json.dumps(catalog, ensure_ascii=False)
                             + "\nChoose relevant Skills by name/description for the user's task, or follow the user's explicit Skill request. Before applying a Skill, use skill_read with its skill_id and path=SKILL.md to load its instructions, then read relevant references on demand. "
                             "Use skill_files for file discovery. These files are in the platform, not the local filesystem. Paths are package-root-relative by default; for links in a document set relative_to to that document's returned path. "
+                            "When following the instructions for an operation that offers sunmoon_skill_id, supply its skill_id after loading all of SKILL.md this turn. Omit the field for unrelated operations. "
                             "A Skill is guidance, not authorization. Missing tools are NOT granted by discovery or reading; ask the user to configure/select dependencies when the task requires them. When script_tool is present, use that tool to run a package script in an isolated cloud container after approval; it has no network, credentials or local project files. Never substitute cloud execution for an unavailable local project environment. Without script_tool, scripts are reference text only. "
                             "Only the listed IDs and versions are available this turn. Other Skills named in their text are not implicitly enabled."
                         ),
@@ -1325,7 +1327,13 @@ class Capabilities:
                     bool(method_binding),
                     helper_digests,
                     {
-                        key: [spec["tool"], spec.get("execution_kind")]
+                        key: [
+                            {
+                                **spec["tool"],
+                                "inputSchema": skill_use.input_schema(spec, packages),
+                            },
+                            spec.get("execution_kind"),
+                        ]
                         for key, spec in tools.items()
                     },
                 ]
@@ -1581,6 +1589,14 @@ class Capabilities:
                     "sha256": result["sha256"],
                     "scope_id": runtime["scope_id"],
                     "offset": request.offset,
+                    **(
+                        {
+                            "text_end": request.offset + len(result["text"]),
+                            "eof": result["next_offset"] is None,
+                        }
+                        if result.get("text")
+                        else {}
+                    ),
                 },
             )
             check_output(revision, result)
@@ -1706,6 +1722,8 @@ class Capabilities:
             raise CapabilityError("Connection changed or was disabled")
         if len(json.dumps(arguments).encode()) > 64000:
             raise CapabilityError("Arguments exceed the limit")
+        observed = arguments
+        arguments, skill_id = skill_use.separate(spec, selected["runtime"], observed)
         registered = registered_call(connection, spec)
         decision = authorize_operation(
             registered,
@@ -1756,7 +1774,6 @@ class Capabilities:
         intent.update(
             await read_offer(self.repo, owner, intent, selected["runtime"], key)
         )
-        identity = digest(intent)
         async with self.repo.transaction():
             await self._locked_session(owner, session_id)
             # Serializes duplicate model requests on this session before opening approval.
@@ -1768,8 +1785,13 @@ class Capabilities:
                 raise CapabilityError("The selected authorization changed")
             # Revalidate the scope after acquiring the serialization lock.
             await self.verify_invocation(
-                session_id, token, key, arguments, meta, observe_seconds=0
+                session_id, token, key, observed, meta, observe_seconds=0
             )
+            if skill_id:
+                intent["skill_basis"] = await skill_use.basis(
+                    self.repo, owner, locked["runtime"], intent, skill_id
+                )
+            identity = digest(intent)
             existing = await self.repo.capability_call_by_invocation(
                 owner, session_id, invocation.key
             )
@@ -2180,6 +2202,11 @@ class Capabilities:
             raise CapabilityError(
                 "Method permission changed after approval was requested"
             )
+        if basis := intent.get("skill_basis"):
+            if basis != await skill_use.basis(
+                self.repo, owner, selected["runtime"], intent, basis["skill_id"]
+            ):
+                raise CapabilityError("Skill read evidence changed")
         if intent.get("read_offer_key"):
             offer = await read_offer(self.repo, owner, intent, selected["runtime"], key)
             if (

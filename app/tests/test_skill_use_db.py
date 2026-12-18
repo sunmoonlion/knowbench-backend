@@ -1,0 +1,137 @@
+"""A receipt relates to an exact read, never to every selected or previously read Skill."""
+
+from uuid import UUID
+
+import pytest
+from skill_import_fixture import decide_example
+from test_browser_operations_db import browser_connection
+from test_capabilities_db import OTHER, OWNER, approval
+from test_platform_skills_db import confirm
+from test_workbench_ledger_db import db as db
+from tool_invocation_support import read_skill, request_call
+
+from app.application.workbench import skill_changes
+from app.application.workbench.resource_history import detail, history
+from app.application.workbench.skill_use import FIELD, input_schema
+from app.domain.workbench.capabilities import CapabilityError, SelectionPut, tool_key
+from app.domain.workbench.errors import Forbidden
+from app.domain.workbench.resource_history import UsageFilters
+from app.domain.workbench.skill_execution import public_call
+from app.infrastructure.workbench.platform_skills import platform_catalog
+
+
+@pytest.mark.parametrize("mode", ["verified", "unrelated", "lost", "revoked"])
+async def test_adoption_requires_the_same_version_full_read_intent_and_receipt(
+    db, monkeypatch, mode
+):
+    async with browser_connection(db, monkeypatch) as (
+        repo,
+        svc,
+        worker,
+        installed,
+        sid,
+    ):
+        svc.platform_skills = platform_catalog()
+        web, desk = [
+            await confirm(svc, svc.platform_skills[slug].offer)
+            for slug in ("web-interaction", "desktop-interaction")
+        ]
+        key = tool_key(installed["id"], "lookup")
+        selected = await svc.selection(OWNER, sid)
+        await svc.save_selection(
+            OWNER,
+            sid,
+            SelectionPut(
+                revision=selected["revision"],
+                tools=[key],
+                purpose="Delivery",
+                skill_revisions={UUID(a["id"]): a["revision"] for a in [web, desk]},
+            ),
+        )
+        prepared = await svc.prepare(OWNER, sid)
+        token = prepared["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
+            "Authorization"
+        ].split()[1]
+        current = await repo.capability_runtime_by_session(sid)
+        assert current
+        runtime = current["runtime"]
+        spec = runtime["tools"][key]
+        assert FIELD in input_schema(spec, runtime["packages"])["properties"]
+        assert FIELD not in spec["tool"]["inputSchema"]["properties"]
+        args = {"order": "ABC", FIELD: web["id"]}
+
+        async def records(actor=OWNER, **kw):
+            return (await history(repo, actor, UsageFilters.model_validate(kw))).items
+
+        await read_skill(svc, sid, token, {"skill_id": web["id"]}, listing=True)
+        assert not await records()
+        with pytest.raises(Forbidden, match="complete"):
+            await request_call(svc, sid, token, key, args, call_id="unread")
+        entry = {"skill_id": web["id"], "path": "SKILL.md"}
+        await read_skill(svc, sid, token, {**entry, "limit": 10})
+        await read_skill(svc, sid, token, {**entry, "offset": 11})
+        with pytest.raises(Forbidden, match="complete"):
+            await request_call(svc, sid, token, key, args, call_id="gap")
+        await read_skill(svc, sid, token, {**entry, "offset": 10, "limit": 1})
+        await read_skill(svc, sid, token, {**entry, "skill_id": desk["id"]})
+        with pytest.raises(Forbidden, match="apply"):
+            await request_call(svc, sid, token, key, {**args, FIELD: desk["id"]})
+        assert not await records(status="used")
+        assert len(await records(status="read")) == 4
+        if mode == "unrelated":
+            args.pop(FIELD)
+        requested = await request_call(svc, sid, token, key, args)
+        call = await repo.capability_call(OWNER, requested["call_id"])
+        assert call["detail"]["arguments"] == {"order": "ABC"}
+        assert "skill_basis" not in public_call(call)["detail"]
+        assert not await records(status="used")
+        assert not worker.docs
+        impact, _, _ = await skill_changes.preview(svc, OWNER, web["id"], "disable")
+        assert [str(r.call_id) for r in impact.uses] == (
+            [] if mode == "unrelated" else [call["id"]]
+        )
+        if mode == "revoked":
+            await decide_example(svc, OWNER, web["id"], "disable")
+            with pytest.raises(CapabilityError):
+                await svc.decide(OWNER, call["id"], approval(call))
+            assert not worker.docs and not await records(status="used")
+            return
+        worker.loss = mode == "lost"
+        result = await svc.decide(OWNER, call["id"], approval(call))
+        assert result["status"] == ("unknown" if worker.loss else "succeeded")
+        observed = await detail(repo, OWNER, UUID(call["id"]))
+        if mode == "unrelated":
+            assert not observed.skill_read_id and not await records(status="used")
+            return
+        assert observed.skill_read_id
+        [related] = await records(skill_read_id=observed.skill_read_id)
+        assert related.record_id == observed.record_id
+        assert not await records(OTHER, skill_read_id=observed.skill_read_id)
+        used = await records(status="used")
+        if worker.loss:
+            assert not used
+        else:
+            [adopted] = used
+            assert adopted.record_id == observed.skill_read_id
+            assert str(adopted.asset_id) == web["id"]
+            assert adopted.version == "1.0.0"
+            assert adopted.amount is None
+            assert len(await records(status="read")) == 3
+
+
+def test_broker_never_repurposes_fields_or_open_provider_schemas():
+    for schema in [
+        {"type": "object", "properties": {}},
+        {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {FIELD: {"type": "number"}},
+        },
+        {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {},
+            "patternProperties": {".*": {}},
+        },
+    ]:
+        assert input_schema({"tool": {"inputSchema": schema}}, {"a": {}}) is schema
