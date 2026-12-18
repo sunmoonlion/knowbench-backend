@@ -49,35 +49,32 @@ class GitHubSkills:
                         )
                 return bytes(data)
 
-    async def fetch(self, url: str, commit: str | None = None) -> dict:
+    async def fetch(self, url: str) -> dict:
         owner, repo, ref, prefix = repository_parts(url)
         try:
             async with asyncio.timeout(60):
-                if commit is None:
-                    parts = ([ref] if ref else ["HEAD"]) + (
-                        prefix.split("/") if prefix else []
+                commit = None
+                parts = ([ref] if ref else ["HEAD"]) + (
+                    prefix.split("/") if prefix else []
+                )
+                if len(parts) > 24:
+                    raise CapabilityError(
+                        "Repository link exceeds the directory depth limit"
                     )
-                    if len(parts) > 24:
-                        raise CapabilityError(
-                            "Repository link exceeds the directory depth limit"
+                for split in range(len(parts), 0, -1):
+                    candidate = quote("/".join(parts[:split]), safe="")
+                    try:
+                        raw = await self.download(
+                            f"https://api.github.com/repos/{owner}/{repo}/commits/{candidate}",
+                            limit=1024 * 1024,
                         )
-                    for split in range(len(parts), 0, -1):
-                        candidate = quote("/".join(parts[:split]), safe="")
-                        try:
-                            raw = await self.download(
-                                f"https://api.github.com/repos/{owner}/{repo}/commits/{candidate}",
-                                limit=1024 * 1024,
-                            )
-                        except RevisionNotFound:
-                            if split == 1:
-                                raise
-                            continue
-                        commit = json.loads(raw).get("sha")
-                        prefix = "/".join(parts[split:])
-                        break
-                else:
-                    # Installation selects an exact path and digest in a pinned archive.
-                    prefix = ""
+                    except RevisionNotFound:
+                        if split == 1:
+                            raise
+                        continue
+                    commit = json.loads(raw).get("sha")
+                    prefix = "/".join(parts[split:])
+                    break
                 if not isinstance(commit, str) or not re.fullmatch(
                     r"[a-f0-9]{40}", commit
                 ):

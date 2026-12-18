@@ -11,7 +11,6 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.domain.workbench.errors import WorkbenchError
 from app.domain.workbench.formal_method_generated import MethodRef
-from app.domain.workbench.method_capabilities import McpRequirement
 
 
 def disabled_mcp_config() -> dict[str, Any]:
@@ -99,28 +98,6 @@ class ConnectionRenew(Strict):
     operation_id: UUID
     revision: int = Field(ge=1, strict=True)
     token: str = Field(min_length=1, max_length=4096, repr=False, pattern=r"^[!-~]+$")
-
-
-class SkillCreate(Strict):
-    request_id: str = Field(min_length=8, max_length=128)
-    name: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
-    description: str = Field(min_length=1, max_length=1000)
-    version: str = Field(min_length=1, max_length=50)
-    content: str = Field(min_length=1, max_length=64000)
-    dependencies: list[str] = Field(default_factory=list, max_length=30)
-    tool_requirements: list[McpRequirement] = Field(
-        default_factory=list, max_length=30, exclude_if=lambda value: not value
-    )
-
-    @model_validator(mode="after")
-    def valid_content(self):
-        if len(self.content.encode()) > 65536 or "\x00" in self.content:
-            raise ValueError("SKILL.md exceeds 64 KiB or contains NUL")
-        if not self.content.strip():
-            raise ValueError("empty skill")
-        if len(set(self.dependencies)) != len(self.dependencies):
-            raise ValueError("duplicate dependency")
-        return self
 
 
 class DiscoverySettings(Strict):

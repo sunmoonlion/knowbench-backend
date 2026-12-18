@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from connection_change_fixture import confirm
 from httpx import ASGITransport, AsyncClient
+from skill_import_fixture import Example, install_example
 from test_capabilities_db import URL, body, service
 from test_capability_routes_db import application
 from test_workbench_ledger_db import OTHER, OWNER, seed
@@ -15,9 +16,9 @@ from tool_invocation_support import read_skill
 from app.domain.workbench.capabilities import (
     CapabilityError,
     SelectionPut,
-    SkillCreate,
     tool_key,
 )
+from app.domain.workbench.skill_installation import WrittenInput
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
 
@@ -25,14 +26,14 @@ async def test_install_before_connecting_then_bind_current_account_and_revoke(db
     _, _, sid = await seed(db)
     async with db() as s:
         svc = service(WorkbenchRepository(s))
-        skill = await svc.create_skill(
+        skill = await install_example(
+            svc,
             OWNER,
-            SkillCreate(
-                request_id="portable-skill",
+            Example(
+                source=WrittenInput(kind="written", content="Review before sending"),
                 name="notice",
                 description="Send a notice",
                 version="1",
-                content="Review before sending",
                 tool_requirements=[{"url": URL, "name": "send"}],
             ),
         )

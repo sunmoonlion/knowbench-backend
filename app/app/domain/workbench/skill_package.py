@@ -8,6 +8,7 @@ import hashlib
 import io
 import posixpath
 import stat
+import unicodedata
 import zipfile
 import zlib
 from pathlib import PurePosixPath
@@ -15,7 +16,6 @@ from pathlib import PurePosixPath
 from pydantic import Field
 
 from app.domain.workbench.capabilities import CapabilityError, Strict, digest
-from app.domain.workbench.method_capabilities import McpRequirement
 
 MAX_ARCHIVE = 2 * 1024 * 1024
 MAX_TOTAL = 4 * 1024 * 1024
@@ -23,16 +23,12 @@ MAX_FILE = 512 * 1024
 MAX_FILES = 256
 
 
-class SkillPackageCreate(Strict):
-    request_id: str = Field(min_length=8, max_length=128)
-    name: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
-    description: str = Field(min_length=1, max_length=1000)
-    version: str = Field(min_length=1, max_length=50)
-    archive_base64: str = Field(min_length=4, max_length=2796204, repr=False)
-    dependencies: list[str] = Field(default_factory=list, max_length=30)
-    tool_requirements: list[McpRequirement] = Field(
-        default_factory=list, max_length=30, exclude_if=lambda value: not value
-    )
+class MissingSkillEntry(CapabilityError):
+    code = "skill_entry_missing"
+
+
+class SkillFileConflict(CapabilityError):
+    code = "skill_file_conflict"
 
 
 class SkillRead(Strict):
@@ -103,7 +99,7 @@ def unpack_skill(encoded: str) -> dict:
                     directories.add(path)
                     continue
                 if path in resources:
-                    raise CapabilityError("Duplicate Skill resource path")
+                    raise SkillFileConflict("Duplicate Skill resource path")
                 total += entry.file_size
                 if (
                     entry.file_size > MAX_FILE
@@ -146,11 +142,17 @@ def unpack_skill(encoded: str) -> dict:
         zlib.error,
     ) as exc:
         raise CapabilityError("Invalid or unsupported Skill ZIP") from exc
+    names = set()
+    for item in sorted(set(resources) | directories):
+        key = unicodedata.normalize("NFC", item).casefold()
+        if key in names:
+            raise SkillFileConflict(f"Conflicting Skill paths: {item}")
+        names.add(key)
     conflicts = directories.intersection(resources)
     if conflicts:
-        raise CapabilityError(f"Skill resource is also a directory: {min(conflicts)}")
+        raise SkillFileConflict(f"Skill resource is also a directory: {min(conflicts)}")
     if "SKILL.md" not in resources:
-        raise CapabilityError("Skill ZIP must contain SKILL.md at its root")
+        raise MissingSkillEntry("Skill ZIP must contain SKILL.md at its root")
     try:
         content = resources["SKILL.md"].decode("utf-8")
     except UnicodeDecodeError as exc:

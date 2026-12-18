@@ -34,6 +34,7 @@ class Resource(Strict):
     kind: Kind
     name: str
     purpose: str = ""
+    origin: str | None = None
     account: str | None = None
     revision: int | None = None
     version: str | None = None

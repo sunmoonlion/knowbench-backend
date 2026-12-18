@@ -75,14 +75,10 @@ from app.domain.workbench.skill_execution import (
     public_result,
     script_tool,
 )
-from app.domain.workbench.skill_installation import repository_packages
 from app.domain.workbench.skill_package import (
-    SkillPackageCreate,
     SkillRead,
-    instruction_package,
     resource_metadata,
     resource_result,
-    unpack_skill,
 )
 from app.domain.workbench.states import (
     ATTEMPT_TERMINAL,
@@ -433,106 +429,6 @@ class Capabilities:
         from app.application.workbench.connection_setup import connect
 
         return await connect(self, owner, body, handoff=handoff)
-
-    async def preview_skill_source(self, body):
-        if self.skill_source is None:
-            raise CapabilityError("Repository installation is not configured")
-        source = await self.skill_source.fetch(body.url)
-        candidates = await asyncio.to_thread(
-            repository_packages, source["archive"], source["prefix"]
-        )
-        return {
-            "repository": source["repository"],
-            "commit": source["commit"],
-            "candidates": [c for c, _ in candidates],
-        }
-
-    async def install_skill(self, owner, body):
-        if self.skill_source is None:
-            raise CapabilityError("Repository installation is not configured")
-        source = await self.skill_source.fetch(body.url, body.commit)
-        packages = await asyncio.to_thread(
-            repository_packages, source["archive"], source["prefix"], only=body.path
-        )
-        if len(packages) != 1 or packages[0][0]["digest"] != body.digest:
-            raise CapabilityError(
-                "Skill content differs from the preview; review its source again"
-            )
-        candidate, encoded = packages[0]
-        return await self.create_skill(
-            owner,
-            SkillPackageCreate(
-                request_id=body.request_id,
-                name=candidate["name"],
-                description=candidate["description"],
-                version=source["commit"],
-                archive_base64=encoded,
-                dependencies=body.dependencies,
-                tool_requirements=body.tool_requirements,
-            ),
-            package=True,
-            source={
-                "repository": source["repository"],
-                "commit": source["commit"],
-                "path": body.path,
-            },
-        )
-
-    async def create_skill(self, owner, body, *, package=False, source=None):
-        if len(body.dependencies) + len(body.tool_requirements) > 30:
-            raise CapabilityError("A Skill may declare at most 30 tool dependencies")
-        if len({(r.url, r.name) for r in body.tool_requirements}) != len(
-            body.tool_requirements
-        ):
-            raise CapabilityError("Duplicate Skill tool requirements")
-        available = {
-            tool_key(a["id"], t["name"])
-            for a in await self.repo.capability_assets(owner)
-            if a["kind"] == "connection" and a["status"] == "active"
-            for t in a["detail"].get("tools", [])
-            if not operation_held(a, t["name"])
-        }
-        if not set(body.dependencies) <= available:
-            raise CapabilityError("Skill dependencies must refer to your active tools")
-        material = (
-            unpack_skill(body.archive_base64)
-            if package
-            else instruction_package(body.content)
-        )
-        resources = material.pop("resources")
-        material.pop(
-            "content", None
-        )  # Package preview reads the decoded entry at import.
-        asset = {
-            "id": str(uuid.uuid4()),
-            "owner_actor_id": owner,
-            "kind": "skill",
-            "name": body.name,
-            "status": "active",
-            "request_id": body.request_id,
-            "request_digest": digest(
-                {**body.model_dump(), **({"source": source} if source else {})}
-            ),
-            "detail": {
-                "description": body.description,
-                "version": body.version,
-                "dependencies": body.dependencies,
-                **(
-                    {
-                        "tool_requirements": [
-                            r.model_dump() for r in body.tool_requirements
-                        ]
-                    }
-                    if body.tool_requirements
-                    else {}
-                ),
-                **material,
-                **({"source": source} if source else {}),
-            },
-        }
-        return public_asset(
-            await self.repo.capability_insert(asset, resources=resources)
-        )
 
     async def renew(self, owner, asset_id, body, *, handoff=None):
         from app.application.workbench.connection_setup import connect
@@ -1398,14 +1294,9 @@ class Capabilities:
                         "script_tool": tool_key(a["id"], "skill_run")
                         if tool_key(a["id"], "skill_run") in tools
                         else None,
-                        "missing_tools": sorted(
-                            set(a["detail"].get("dependencies", []))
-                            - set(fresh["tools"])
-                        ),
                         "connection_dependency_count": len(
-                            a["detail"].get("dependencies", [])
-                        )
-                        + len(a["detail"].get("tool_requirements", [])),
+                            a["detail"].get("tool_requirements", [])
+                        ),
                         "unresolved_connection_dependencies": sum(
                             d["status"] != "selected"
                             for d in skill_dependencies(a, assets, fresh["tools"])

@@ -1,0 +1,243 @@
+"""One inert preview, one selected package and one owner-bound installation."""
+
+import asyncio
+from uuid import uuid4
+
+from app.application.workbench.resource_handoffs import require_open
+from app.domain.workbench.capabilities import CapabilityError, digest, public_asset
+from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
+from app.domain.workbench.skill_installation import (
+    TECHNICAL_NAME,
+    ArchiveInput,
+    RepositoryInput,
+    SkillPreview,
+    candidate,
+    repository_packages,
+)
+from app.domain.workbench.skill_package import instruction_package, unpack_skill
+
+
+def local_package(source):
+    if isinstance(source, ArchiveInput):
+        return unpack_skill(source.archive_base64)
+    return instruction_package(source.content)
+
+
+class RepositoryUnavailable(CapabilityError):
+    code = "skill_repository_unavailable"
+
+
+async def download(svc, source: RepositoryInput):
+    if svc.skill_source is None:
+        raise CapabilityError("Repository installation is not configured")
+    try:
+        return await svc.skill_source.fetch(source.url)
+    except CapabilityError as exc:
+        raise RepositoryUnavailable("The public repository could not be read") from exc
+
+
+def active(row):
+    if not row:
+        raise NotFound("Skill preview not found")
+    if row["expired"] or not row["preview"]:
+        raise StaleStateVersion("Review the Skill again")
+    return row["preview"]
+
+
+def page(row, search="", offset=0) -> dict:
+    data = active(row)
+    all_items = data["candidates"]
+    key = search.strip().casefold()
+    items = [
+        i
+        for i in all_items
+        if key in (i["name"] or "").casefold() or key in i["path"].casefold()
+    ]
+    return dict(
+        preview_id=row["preview_id"],
+        expires_at=row["expires_at"],
+        kind=data["source"]["kind"],
+        repository=data.get("repository"),
+        commit=data.get("commit"),
+        count=len(items),
+        total=len(all_items),
+        candidates=items[offset : offset + 5],
+    )
+
+
+async def preview(svc, owner, body: SkillPreview):
+    fingerprint = digest(body.model_dump(mode="json"))
+    async with svc.repo.transaction():
+        row = await svc.repo.skill_import(owner, body.preview_id)
+        if row:
+            if row["source_digest"] != fingerprint:
+                raise IdempotencyConflict("Skill preview changed or cancelled")
+            return page(row)
+    source = body.source
+    data: dict = {"source": source.model_dump()}
+    if isinstance(source, RepositoryInput):
+        result = await download(svc, source)
+        packages = await asyncio.to_thread(
+            repository_packages, result["archive"], result["prefix"]
+        )
+        if not packages:
+            raise CapabilityError("No SKILL.md in the selected repository directory")
+        data.update(
+            repository=result["repository"],
+            commit=result["commit"],
+            candidates=[entry for entry, _ in packages],
+        )
+    else:
+        item = await asyncio.to_thread(lambda: candidate(local_package(source)))
+        data["candidates"] = [item]
+    async with svc.repo.transaction():
+        return page(
+            await svc.repo.stage_skill_import(owner, body.preview_id, fingerprint, data)
+        )
+
+
+async def receipt(svc, owner, operation_id, confirmation=None):
+    saved = await svc.repo.skill_import_receipt(owner, operation_id)
+    if saved:
+        if confirmation is not None and confirmation != saved["confirmation_digest"]:
+            raise IdempotencyConflict("Review the original Skill import")
+        return public_asset(
+            await svc.repo.capability_asset(owner, str(saved["asset_id"]))
+        )
+    if confirmation is None:
+        raise NotFound("Skill import receipt not found")
+    return None
+
+
+async def materialize(svc, preview_id, data, selected):
+    source = SkillPreview.model_validate(
+        dict(preview_id=preview_id, source=data["source"])
+    ).source
+    if isinstance(source, RepositoryInput):
+        # Resolve the user's link again. An updated branch must not silently replace
+        # the preview. GitHubSkills always downloads by the resolved immutable SHA.
+        result = await download(svc, source)
+        if (
+            result["repository"] != data["repository"]
+            or result["commit"] != data["commit"]
+        ):
+            raise StaleStateVersion("The source revision changed")
+        packages = await asyncio.to_thread(
+            repository_packages,
+            result["archive"],
+            result["prefix"],
+            only=selected["path"],
+        )
+        if len(packages) != 1 or packages[0][0] != selected:
+            raise StaleStateVersion("Review the changed repository package")
+        return await asyncio.to_thread(unpack_skill, packages[0][1])
+    package = await asyncio.to_thread(local_package, source)
+    if candidate(package) != selected:
+        raise StaleStateVersion("Review the changed Skill package")
+    return package
+
+
+def selected_skill(data, body):
+    item = next((i for i in data["candidates"] if i["path"] == body.path), None)
+    if not item or data["source"]["kind"] != body.kind or body.digest != item["digest"]:
+        raise StaleStateVersion("Review the selected source and package")
+    if item["nested"]:
+        raise CapabilityError("Select a directory without nested Skills")
+    fields = {}
+    for key in ("name", "description", "version"):
+        value = item[key]
+        supplied = getattr(body, key)
+        if key == "version" and data.get("commit"):
+            value = value or data["commit"]
+        if value and supplied is not None or not value and not supplied:
+            raise StaleStateVersion("Fill only missing Skill metadata")
+        fields[key] = value if supplied is None else supplied.strip()
+    declared = [r.model_dump() for r in body.tool_requirements]
+    if not all(r in declared for r in item["requirements"]):
+        raise StaleStateVersion("Review the declared dependencies")
+    fields["tool_requirements"] = declared
+    fields["imported_from"] = body.kind
+    if body.kind == "repository":
+        fields["source"] = dict(
+            repository=data["repository"], commit=data["commit"], path=item["path"]
+        )
+    return item, fields
+
+
+async def install(svc, owner, preview_id, body, *, handoff=None):
+    proof = digest(
+        dict(
+            preview=str(preview_id),
+            handoff=str(handoff) if handoff else None,
+            confirmation=body.model_dump(mode="json"),
+        )
+    )
+    async with svc.repo.transaction():
+        row = await svc.repo.skill_import(owner, preview_id)
+        previous = await receipt(svc, owner, body.operation_id, proof)
+        if previous:
+            return previous
+        data = active(row)
+        item, fields = selected_skill(data, body)
+    material = await materialize(svc, preview_id, data, item)
+    resources = material.pop("resources")
+    material.pop("content", None)
+    label = fields.pop("name")
+    name = label if TECHNICAL_NAME.fullmatch(label) else "skill-" + item["digest"][:24]
+    async with svc.repo.transaction():
+        current = await svc.repo.skill_import(owner, preview_id, lock=True)
+        previous = await receipt(svc, owner, body.operation_id, proof)
+        if previous:
+            return previous
+        if active(current) != data:
+            raise StaleStateVersion("Review the new Skill preview")
+        await require_open(svc, owner, handoff, "skill")
+        asset = None
+        if body.kind == "repository":
+            origin = fields["source"]
+            for existing in await svc.repo.capability_assets(owner, lock=True):
+                if existing["kind"] != "skill" or existing["status"] == "disconnected":
+                    continue
+                detail = existing["detail"]
+                other = detail.get("source")
+                if not other or (other["repository"].casefold(), other["path"]) != (
+                    origin["repository"].casefold(),
+                    origin["path"],
+                ):
+                    continue
+                if other["commit"] != origin["commit"]:
+                    raise StaleStateVersion(
+                        "Compare versions before changing the installed Skill"
+                    )
+                if (
+                    asset
+                    or detail["digest"] != item["digest"]
+                    or detail.get("tool_requirements", [])
+                    != fields["tool_requirements"]
+                ):
+                    raise StaleStateVersion(
+                        "Review the installed package and its requirements"
+                    )
+                asset = existing
+        if asset is None:
+            asset = await svc.repo.capability_insert(
+                dict(
+                    id=str(uuid4()),
+                    owner_actor_id=owner,
+                    kind="skill",
+                    name=name,
+                    status="active",
+                    request_id="skill-import:" + str(body.operation_id),
+                    request_digest=proof,
+                    detail=dict(**material, **fields, display_name=label),
+                ),
+                resources=resources,
+            )
+        await svc.repo.finish_skill_import(
+            owner, preview_id, body.operation_id, proof, asset["id"]
+        )
+        if handoff is not None:
+            if asset["status"] != "active":
+                raise StaleStateVersion("Review the disabled Skill before choosing it")
+            await svc.repo.advance_handoff(owner, handoff, "open", "completed", asset)
+        return public_asset(asset)

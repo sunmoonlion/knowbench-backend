@@ -15,9 +15,8 @@ class DependencyCandidate(Strict):
 
 
 class SkillDependency(Strict):
-    service_url: str | None
+    service_url: str
     tool_name: str
-    legacy_tool_key: str | None = None
     status: Literal[
         "available",
         "selected",
@@ -38,21 +37,10 @@ def skill_dependencies(
         if a["kind"] == "connection"
         for t in a["detail"].get("tools", [])
     ]
-    needs = [
-        (r["url"], r["name"], None)
-        for r in asset["detail"].get("tool_requirements", [])
-    ]
-    for key in asset["detail"].get("dependencies", []):
-        pair = next(((a, t) for a, t, k in tools if k == key), None)
-        needs.append(
-            (
-                pair[0]["detail"]["url"] if pair else None,
-                pair[1]["name"] if pair else "",
-                key,
-            )
-        )
     results = []
-    for url, name, legacy_key in needs:
+    for requirement in asset["detail"].get("tool_requirements", []):
+        url, name = requirement["url"], requirement["name"]
+        connection = requirement.get("connection_id")
         candidates = [
             {
                 "key": key,
@@ -64,11 +52,9 @@ def skill_dependencies(
                 else a["status"],
             }
             for a, t, key in tools
-            if (
-                key == legacy_key
-                if legacy_key
-                else a["detail"]["url"] == url and t["name"] == name
-            )
+            if a["detail"]["url"] == url
+            and t["name"] == name
+            and (connection is None or a["id"] == connection)
         ]
         active = [c for c in candidates if c["status"] == "active"]
         if not candidates:
@@ -85,7 +71,6 @@ def skill_dependencies(
             {
                 "service_url": url,
                 "tool_name": name,
-                "legacy_tool_key": legacy_key,
                 "status": status,
                 "candidates": candidates,
             }

@@ -10,7 +10,7 @@ from pydantic import ValidationError
 
 from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.skill_installation import (
-    SkillSourceRequest,
+    RepositoryInput,
     metadata,
     repository_packages,
 )
@@ -48,15 +48,16 @@ def archive(files=None):
 )
 def test_install_source_rejects_credentials_and_untrusted_urls(url):
     with pytest.raises(ValidationError):
-        SkillSourceRequest(url=url)
+        RepositoryInput(kind="repository", url=url)
 
 
 def test_complete_package_is_reproducible_and_keeps_scripts_inert():
     packages = repository_packages(archive(), "skills")
     candidate, encoded = packages[0]
-    assert candidate["name"] == "notice" and candidate["files"] == 3
+    assert candidate["name"] == "notice" and len(candidate["files"]) == 3
     assert (
-        candidate["has_scripts"] and "validate recipients" in candidate["description"]
+        candidate["scripts"] == ["scripts/helper.py"]
+        and "validate recipients" in candidate["description"]
     )
     assert repository_packages(archive(), "skills", only="skills/notice") == packages
     assert repository_packages(archive(), "different") == []
@@ -96,7 +97,7 @@ def test_symlinks_and_yaml_aliases_are_rejected():
     with pytest.raises(CapabilityError):
         repository_packages(data.getvalue())
     with pytest.raises(CapabilityError):
-        metadata("---\nname: &x notice\ndescription: *x\n---\nbody")
+        metadata("---\nname: &x notice\ndescription: *x\n---\nbody", repository=True)
 
 
 async def test_download_pins_preview_commit_and_uses_no_client_supplied_download_url():
@@ -115,11 +116,6 @@ async def test_download_pins_preview_commit_and_uses_no_client_supplied_download
         "https://api.github.com/repos/owner/repo/commits/main",
         f"https://codeload.github.com/owner/repo/zip/{COMMIT}",
     ]
-    remote.download = AsyncMock(return_value=archive())
-    await remote.fetch("https://github.com/owner/repo", COMMIT)
-    remote.download.assert_awaited_once_with(
-        f"https://codeload.github.com/owner/repo/zip/{COMMIT}", limit=20 * 1024 * 1024
-    )
 
 
 async def test_repository_branch_with_slash_prefers_the_longest_revision():

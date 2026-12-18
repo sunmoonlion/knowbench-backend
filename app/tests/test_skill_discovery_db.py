@@ -4,6 +4,7 @@ import asyncio
 from uuid import uuid4
 
 from httpx import ASGITransport, AsyncClient
+from skill_import_fixture import install_example
 from sqlalchemy import text
 from test_capabilities_db import Remote, service
 from test_capability_routes_db import application
@@ -19,7 +20,7 @@ ROOT = "/api/workbench/method-skill-center/skill-discovery"
 async def test_new_discovery_only_for_chosen_types_and_explicit_empty_selection(db):
     async with db() as s:
         repo = WorkbenchRepository(s)
-        asset = await service(repo).create_skill(OWNER, package(), package=True)
+        asset = await install_example(service(repo), OWNER, package())
         assert (await repo.discovery_settings(OTHER)).revision == 0
     async with AsyncClient(
         transport=ASGITransport(app=application(db, Remote())),
@@ -96,7 +97,7 @@ async def test_unverified_scope_and_digest_change_never_follow_current_installat
     async with db() as s:
         repo = WorkbenchRepository(s)
         svc = service(repo)
-        asset = await svc.create_skill(OWNER, package(), package=True)
+        asset = await install_example(svc, OWNER, package())
         _, _, sid = await seed(db)
         initial = await svc.selection(OWNER, sid)
         assert initial["skills"] == [asset["id"]]

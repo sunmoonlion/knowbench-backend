@@ -35,7 +35,22 @@ def _builtins(locale):
     )
 
 
-def _item(row, connections):
+def _origin(detail, locale):
+    if source := detail.get("source"):
+        return (
+            (source["repository"] + "/" + source["path"]).rstrip("/")
+            + " · "
+            + source["commit"][:12]
+        )
+    zh = locale == "zh-CN"
+    return {
+        "markdown": "Markdown 文件" if zh else "Markdown file",
+        "zip": "ZIP 包" if zh else "ZIP archive",
+        "written": "本人编写" if zh else "Written by me",
+    }.get(detail.get("imported_from"), "来源待核" if zh else "Source unverified")
+
+
+def _item(row, connections, locale):
     kind = row["kind"]
     detail = row["detail"]
     status = row["status"]
@@ -61,8 +76,11 @@ def _item(row, connections):
     return Resource(
         id=row["id"],
         kind=kind,
-        name=row["name"],
+        name=(detail.get("display_name") or row["name"])
+        if kind == "skill"
+        else row["name"],
         purpose=purpose,
+        origin=_origin(detail, locale) if kind == "skill" else None,
         account=account,
         revision=row["revision"],
         version=version,
@@ -85,7 +103,7 @@ async def search(repo, owner: str, query: ResourceSearch) -> PersonalResourcePag
     rows = await repo.personal_resource_rows(owner)
     connections = [r for r in rows if r["kind"] == "connection"]
     items = list(_builtins(query.locale))
-    items.extend(_item(row, connections) for row in rows)
+    items.extend(_item(row, connections, query.locale) for row in rows)
     term = _fold(query.term)
     ranked = []
     for item in items:
@@ -98,7 +116,9 @@ async def search(repo, owner: str, query: ResourceSearch) -> PersonalResourcePag
             and not item.attention
         ):
             continue
-        fields = {_fold(s) for s in (item.name, item.purpose, item.account) if s}
+        fields = {
+            _fold(s) for s in (item.name, item.purpose, item.account, item.origin) if s
+        }
         if term and not any(term in s for s in fields):
             continue
         rank = (

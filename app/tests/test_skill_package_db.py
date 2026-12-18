@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from httpx import AsyncClient
+from skill_import_fixture import BASE, Example, install_example
 from test_capabilities_db import OTHER, OWNER, service
 from test_capability_routes_db import application
 from test_skill_package import archive
@@ -17,23 +18,22 @@ from tool_invocation_support import (
 )
 from turn_model_fixture import platform_turn
 
+from app.application.workbench import skill_imports
 from app.domain.workbench.capabilities import (
     SelectionPut,
     SkillAction,
-    SkillCreate,
 )
 from app.domain.workbench.errors import Forbidden
-from app.domain.workbench.skill_package import SkillPackageCreate
+from app.domain.workbench.skill_installation import ArchiveInput, WrittenInput
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
 
-def package(request="package-request-1"):
-    return SkillPackageCreate(
-        request_id=request,
+def package(encoded=None):
+    return Example(
+        source=ArchiveInput(kind="zip", archive_base64=encoded or archive()),
         name="guidance",
         description="Design Agently workflows",
         version="commit-1",
-        archive_base64=archive(),
     )
 
 
@@ -63,12 +63,14 @@ async def test_auto_discovery_late_install_lazy_reads_and_owner_isolation(
         svc = service(repo)
         assert (await svc.selection(OWNER, sid))["skill_mode"] == "auto"
         request = package()
-        first = await svc.create_skill(OWNER, request, package=True)
+        page = await skill_imports.preview(svc, OWNER, request.preview())
+        confirm = request.confirm(page)
+        first = await skill_imports.install(svc, OWNER, request.preview_id, confirm)
         assert "resources" not in first["detail"] and len(first["detail"]["files"]) == 3
-        assert (await svc.create_skill(OWNER, request, package=True))["id"] == first[
+        assert (await skill_imports.install(svc, OWNER, request.preview_id, confirm))[
             "id"
-        ]
-        other = await svc.create_skill(OTHER, package(), package=True)
+        ] == first["id"]
+        other = await install_example(svc, OTHER, package())
         assert (await svc.selection(OWNER, sid))["skills"] == []
         assert not (await svc.prepare(OWNER, sid))["config"][
             "mcp_servers.sunmoon_capabilities"
@@ -107,14 +109,14 @@ async def test_auto_discovery_late_install_lazy_reads_and_owner_isolation(
                 svc, sid, auth, {"skill_id": other["id"], "path": "SKILL.md"}
             )
         assert reads == [(OWNER, first["id"], "references/guide.md")]
-        late = await svc.create_skill(
+        late = await install_example(
+            svc,
             OWNER,
-            SkillCreate(
-                request_id="late-instructions",
+            Example(
+                source=WrittenInput(kind="written", content="LATE_BODY"),
                 name="late",
                 description="Newly installed",
                 version="1",
-                content="LATE_BODY",
             ),
         )
         with pytest.raises(Forbidden):
@@ -150,7 +152,7 @@ async def test_revocation_expiry_recovery_and_explicit_scope(db):
     async with db() as s:
         repo = WorkbenchRepository(s)
         svc = service(repo)
-        a = await svc.create_skill(OWNER, package(), package=True)
+        a = await install_example(svc, OWNER, package())
         await select_skill(svc, sid, a)
         auth = token(await svc.prepare(OWNER, sid))
     # A new service/repository instance reconstructs the scope from PostgreSQL.
@@ -208,8 +210,12 @@ async def test_http_package_import_and_lazy_mcp_read(db):
     async with AsyncClient(
         transport=ObservedCapabilityTransport(app, db), base_url="http://testserver"
     ) as http:
+        example = package()
+        page = await http.post(BASE, json=example.preview().model_dump(mode="json"))
+        assert page.is_success, page.text
         response = await http.post(
-            "/api/workbench/capabilities/skill-packages", json=package().model_dump()
+            f"{BASE}/{example.preview_id}/confirm",
+            json=example.confirm(page.json()).model_dump(mode="json"),
         )
         assert response.status_code == 201, response.text
         asset = response.json()
@@ -223,14 +229,14 @@ async def test_http_package_import_and_lazy_mcp_read(db):
         async with db() as s:
             await select_skill(service(WorkbenchRepository(s)), sid, asset)
         instructions_url = (
-            f"/api/workbench/capabilities/skills/{asset['id']}/instructions"
+            f"/api/workbench/method-skill-center/skills/{asset['id']}/instructions"
         )
         preview = await http.get(instructions_url)
         assert preview.json() == "Read references/guide.md"
         assert "no-store" in preview.headers["Cache-Control"]
         async with db() as session:
-            other = await service(WorkbenchRepository(session)).create_skill(
-                OTHER, package(), package=True
+            other = await install_example(
+                service(WorkbenchRepository(session)), OTHER, package()
             )
         denied = await http.get(instructions_url.replace(asset["id"], other["id"]))
         assert denied.status_code == 404
@@ -294,12 +300,15 @@ async def test_http_package_import_and_lazy_mcp_read(db):
         ).is_success
         assert (await http.get(instructions_url)).status_code == 404
         bad = await http.post(
-            "/api/workbench/capabilities/skill-packages",
-            json={**package().model_dump(), "archive_base64": "bad"},
+            BASE,
+            json={
+                "preview_id": str(example.preview_id),
+                "source": {"kind": "zip", "archive_base64": "bad"},
+            },
         )
         assert bad.status_code == 422 and "archive_base64" not in bad.text
         large = await http.post(
-            "/api/workbench/capabilities/skill-packages",
+            BASE,
             content=b"x" * (3 * 1024 * 1024 + 1),
         )
         assert large.status_code == 413
@@ -310,7 +319,7 @@ async def test_skill_discovery_never_grants_tool_dependencies(db):
     async with db() as s:
         svc = service(WorkbenchRepository(s))
         # No tool can be introduced by text in an archive.
-        a = await svc.create_skill(OWNER, package(), package=True)
+        a = await install_example(svc, OWNER, package())
         await select_skill(svc, sid, a)
         p = await svc.prepare(OWNER, sid)
         with pytest.raises(Forbidden):
@@ -344,7 +353,7 @@ async def test_runner_reuses_mcp_subscription_and_refreshes_turn_scope(db):
         runner.capabilities = service
         async with db() as session:
             svc = service(WorkbenchRepository(session))
-            skill = await svc.create_skill(OWNER, package(), package=True)
+            skill = await install_example(svc, OWNER, package())
             await select_skill(svc, sid, skill)
 
         scopes = []
@@ -414,7 +423,7 @@ async def test_skill_read_cannot_follow_a_turn_change_while_waiting_for_lock(
     _, _, sid = await seed(db)
     async with db() as session:
         svc = service(WorkbenchRepository(session))
-        skill = await svc.create_skill(OWNER, package(), package=True)
+        skill = await install_example(svc, OWNER, package())
         await select_skill(svc, sid, skill)
         before = await svc.prepare(OWNER, sid)
         gateway = token(before)
@@ -447,14 +456,14 @@ async def test_skill_read_cannot_follow_a_turn_change_while_waiting_for_lock(
                         old["x-codex-turn-metadata"]["turn_id"],
                         started=False,
                     )
-                replacement = await other_svc.create_skill(
+                replacement = await install_example(
+                    other_svc,
                     OWNER,
-                    SkillCreate(
-                        request_id="replacement-skill",
+                    Example(
+                        source=WrittenInput(kind="written", content="SECOND_TURN_BODY"),
                         name="replacement",
                         version="1",
                         description="Second turn only",
-                        content="SECOND_TURN_BODY",
                     ),
                 )
                 await other_svc.save_selection(
@@ -510,7 +519,7 @@ async def test_delayed_runner_ack_cannot_bind_replacement_skill_scope(db):
         link = runner.links[sandbox]
         async with db() as session:
             svc = service(WorkbenchRepository(session))
-            skill = await svc.create_skill(OWNER, package(), package=True)
+            skill = await install_example(svc, OWNER, package())
             await select_skill(svc, sid, skill)
         await link.prepare_capabilities(thread, scene=ExecutionScene.CONVERSATION)
         first = link.capability_scopes[thread]
@@ -552,11 +561,18 @@ async def test_file_insert_failure_and_concurrent_retry_are_atomic(db):
     from sqlalchemy.exc import IntegrityError
 
     request = package()
+    async with db() as session:
+        page = await skill_imports.preview(
+            service(WorkbenchRepository(session)), OWNER, request.preview()
+        )
 
     async def install():
         async with db() as session:
-            return await service(WorkbenchRepository(session)).create_skill(
-                OWNER, request, package=True
+            return await skill_imports.install(
+                service(WorkbenchRepository(session)),
+                OWNER,
+                request.preview_id,
+                request.confirm(page),
             )
 
     async with db() as session:

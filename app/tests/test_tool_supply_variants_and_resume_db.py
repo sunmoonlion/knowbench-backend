@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from skill_import_fixture import install_example
 import base64
 import hashlib
 import json
@@ -372,19 +373,9 @@ async def _build_supply_ecosystem(db):
                     kind="script", name="standardize.py", content=STANDARDIZE_SRC
                 ),
             )
-        await base_svc.create_skill(
-            OWNER,
-            package().model_copy(update={"archive_base64": skill_zip}),
-            package=True,
-        )
+        await install_example(base_svc,OWNER,package(skill_zip))
         # Buyer B installs the acquired runtime skill package for Q01 (no author sources!).
-        await base_svc.create_skill(
-            OTHER,
-            package().model_copy(
-                update={"request_id": str(uuid4()), "archive_base64": skill_zip}
-            ),
-            package=True,
-        )
+        await install_example(base_svc,OTHER,package(skill_zip))
         author_sources = (await base_svc.formal_sources.sources("author"))["items"]
         buyer_sources = (await base_svc.formal_sources.sources("other"))["items"]
 

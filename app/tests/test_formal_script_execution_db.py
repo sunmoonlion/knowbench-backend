@@ -14,6 +14,7 @@ import mcp_services_fixture as mcp_fixture
 import pytest
 from formal_plan_support import freeze
 from method_access_support import ACCESS
+from skill_import_fixture import install_example
 from test_capabilities_db import CIPHER, OPERATION, OWNER, Remote, service
 from test_formal_execution_db import approve, settle, status
 from test_formal_method_admission_db import setup as admission_setup
@@ -173,16 +174,10 @@ async def script_setup(
             )
             record = None
         else:
-            await svc.create_skill(
+            await install_example(
+                svc,
                 OWNER,
-                package().model_copy(
-                    update={
-                        "archive_base64": archive(
-                            {"SKILL.md": "Run", "calculate.py": SOURCE}
-                        )
-                    }
-                ),
-                package=True,
+                package(archive({"SKILL.md": "Run", "calculate.py": SOURCE})),
             )
             source = next(
                 x

@@ -1,6 +1,7 @@
 """Business ceilings cannot be substituted by technical installation bindings."""
 
 from copy import deepcopy
+from uuid import uuid4
 
 import pytest
 from method_access_support import ACCESS
@@ -8,8 +9,9 @@ from pydantic import ValidationError
 from test_capabilities_db import OPERATION, URL
 
 from app.application.workbench.method_access import check_access, declared_access
-from app.domain.workbench.capabilities import CapabilityError, SkillCreate
+from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.method_capabilities import MethodAccess
+from app.domain.workbench.skill_installation import SkillConfirmation
 
 
 def contract():
@@ -85,12 +87,13 @@ def test_resource_and_outbound_field_limits_include_reads():
 
 
 def test_chat_skill_dependencies_do_not_require_method_permissions():
-    skill = SkillCreate(
-        request_id="ordinary-skill",
-        name="notice",
-        version="1",
-        description="Notice",
-        content="Read documentation",
-        tool_requirements=[{"url": URL, "name": "send"}],
+    skill = SkillConfirmation.model_validate(
+        dict(
+            operation_id=uuid4(),
+            kind="written",
+            path="",
+            digest="b" * 64,
+            tool_requirements=[{"url": URL, "name": "send"}],
+        )
     )
     assert skill.tool_requirements[0].name == "send"

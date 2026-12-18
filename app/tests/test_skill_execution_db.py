@@ -9,6 +9,7 @@ import zipfile
 
 import pytest
 from resource_support import decide_current
+from skill_import_fixture import Example, install_example
 from sqlalchemy import text
 from test_capabilities_db import service
 from test_workbench_ledger_db import OWNER, seed
@@ -22,7 +23,7 @@ from app.domain.workbench.capabilities import (
     SkillAction,
     tool_key,
 )
-from app.domain.workbench.skill_package import SkillPackageCreate
+from app.domain.workbench.skill_installation import ArchiveInput
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
 
@@ -56,16 +57,18 @@ async def setup(db, *, method=False):
     async with db() as s:
         svc = service(WorkbenchRepository(s))
         svc.script_executor = executor
-        asset = await svc.create_skill(
+        asset = await install_example(
+            svc,
             OWNER,
-            SkillPackageCreate(
-                request_id="skill-script-create",
+            Example(
+                source=ArchiveInput(
+                    kind="zip",
+                    archive_base64=base64.b64encode(archive.getvalue()).decode(),
+                ),
                 name="calculate",
                 description="Calculate",
                 version="1",
-                archive_base64=base64.b64encode(archive.getvalue()).decode(),
             ),
-            package=True,
         )
         if method:
             from test_workbench_ledger_db import handover

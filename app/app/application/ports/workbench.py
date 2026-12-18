@@ -212,6 +212,23 @@ class WorkbenchStore(Protocol):
     async def capability_asset(
         self, owner: str, asset_id: str, *, lock: bool = False
     ) -> dict[str, Any]: ...
+    async def skill_import(
+        self, owner: str, preview_id: UUID, *, lock: bool = False
+    ) -> Mapping | None: ...
+    async def stage_skill_import(
+        self, owner: str, preview_id: UUID, source_digest: str | None, data: dict | None
+    ) -> Mapping | None: ...
+    async def skill_import_receipt(
+        self, owner: str, operation_id: UUID
+    ) -> Mapping | None: ...
+    async def finish_skill_import(
+        self,
+        owner: str,
+        preview_id: UUID,
+        operation_id: UUID,
+        confirmation: str,
+        asset_id: str,
+    ) -> None: ...
     async def skill_file(self, owner: str, asset_id: str, path: str) -> bytes: ...
     async def skill_package_files(
         self, owner: str, asset_id: str

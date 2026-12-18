@@ -11,6 +11,7 @@ def test_receipt_distinguishes_asset_from_account_without_mutating_approved_reco
 ):
     raw = {
         "id": "call-id",
+        "status": "succeeded",
         "source_asset_id": "asset-id",
         "connection_id": None if script else "asset-id",
         "digest": "unchanged-approval-digest",
@@ -22,6 +23,7 @@ def test_receipt_distinguishes_asset_from_account_without_mutating_approved_reco
     }
     before = deepcopy(raw)
     result = public_call(raw)
+    assert result["status"] == "succeeded"
     assert (
         result["source_asset_id"] == result["detail"]["source_asset_id"] == "asset-id"
     )

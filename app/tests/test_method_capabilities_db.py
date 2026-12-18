@@ -10,6 +10,7 @@ from connection_change_fixture import confirm
 from httpx import AsyncClient
 from method_access_support import ACCESS
 from resource_support import decide_current
+from skill_import_fixture import Example, install_example
 from sqlalchemy import text
 from test_capabilities_db import OWNER, URL, Remote, approval, body, service
 from test_capability_routes_db import application
@@ -27,13 +28,13 @@ from app.domain.workbench.ai_roles import NO_AI
 from app.domain.workbench.capabilities import (
     CapabilityError,
     SkillAction,
-    SkillCreate,
     digest,
     tool_key,
 )
 from app.domain.workbench.errors import Forbidden
 from app.domain.workbench.mcp_refresh import RefreshRequest
 from app.domain.workbench.packs import BUILTIN_PACKS, SMOKE
+from app.domain.workbench.skill_installation import WrittenInput
 from app.domain.workbench.states import TaskState
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
@@ -53,25 +54,25 @@ async def setup_method(
         )
         connection = await svc.create_connection(OWNER, body())
         key = tool_key(connection["id"], entry)
-        skill = await svc.create_skill(
+        skill = await install_example(
+            svc,
             OWNER,
-            SkillCreate(
-                request_id="method-skill-1",
+            Example(
+                source=WrittenInput(kind="written", content="METHOD_SKILL_BODY"),
                 name="notice",
                 version="1",
                 description="Create a notice",
-                content="METHOD_SKILL_BODY",
-                dependencies=[key],
+                tool_requirements=[dict(url=URL, name=entry)],
             ),
         )
-        unrelated = await svc.create_skill(
+        unrelated = await install_example(
+            svc,
             OWNER,
-            SkillCreate(
-                request_id="method-skill-2",
+            Example(
+                source=WrittenInput(kind="written", content="NOT_FOR_THIS_STEP"),
                 name="unrelated",
                 version="1",
                 description="Unrelated",
-                content="NOT_FOR_THIS_STEP",
             ),
         )
         task_id = (await Ledger(repo).handover(handover(sid), owner_actor_id=OWNER))[
@@ -321,14 +322,14 @@ async def test_dynamic_plan_step_inherits_requirements_after_planning_finishes(d
     async with db() as s:
         repo = WorkbenchRepository(s)
         svc = service(repo)
-        skill = await svc.create_skill(
+        skill = await install_example(
+            svc,
             OWNER,
-            SkillCreate(
-                request_id="dynamic-skill",
+            Example(
+                source=WrittenInput(kind="written", content="DYNAMIC_STEP_GUIDE"),
                 name="inspect",
                 version="1",
                 description="Inspection",
-                content="DYNAMIC_STEP_GUIDE",
             ),
         )
         snapshot = (await repo.get_task(tid))["pack_snapshot"]

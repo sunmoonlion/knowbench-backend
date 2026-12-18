@@ -1,4 +1,4 @@
-"""Scheduled expiry cleanup for browser-approved agent onboarding state."""
+"""Scheduled expiry cleanup for private onboarding data and unconfirmed Skill previews."""
 
 from __future__ import annotations
 
@@ -17,7 +17,10 @@ async def _cleanup() -> dict[str, int]:
         async with postgres.session_factory() as session:
             repo = WorkbenchRepository(session)
             async with repo.transaction():
-                return await repo.cleanup_agent_onboarding(now=datetime.now(UTC))
+                result = await repo.cleanup_agent_onboarding(now=datetime.now(UTC))
+            async with repo.transaction():
+                result["skill_previews"] = await repo.cleanup_skill_imports()
+            return result
     finally:
         await postgres.shutdown()
 

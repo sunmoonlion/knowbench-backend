@@ -19,6 +19,7 @@ from app.infrastructure.workbench.connection_credentials import AccountCredentia
 from app.infrastructure.workbench.connection_setup import ConnectionSetups
 from app.infrastructure.workbench.mcp_refresh import RefreshRepository
 from app.infrastructure.workbench.operation_defaults import DefaultRepository
+from app.infrastructure.workbench.skill_imports import SkillImports
 
 BROWSER_STEPS = """
     (SELECT jsonb_agg(jsonb_build_object(
@@ -103,6 +104,7 @@ def row(value):
 
 
 class CapabilityRepositoryMixin(
+    SkillImports,
     DefaultRepository,
     RefreshRepository,
     ConnectionRepository,
@@ -140,7 +142,7 @@ class CapabilityRepositoryMixin(
         # current program per source. Exclude credentials, files and method graphs.
         rows = await self.session.execute(
             text("""
-            SELECT id::text AS id, kind, name, revision, status, updated_at, detail
+            SELECT id::text AS id, kind, name, revision, status, updated_at, detail - 'files' AS detail
               FROM workbench_capability_assets
              WHERE owner_actor_id=:owner
                AND (kind='skill' OR (kind='connection' AND

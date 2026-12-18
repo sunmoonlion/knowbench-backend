@@ -2831,7 +2831,117 @@
     "title": "ConnectionRenew",
     "type": "object"
   },
-  "SkillCreate": {
+  "SkillPreview": {
+    "$defs": {
+      "ArchiveInput": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "zip",
+            "title": "Kind",
+            "type": "string"
+          },
+          "archive_base64": {
+            "maxLength": 2796204,
+            "minLength": 4,
+            "title": "Archive Base64",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "archive_base64"
+        ],
+        "title": "ArchiveInput",
+        "type": "object"
+      },
+      "RepositoryInput": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "repository",
+            "title": "Kind",
+            "type": "string"
+          },
+          "url": {
+            "maxLength": 1000,
+            "minLength": 15,
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "url"
+        ],
+        "title": "RepositoryInput",
+        "type": "object"
+      },
+      "WrittenInput": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "written",
+              "markdown"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "content": {
+            "maxLength": 65536,
+            "minLength": 1,
+            "title": "Content",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "content"
+        ],
+        "title": "WrittenInput",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "preview_id": {
+        "format": "uuid4",
+        "title": "Preview Id",
+        "type": "string"
+      },
+      "source": {
+        "discriminator": {
+          "mapping": {
+            "markdown": "#/$defs/WrittenInput",
+            "repository": "#/$defs/RepositoryInput",
+            "written": "#/$defs/WrittenInput",
+            "zip": "#/$defs/ArchiveInput"
+          },
+          "propertyName": "kind"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/$defs/RepositoryInput"
+          },
+          {
+            "$ref": "#/$defs/WrittenInput"
+          },
+          {
+            "$ref": "#/$defs/ArchiveInput"
+          }
+        ],
+        "title": "Source"
+      }
+    },
+    "required": [
+      "preview_id",
+      "source"
+    ],
+    "title": "SkillPreview",
+    "type": "object"
+  },
+  "SkillPage": {
     "$defs": {
       "McpRequirement": {
         "additionalProperties": false,
@@ -2855,168 +2965,7 @@
         ],
         "title": "McpRequirement",
         "type": "object"
-      }
-    },
-    "additionalProperties": false,
-    "properties": {
-      "request_id": {
-        "maxLength": 128,
-        "minLength": 8,
-        "title": "Request Id",
-        "type": "string"
       },
-      "name": {
-        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$",
-        "title": "Name",
-        "type": "string"
-      },
-      "description": {
-        "maxLength": 1000,
-        "minLength": 1,
-        "title": "Description",
-        "type": "string"
-      },
-      "version": {
-        "maxLength": 50,
-        "minLength": 1,
-        "title": "Version",
-        "type": "string"
-      },
-      "content": {
-        "maxLength": 64000,
-        "minLength": 1,
-        "title": "Content",
-        "type": "string"
-      },
-      "dependencies": {
-        "items": {
-          "type": "string"
-        },
-        "maxItems": 30,
-        "title": "Dependencies",
-        "type": "array"
-      },
-      "tool_requirements": {
-        "items": {
-          "$ref": "#/$defs/McpRequirement"
-        },
-        "maxItems": 30,
-        "title": "Tool Requirements",
-        "type": "array"
-      }
-    },
-    "required": [
-      "request_id",
-      "name",
-      "description",
-      "version",
-      "content"
-    ],
-    "title": "SkillCreate",
-    "type": "object"
-  },
-  "SkillPackageCreate": {
-    "$defs": {
-      "McpRequirement": {
-        "additionalProperties": false,
-        "properties": {
-          "url": {
-            "maxLength": 1000,
-            "minLength": 8,
-            "title": "Url",
-            "type": "string"
-          },
-          "name": {
-            "maxLength": 128,
-            "minLength": 1,
-            "title": "Name",
-            "type": "string"
-          }
-        },
-        "required": [
-          "url",
-          "name"
-        ],
-        "title": "McpRequirement",
-        "type": "object"
-      }
-    },
-    "additionalProperties": false,
-    "properties": {
-      "request_id": {
-        "maxLength": 128,
-        "minLength": 8,
-        "title": "Request Id",
-        "type": "string"
-      },
-      "name": {
-        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$",
-        "title": "Name",
-        "type": "string"
-      },
-      "description": {
-        "maxLength": 1000,
-        "minLength": 1,
-        "title": "Description",
-        "type": "string"
-      },
-      "version": {
-        "maxLength": 50,
-        "minLength": 1,
-        "title": "Version",
-        "type": "string"
-      },
-      "archive_base64": {
-        "maxLength": 2796204,
-        "minLength": 4,
-        "title": "Archive Base64",
-        "type": "string"
-      },
-      "dependencies": {
-        "items": {
-          "type": "string"
-        },
-        "maxItems": 30,
-        "title": "Dependencies",
-        "type": "array"
-      },
-      "tool_requirements": {
-        "items": {
-          "$ref": "#/$defs/McpRequirement"
-        },
-        "maxItems": 30,
-        "title": "Tool Requirements",
-        "type": "array"
-      }
-    },
-    "required": [
-      "request_id",
-      "name",
-      "description",
-      "version",
-      "archive_base64"
-    ],
-    "title": "SkillPackageCreate",
-    "type": "object"
-  },
-  "SkillSourceRequest": {
-    "additionalProperties": false,
-    "properties": {
-      "url": {
-        "maxLength": 1000,
-        "minLength": 15,
-        "title": "Url",
-        "type": "string"
-      }
-    },
-    "required": [
-      "url"
-    ],
-    "title": "SkillSourceRequest",
-    "type": "object"
-  },
-  "SkillSourcePreview": {
-    "$defs": {
       "SkillCandidate": {
         "additionalProperties": false,
         "properties": {
@@ -3025,52 +2974,171 @@
             "type": "string"
           },
           "name": {
-            "title": "Name",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
           },
           "description": {
-            "title": "Description",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
           },
           "digest": {
             "title": "Digest",
             "type": "string"
           },
           "files": {
+            "items": {
+              "$ref": "#/$defs/SkillFile"
+            },
             "title": "Files",
-            "type": "integer"
+            "type": "array"
           },
-          "has_scripts": {
-            "title": "Has Scripts",
-            "type": "boolean"
+          "scripts": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Scripts",
+            "type": "array"
+          },
+          "nested": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Nested",
+            "type": "array"
           },
           "instructions": {
             "title": "Instructions",
             "type": "string"
+          },
+          "requirements": {
+            "items": {
+              "$ref": "#/$defs/McpRequirement"
+            },
+            "title": "Requirements",
+            "type": "array"
           }
         },
         "required": [
           "path",
           "name",
           "description",
+          "version",
           "digest",
           "files",
-          "has_scripts",
-          "instructions"
+          "scripts",
+          "nested",
+          "instructions",
+          "requirements"
         ],
         "title": "SkillCandidate",
+        "type": "object"
+      },
+      "SkillFile": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          },
+          "sha256": {
+            "title": "Sha256",
+            "type": "string"
+          },
+          "media_type": {
+            "title": "Media Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "size",
+          "sha256",
+          "media_type"
+        ],
+        "title": "SkillFile",
         "type": "object"
       }
     },
     "additionalProperties": false,
     "properties": {
-      "repository": {
-        "title": "Repository",
+      "preview_id": {
+        "format": "uuid4",
+        "title": "Preview Id",
         "type": "string"
       },
-      "commit": {
-        "title": "Commit",
+      "kind": {
+        "enum": [
+          "repository",
+          "written",
+          "markdown",
+          "zip"
+        ],
+        "title": "Kind",
         "type": "string"
+      },
+      "repository": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Repository"
+      },
+      "commit": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Commit"
+      },
+      "expires_at": {
+        "format": "date-time",
+        "title": "Expires At",
+        "type": "string"
+      },
+      "count": {
+        "title": "Count",
+        "type": "integer"
+      },
+      "total": {
+        "title": "Total",
+        "type": "integer"
       },
       "candidates": {
         "items": {
@@ -3081,14 +3149,19 @@
       }
     },
     "required": [
+      "preview_id",
+      "kind",
       "repository",
       "commit",
+      "expires_at",
+      "count",
+      "total",
       "candidates"
     ],
-    "title": "SkillSourcePreview",
+    "title": "SkillPage",
     "type": "object"
   },
-  "SkillInstall": {
+  "SkillConfirmation": {
     "$defs": {
       "McpRequirement": {
         "additionalProperties": false,
@@ -3116,21 +3189,19 @@
     },
     "additionalProperties": false,
     "properties": {
-      "url": {
-        "maxLength": 1000,
-        "minLength": 15,
-        "title": "Url",
+      "operation_id": {
+        "format": "uuid4",
+        "title": "Operation Id",
         "type": "string"
       },
-      "request_id": {
-        "maxLength": 128,
-        "minLength": 8,
-        "title": "Request Id",
-        "type": "string"
-      },
-      "commit": {
-        "pattern": "^[a-f0-9]{40}$",
-        "title": "Commit",
+      "kind": {
+        "enum": [
+          "repository",
+          "written",
+          "markdown",
+          "zip"
+        ],
+        "title": "Kind",
         "type": "string"
       },
       "path": {
@@ -3143,13 +3214,47 @@
         "title": "Digest",
         "type": "string"
       },
-      "dependencies": {
-        "items": {
-          "type": "string"
-        },
-        "maxItems": 30,
-        "title": "Dependencies",
-        "type": "array"
+      "name": {
+        "anyOf": [
+          {
+            "maxLength": 100,
+            "minLength": 1,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Name"
+      },
+      "description": {
+        "anyOf": [
+          {
+            "maxLength": 1000,
+            "minLength": 1,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Description"
+      },
+      "version": {
+        "anyOf": [
+          {
+            "maxLength": 50,
+            "minLength": 1,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Version"
       },
       "tool_requirements": {
         "items": {
@@ -3161,13 +3266,12 @@
       }
     },
     "required": [
-      "url",
-      "request_id",
-      "commit",
+      "operation_id",
+      "kind",
       "path",
       "digest"
     ],
-    "title": "SkillInstall",
+    "title": "SkillConfirmation",
     "type": "object"
   },
   "SkillAction": {
@@ -5457,7 +5561,7 @@
         "title": "DependencyCandidate",
         "type": "object"
       },
-      "McpRequirement": {
+      "InstalledRequirement": {
         "additionalProperties": false,
         "properties": {
           "url": {
@@ -5471,13 +5575,26 @@
             "minLength": 1,
             "title": "Name",
             "type": "string"
+          },
+          "connection_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Connection Id"
           }
         },
         "required": [
           "url",
           "name"
         ],
-        "title": "McpRequirement",
+        "title": "InstalledRequirement",
         "type": "object"
       },
       "OAuthAccount": {
@@ -5568,31 +5685,12 @@
         "additionalProperties": false,
         "properties": {
           "service_url": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Service Url"
+            "title": "Service Url",
+            "type": "string"
           },
           "tool_name": {
             "title": "Tool Name",
             "type": "string"
-          },
-          "legacy_tool_key": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Legacy Tool Key"
           },
           "status": {
             "enum": [
@@ -5636,6 +5734,36 @@
             ],
             "default": null
           },
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Display Name"
+          },
+          "imported_from": {
+            "anyOf": [
+              {
+                "enum": [
+                  "repository",
+                  "markdown",
+                  "written",
+                  "zip"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Imported From"
+          },
           "description": {
             "title": "Description",
             "type": "string"
@@ -5648,16 +5776,9 @@
             "title": "Digest",
             "type": "string"
           },
-          "dependencies": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Dependencies",
-            "type": "array"
-          },
           "tool_requirements": {
             "items": {
-              "$ref": "#/$defs/McpRequirement"
+              "$ref": "#/$defs/InstalledRequirement"
             },
             "title": "Tool Requirements",
             "type": "array"
@@ -5689,7 +5810,6 @@
           "description",
           "version",
           "digest",
-          "dependencies",
           "format"
         ],
         "title": "SkillDetail",
@@ -6426,7 +6546,7 @@
         "title": "Impact",
         "type": "object"
       },
-      "McpRequirement": {
+      "InstalledRequirement": {
         "additionalProperties": false,
         "properties": {
           "url": {
@@ -6440,13 +6560,26 @@
             "minLength": 1,
             "title": "Name",
             "type": "string"
+          },
+          "connection_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Connection Id"
           }
         },
         "required": [
           "url",
           "name"
         ],
-        "title": "McpRequirement",
+        "title": "InstalledRequirement",
         "type": "object"
       },
       "OAuthAccount": {
@@ -6901,31 +7034,12 @@
         "additionalProperties": false,
         "properties": {
           "service_url": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Service Url"
+            "title": "Service Url",
+            "type": "string"
           },
           "tool_name": {
             "title": "Tool Name",
             "type": "string"
-          },
-          "legacy_tool_key": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Legacy Tool Key"
           },
           "status": {
             "enum": [
@@ -6969,6 +7083,36 @@
             ],
             "default": null
           },
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Display Name"
+          },
+          "imported_from": {
+            "anyOf": [
+              {
+                "enum": [
+                  "repository",
+                  "markdown",
+                  "written",
+                  "zip"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Imported From"
+          },
           "description": {
             "title": "Description",
             "type": "string"
@@ -6981,16 +7125,9 @@
             "title": "Digest",
             "type": "string"
           },
-          "dependencies": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Dependencies",
-            "type": "array"
-          },
           "tool_requirements": {
             "items": {
-              "$ref": "#/$defs/McpRequirement"
+              "$ref": "#/$defs/InstalledRequirement"
             },
             "title": "Tool Requirements",
             "type": "array"
@@ -7022,7 +7159,6 @@
           "description",
           "version",
           "digest",
-          "dependencies",
           "format"
         ],
         "title": "SkillDetail",
@@ -8077,6 +8213,42 @@
         "title": "FormalTreeDelegationBinding",
         "type": "object"
       },
+      "InstalledRequirement": {
+        "additionalProperties": false,
+        "properties": {
+          "url": {
+            "maxLength": 1000,
+            "minLength": 8,
+            "title": "Url",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "connection_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Connection Id"
+          }
+        },
+        "required": [
+          "url",
+          "name"
+        ],
+        "title": "InstalledRequirement",
+        "type": "object"
+      },
       "Issue": {
         "additionalProperties": false,
         "properties": {
@@ -8444,31 +8616,12 @@
         "additionalProperties": false,
         "properties": {
           "service_url": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Service Url"
+            "title": "Service Url",
+            "type": "string"
           },
           "tool_name": {
             "title": "Tool Name",
             "type": "string"
-          },
-          "legacy_tool_key": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Legacy Tool Key"
           },
           "status": {
             "enum": [
@@ -8512,6 +8665,36 @@
             ],
             "default": null
           },
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Display Name"
+          },
+          "imported_from": {
+            "anyOf": [
+              {
+                "enum": [
+                  "repository",
+                  "markdown",
+                  "written",
+                  "zip"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Imported From"
+          },
           "description": {
             "title": "Description",
             "type": "string"
@@ -8524,16 +8707,9 @@
             "title": "Digest",
             "type": "string"
           },
-          "dependencies": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Dependencies",
-            "type": "array"
-          },
           "tool_requirements": {
             "items": {
-              "$ref": "#/$defs/McpRequirement"
+              "$ref": "#/$defs/InstalledRequirement"
             },
             "title": "Tool Requirements",
             "type": "array"
@@ -8565,7 +8741,6 @@
           "description",
           "version",
           "digest",
-          "dependencies",
           "format"
         ],
         "title": "SkillDetail",
@@ -8844,6 +9019,94 @@
           "sha256"
         ],
         "title": "AttachmentPreview",
+        "type": "object"
+      },
+      "BrowserLookup": {
+        "additionalProperties": false,
+        "description": "The source is the entry URL. Pin the reviewed read, never a driver or login.",
+        "properties": {
+          "location": {
+            "const": "cloud_browser",
+            "title": "Location",
+            "type": "string"
+          },
+          "action": {
+            "const": "read_once",
+            "title": "Action",
+            "type": "string"
+          },
+          "result_path": {
+            "maxLength": 512,
+            "pattern": "^/[a-zA-Z0-9_/-]*$",
+            "title": "Result Path",
+            "type": "string"
+          },
+          "parameter": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
+            "title": "Parameter",
+            "type": "string"
+          },
+          "input_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Input Label",
+            "type": "string"
+          },
+          "submit_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Submit Label",
+            "type": "string"
+          },
+          "result_heading": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Result Heading",
+            "type": "string"
+          },
+          "result_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Result Label",
+            "type": "string"
+          },
+          "sends": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
+            "title": "Sends",
+            "type": "string"
+          },
+          "returns": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
+            "title": "Returns",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "date",
+              "decimal"
+            ],
+            "title": "Format",
+            "type": "string"
+          }
+        },
+        "required": [
+          "location",
+          "action",
+          "result_path",
+          "parameter",
+          "input_label",
+          "submit_label",
+          "result_heading",
+          "result_label",
+          "sends",
+          "returns",
+          "format"
+        ],
+        "title": "BrowserLookup",
         "type": "object"
       },
       "BrowserScope": {
@@ -9723,30 +9986,6 @@
       "FormalMethodSource": {
         "additionalProperties": false,
         "properties": {
-          "asset_id": {
-            "anyOf": [
-              {
-                "format": "uuid",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Asset Id"
-          },
-          "asset_revision": {
-            "anyOf": [
-              {
-                "minimum": 1,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Asset Revision"
-          },
           "kind": {
             "enum": [
               "platform",
@@ -9787,6 +10026,41 @@
             "title": "Entry",
             "type": "string"
           },
+          "browser": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BrowserLookup"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "asset_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asset Id"
+          },
+          "asset_revision": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asset Revision"
+          },
           "license_basis": {
             "maxLength": 20000,
             "minLength": 1,
@@ -9807,13 +10081,13 @@
           }
         },
         "required": [
-          "asset_id",
-          "asset_revision",
           "kind",
           "source",
           "version",
           "digest",
           "entry",
+          "asset_id",
+          "asset_revision",
           "license_basis"
         ],
         "title": "FormalMethodSource",
@@ -10779,6 +11053,94 @@
           "sha256"
         ],
         "title": "AttachmentPreview",
+        "type": "object"
+      },
+      "BrowserLookup": {
+        "additionalProperties": false,
+        "description": "The source is the entry URL. Pin the reviewed read, never a driver or login.",
+        "properties": {
+          "location": {
+            "const": "cloud_browser",
+            "title": "Location",
+            "type": "string"
+          },
+          "action": {
+            "const": "read_once",
+            "title": "Action",
+            "type": "string"
+          },
+          "result_path": {
+            "maxLength": 512,
+            "pattern": "^/[a-zA-Z0-9_/-]*$",
+            "title": "Result Path",
+            "type": "string"
+          },
+          "parameter": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
+            "title": "Parameter",
+            "type": "string"
+          },
+          "input_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Input Label",
+            "type": "string"
+          },
+          "submit_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Submit Label",
+            "type": "string"
+          },
+          "result_heading": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Result Heading",
+            "type": "string"
+          },
+          "result_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Result Label",
+            "type": "string"
+          },
+          "sends": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
+            "title": "Sends",
+            "type": "string"
+          },
+          "returns": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
+            "title": "Returns",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "date",
+              "decimal"
+            ],
+            "title": "Format",
+            "type": "string"
+          }
+        },
+        "required": [
+          "location",
+          "action",
+          "result_path",
+          "parameter",
+          "input_label",
+          "submit_label",
+          "result_heading",
+          "result_label",
+          "sends",
+          "returns",
+          "format"
+        ],
+        "title": "BrowserLookup",
         "type": "object"
       },
       "BrowserScope": {
@@ -11876,30 +12238,6 @@
       "FormalMethodSource": {
         "additionalProperties": false,
         "properties": {
-          "asset_id": {
-            "anyOf": [
-              {
-                "format": "uuid",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Asset Id"
-          },
-          "asset_revision": {
-            "anyOf": [
-              {
-                "minimum": 1,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Asset Revision"
-          },
           "kind": {
             "enum": [
               "platform",
@@ -11940,6 +12278,41 @@
             "title": "Entry",
             "type": "string"
           },
+          "browser": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BrowserLookup"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "asset_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asset Id"
+          },
+          "asset_revision": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asset Revision"
+          },
           "license_basis": {
             "maxLength": 20000,
             "minLength": 1,
@@ -11960,13 +12333,13 @@
           }
         },
         "required": [
-          "asset_id",
-          "asset_revision",
           "kind",
           "source",
           "version",
           "digest",
           "entry",
+          "asset_id",
+          "asset_revision",
           "license_basis"
         ],
         "title": "FormalMethodSource",
@@ -13196,6 +13569,94 @@
         "title": "AttachmentPreview",
         "type": "object"
       },
+      "BrowserLookup": {
+        "additionalProperties": false,
+        "description": "The source is the entry URL. Pin the reviewed read, never a driver or login.",
+        "properties": {
+          "location": {
+            "const": "cloud_browser",
+            "title": "Location",
+            "type": "string"
+          },
+          "action": {
+            "const": "read_once",
+            "title": "Action",
+            "type": "string"
+          },
+          "result_path": {
+            "maxLength": 512,
+            "pattern": "^/[a-zA-Z0-9_/-]*$",
+            "title": "Result Path",
+            "type": "string"
+          },
+          "parameter": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
+            "title": "Parameter",
+            "type": "string"
+          },
+          "input_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Input Label",
+            "type": "string"
+          },
+          "submit_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Submit Label",
+            "type": "string"
+          },
+          "result_heading": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Result Heading",
+            "type": "string"
+          },
+          "result_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Result Label",
+            "type": "string"
+          },
+          "sends": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
+            "title": "Sends",
+            "type": "string"
+          },
+          "returns": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
+            "title": "Returns",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "date",
+              "decimal"
+            ],
+            "title": "Format",
+            "type": "string"
+          }
+        },
+        "required": [
+          "location",
+          "action",
+          "result_path",
+          "parameter",
+          "input_label",
+          "submit_label",
+          "result_heading",
+          "result_label",
+          "sends",
+          "returns",
+          "format"
+        ],
+        "title": "BrowserLookup",
+        "type": "object"
+      },
       "BrowserScope": {
         "additionalProperties": false,
         "properties": {
@@ -14291,30 +14752,6 @@
       "FormalMethodSource": {
         "additionalProperties": false,
         "properties": {
-          "asset_id": {
-            "anyOf": [
-              {
-                "format": "uuid",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Asset Id"
-          },
-          "asset_revision": {
-            "anyOf": [
-              {
-                "minimum": 1,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Asset Revision"
-          },
           "kind": {
             "enum": [
               "platform",
@@ -14355,6 +14792,41 @@
             "title": "Entry",
             "type": "string"
           },
+          "browser": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BrowserLookup"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "asset_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asset Id"
+          },
+          "asset_revision": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asset Revision"
+          },
           "license_basis": {
             "maxLength": 20000,
             "minLength": 1,
@@ -14375,13 +14847,13 @@
           }
         },
         "required": [
-          "asset_id",
-          "asset_revision",
           "kind",
           "source",
           "version",
           "digest",
           "entry",
+          "asset_id",
+          "asset_revision",
           "license_basis"
         ],
         "title": "FormalMethodSource",
@@ -15203,6 +15675,94 @@
           "sha256"
         ],
         "title": "AttachmentPreview",
+        "type": "object"
+      },
+      "BrowserLookup": {
+        "additionalProperties": false,
+        "description": "The source is the entry URL. Pin the reviewed read, never a driver or login.",
+        "properties": {
+          "location": {
+            "const": "cloud_browser",
+            "title": "Location",
+            "type": "string"
+          },
+          "action": {
+            "const": "read_once",
+            "title": "Action",
+            "type": "string"
+          },
+          "result_path": {
+            "maxLength": 512,
+            "pattern": "^/[a-zA-Z0-9_/-]*$",
+            "title": "Result Path",
+            "type": "string"
+          },
+          "parameter": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
+            "title": "Parameter",
+            "type": "string"
+          },
+          "input_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Input Label",
+            "type": "string"
+          },
+          "submit_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Submit Label",
+            "type": "string"
+          },
+          "result_heading": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Result Heading",
+            "type": "string"
+          },
+          "result_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Result Label",
+            "type": "string"
+          },
+          "sends": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
+            "title": "Sends",
+            "type": "string"
+          },
+          "returns": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
+            "title": "Returns",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "date",
+              "decimal"
+            ],
+            "title": "Format",
+            "type": "string"
+          }
+        },
+        "required": [
+          "location",
+          "action",
+          "result_path",
+          "parameter",
+          "input_label",
+          "submit_label",
+          "result_heading",
+          "result_label",
+          "sends",
+          "returns",
+          "format"
+        ],
+        "title": "BrowserLookup",
         "type": "object"
       },
       "BrowserScope": {
@@ -16373,30 +16933,6 @@
       "FormalMethodSource": {
         "additionalProperties": false,
         "properties": {
-          "asset_id": {
-            "anyOf": [
-              {
-                "format": "uuid",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Asset Id"
-          },
-          "asset_revision": {
-            "anyOf": [
-              {
-                "minimum": 1,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Asset Revision"
-          },
           "kind": {
             "enum": [
               "platform",
@@ -16437,6 +16973,41 @@
             "title": "Entry",
             "type": "string"
           },
+          "browser": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BrowserLookup"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "asset_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asset Id"
+          },
+          "asset_revision": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asset Revision"
+          },
           "license_basis": {
             "maxLength": 20000,
             "minLength": 1,
@@ -16457,13 +17028,13 @@
           }
         },
         "required": [
-          "asset_id",
-          "asset_revision",
           "kind",
           "source",
           "version",
           "digest",
           "entry",
+          "asset_id",
+          "asset_revision",
           "license_basis"
         ],
         "title": "FormalMethodSource",

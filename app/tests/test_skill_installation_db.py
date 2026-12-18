@@ -14,8 +14,7 @@ from app.interfaces.endpoints import capability_routes as routes
 
 
 class Source:
-    async def fetch(self, url, commit=None):
-        assert commit in (None, COMMIT)
+    async def fetch(self, url):
         return {
             "repository": "https://github.com/owner/repo",
             "commit": COMMIT,
@@ -35,12 +34,18 @@ async def test_preview_install_retry_then_remove_and_scope_rejection(db):
             yield svc
 
     app.dependency_overrides[routes.service] = configured
-    base = "/api/workbench/capabilities/skill-sources"
+    from uuid import uuid4
+
+    from skill_import_fixture import BASE as base
+
+    source_input = dict(kind="repository", url="https://github.com/owner/repo")
+    preview_id = str(uuid4())
+    endpoint = f"{base}/{preview_id}/confirm"
     async with AsyncClient(
         transport=ASGITransport(app), base_url="http://testserver"
     ) as http:
         preview = await http.post(
-            base + "/preview", json={"url": "https://github.com/owner/repo"}
+            base, json=dict(preview_id=preview_id, source=source_input)
         )
         assert preview.status_code == 200, preview.text
         source = preview.json()
@@ -53,15 +58,14 @@ async def test_preview_install_retry_then_remove_and_scope_rejection(db):
             (out / "source-preview.json").write_text(preview.text)
         candidate = source["candidates"][0]
         body = {
-            "request_id": "install-source-one",
-            "url": source["repository"],
-            "commit": source["commit"],
+            "operation_id": str(uuid4()),
+            "kind": "repository",
             "path": candidate["path"],
             "digest": candidate["digest"],
         }
-        tampered = await http.post(base + "/install", json={**body, "digest": "b" * 64})
+        tampered = await http.post(endpoint, json={**body, "digest": "b" * 64})
         assert tampered.status_code == 409
-        installed = await http.post(base + "/install", json=body)
+        installed = await http.post(endpoint, json=body)
         assert installed.status_code == 201, installed.text
         if os.environ.get("CAPABILITY_UI_OUT"):
             await asyncio.to_thread(
@@ -74,7 +78,7 @@ async def test_preview_install_retry_then_remove_and_scope_rejection(db):
         assert asset["detail"]["source"]["commit"] == COMMIT
         assert len(asset["detail"]["files"]) == 3
         assert "resources" not in asset["detail"]
-        again = await http.post(base + "/install", json=body)
+        again = await http.post(endpoint, json=body)
         assert again.json()["id"] == asset["id"]
         selection = (
             await http.get(f"/api/workbench/sessions/{sid}/capabilities")
@@ -113,8 +117,13 @@ async def test_preview_install_retry_then_remove_and_scope_rejection(db):
         )
         assert cannot_enable.status_code == 409
         # A fresh installation creates a new account asset while preserving old history.
+        second_id = str(uuid4())
+        second = await http.post(
+            base, json=dict(preview_id=second_id, source=source_input)
+        )
+        assert second.status_code == 200
         reinstall = await http.post(
-            base + "/install", json={**body, "request_id": "install-source-two"}
+            f"{base}/{second_id}/confirm", json={**body, "operation_id": str(uuid4())}
         )
         assert reinstall.status_code == 201 and reinstall.json()["id"] != asset["id"]
         original = (

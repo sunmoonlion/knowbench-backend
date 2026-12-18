@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 from httpx import AsyncClient
+from skill_import_fixture import install_example
 from test_capabilities_db import OTHER, OWNER, approval, prepared, service
 from test_workbench_ledger_db import db as db
 from test_workbench_routes import principal
@@ -19,7 +20,6 @@ from app.domain.workbench.capabilities import (
     DiscoveryUpdate,
     SelectionPut,
     SkillAction,
-    SkillCreate,
 )
 from app.domain.workbench.capability_contract import (
     Asset,
@@ -75,11 +75,10 @@ from app.domain.workbench.resource_permissions import (
     ResourceReceipt,
 )
 from app.domain.workbench.skill_installation import (
-    SkillInstall,
-    SkillSourcePreview,
-    SkillSourceRequest,
+    SkillConfirmation,
+    SkillPage,
+    SkillPreview,
 )
-from app.domain.workbench.skill_package import SkillPackageCreate
 from app.infrastructure.workbench.repository import WorkbenchRepository
 from app.interfaces.endpoints import capability_routes as routes
 from app.interfaces.http.middleware.auth import get_web_current_user
@@ -228,11 +227,9 @@ MODELS = (
     HistoricalSubmission,
     ReceiptAction,
     ConnectionRenew,
-    SkillCreate,
-    SkillPackageCreate,
-    SkillSourceRequest,
-    SkillSourcePreview,
-    SkillInstall,
+    SkillPreview,
+    SkillPage,
+    SkillConfirmation,
     SkillAction,
     SelectionPut,
     DiscoverySettings,
@@ -285,7 +282,7 @@ async def test_withdrawn_helper_disappears_from_active_gateway_and_cannot_read(
         _, _, sid = await seed(db)
         async with db() as session:
             svc = service(WorkbenchRepository(session), remote)
-            skill = await svc.create_skill(OWNER, package(), package=True)
+            skill = await install_example(svc, OWNER, package())
             from test_skill_package_db import select_skill
 
             await select_skill(svc, sid, skill)

@@ -20,7 +20,6 @@ from app.domain.workbench.capabilities import (  # noqa: E402
     DiscoveryUpdate,
     SelectionPut,
     SkillAction,
-    SkillCreate,
     digest,
     tool_key,
 )
@@ -88,11 +87,10 @@ from app.domain.workbench.resource_permissions import (  # noqa: E402
 from app.domain.workbench.skill_dependencies import public_skill_asset  # noqa: E402
 from app.domain.workbench.skill_execution import public_call  # noqa: E402
 from app.domain.workbench.skill_installation import (  # noqa: E402
-    SkillInstall,
-    SkillSourcePreview,
-    SkillSourceRequest,
+    SkillConfirmation,
+    SkillPage,
+    SkillPreview,
 )
-from app.domain.workbench.skill_package import SkillPackageCreate  # noqa: E402
 
 models = (
     ConnectionChange,
@@ -114,11 +112,9 @@ models = (
     HistoricalSubmission,
     ReceiptAction,
     ConnectionRenew,
-    SkillCreate,
-    SkillPackageCreate,
-    SkillSourceRequest,
-    SkillSourcePreview,
-    SkillInstall,
+    SkillPreview,
+    SkillPage,
+    SkillConfirmation,
     SkillAction,
     RefreshRequest,
     RefreshPage,
@@ -210,7 +206,9 @@ skill = {
             }
         ],
         "digest": "b" * 64,
-        "dependencies": [key],
+        "tool_requirements": [{"url": asset["detail"]["url"], "name": "send"}],
+        "imported_from": "written",
+        "display_name": "notice",
         "format": "instruction-markdown",
     },
     "created_at": now,

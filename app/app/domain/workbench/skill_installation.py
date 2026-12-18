@@ -8,10 +8,12 @@ import re
 import stat
 import zipfile
 import zlib
+from datetime import datetime
+from typing import Literal
 from urllib.parse import unquote, urlsplit
 
 import yaml
-from pydantic import Field, model_validator
+from pydantic import UUID4, Field, TypeAdapter, ValidationError, model_validator
 
 from app.domain.workbench.capabilities import CapabilityError, Strict
 from app.domain.workbench.method_capabilities import McpRequirement
@@ -54,7 +56,14 @@ def repository_parts(url: str) -> tuple[str, str, str | None, str]:
     return owner, repo, segments[3], path
 
 
-class SkillSourceRequest(Strict):
+class SkillSource(Strict):
+    repository: str
+    commit: str = Field(pattern=r"^[a-f0-9]{40}$")
+    path: str
+
+
+class RepositoryInput(Strict):
+    kind: Literal["repository"]
     url: str = Field(min_length=15, max_length=1000)
 
     @model_validator(mode="after")
@@ -63,83 +72,192 @@ class SkillSourceRequest(Strict):
         return self
 
 
-class SkillSource(Strict):
-    repository: str
-    commit: str = Field(pattern=r"^[a-f0-9]{40}$")
+class WrittenInput(Strict):
+    kind: Literal["written", "markdown"]
+    content: str = Field(min_length=1, max_length=65536, repr=False)
+
+    @model_validator(mode="after")
+    def instruction(self):
+        if (
+            len(self.content.encode()) > 65536
+            or "\x00" in self.content
+            or not self.content.strip()
+        ):
+            raise ValueError("SKILL.md must contain nonempty UTF-8 text up to 64 KiB")
+        return self
+
+
+class ArchiveInput(Strict):
+    kind: Literal["zip"]
+    archive_base64: str = Field(min_length=4, max_length=2796204, repr=False)
+
+
+class SkillPreview(Strict):
+    preview_id: UUID4
+    source: RepositoryInput | WrittenInput | ArchiveInput = Field(discriminator="kind")
+
+
+class SkillFile(Strict):
     path: str
+    size: int
+    sha256: str
+    media_type: str
 
 
 class SkillCandidate(Strict):
     path: str
-    name: str
-    description: str
+    name: str | None
+    description: str | None
+    version: str | None
     digest: str
-    files: int
-    has_scripts: bool
+    files: list[SkillFile]
+    scripts: list[str]
+    nested: list[str]
     instructions: str
+    requirements: list[McpRequirement]
 
 
-class SkillSourcePreview(Strict):
-    repository: str
-    commit: str
+class SkillPage(Strict):
+    preview_id: UUID4
+    kind: Literal["repository", "written", "markdown", "zip"]
+    repository: str | None
+    commit: str | None
+    expires_at: datetime
+    count: int
+    total: int
     candidates: list[SkillCandidate]
 
 
-class SkillInstall(SkillSourceRequest):
-    request_id: str = Field(min_length=8, max_length=128)
-    commit: str = Field(pattern=r"^[a-f0-9]{40}$")
+class SkillConfirmation(Strict):
+    operation_id: UUID4
+    kind: Literal["repository", "written", "markdown", "zip"]
     path: str = Field(max_length=500)
     digest: str = Field(pattern=r"^[a-f0-9]{64}$")
-    dependencies: list[str] = Field(default_factory=list, max_length=30)
-    tool_requirements: list[McpRequirement] = Field(
-        default_factory=list, max_length=30, exclude_if=lambda value: not value
-    )
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    description: str | None = Field(default=None, min_length=1, max_length=1000)
+    version: str | None = Field(default=None, min_length=1, max_length=50)
+    tool_requirements: list[McpRequirement] = Field(default_factory=list, max_length=30)
 
     @model_validator(mode="after")
-    def selected_directory(self):
+    def check(self):
         if self.path:
             canonical_path(self.path)
+        for value in (self.name, self.description, self.version):
+            if value is not None and (not value.strip() or "\x00" in value):
+                raise ValueError("Enter nonempty Skill metadata")
+        if len({(r.url, r.name) for r in self.tool_requirements}) != len(
+            self.tool_requirements
+        ):
+            raise ValueError("Duplicate Skill requirements")
         return self
 
 
-def metadata(content: str) -> tuple[str, str]:
-    lines = content.splitlines()
-    if not lines or lines[0].strip() != "---":
-        raise CapabilityError(
-            "Repository Skills require name and description in SKILL.md frontmatter"
+def metadata(content: str, *, repository: bool) -> dict:
+    lines = content.removeprefix("\ufeff").splitlines()
+    values = {}
+    if lines and lines[0].strip() == "---":
+        end = next(
+            (i for i, line in enumerate(lines[1:], 1) if line.strip() == "---"), None
         )
-    end = next(
-        (i for i, line in enumerate(lines[1:], 1) if line.strip() == "---"), None
-    )
-    if end is None:
-        raise CapabilityError("Invalid SKILL.md frontmatter")
-    header = "\n".join(lines[1:end])
+        if end is None:
+            raise CapabilityError("Invalid SKILL.md frontmatter")
+        header = "\n".join(lines[1:end])
+        try:
+            depth = 0
+            for index, event in enumerate(yaml.parse(header)):
+                if isinstance(event, (yaml.SequenceStartEvent, yaml.MappingStartEvent)):
+                    depth += 1
+                elif isinstance(event, (yaml.SequenceEndEvent, yaml.MappingEndEvent)):
+                    depth -= 1
+                if index > 2000 or depth > 20 or isinstance(event, yaml.AliasEvent):
+                    raise CapabilityError("Skill metadata exceeds structural limits")
+            node = yaml.compose(header, Loader=yaml.SafeLoader)
+            if node is not None and (
+                not isinstance(node, yaml.MappingNode)
+                or len(
+                    {
+                        key.value
+                        for key, _ in node.value
+                        if isinstance(key, yaml.ScalarNode)
+                        and key.tag == "tag:yaml.org,2002:str"
+                    }
+                )
+                != len(node.value)
+            ):
+                raise CapabilityError("Use distinct text fields in Skill metadata")
+            values = yaml.safe_load(header) or {}
+        except (yaml.YAMLError, RecursionError, ValueError) as exc:
+            raise CapabilityError("Invalid Skill metadata") from exc
+
+    def field(key, limit):
+        value = values.get(key)
+        if value is None:
+            return None
+        if key == "version" and type(value) in (int, float):
+            value = str(value)
+        if not isinstance(value, str) or len(value.strip()) > limit or "\x00" in value:
+            raise CapabilityError(f"Invalid Skill {key}")
+        return value.strip() or None
+
+    name = field("name", 100)
+    if repository and (not name or not TECHNICAL_NAME.fullmatch(name)):
+        raise CapabilityError("Repository SKILL.md requires a valid technical name")
     try:
-        depth = 0
-        for index, event in enumerate(yaml.parse(header)):
-            if isinstance(event, (yaml.SequenceStartEvent, yaml.MappingStartEvent)):
-                depth += 1
-            elif isinstance(event, (yaml.SequenceEndEvent, yaml.MappingEndEvent)):
-                depth -= 1
-            if index > 2000 or depth > 20 or isinstance(event, yaml.AliasEvent):
-                raise CapabilityError("Skill metadata exceeds structural limits")
-        values = yaml.safe_load(header)
-    except (yaml.YAMLError, RecursionError) as exc:
-        raise CapabilityError("Invalid Skill metadata") from exc
-    name, description = (
-        (values.get("name"), values.get("description"))
-        if isinstance(values, dict)
-        else (None, None)
-    )
-    if not isinstance(name, str) or not re.fullmatch(
-        r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", name
-    ):
-        raise CapabilityError(
-            "Skill name must use letters, digits, hyphens or underscores"
+        requirements = TypeAdapter(list[McpRequirement]).validate_python(
+            values.get("tool_requirements", [])
         )
-    if not isinstance(description, str) or not 1 <= len(description.strip()) <= 1000:
-        raise CapabilityError("Skill description must contain 1–1000 characters")
-    return name, description.strip()
+    except ValidationError as exc:
+        raise CapabilityError("Invalid declared Skill dependencies") from exc
+    if len(requirements) > 30 or len({(r.url, r.name) for r in requirements}) != len(
+        requirements
+    ):
+        raise CapabilityError("Invalid declared Skill dependencies")
+    return dict(
+        name=name,
+        description=field("description", 1000),
+        version=field("version", 50),
+        requirements=[r.model_dump() for r in requirements],
+    )
+
+
+TECHNICAL_NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}")
+
+
+def candidate(package: dict, *, path: str = "", repository=False) -> dict:
+    instructions = package["resources"]["SKILL.md"].decode("utf-8")
+    paths = sorted(package["resources"])
+    return SkillCandidate(
+        path=path,
+        **metadata(instructions, repository=repository),
+        digest=package["digest"],
+        files=package["files"],
+        instructions=instructions,
+        scripts=[
+            p
+            for p in paths
+            if p.startswith("scripts/")
+            or p.lower().endswith(
+                (
+                    ".py",
+                    ".sh",
+                    ".exe",
+                    ".bat",
+                    ".cmd",
+                    ".ps1",
+                    ".js",
+                    ".mjs",
+                    ".ts",
+                    ".vbs",
+                    ".com",
+                    ".dll",
+                    ".rb",
+                    ".jar",
+                    ".wasm",
+                )
+            )
+        ],
+        nested=[p for p in paths if p.casefold().endswith("/skill.md")],
+    ).model_dump()
 
 
 def repository_packages(
@@ -163,6 +281,10 @@ def repository_packages(
                 roots.add(root)
                 if entry.is_dir():
                     continue
+                if not path:
+                    raise CapabilityError(
+                        "Repository entries must be below the repository root"
+                    )
                 if path in names:
                     raise CapabilityError("Duplicate repository path")
                 names[path] = entry
@@ -225,23 +347,8 @@ def repository_packages(
                         "Skill previews exceed 8 MiB; use a specific directory URL"
                     )
                 package = unpack_skill(encoded)
-                name, description = metadata(package["content"])
                 result.append(
-                    (
-                        {
-                            "path": directory,
-                            "name": name,
-                            "description": description,
-                            "digest": package["digest"],
-                            "files": count,
-                            "has_scripts": any(
-                                f["path"].startswith("scripts/")
-                                for f in package["files"]
-                            ),
-                            "instructions": package["content"],
-                        },
-                        encoded,
-                    )
+                    (candidate(package, path=directory, repository=True), encoded)
                 )
             return result
     except (

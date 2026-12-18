@@ -23,7 +23,7 @@ from app.domain.workbench.resource_delegation import (
     ResourceAuthorityRef,
 )
 from app.domain.workbench.skill_dependencies import SkillDependency
-from app.domain.workbench.skill_installation import SkillSource
+from app.domain.workbench.skill_installation import SkillFile, SkillSource
 
 
 class Tool(Strict):
@@ -60,20 +60,18 @@ class ConnectionDetail(Strict):
     revocation: str | None = None
 
 
-class SkillFile(Strict):
-    path: str
-    size: int
-    sha256: str
-    media_type: str
+class InstalledRequirement(McpRequirement):
+    connection_id: UUID | None = None
 
 
 class SkillDetail(Strict):
     source: SkillSource | None = None
+    display_name: str | None = None
+    imported_from: Literal["repository", "markdown", "written", "zip"] | None = None
     description: str
     version: str
     digest: str
-    dependencies: list[str]
-    tool_requirements: list[McpRequirement] = Field(default_factory=list)
+    tool_requirements: list[InstalledRequirement] = Field(default_factory=list)
     dependency_status: list[SkillDependency] = Field(default_factory=list)
     format: Literal["instruction-markdown", "skill-package-zip"]
     files: list[SkillFile] = Field(default_factory=list)

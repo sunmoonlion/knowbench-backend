@@ -8,6 +8,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from skill_import_fixture import Example, install_example
 from test_capabilities_db import OWNER, service
 from test_formal_method_admission_db import setup
 from test_formal_method_routes import validation_body
@@ -15,7 +16,7 @@ from test_source_licenses import license_record
 from test_workbench_ledger_db import db as db
 
 from app.application.workbench.formal_methods import FormalMethods
-from app.domain.workbench.capabilities import CapabilityError, SkillAction, SkillCreate
+from app.domain.workbench.capabilities import CapabilityError, SkillAction
 from app.domain.workbench.errors import NotFound
 from app.domain.workbench.formal_adapter import host_kind, retained_registration
 from app.domain.workbench.formal_execution import validate_values
@@ -24,6 +25,7 @@ from app.domain.workbench.formal_method_admission_generated import (
 )
 from app.domain.workbench.instruction_requests import instruction_job
 from app.domain.workbench.pricing import Price, cost_of, usage_of
+from app.domain.workbench.skill_installation import WrittenInput
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
 PROBES = Path(__file__).resolve().parents[1] / "scripts/probes"
@@ -60,14 +62,14 @@ async def install(db, *, registered=False, review_fixture=False):
             )
             source = SceneRegistry.direct_source(asset).model_dump(mode="json")
         else:
-            asset = await service(repo).create_skill(
+            asset = await install_example(
+                service(repo),
                 OWNER,
-                SkillCreate(
-                    request_id="instruction-rehearsal",
+                Example(
+                    source=WrittenInput(kind="written", content=ENTRY),
                     name="Summary",
                     description="Synthetic test",
                     version="1",
-                    content=ENTRY,
                 ),
             )
             source = next(

@@ -177,17 +177,21 @@
         "revision": 1,
         "status": "active",
         "detail": {
+          "display_name": "notice",
+          "imported_from": "written",
           "description": "Write a notice",
           "version": "1",
           "digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-          "dependencies": [
-            "c_11111111111141118111111111111111_27ce1d1bf4270020"
+          "tool_requirements": [
+            {
+              "url": "https://tools.example.test/mcp",
+              "name": "send"
+            }
           ],
           "dependency_status": [
             {
               "service_url": "https://tools.example.test/mcp",
               "tool_name": "send",
-              "legacy_tool_key": "c_11111111111141118111111111111111_27ce1d1bf4270020",
               "status": "selected",
               "candidates": [
                 {
@@ -1001,13 +1005,13 @@
       "execution_kind": "formal_probe",
       "source_asset_id": null,
       "registered_source": {
-        "asset_id": null,
-        "asset_revision": null,
         "kind": "service_function",
         "source": "knowbase",
         "version": "1",
         "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "entry": "read_method_input",
+        "asset_id": null,
+        "asset_revision": null,
         "license_basis": "author_grant"
       },
       "selection_revision": 1,
@@ -1060,13 +1064,13 @@
       "execution_kind": "formal_function",
       "source_asset_id": null,
       "registered_source": {
-        "asset_id": null,
-        "asset_revision": null,
         "kind": "service_function",
         "source": "knowbase",
         "version": "1",
         "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "entry": "read_method_input",
+        "asset_id": null,
+        "asset_revision": null,
         "license_basis": "author_grant"
       }
     }
@@ -1209,18 +1213,22 @@
         "status": "active",
         "detail": {
           "source": null,
+          "display_name": "notice",
+          "imported_from": "written",
           "description": "Write a notice",
           "version": "1",
           "digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-          "dependencies": [
-            "c_11111111111141118111111111111111_27ce1d1bf4270020"
+          "tool_requirements": [
+            {
+              "url": "https://tools.example.test/mcp",
+              "name": "send",
+              "connection_id": null
+            }
           ],
-          "tool_requirements": [],
           "dependency_status": [
             {
               "service_url": "https://tools.example.test/mcp",
               "tool_name": "send",
-              "legacy_tool_key": "c_11111111111141118111111111111111_27ce1d1bf4270020",
               "status": "selected",
               "candidates": [
                 {
@@ -1567,18 +1575,22 @@
         "status": "active",
         "detail": {
           "source": null,
+          "display_name": "notice",
+          "imported_from": "written",
           "description": "Write a notice",
           "version": "1",
           "digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-          "dependencies": [
-            "c_11111111111141118111111111111111_27ce1d1bf4270020"
+          "tool_requirements": [
+            {
+              "url": "https://tools.example.test/mcp",
+              "name": "send",
+              "connection_id": null
+            }
           ],
-          "tool_requirements": [],
           "dependency_status": [
             {
               "service_url": "https://tools.example.test/mcp",
               "tool_name": "send",
-              "legacy_tool_key": "c_11111111111141118111111111111111_27ce1d1bf4270020",
               "status": "selected",
               "candidates": [
                 {

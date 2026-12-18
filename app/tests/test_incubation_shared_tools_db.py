@@ -8,6 +8,7 @@ import httpx
 import pytest
 from formal_plan_support import advance, freeze, setup_plan
 from formal_recursive_support import accept_request, parent_request, register_completed
+from skill_import_fixture import install_example
 from test_capabilities_db import body, service
 from test_formal_execution_db import approve
 from test_source_licenses import license_record
@@ -258,16 +259,10 @@ async def test_shared_script_uses_consumers_verified_package_and_meter(db):
     async with db() as sql:
         repo = WorkbenchRepository(sql)
         await original(repo).formal_sources.register(pub, caller="knowlab")
-        asset = await service(repo).create_skill(
+        asset = await install_example(
+            service(repo),
             OTHER,
-            package().model_copy(
-                update={
-                    "archive_base64": archive(
-                        {"calculate.py": SOURCE, "SKILL.md": "Run"}
-                    )
-                }
-            ),
-            package=True,
+            package(archive({"calculate.py": SOURCE, "SKILL.md": "Run"})),
         )
         local = next(
             x

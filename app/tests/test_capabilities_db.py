@@ -11,6 +11,7 @@ import pytest
 from connection_change_fixture import confirm
 from cryptography.fernet import Fernet
 from operation_defaults_fixture import choose_defaults
+from skill_import_fixture import Example, install_example
 from sqlalchemy import text
 from test_workbench_ledger_db import OTHER, OWNER, seed
 from test_workbench_ledger_db import db as db
@@ -26,7 +27,6 @@ from app.domain.workbench.capabilities import (
     ConnectionCreate,
     SelectionPut,
     SkillAction,
-    SkillCreate,
     tool_key,
 )
 from app.domain.workbench.errors import (
@@ -35,6 +35,7 @@ from app.domain.workbench.errors import (
     StaleStateVersion,
 )
 from app.domain.workbench.mcp_refresh import RefreshRequest
+from app.domain.workbench.skill_installation import WrittenInput
 from app.domain.workbench.tool_operations import McpOperation, ResourceBinding
 from app.domain.workbench.tool_registry import ToolRegistration
 from app.infrastructure.workbench.repository import WorkbenchRepository
@@ -184,15 +185,15 @@ async def test_selection_conflicts_dependencies_disabled_revision_and_method_bou
     sid, a, key, token, remote = await prepared(db)
     async with db() as s:
         svc = service(WorkbenchRepository(s), remote)
-        skill = await svc.create_skill(
+        skill = await install_example(
+            svc,
             OWNER,
-            SkillCreate(
-                request_id="skill-request-1",
+            Example(
+                source=WrittenInput(kind="written", content="SKILL_SENTINEL"),
                 name="notice",
                 description="Notice",
                 version="1",
-                content="SKILL_SENTINEL",
-                dependencies=[key],
+                tool_requirements=[dict(url=URL, name="send")],
             ),
         )
         selection = await svc.selection(OWNER, sid)
@@ -598,14 +599,16 @@ async def test_new_runner_closes_persisted_scope_without_in_memory_scope(
     async with db() as s:
         repo = WorkbenchRepository(s)
         svc = service(repo, remote)
-        skill = await svc.create_skill(
+        skill = await install_example(
+            svc,
             OWNER,
-            SkillCreate(
-                request_id="restart-skill",
+            Example(
+                source=WrittenInput(
+                    kind="written", content="BODY_MUST_NOT_BE_READ_AFTER_COMPLETION"
+                ),
                 name="restart",
                 description="Restart fixture",
                 version="1",
-                content="BODY_MUST_NOT_BE_READ_AFTER_COMPLETION",
             ),
         )
         selected = await svc.selection(OWNER, sid)

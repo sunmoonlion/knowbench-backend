@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
+from skill_import_fixture import install_example
 from sqlalchemy import text
 from test_capabilities_db import OPERATION, body, service
 from test_source_licenses import license_record
@@ -431,11 +432,7 @@ async def reviewed_skill_fixture(db, kind):
     )
     async with db() as session:
         repo = WorkbenchRepository(session)
-        asset = await service(repo).create_skill(
-            OWNER,
-            package().model_copy(update={"archive_base64": archive(raw)}),
-            package=True,
-        )
+        asset = await install_example(service(repo), OWNER, package(archive(raw)))
         unsigned = next(
             x
             for x in (await FormalMethods(repo).sources("author"))["items"]

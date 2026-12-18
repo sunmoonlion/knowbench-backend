@@ -1,6 +1,6 @@
 from copy import deepcopy
 
-from app.domain.workbench.capabilities import SkillCreate, tool_key
+from app.domain.workbench.capabilities import tool_key
 from app.domain.workbench.skill_dependencies import skill_dependencies
 
 URL = "https://mail.example.test/mcp"
@@ -35,24 +35,17 @@ def test_portable_requirements_do_not_bind_accounts_or_select_tools():
     assert assets == before
 
 
-def test_legacy_dependency_never_switches_accounts_on_disconnect():
-    skill = {"detail": {"dependencies": [tool_key("work", "send")]}}
+def test_bound_dependency_never_switches_accounts_on_disconnect():
+    skill = {
+        "detail": {
+            "tool_requirements": [dict(url=URL, name="send", connection_id="work")]
+        }
+    }
     assets = [account("work", "disconnected"), account("personal")]
     dependency = skill_dependencies(skill, assets, [tool_key("personal", "send")])[0]
     assert dependency["status"] == "connection_inactive"
     assert [c["connection_id"] for c in dependency["candidates"]] == ["work"]
     assert skill_dependencies(skill, assets[1:])[0]["status"] == "connection_required"
-
-
-def test_empty_extension_preserves_legacy_install_request_digest_input():
-    skill = SkillCreate(
-        request_id="install-test",
-        name="notice",
-        description="Notice",
-        version="1",
-        content="Read first",
-    )
-    assert "tool_requirements" not in skill.model_dump()
 
 
 def test_method_scope_covers_installation_dependencies_without_granting_permissions():
