@@ -13,7 +13,7 @@ from app.application.errors.exceptions import (
 from app.domain.security.staff_policy import VERSION
 from app.domain.workbench.capabilities import digest
 from app.infrastructure.workbench.mcp_discovery import stage_page, staged_operations
-from app.infrastructure.workbench.mcp_intake import OPS, actor, independent, one
+from app.infrastructure.workbench.mcp_intake import OPS, REVIEW, actor, independent, one
 from core.config import get_settings
 
 
@@ -390,3 +390,49 @@ async def personal_services(db, owner, *, lock=False):
         for r in rows
         if state(candidates[r.service_id], r) == "ready"
     }
+
+
+async def reviewed_operations(
+    db,
+    staff,
+    settings,
+    service_id,
+    *,
+    revision,
+    q="",
+    offset=0,
+    body=None,
+    check_staff=None,
+):
+    """Integration reviewers maintain public definitions independently of intake decisions."""
+    from app.application.workbench.public_operations import complete_public, page
+    from app.domain.workbench.errors import WorkbenchError
+    from app.infrastructure.workbench.repository import WorkbenchRepository
+
+    who = actor(staff, admin=True)
+    if staff.roles != (REVIEW,):
+        raise ForbiddenError()
+    spec = registry(settings).get(service_id)
+    if not spec:
+        raise NotFoundError()
+    repo = WorkbenchRepository(db, operations=settings.workbench_capability_operations)
+    try:
+        async with repo.transaction(independent=True):
+            if not body:
+                return await page(
+                    repo, repo.default_catalog, spec, revision, None, q, offset
+                )
+            if state(spec, await latest(db, spec, lock=True)) != "ready":
+                raise NotFoundError()
+            _, tools = await complete_public(repo, spec, revision, body.basis)
+            if not any(
+                tool["name"] == body.name and digest(tool) == body.descriptor_digest
+                for tool in tools
+            ):
+                raise NotFoundError()
+            if not check_staff or await check_staff() != staff:
+                raise ForbiddenError()
+            proof = digest(["reviewer", spec.fingerprint, body.model_dump(mode="json")])
+            return await repo.save_wording(spec, None, who, body, "reviewer", proof)
+    except WorkbenchError as exc:
+        raise AppException(code=exc.code, status_code=exc.http_status) from exc

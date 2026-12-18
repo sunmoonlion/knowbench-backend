@@ -35,6 +35,19 @@ async def stage_page(db, spec, attempt, number, batch, cursor):
     )
     if not batch:
         return
+    entries = await retain_contracts(db, spec, batch)
+    await db.execute(
+        text("""INSERT INTO workbench_mcp_definitions
+          (discovery_id,page_number,service_id,environment,native_name,descriptor_digest)
+          VALUES (:run,:page,:service,:env,:name,:digest)"""),
+        [dict(item, run=attempt, page=number) for item in entries],
+    )
+
+
+async def retain_contracts(db, spec, batch):
+    """Store exact definitions for both complete account results and paged discovery."""
+    if not batch:
+        return []
     definitions = sorted(
         (ToolRegistration.discover("mcp", spec.url, item) for item in batch),
         key=lambda t: t.name,
@@ -43,8 +56,6 @@ async def stage_page(db, spec, attempt, number, batch, cursor):
         dict(
             service=spec.service_id,
             env=spec.environment,
-            run=attempt,
-            page=number,
             name=d.name,
             digest=d.descriptor_digest,
             descriptor=d.descriptor_json,
@@ -58,12 +69,7 @@ async def stage_page(db, spec, attempt, number, batch, cursor):
           ON CONFLICT DO NOTHING"""),
         entries,
     )
-    await db.execute(
-        text("""INSERT INTO workbench_mcp_definitions
-          (discovery_id,page_number,service_id,environment,native_name,descriptor_digest)
-          VALUES (:run,:page,:service,:env,:name,:digest)"""),
-        entries,
-    )
+    return entries
 
 
 async def staged_operations(db, attempt):

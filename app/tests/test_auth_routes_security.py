@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
+from starlette.routing import Route
 
 import app.interfaces.http.admin.auth as admin_auth
 import app.interfaces.http.middleware.auth as auth_middleware
@@ -195,7 +196,7 @@ async def test_only_current_selected_job_can_enqueue_ping(
 
 
 def test_admin_has_no_signup_and_web_has_signup_and_continue() -> None:
-    paths = {route.path for route in app.routes}
+    paths = {route.path for route in app.routes if isinstance(route, Route)}
     assert "/api/auth/admin/signup" not in paths
     assert "/api/auth/web/signup" in paths
     assert "/api/auth/web/continue" in paths
@@ -365,6 +366,11 @@ async def test_staff_operations_does_not_inherit_review_access(monkeypatch):
         assert (
             await client.get("/api/admin/v1/mcp-requests?queue=mine")
         ).status_code == 403
+        operations = "/api/admin/v1/mcp-requests/registry/00000000-0000-4000-8000-000000000001/operations"
+        assert (await client.get(operations, params={"revision": 1})).status_code == 403
+        assert (
+            await client.post(operations + "/labels", headers=headers, json={})
+        ).status_code == 403
         jobs[:] = ["knowbench.integration"]
         assert (await client.post(ping, headers=headers)).status_code == 403
 
@@ -418,7 +424,7 @@ async def test_concurrent_staff_switch_preserves_expiry_and_rejects_stale_form(
     ):
         assert await connection.set(key, before.model_dump_json(), nx=True, ex=90)
         try:
-            expiry = await connection.pexpiretime(key)
+            expiry = await connection.execute_command("PEXPIRETIME", key)
             client.cookies.set(profile.session_cookie_name, sid)
 
             async def submit(job, version=VERSION):
@@ -441,7 +447,7 @@ async def test_concurrent_staff_switch_preserves_expiry_and_rejects_stale_form(
             assert saved.selected_job == (OPS, OTHER)[codes.index(204)]
             assert saved.staff_version == VERSION
             assert saved.csrf_token != before.csrf_token
-            assert await connection.pexpiretime(key) == expiry
+            assert await connection.execute_command("PEXPIRETIME", key) == expiry
             assert (await submit(OPS)).status_code == 409
             cleared = await asyncio.gather(
                 *(staff_session.store_selection(sid, saved, None) for _ in range(4))
@@ -449,7 +455,7 @@ async def test_concurrent_staff_switch_preserves_expiry_and_rejects_stale_form(
             assert all(item == cleared[0] for item in cleared)
             assert cleared[0].csrf_token != saved.csrf_token
             assert cleared[0].selected_job is None
-            assert await connection.pexpiretime(key) == expiry
+            assert await connection.execute_command("PEXPIRETIME", key) == expiry
             await connection.delete(key)
             assert (await submit(OPS)).status_code == 401
             assert not await connection.exists(key)

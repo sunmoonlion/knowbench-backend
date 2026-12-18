@@ -20,30 +20,53 @@ async def personal_page(svc, owner, service_id, revision, basis, q, offset):
     spec = (await svc.repo.personal_mcp_services(owner)).get(service_id)
     if not spec:
         raise NotFound("Service unavailable")
-    row = (await svc.repo.public_mcp_listings([spec])).get(service_id)
+    return await page(svc.repo, svc.operations, spec, revision, basis, q, offset)
+
+
+async def complete_public(repo, spec, revision, basis):
+    row = (await repo.public_mcp_listings([spec])).get(spec.service_id)
     if not row or row["status"] != "complete":
         raise NotFound("No public operations")
-    if revision != spec.revision or row["content_digest"] != basis:
+    if revision != spec.revision or (
+        basis is not None and row["content_digest"] != basis
+    ):
         raise StaleStateVersion("The public listing changed. Check the service again.")
-    tools = await svc.repo.staged_operations(row["id"])
-    if tools is None or len(tools) != row["count"] or fingerprint(tools) != basis:
+    tools = await repo.staged_operations(row["id"])
+    if (
+        tools is None
+        or len(tools) != row["count"]
+        or fingerprint(tools) != row["content_digest"]
+    ):
         raise StaleStateVersion("The public listing is incomplete")
+    return row, tools
+
+
+async def page(repo, operations, spec, revision, basis, q, offset):
+    from app.application.workbench.operation_labels import reference
+
+    row, tools = await complete_public(repo, spec, revision, basis)
+    labels = await repo.label_views(
+        None, [reference(spec, row, tool["name"], digest(tool)) for tool in tools]
+    )
     term = q.strip().casefold()
-    matches = sorted(
-        (
-            t
-            for t in tools
-            if not term
-            or term in t["name"].casefold()
-            or term in t["description"].casefold()
-        ),
-        key=lambda t: (t["name"].casefold(), t["name"]),
+
+    def matches(tool):
+        if not term:
+            return True
+        fields = [tool["name"], tool["description"]]
+        label = labels.get(tool["name"])
+        if label and label.wording:
+            fields.extend(label.wording.model_dump().values())
+        return any(term in field.casefold() for field in fields)
+
+    matches_list = sorted(
+        filter(matches, tools), key=lambda tool: (tool["name"].casefold(), tool["name"])
     )
     items = []
-    for tool in matches[offset : offset + 10]:
+    for tool in matches_list[offset : offset + 10]:
         proof = digest(tool)
         try:
-            policy = svc.operations.require_source(spec.url, tool["name"], proof)
+            policy = operations.require_source(spec.url, tool["name"], proof)
         except CapabilityError:
             reviewed = None
         else:
@@ -53,12 +76,19 @@ async def personal_page(svc, owner, service_id, revision, basis, q, offset):
                 version=policy.version,
                 effect=policy.effect,
             )
-        items.append(dict(**tool, descriptor_digest=proof, reviewed=reviewed))
+        items.append(
+            dict(
+                **tool,
+                label=labels.get(tool["name"]),
+                descriptor_digest=proof,
+                reviewed=reviewed,
+            )
+        )
     return dict(
-        service_id=service_id,
+        service_id=spec.service_id,
         revision=revision,
         listing=listing_summary(row),
         items=items,
-        total=len(matches),
+        total=len(matches_list),
         offset=offset,
     )

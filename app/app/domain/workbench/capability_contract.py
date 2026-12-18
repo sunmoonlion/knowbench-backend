@@ -18,6 +18,7 @@ from app.domain.workbench.method_capabilities import (
     McpRequirement,
     MethodCapabilities,
 )
+from app.domain.workbench.operation_labels import Label
 from app.domain.workbench.platform_skills import PlatformOffer, PlatformPin
 from app.domain.workbench.registry_sources import RegisteredSource
 from app.domain.workbench.resource_delegation import (
@@ -162,6 +163,7 @@ class ReviewedOperation(Strict):
 
 
 class PublicOperation(Tool):
+    label: Label | None = None
     descriptor_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
     reviewed: ReviewedOperation | None
 
@@ -199,6 +201,7 @@ class DependencyOption(Strict):
 
 
 class OperationEvidence(Strict):
+    label: Label | None = None
     browser: BrowserScope | None = None
     local: LocalScope | None = None
     descriptor_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
@@ -223,6 +226,7 @@ class InstallationView(Strict):
 
 
 class AvailableTool(Tool):
+    label: Label | None = None
     browser: BrowserScope | None = None
     local: LocalScope | None = None
     key: str

@@ -96,6 +96,11 @@ class SceneRegistry:
             owner = await self.methods._owner(subject)
             assets = await self.repo.capability_assets(owner)
             now = self.methods.now()
+            from app.application.workbench.operation_labels import account_labels
+            from app.domain.workbench.capabilities import tool_key
+
+            labels = await account_labels(self.repo, owner, assets)
+            captions = {}
             candidates = []
             lookups = set()
             for asset in assets:
@@ -109,6 +114,14 @@ class SceneRegistry:
                         if src in lookups:
                             continue
                         lookups.add(src)
+                    if src.kind == "mcp":
+                        caption = labels.get(tool_key(asset["id"], src.entry))
+                        if (
+                            caption
+                            and caption.wording
+                            and (not src.lookup or caption.audience == "public")
+                        ):
+                            captions[len(candidates)] = caption.wording.model_dump()
                     candidates.append(src)
             candidates.extend(
                 self.direct_source(row)
@@ -141,7 +154,11 @@ class SceneRegistry:
                             license_basis=bases[key],
                         )
                     )
-            return {"items": [src.model_dump(mode="json") for src in candidates]}
+            # Presentation accompanies this exact listing only, never a frozen source.
+            return {
+                "items": [src.model_dump(mode="json") for src in candidates],
+                "labels": [captions.get(i) for i in range(len(candidates))],
+            }
 
     async def category_matches(self, subject, terms):
         from app.domain.workbench.errors import KnowbotUnavailable

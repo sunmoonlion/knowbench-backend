@@ -13,12 +13,6 @@ b = Path(__file__).resolve().parents[1]
 f = args.consumer
 sys.path.insert(0, str(b))
 from app.domain.workbench.capabilities import (  # noqa: E402
-    ActionDecision,
-    ConnectionCreate,
-    ConnectionRenew,
-    DiscoverySettings,
-    DiscoveryUpdate,
-    LinkControl,
     SelectionPut,
     digest,
     tool_key,
@@ -31,128 +25,25 @@ from app.domain.workbench.capability_contract import (  # noqa: E402
     PublicOperations,
     Selection,
 )
-from app.domain.workbench.connection_changes import (  # noqa: E402
-    ConnectionChange,
-    ConnectionPreview,
-    ConnectionReceipt,
-)
-from app.domain.workbench.connection_oauth import OAuthStart  # noqa: E402
-from app.domain.workbench.connection_setup import (  # noqa: E402
-    ConnectionResult,
-    ConnectionResults,
-)
-from app.domain.workbench.external_history import (  # noqa: E402
-    HistoricalAccounts,
-    HistoricalSubmission,
-    HistoricalSubmissions,
-    ReceiptAction,
-)
 from app.domain.workbench.formal_method_calls import (  # noqa: E402
     FormalMethodCatalogResponse,
     FormalMethodInvocation,
     FormalMethodInvocations,
 )
-from app.domain.workbench.mcp_refresh import (  # noqa: E402
-    RefreshPage,
-    RefreshReceipt,
-    RefreshRequest,
-)
-from app.domain.workbench.operation_defaults import (  # noqa: E402
-    DefaultChange,
-    DefaultReceipt,
-    OperationDefaults,
-)
-from app.domain.workbench.operation_needs import (  # noqa: E402
-    OperationDecision,
-    OperationNeed,
-    OperationNeeds,
-    OperationStop,
-)
 from app.domain.workbench.read_approvals import (  # noqa: E402
-    ReadApproval,
     ReadWithdrawal,
-    ReadWithdrawalReceipt,
 )
 from app.domain.workbench.resource_delegation import ResourceDelegation  # noqa: E402
-from app.domain.workbench.resource_handoffs import (  # noqa: E402
-    HandoffChoice,
-    HandoffReceipt,
-    HandoffRequest,
-)
 from app.domain.workbench.resource_permissions import (  # noqa: E402
     ResourceDecision,
-    ResourcePage,
-    ResourceReceipt,
-)
-from app.domain.workbench.skill_changes import (  # noqa: E402
-    SkillChange,
-    SkillImpact,
-    SkillReceipt,
 )
 from app.domain.workbench.skill_dependencies import public_skill_asset  # noqa: E402
 from app.domain.workbench.skill_execution import public_call  # noqa: E402
-from app.domain.workbench.skill_installation import (  # noqa: E402
-    SkillConfirmation,
-    SkillPage,
-    SkillPreview,
-)
+from scripts.capability_models import MODELS  # noqa: E402
 
-models = (
-    ConnectionChange,
-    ConnectionReceipt,
-    ConnectionPreview,
-    ConnectionResult,
-    ConnectionResults,
-    ConnectionCreate,
-    OAuthStart,
-    OperationDecision,
-    OperationNeed,
-    OperationNeeds,
-    OperationStop,
-    HandoffRequest,
-    HandoffChoice,
-    HandoffReceipt,
-    HistoricalAccounts,
-    HistoricalSubmissions,
-    HistoricalSubmission,
-    ReceiptAction,
-    ConnectionRenew,
-    SkillPreview,
-    SkillPage,
-    SkillConfirmation,
-    SkillImpact,
-    SkillChange,
-    SkillReceipt,
-    RefreshRequest,
-    RefreshPage,
-    RefreshReceipt,
-    SelectionPut,
-    DiscoverySettings,
-    DiscoveryUpdate,
-    OperationDefaults,
-    DefaultChange,
-    DefaultReceipt,
-    ActionDecision,
-    LinkControl,
-    ReadApproval,
-    ReadWithdrawal,
-    ReadWithdrawalReceipt,
-    ResourcePage,
-    ResourceDecision,
-    ResourceReceipt,
-    Asset,
-    InstallationView,
-    PublicOperations,
-    Selection,
-    Call,
-    Calls,
-    FormalMethodCatalogResponse,
-    FormalMethodInvocation,
-    FormalMethodInvocations,
-)
 (b / "contracts/capabilities-v1.json").write_text(
     json.dumps(
-        {m.__name__: m.model_json_schema() for m in models},
+        {m.__name__: m.model_json_schema() for m in MODELS},
         ensure_ascii=False,
         indent=2,
     )

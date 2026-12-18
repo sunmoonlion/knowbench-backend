@@ -1,4 +1,234 @@
 {
+  "Correction": {
+    "$defs": {
+      "Wording": {
+        "additionalProperties": false,
+        "properties": {
+          "title": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          },
+          "purpose": {
+            "maxLength": 280,
+            "title": "Purpose",
+            "type": "string"
+          },
+          "category": {
+            "maxLength": 80,
+            "title": "Category",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "purpose",
+          "category"
+        ],
+        "title": "Wording",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "operation_id": {
+        "format": "uuid",
+        "title": "Operation Id",
+        "type": "string"
+      },
+      "name": {
+        "maxLength": 128,
+        "minLength": 1,
+        "title": "Name",
+        "type": "string"
+      },
+      "descriptor_digest": {
+        "pattern": "^[a-f0-9]{64}$",
+        "title": "Descriptor Digest",
+        "type": "string"
+      },
+      "revision": {
+        "minimum": 1,
+        "title": "Revision",
+        "type": "integer"
+      },
+      "label_revision": {
+        "minimum": 0,
+        "title": "Label Revision",
+        "type": "integer"
+      },
+      "wording": {
+        "$ref": "#/$defs/Wording"
+      }
+    },
+    "required": [
+      "operation_id",
+      "name",
+      "descriptor_digest",
+      "revision",
+      "label_revision",
+      "wording"
+    ],
+    "title": "Correction",
+    "type": "object"
+  },
+  "Label": {
+    "$defs": {
+      "Wording": {
+        "additionalProperties": false,
+        "properties": {
+          "title": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          },
+          "purpose": {
+            "maxLength": 280,
+            "title": "Purpose",
+            "type": "string"
+          },
+          "category": {
+            "maxLength": 80,
+            "title": "Category",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "purpose",
+          "category"
+        ],
+        "title": "Wording",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "audience": {
+        "enum": [
+          "public",
+          "personal"
+        ],
+        "title": "Audience",
+        "type": "string"
+      },
+      "revision": {
+        "minimum": 0,
+        "title": "Revision",
+        "type": "integer"
+      },
+      "source": {
+        "enum": [
+          "native",
+          "reviewer",
+          "owner",
+          "model"
+        ],
+        "title": "Source",
+        "type": "string"
+      },
+      "wording": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Wording"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "audience",
+      "revision",
+      "source",
+      "wording"
+    ],
+    "title": "Label",
+    "type": "object"
+  },
+  "PublicCorrection": {
+    "$defs": {
+      "Wording": {
+        "additionalProperties": false,
+        "properties": {
+          "title": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          },
+          "purpose": {
+            "maxLength": 280,
+            "title": "Purpose",
+            "type": "string"
+          },
+          "category": {
+            "maxLength": 80,
+            "title": "Category",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "purpose",
+          "category"
+        ],
+        "title": "Wording",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "operation_id": {
+        "format": "uuid",
+        "title": "Operation Id",
+        "type": "string"
+      },
+      "name": {
+        "maxLength": 128,
+        "minLength": 1,
+        "title": "Name",
+        "type": "string"
+      },
+      "descriptor_digest": {
+        "pattern": "^[a-f0-9]{64}$",
+        "title": "Descriptor Digest",
+        "type": "string"
+      },
+      "revision": {
+        "minimum": 1,
+        "title": "Revision",
+        "type": "integer"
+      },
+      "label_revision": {
+        "minimum": 0,
+        "title": "Label Revision",
+        "type": "integer"
+      },
+      "wording": {
+        "$ref": "#/$defs/Wording"
+      },
+      "basis": {
+        "pattern": "^[a-f0-9]{64}$",
+        "title": "Basis",
+        "type": "string"
+      }
+    },
+    "required": [
+      "operation_id",
+      "name",
+      "descriptor_digest",
+      "revision",
+      "label_revision",
+      "wording",
+      "basis"
+    ],
+    "title": "PublicCorrection",
+    "type": "object"
+  },
   "ConnectionChange": {
     "additionalProperties": false,
     "properties": {
@@ -7752,6 +7982,52 @@
         "title": "InstalledRequirement",
         "type": "object"
       },
+      "Label": {
+        "additionalProperties": false,
+        "properties": {
+          "audience": {
+            "enum": [
+              "public",
+              "personal"
+            ],
+            "title": "Audience",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "source": {
+            "enum": [
+              "native",
+              "reviewer",
+              "owner",
+              "model"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "wording": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Wording"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "audience",
+          "revision",
+          "source",
+          "wording"
+        ],
+        "title": "Label",
+        "type": "object"
+      },
       "LocalScope": {
         "additionalProperties": false,
         "properties": {
@@ -7966,6 +8242,17 @@
       "OperationEvidence": {
         "additionalProperties": false,
         "properties": {
+          "label": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Label"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "browser": {
             "anyOf": [
               {
@@ -8873,6 +9160,34 @@
         ],
         "title": "SkillSource",
         "type": "object"
+      },
+      "Wording": {
+        "additionalProperties": false,
+        "properties": {
+          "title": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          },
+          "purpose": {
+            "maxLength": 280,
+            "title": "Purpose",
+            "type": "string"
+          },
+          "category": {
+            "maxLength": 80,
+            "title": "Category",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "purpose",
+          "category"
+        ],
+        "title": "Wording",
+        "type": "object"
       }
     },
     "additionalProperties": false,
@@ -9071,6 +9386,52 @@
         "title": "BrowserScope",
         "type": "object"
       },
+      "Label": {
+        "additionalProperties": false,
+        "properties": {
+          "audience": {
+            "enum": [
+              "public",
+              "personal"
+            ],
+            "title": "Audience",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "source": {
+            "enum": [
+              "native",
+              "reviewer",
+              "owner",
+              "model"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "wording": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Wording"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "audience",
+          "revision",
+          "source",
+          "wording"
+        ],
+        "title": "Label",
+        "type": "object"
+      },
       "LocalScope": {
         "additionalProperties": false,
         "properties": {
@@ -9234,6 +9595,17 @@
             "default": null,
             "title": "Outputschema"
           },
+          "label": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Label"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "descriptor_digest": {
             "pattern": "^[a-f0-9]{64}$",
             "title": "Descriptor Digest",
@@ -9309,6 +9681,34 @@
           "effect"
         ],
         "title": "ReviewedOperation",
+        "type": "object"
+      },
+      "Wording": {
+        "additionalProperties": false,
+        "properties": {
+          "title": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          },
+          "purpose": {
+            "maxLength": 280,
+            "title": "Purpose",
+            "type": "string"
+          },
+          "category": {
+            "maxLength": 80,
+            "title": "Category",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "purpose",
+          "category"
+        ],
+        "title": "Wording",
         "type": "object"
       }
     },
@@ -9538,6 +9938,17 @@
             ],
             "default": null,
             "title": "Outputschema"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Label"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "browser": {
             "anyOf": [
@@ -10058,6 +10469,52 @@
           "code"
         ],
         "title": "Issue",
+        "type": "object"
+      },
+      "Label": {
+        "additionalProperties": false,
+        "properties": {
+          "audience": {
+            "enum": [
+              "public",
+              "personal"
+            ],
+            "title": "Audience",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "source": {
+            "enum": [
+              "native",
+              "reviewer",
+              "owner",
+              "model"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "wording": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Wording"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "audience",
+          "revision",
+          "source",
+          "wording"
+        ],
+        "title": "Label",
         "type": "object"
       },
       "LocalScope": {
@@ -10781,6 +11238,34 @@
           "path"
         ],
         "title": "SkillSource",
+        "type": "object"
+      },
+      "Wording": {
+        "additionalProperties": false,
+        "properties": {
+          "title": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          },
+          "purpose": {
+            "maxLength": 280,
+            "title": "Purpose",
+            "type": "string"
+          },
+          "category": {
+            "maxLength": 80,
+            "title": "Category",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "purpose",
+          "category"
+        ],
+        "title": "Wording",
         "type": "object"
       }
     },

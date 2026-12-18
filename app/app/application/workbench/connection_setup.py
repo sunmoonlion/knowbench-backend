@@ -223,6 +223,8 @@ async def save_account(
             ),
             credential=credential,
         )
+    if not discover:
+        await repo.retain_account_contracts(spec, detail["tools"])
     attempt = await repo.open_refresh(owner, saved, spec, None) if discover else None
     oauth = detail["auth"] == "oauth"
     await repo.move_setup(

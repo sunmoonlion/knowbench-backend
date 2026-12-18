@@ -8,7 +8,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.workbench.errors import IdempotencyConflict, NotFound
 from app.domain.workbench.mcp_refresh import RefreshReceipt, fingerprint
-from app.infrastructure.workbench.mcp_discovery import stage_page, staged_operations
+from app.infrastructure.workbench.mcp_discovery import (
+    retain_contracts,
+    stage_page,
+    staged_operations,
+)
 from app.infrastructure.workbench.mcp_intake import one
 
 FIELDS = """
@@ -115,6 +119,9 @@ class RefreshRepository:
             dict(owner=owner, operation=operation, attempt=attempt),
         )
         return attempt if attempt != sync.get("discovery_id") else None
+
+    async def retain_account_contracts(self, spec, tools):
+        await retain_contracts(self.session, spec, tools)
 
     async def record_refresh_page(self, spec, attempt, number, batch, cursor, held):
         await stage_page(self.session, spec, attempt, number, batch, cursor)

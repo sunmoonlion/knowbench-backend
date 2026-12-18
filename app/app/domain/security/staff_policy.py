@@ -84,6 +84,12 @@ ACTIONS = {
         "knowbench.integration",
         "knowbench.operations"
     ],
+    "reviewed_operations": [
+        "knowbench.integration"
+    ],
+    "amend_public_operation": [
+        "knowbench.integration"
+    ],
     "intake_deploy": [
         "knowbench.operations"
     ],
@@ -143,4 +149,4 @@ PAGES = {
         "knowbench.operations"
     ]
 }
-VERSION = "d802924ca20844ebd7a73f13528e935b295667819487df221ab1ad61c4c60ee8"
+VERSION = "44c3779f3a542ec3dc9accf40efb02d99ae8e68d9c3a99c653037a16f7575a00"

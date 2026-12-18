@@ -12,77 +12,14 @@ from test_workbench_routes import principal
 from tool_invocation_support import ObservedCapabilityTransport
 
 from app.bootstrap.api import create_app
-from app.domain.workbench.capabilities import (
-    ActionDecision,
-    ConnectionCreate,
-    ConnectionRenew,
-    DiscoverySettings,
-    DiscoveryUpdate,
-    SelectionPut,
-)
 from app.domain.workbench.capability_contract import (
-    Asset,
-    Call,
-    Calls,
-    InstallationView,
-    PublicOperations,
     Selection,
-)
-from app.domain.workbench.connection_changes import (
-    ConnectionChange,
-    ConnectionPreview,
-    ConnectionReceipt,
-)  # noqa: E402
-from app.domain.workbench.connection_oauth import OAuthStart
-from app.domain.workbench.connection_setup import ConnectionResult, ConnectionResults
-from app.domain.workbench.external_history import (  # noqa: E402
-    HistoricalAccounts,
-    HistoricalSubmission,
-    HistoricalSubmissions,
-    ReceiptAction,
-)
-from app.domain.workbench.formal_method_calls import (
-    FormalMethodCatalogResponse,
-    FormalMethodInvocation,
-    FormalMethodInvocations,
-)
-from app.domain.workbench.mcp_refresh import RefreshPage, RefreshReceipt, RefreshRequest
-from app.domain.workbench.operation_defaults import (
-    DefaultChange,
-    DefaultReceipt,
-    OperationDefaults,
-)
-from app.domain.workbench.operation_needs import (
-    OperationDecision,
-    OperationNeed,
-    OperationNeeds,
-    OperationStop,
-)
-from app.domain.workbench.read_approvals import (
-    ReadApproval,
-    ReadWithdrawal,
-    ReadWithdrawalReceipt,
-)
-from app.domain.workbench.resource_handoffs import (
-    HandoffChoice,
-    HandoffReceipt,
-    HandoffRequest,
-)
-from app.domain.workbench.resource_permissions import (
-    ResourceDecision,
-    ResourcePage,
-    ResourceReceipt,
-)
-from app.domain.workbench.skill_changes import SkillChange, SkillImpact, SkillReceipt
-from app.domain.workbench.skill_installation import (
-    SkillConfirmation,
-    SkillPage,
-    SkillPreview,
 )
 from app.infrastructure.workbench.repository import WorkbenchRepository
 from app.interfaces.endpoints import capability_routes as routes
 from app.interfaces.http.middleware.auth import get_web_current_user
 from core.config import Settings
+from scripts.capability_models import MODELS
 
 
 def application(db, remote):
@@ -201,62 +138,11 @@ async def test_http_contract_authentication_approval_and_mcp_scope(db):
 
 
 ROOT = Path(__file__).resolve().parents[1]
-MODELS = (
-    ConnectionChange,
-    ConnectionReceipt,
-    ConnectionPreview,
-    RefreshPage,
-    RefreshReceipt,
-    RefreshRequest,
-    OperationDefaults,
-    DefaultChange,
-    DefaultReceipt,
-    ConnectionResult,
-    ConnectionResults,
-    ConnectionCreate,
-    OAuthStart,
-    OperationDecision,
-    OperationNeed,
-    OperationNeeds,
-    OperationStop,
-    HandoffRequest,
-    HandoffChoice,
-    HandoffReceipt,
-    HistoricalAccounts,
-    HistoricalSubmissions,
-    HistoricalSubmission,
-    ReceiptAction,
-    ConnectionRenew,
-    SkillPreview,
-    SkillPage,
-    SkillConfirmation,
-    SkillImpact,
-    SkillChange,
-    SkillReceipt,
-    SelectionPut,
-    DiscoverySettings,
-    DiscoveryUpdate,
-    ActionDecision,
-    ReadApproval,
-    ReadWithdrawal,
-    ReadWithdrawalReceipt,
-    ResourcePage,
-    ResourceDecision,
-    ResourceReceipt,
-    Asset,
-    InstallationView,
-    PublicOperations,
-    Selection,
-    Call,
-    Calls,
-    FormalMethodCatalogResponse,
-    FormalMethodInvocation,
-    FormalMethodInvocations,
-)
 
 
 def test_provider_schema_export_is_current():
     artifact = json.loads((ROOT / "contracts/capabilities-v1.json").read_text())
+    assert {"LinkControl", "Correction", "PublicCorrection", "Label"} <= set(artifact)
     assert artifact == {m.__name__: m.model_json_schema() for m in MODELS}
 
 

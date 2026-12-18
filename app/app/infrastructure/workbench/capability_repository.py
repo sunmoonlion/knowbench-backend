@@ -20,6 +20,7 @@ from app.infrastructure.workbench.connection_setup import ConnectionSetups
 from app.infrastructure.workbench.link_actions import LINK_PROGRESS, LinkActions
 from app.infrastructure.workbench.mcp_refresh import RefreshRepository
 from app.infrastructure.workbench.operation_defaults import DefaultRepository
+from app.infrastructure.workbench.operation_labels import OperationLabels
 from app.infrastructure.workbench.skill_imports import SkillImports
 
 ACTION_EVIDENCE = (
@@ -111,6 +112,7 @@ def row(value):
 
 class CapabilityRepositoryMixin(
     LinkActions,
+    OperationLabels,
     SkillImports,
     DefaultRepository,
     RefreshRepository,

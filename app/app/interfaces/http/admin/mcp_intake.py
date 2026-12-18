@@ -10,6 +10,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.application.dto import mcp_intake as dto
 from app.application.errors.exceptions import ForbiddenError, NotFoundError
 from app.domain.security import BrowserSession, Principal
+from app.domain.workbench.capability_contract import PublicOperations
+from app.domain.workbench.operation_labels import Label, PublicCorrection
 from app.infrastructure.security.staff import selected_staff
 from app.infrastructure.storage.postgres import get_db_session
 from app.infrastructure.storage.redis import get_redis
@@ -165,3 +167,43 @@ async def intake_deployment_receipt(
     if not record:
         raise NotFoundError()
     return record
+
+
+@router.get(
+    "/registry/{service_id}/operations",
+    response_model=PublicOperations,
+    response_model_exclude_unset=True,
+)
+async def reviewed_operations(
+    service_id: UUID,
+    staff: Staff,
+    db: DB,
+    revision: int = Query(ge=1),
+    q: str = Query("", max_length=110),
+    offset: int = Query(0, ge=0, le=100),
+):
+    """The integration desk searches a deployed service's anonymous list."""
+    return await deployment.reviewed_operations(
+        db, staff, get_settings(), service_id, revision=revision, q=q, offset=offset
+    )
+
+
+@router.post("/registry/{service_id}/operations/labels", response_model=Label)
+async def amend_public_operation(
+    service_id: UUID,
+    body: PublicCorrection,
+    staff: Staff,
+    db: DB,
+    sid: SID,
+    login: Login,
+):
+    """Save display text from one public row after comparing its native wording."""
+    return await deployment.reviewed_operations(
+        db,
+        staff,
+        get_settings(),
+        service_id,
+        revision=body.revision,
+        body=body,
+        check_staff=lambda: _current(sid, staff.actor_id, login),
+    )

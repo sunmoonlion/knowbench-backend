@@ -160,8 +160,11 @@ async def test_sources_are_owner_scoped_reviewed_and_pinned(db):
     async with db() as s:
         repo = WorkbenchRepository(s)
         svc = FormalMethods(repo, operations=(OPERATION,))
-        assert await svc.sources("other") == {"items": []}
-        assert await FormalMethods(repo).sources("author") == {"items": []}
+        assert await svc.sources("other") == {"items": [], "labels": []}
+        assert await FormalMethods(repo).sources("author") == {
+            "items": [],
+            "labels": [],
+        }
         public = await svc.sources("author")
         assert "only-server-knows" not in json.dumps(public)
         with pytest.raises(NotFound):
@@ -237,6 +240,7 @@ def frozen(request):
 async def test_forged_receipt_rejected_and_trusted_fixture_registers_idempotently(db):
     request, asset = await setup(db, licensed=True)
     version = frozen(request)
+    assert request.draft.source is not None
     async with db() as s:
         repo = WorkbenchRepository(s)
         svc = FormalMethods(
@@ -463,6 +467,7 @@ async def reviewed_skill_fixture(db, kind):
         req = FormalMethodValidationRequest.model_validate(body)
         pending = await svc.validate(req, caller="knowlab")
         private = frozen(req)
+        assert req.draft.source is not None
         suite_digest = "sha256:" + "1" * 64
         review = BusinessCoverageReview(
             subject="author",

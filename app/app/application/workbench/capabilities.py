@@ -27,6 +27,7 @@ from app.application.workbench.method_capabilities import (
     method_scope,
     selection_issues,
 )
+from app.application.workbench.operation_labels import account_labels
 from app.application.workbench.public_operations import listing_summary
 from app.application.workbench.resource_permissions import (
     active_bindings,
@@ -357,6 +358,12 @@ class Capabilities:
             )
             if history["pin"]["asset_id"] != selected["id"]:
                 raise StaleStateVersion("Review the current installation")
+        evidence = operation_evidence(self.operations, asset, selected)
+        if evidence:
+            labels = await account_labels(self.repo, owner, [selected])
+            for key, label in labels.items():
+                if key in evidence:
+                    evidence[key]["label"] = label
         affected = []
         if selected and (sync := selected.get("mcp_sync")):
             names = set(sync["held"])
@@ -379,7 +386,7 @@ class Capabilities:
             if selected
             else None,
             "affected_sessions": affected,
-            "operation_evidence": operation_evidence(self.operations, asset, selected),
+            "operation_evidence": evidence,
             "refresh": summary(selected),
             "connection_change": await self.repo.mcp_connection_receipt(
                 owner, str(asset_id)
@@ -587,6 +594,7 @@ class Capabilities:
         }
         by_id = {a["id"]: a for a in assets}
         operation_unavailable = set()
+        labels = await account_labels(self.repo, owner, assets)
         lookup_terms = {}
         for key, (asset, tool) in by_tool.items():
             try:
@@ -709,6 +717,7 @@ class Capabilities:
                     "connection_name": a["name"],
                     "account_label": a["detail"]["account_label"],
                     **lookup_terms.get(key, {}),
+                    **({"label": labels[key]} if key in labels else {}),
                     "status": "operation_unavailable"
                     if a["status"] == "active" and key in operation_unavailable
                     else a["status"],

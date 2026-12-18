@@ -112,6 +112,7 @@ from app.domain.workbench.operation_defaults import (
     DefaultReceipt,
     OperationDefaults,
 )
+from app.domain.workbench.operation_labels import Correction, Label
 from app.domain.workbench.operation_needs import (
     HELPER,
     OperationDecision,
@@ -555,6 +556,22 @@ async def renew_connection(
 ):
     try:
         return await svc.renew(_actor(user), str(asset_id), body, handoff=handoff)
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.post("/workbench/method-skill-center/connections/{asset_id}/operations/labels")
+async def amend_personal_operation(
+    asset_id: UUID,
+    body: Correction,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+) -> Label:
+    """Only the account owner can edit the wording of one private operation."""
+    from app.application.workbench.operation_labels import correct_private
+
+    try:
+        return await correct_private(svc, _actor(user), str(asset_id), body)
     except WorkbenchError as exc:
         raise _http(exc) from exc
 

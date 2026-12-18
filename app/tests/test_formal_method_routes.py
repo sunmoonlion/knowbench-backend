@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession
 from test_source_licenses import license_record
 
 from app.application.errors.exceptions import UnauthorizedError
@@ -29,6 +30,7 @@ from app.domain.workbench.skill_package import (
     skill_manifest_digest,
 )
 from app.infrastructure.security import relation_auth
+from app.infrastructure.security.oidc import OidcProviderClient
 from app.infrastructure.security.relation_auth import RelationServiceVerifier
 from app.interfaces.endpoints import knowbot_runtime_routes
 from core.config import Settings
@@ -224,10 +226,14 @@ def claimed_frozen_body():
     }
 
 
-class FakeOidc:
+class FakeOidc(OidcProviderClient):
     """Only cryptographic token verification is stubbed; binding and scopes are real."""
 
-    async def verify_access_token(self, encoded, *, audience):
+    def __init__(self):
+        settings = Settings()
+        super().__init__(settings, settings.browser_profile("admin"))
+
+    async def verify_access_token(self, encoded, *, audience, metadata=None):
         common = {"iss": "https://casdoor.test", "iat": 1, "exp": 4102444800}
         claims = {
             "author-service": {
@@ -297,11 +303,11 @@ async def test_route_uses_configured_rights_without_exposing_review_evidence(
     app, repo = app_and_repo
     body = validation_body()
     record = license_record(body["draft"]["source"])
-    settings = Settings(_env_file=None, workbench_source_licenses=(record,))
+    settings = Settings(workbench_source_licenses=(record,))
     monkeypatch.setattr(knowbot_runtime_routes, "get_settings", lambda: settings)
     monkeypatch.setattr(knowbot_runtime_routes, "WorkbenchRepository", lambda _: repo)
     app.dependency_overrides[knowbot_runtime_routes.formal_methods] = lambda: (
-        knowbot_runtime_routes.formal_methods(None)
+        knowbot_runtime_routes.formal_methods(AsyncSession())
     )
     async with AsyncClient(
         transport=ASGITransport(app), base_url="http://127.0.0.1"
@@ -440,7 +446,8 @@ async def test_sources_only_list_current_author_assets_and_never_private_fields(
     assert own.json()["items"][0]["license_basis"] == "pending"
     assert "must-not-leak" not in own.text
     assert "content" not in own.json()["items"][0]
-    assert other.json() == {"items": []}
+    assert own.json()["labels"] == [None] * len(own.json()["items"])
+    assert other.json() == {"items": [], "labels": []}
     assert absent.status_code == 404
 
 
@@ -580,7 +587,7 @@ async def test_only_market_delivery_identity_can_request_a_registered_package(
     }
 
     class Tokens(FakeOidc):
-        async def verify_access_token(self, encoded, *, audience):
+        async def verify_access_token(self, encoded, *, audience, metadata=None):
             if encoded == "delivery" and audience == "delivery-aud":
                 return {
                     "iss": "https://casdoor.test",
