@@ -494,6 +494,7 @@ def build_incubation_folders(
 
 def capability_service(repo):
     from app.application.workbench.capabilities import Capabilities
+    from app.infrastructure.workbench.browser_executor import configured_browser
     from app.infrastructure.workbench.capability_mcp import RemoteMcp
     from app.infrastructure.workbench.connection_keys import connection_keys
     from app.infrastructure.workbench.connection_oauth import OAuthTransport
@@ -558,7 +559,7 @@ def capability_service(repo):
             tuple(
                 service.url
                 for service in settings.workbench_mcp_services
-                if service.audience != "supply"
+                if service.audience != "supply" and not service.execution
             )
         ),
         cipher,
@@ -587,6 +588,7 @@ def capability_service(repo):
         skill_source=GitHubSkills(),
         script_material_source=script_source,
         instruction_service=instruction_service,
+        browser_executor=configured_browser(settings),
         script_executor=SkillExecutor(
             settings.workbench_provisioner_url, settings.workbench_provisioner_token
         )

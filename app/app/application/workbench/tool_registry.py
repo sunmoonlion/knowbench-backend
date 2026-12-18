@@ -44,12 +44,19 @@ def operation_evidence(catalog, asset, original):
             connection_source(asset), asset["detail"]["url"], tool
         )
         try:
-            effect = catalog.require(reg).effect
+            policy = catalog.require(reg)
+            effect = policy.effect
         except CapabilityError:
             effect = None
+            policy = None
         evidence[tool["key"]] = {
             "descriptor_digest": reg.descriptor_digest,
             "effect": effect,
+            **(
+                {"browser": policy.browser.preview()}
+                if policy and policy.browser
+                else {}
+            ),
             "eligibility": "inactive"
             if asset["status"] != "active"
             else "held"

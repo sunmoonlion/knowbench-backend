@@ -136,7 +136,7 @@ async def intake_seen(request: UUID, revision: int, db: DB, staff: Staff):
 
 @router.get("/registry")
 async def intake_registry(db: DB, staff: Staff) -> list[dto.ServiceChoice]:
-    return await deployment.choices(db, deployment.registry(get_settings()))
+    return await deployment.choices(db, get_settings())
 
 
 @router.post("/{request}/deployments")

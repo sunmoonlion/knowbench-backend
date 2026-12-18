@@ -182,6 +182,15 @@ class WorkbenchStore(Protocol):
     async def call_by_key(
         self, owner: str, session_id: str, key: str
     ) -> dict[str, Any] | None: ...
+    async def record_browser_step(
+        self,
+        owner: str,
+        call_id: UUID,
+        generation: int,
+        step: int,
+        event: str,
+        proof: str | None,
+    ) -> bool: ...
     async def add_call(self, call: dict[str, Any]) -> dict[str, Any]: ...
     async def update_call(
         self, owner: str, call_id: str, status: str, detail: dict[str, Any]

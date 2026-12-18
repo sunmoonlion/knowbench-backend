@@ -122,6 +122,7 @@ class Capabilities:
         runtime_url: str = "",
         skill_source: Any = None,
         script_executor: Any = None,
+        browser_executor: Any = None,
         script_material_source=None,
         instruction_service=None,
         operations: tuple[McpOperation, ...] = (),
@@ -152,6 +153,7 @@ class Capabilities:
         self.skill_source = skill_source
         self.instruction_service = instruction_service
         self.script_executor = script_executor
+        self.browser_executor = browser_executor
         self.script_material_source = script_material_source
         self.operations = OperationCatalog(operations, script_tariff=script_tariff)
         from app.domain.workbench.resource_delegation import ResourceDelegationCatalog
@@ -277,6 +279,7 @@ class Capabilities:
                         purpose=s.purpose,
                         authentication=auth,
                         verifies_bearer=bool(s.account_url),
+                        **({"execution": s.execution} if s.execution else {}),
                         authorization=self.oauth.terms(s.provider_id),
                         accounts=[],
                         protocol="mcp",
@@ -383,7 +386,15 @@ class Capabilities:
     async def _discover(self, owner, url, token, *, record_page=None):
         if url in self.oauth.urls:
             raise CapabilityError("This connection requires provider authorization")
-        if self.task_outputs_url and url == self.task_outputs_url and not token:
+        if browser_ops := self.operations.browser_operations(url):
+            from app.application.workbench.browser_lookup import discover
+
+            if token:
+                raise CapabilityError("A cloud browser must not receive credentials")
+            tools = await discover(
+                self.browser_executor, browser_ops, owner, record_page=record_page
+            )
+        elif self.task_outputs_url and url == self.task_outputs_url and not token:
             from app.application.workbench.task_output_reader import descriptor
 
             tools = [descriptor()]
@@ -664,9 +675,12 @@ class Capabilities:
         }
         by_id = {a["id"]: a for a in assets}
         operation_unavailable = set()
+        cloud_tools = {}
         for key, (asset, tool) in by_tool.items():
             try:
                 policy = self.operation(asset, tool)
+                if policy.browser:
+                    cloud_tools[key] = policy.browser.preview()
                 if scope and matches_tool(scope["requirements"], asset, tool):
                     grant = declared_access(scope, policy)
                     if (
@@ -783,6 +797,7 @@ class Capabilities:
                     "connection_id": a["id"],
                     "connection_name": a["name"],
                     "account_label": a["detail"]["account_label"],
+                    **({"browser": cloud_tools[key]} if key in cloud_tools else {}),
                     "status": "operation_unavailable"
                     if a["status"] == "active" and key in operation_unavailable
                     else a["status"],
@@ -2507,7 +2522,15 @@ class Capabilities:
                 # The runner reconciles the asynchronous Job into this same call.
                 return public_call(await self.repo.capability_call(owner, call_id))
             else:
-                if connection["kind"] == "service_function":
+                if (intent.get("operation") or {}).get("browser"):
+                    from app.application.workbench.browser_lookup import (
+                        dispatch as browse,
+                    )
+
+                    result = await browse(
+                        self, owner, call, connection, intent, before_send
+                    )
+                elif connection["kind"] == "service_function":
                     subject = await self.repo.subject_of_actor(owner)
                     if not subject or self.data_function is None:
                         raise CapabilityError(

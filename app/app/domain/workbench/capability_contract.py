@@ -103,7 +103,39 @@ class PublicListing(Strict):
     digest: str | None = Field(pattern=r"^[a-f0-9]{64}$")
 
 
+class BrowserScope(Strict):
+    location: Literal["cloud_browser"]
+    site: str
+    result_path: str
+    input_label: str
+    result_label: str
+    sends: str
+    returns: str
+    format: Literal["date", "decimal"]
+    driver: Literal["@playwright/mcp"]
+    version: str
+    browser: str
+
+
+class BrowserStep(Strict):
+    generation: int
+    step: int
+    event: Literal[
+        "claimed",
+        "navigate",
+        "request",
+        "response",
+        "type",
+        "submit",
+        "verify",
+        "verified",
+    ]
+    proof: str | None
+    recorded_at: datetime
+
+
 class ReviewedOperation(Strict):
+    browser: BrowserScope | None = None
     operation: str
     version: str
     effect: Literal["read", "write", "send"]
@@ -124,6 +156,7 @@ class PublicOperations(Strict):
 
 
 class Service(Strict):
+    execution: Literal["cloud_browser"] | None = None
     public_listing: PublicListing | None
     authorization: AuthorizationTerms | None
     service_id: UUID
@@ -144,6 +177,7 @@ class DependencyOption(Strict):
 
 
 class OperationEvidence(Strict):
+    browser: BrowserScope | None = None
     descriptor_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
     effect: Literal["read", "write", "send"] | None
     eligibility: Literal["active", "inactive", "unverified", "held"]
@@ -164,6 +198,7 @@ class InstallationView(Strict):
 
 
 class AvailableTool(Tool):
+    browser: BrowserScope | None = None
     key: str
     connection_id: UUID
     connection_name: str
@@ -223,6 +258,7 @@ class ApprovalResource(Strict):
 
 
 class ConnectorApproval(Strict):
+    browser: BrowserScope | None = None
     verified_zero_cost: bool
     operation: str
     effect: Literal["read", "write", "send"]
@@ -374,6 +410,7 @@ class BusinessDecision(Strict):
 
 
 class Call(Strict):
+    browser_steps: list[BrowserStep] | None = None
     business_decision: BusinessDecision | None = None
     script_funding: (
         Literal[

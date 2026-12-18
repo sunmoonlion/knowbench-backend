@@ -20,6 +20,13 @@ from app.infrastructure.workbench.connection_setup import ConnectionSetups
 from app.infrastructure.workbench.mcp_refresh import RefreshRepository
 from app.infrastructure.workbench.operation_defaults import DefaultRepository
 
+BROWSER_STEPS = """
+    (SELECT jsonb_agg(jsonb_build_object(
+        'generation', e.generation, 'step', e.step, 'event', e.event,
+        'proof', e.proof, 'recorded_at', e.recorded_at
+    ) ORDER BY e.ordinal) FROM workbench_browser_steps e WHERE e.call_id=c.id) AS browser_steps
+"""
+
 # Both approval routes read the same original decision. Expose no answer token,
 # free text, native binding or vendor result through this projection.
 DECISION_VIEW = """
@@ -73,6 +80,8 @@ INSTRUCTION_CLEANUP = """a.ended_at IS NOT NULL
 def row(value):
     result = dict(value)
     # Calls without a matching interaction keep their original ledger shape.
+    if result.get("browser_steps") is None:
+        result.pop("browser_steps", None)
     if result.get("script_funding") is None:
         result.pop("script_funding", None)
     if result.get("business_decision") is None:
@@ -652,6 +661,26 @@ class CapabilityRepositoryMixin(
             },
         )
 
+    async def record_browser_step(self, owner, call_id, generation, step, event, proof):
+        saved = await self.session.scalar(
+            text("""
+            INSERT INTO workbench_browser_steps(call_id,generation,step,event,proof)
+            SELECT c.id,:generation,:step,:event,:proof FROM workbench_calls c
+            WHERE c.id=:id AND c.owner_actor_id=:owner AND c.status='dispatching'
+                AND c.detail#>>'{operation,browser,location}'='cloud_browser'
+            ON CONFLICT DO NOTHING RETURNING ordinal
+        """),
+            dict(
+                owner=owner,
+                id=call_id,
+                generation=generation,
+                step=step,
+                event=event,
+                proof=proof,
+            ),
+        )
+        return saved is not None
+
     async def capability_calls(self, owner, session_id, call_id=None):
         await self.get_session(session_id, owner_actor_id=owner)
         return [
@@ -659,7 +688,8 @@ class CapabilityRepositoryMixin(
             for r in (
                 await self.session.execute(
                     text(
-                        f"""SELECT c.*, {DECISION_VIEW}, grant_call.read_revoked_at AS origin_read_revoked_at
+                        f"""SELECT c.*, {DECISION_VIEW}, grant_call.read_revoked_at AS origin_read_revoked_at,
+                        {BROWSER_STEPS}
                         FROM workbench_calls c LEFT JOIN workbench_calls grant_call
                         ON grant_call.id=cast(c.detail->>'read_approval_id' AS uuid)
                         AND grant_call.owner_actor_id=c.owner_actor_id AND grant_call.session_id=c.session_id
@@ -753,7 +783,7 @@ class CapabilityRepositoryMixin(
             (
                 await self.session.execute(
                     text(
-                        f"SELECT c.*, {DECISION_VIEW} FROM workbench_calls c WHERE c.origin='managed' AND c.owner_actor_id=:o AND c.id=:id"
+                        f"SELECT c.*, {DECISION_VIEW}, {BROWSER_STEPS} FROM workbench_calls c WHERE c.origin='managed' AND c.owner_actor_id=:o AND c.id=:id"
                         + (" FOR UPDATE OF c" if lock else "")
                     ),
                     {"o": owner, "id": call_id},

@@ -330,6 +330,77 @@ examples = {
         (Calls, {"calls": [call]}),
     ]
 }
+lookup = {
+    "location": "cloud_browser",
+    "site": "https://delivery.example/orders",
+    "result_path": "/details",
+    "input_label": "订单号",
+    "result_label": "签收日期",
+    "sends": "order",
+    "returns": "received",
+    "format": "date",
+    "driver": "@playwright/mcp",
+    "version": "0.0.88",
+    "browser": "149.0.7827.55",
+}
+examples["BrowserRead"] = Call.model_validate(
+    {
+        **call,
+        "status": "succeeded",
+        "business_decision": None,
+        "browser_steps": [
+            dict(generation=1, step=n, event=event, proof=proof, recorded_at=now)
+            for n, event, proof in [
+                (0, "claimed", "0" * 64),
+                (1, "navigate", "1" * 64),
+                (1, "request", None),
+                (1, "response", "2" * 64),
+                (2, "type", "3" * 64),
+                (3, "submit", "4" * 64),
+                (3, "request", None),
+                (3, "response", "5" * 64),
+                (4, "verify", "6" * 64),
+                (4, "verified", "6" * 64),
+            ]
+        ],
+        "detail": {
+            **call["detail"],
+            "account_label": "anonymous",
+            "connection_name": "Delivery",
+            "tool": {
+                "name": "receipt",
+                "description": "Look up date",
+                "inputSchema": {"type": "object"},
+            },
+            "purpose": "Check receipt",
+            "arguments": {"order": "Q006"},
+            "approval": dict(
+                browser=lookup,
+                verified_zero_cost=True,
+                operation="receipt",
+                effect="read",
+                destination=lookup["site"],
+                arguments_digest=digest({"order": "Q006"}),
+                resources=[
+                    {
+                        "resource_kind": "connector",
+                        "resource_role": "order",
+                        "values": ["Q006"],
+                    }
+                ],
+                attachments=[],
+                read_until=None,
+                origin=None,
+                granted=False,
+                revoked=False,
+            ),
+            "result": {
+                "isError": False,
+                "structuredContent": {"order": "Q006", "received": "2026-12-04"},
+            },
+        },
+    }
+).model_dump(mode="json", exclude_unset=True)
 host = {
     **call,
     "id": "66666666-6666-4666-8666-666666666666",

@@ -1151,6 +1151,76 @@
   },
   "OperationNeed": {
     "$defs": {
+      "BrowserScope": {
+        "additionalProperties": false,
+        "properties": {
+          "location": {
+            "const": "cloud_browser",
+            "title": "Location",
+            "type": "string"
+          },
+          "site": {
+            "title": "Site",
+            "type": "string"
+          },
+          "result_path": {
+            "title": "Result Path",
+            "type": "string"
+          },
+          "input_label": {
+            "title": "Input Label",
+            "type": "string"
+          },
+          "result_label": {
+            "title": "Result Label",
+            "type": "string"
+          },
+          "sends": {
+            "title": "Sends",
+            "type": "string"
+          },
+          "returns": {
+            "title": "Returns",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "date",
+              "decimal"
+            ],
+            "title": "Format",
+            "type": "string"
+          },
+          "driver": {
+            "const": "@playwright/mcp",
+            "title": "Driver",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          },
+          "browser": {
+            "title": "Browser",
+            "type": "string"
+          }
+        },
+        "required": [
+          "location",
+          "site",
+          "result_path",
+          "input_label",
+          "result_label",
+          "sends",
+          "returns",
+          "format",
+          "driver",
+          "version",
+          "browser"
+        ],
+        "title": "BrowserScope",
+        "type": "object"
+      },
       "MissingOperation": {
         "additionalProperties": false,
         "properties": {
@@ -1209,6 +1279,17 @@
       "OperationOption": {
         "additionalProperties": false,
         "properties": {
+          "browser": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BrowserScope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "key": {
             "title": "Key",
             "type": "string"
@@ -1480,6 +1561,76 @@
   },
   "OperationNeeds": {
     "$defs": {
+      "BrowserScope": {
+        "additionalProperties": false,
+        "properties": {
+          "location": {
+            "const": "cloud_browser",
+            "title": "Location",
+            "type": "string"
+          },
+          "site": {
+            "title": "Site",
+            "type": "string"
+          },
+          "result_path": {
+            "title": "Result Path",
+            "type": "string"
+          },
+          "input_label": {
+            "title": "Input Label",
+            "type": "string"
+          },
+          "result_label": {
+            "title": "Result Label",
+            "type": "string"
+          },
+          "sends": {
+            "title": "Sends",
+            "type": "string"
+          },
+          "returns": {
+            "title": "Returns",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "date",
+              "decimal"
+            ],
+            "title": "Format",
+            "type": "string"
+          },
+          "driver": {
+            "const": "@playwright/mcp",
+            "title": "Driver",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          },
+          "browser": {
+            "title": "Browser",
+            "type": "string"
+          }
+        },
+        "required": [
+          "location",
+          "site",
+          "result_path",
+          "input_label",
+          "result_label",
+          "sends",
+          "returns",
+          "format",
+          "driver",
+          "version",
+          "browser"
+        ],
+        "title": "BrowserScope",
+        "type": "object"
+      },
       "MissingOperation": {
         "additionalProperties": false,
         "properties": {
@@ -1701,6 +1852,17 @@
       "OperationOption": {
         "additionalProperties": false,
         "properties": {
+          "browser": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BrowserScope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "key": {
             "title": "Key",
             "type": "string"
@@ -5860,6 +6022,76 @@
         "title": "AuthorizationTerms",
         "type": "object"
       },
+      "BrowserScope": {
+        "additionalProperties": false,
+        "properties": {
+          "location": {
+            "const": "cloud_browser",
+            "title": "Location",
+            "type": "string"
+          },
+          "site": {
+            "title": "Site",
+            "type": "string"
+          },
+          "result_path": {
+            "title": "Result Path",
+            "type": "string"
+          },
+          "input_label": {
+            "title": "Input Label",
+            "type": "string"
+          },
+          "result_label": {
+            "title": "Result Label",
+            "type": "string"
+          },
+          "sends": {
+            "title": "Sends",
+            "type": "string"
+          },
+          "returns": {
+            "title": "Returns",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "date",
+              "decimal"
+            ],
+            "title": "Format",
+            "type": "string"
+          },
+          "driver": {
+            "const": "@playwright/mcp",
+            "title": "Driver",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          },
+          "browser": {
+            "title": "Browser",
+            "type": "string"
+          }
+        },
+        "required": [
+          "location",
+          "site",
+          "result_path",
+          "input_label",
+          "result_label",
+          "sends",
+          "returns",
+          "format",
+          "driver",
+          "version",
+          "browser"
+        ],
+        "title": "BrowserScope",
+        "type": "object"
+      },
       "ConnectionDetail": {
         "additionalProperties": false,
         "properties": {
@@ -6323,6 +6555,17 @@
       "OperationEvidence": {
         "additionalProperties": false,
         "properties": {
+          "browser": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BrowserScope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "descriptor_digest": {
             "pattern": "^[a-f0-9]{64}$",
             "title": "Descriptor Digest",
@@ -6555,6 +6798,19 @@
       "Service": {
         "additionalProperties": false,
         "properties": {
+          "execution": {
+            "anyOf": [
+              {
+                "const": "cloud_browser",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Execution"
+          },
           "public_listing": {
             "anyOf": [
               {
@@ -6935,6 +7191,76 @@
   },
   "PublicOperations": {
     "$defs": {
+      "BrowserScope": {
+        "additionalProperties": false,
+        "properties": {
+          "location": {
+            "const": "cloud_browser",
+            "title": "Location",
+            "type": "string"
+          },
+          "site": {
+            "title": "Site",
+            "type": "string"
+          },
+          "result_path": {
+            "title": "Result Path",
+            "type": "string"
+          },
+          "input_label": {
+            "title": "Input Label",
+            "type": "string"
+          },
+          "result_label": {
+            "title": "Result Label",
+            "type": "string"
+          },
+          "sends": {
+            "title": "Sends",
+            "type": "string"
+          },
+          "returns": {
+            "title": "Returns",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "date",
+              "decimal"
+            ],
+            "title": "Format",
+            "type": "string"
+          },
+          "driver": {
+            "const": "@playwright/mcp",
+            "title": "Driver",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          },
+          "browser": {
+            "title": "Browser",
+            "type": "string"
+          }
+        },
+        "required": [
+          "location",
+          "site",
+          "result_path",
+          "input_label",
+          "result_label",
+          "sends",
+          "returns",
+          "format",
+          "driver",
+          "version",
+          "browser"
+        ],
+        "title": "BrowserScope",
+        "type": "object"
+      },
       "PublicListing": {
         "additionalProperties": false,
         "properties": {
@@ -7042,6 +7368,17 @@
       "ReviewedOperation": {
         "additionalProperties": false,
         "properties": {
+          "browser": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BrowserScope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "operation": {
             "title": "Operation",
             "type": "string"
@@ -7296,6 +7633,17 @@
             "default": null,
             "title": "Outputschema"
           },
+          "browser": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BrowserScope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "key": {
             "title": "Key",
             "type": "string"
@@ -7329,6 +7677,76 @@
           "status"
         ],
         "title": "AvailableTool",
+        "type": "object"
+      },
+      "BrowserScope": {
+        "additionalProperties": false,
+        "properties": {
+          "location": {
+            "const": "cloud_browser",
+            "title": "Location",
+            "type": "string"
+          },
+          "site": {
+            "title": "Site",
+            "type": "string"
+          },
+          "result_path": {
+            "title": "Result Path",
+            "type": "string"
+          },
+          "input_label": {
+            "title": "Input Label",
+            "type": "string"
+          },
+          "result_label": {
+            "title": "Result Label",
+            "type": "string"
+          },
+          "sends": {
+            "title": "Sends",
+            "type": "string"
+          },
+          "returns": {
+            "title": "Returns",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "date",
+              "decimal"
+            ],
+            "title": "Format",
+            "type": "string"
+          },
+          "driver": {
+            "const": "@playwright/mcp",
+            "title": "Driver",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          },
+          "browser": {
+            "title": "Browser",
+            "type": "string"
+          }
+        },
+        "required": [
+          "location",
+          "site",
+          "result_path",
+          "input_label",
+          "result_label",
+          "sends",
+          "returns",
+          "format",
+          "driver",
+          "version",
+          "browser"
+        ],
+        "title": "BrowserScope",
         "type": "object"
       },
       "ConnectionDetail": {
@@ -8428,6 +8846,128 @@
         "title": "AttachmentPreview",
         "type": "object"
       },
+      "BrowserScope": {
+        "additionalProperties": false,
+        "properties": {
+          "location": {
+            "const": "cloud_browser",
+            "title": "Location",
+            "type": "string"
+          },
+          "site": {
+            "title": "Site",
+            "type": "string"
+          },
+          "result_path": {
+            "title": "Result Path",
+            "type": "string"
+          },
+          "input_label": {
+            "title": "Input Label",
+            "type": "string"
+          },
+          "result_label": {
+            "title": "Result Label",
+            "type": "string"
+          },
+          "sends": {
+            "title": "Sends",
+            "type": "string"
+          },
+          "returns": {
+            "title": "Returns",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "date",
+              "decimal"
+            ],
+            "title": "Format",
+            "type": "string"
+          },
+          "driver": {
+            "const": "@playwright/mcp",
+            "title": "Driver",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          },
+          "browser": {
+            "title": "Browser",
+            "type": "string"
+          }
+        },
+        "required": [
+          "location",
+          "site",
+          "result_path",
+          "input_label",
+          "result_label",
+          "sends",
+          "returns",
+          "format",
+          "driver",
+          "version",
+          "browser"
+        ],
+        "title": "BrowserScope",
+        "type": "object"
+      },
+      "BrowserStep": {
+        "additionalProperties": false,
+        "properties": {
+          "generation": {
+            "title": "Generation",
+            "type": "integer"
+          },
+          "step": {
+            "title": "Step",
+            "type": "integer"
+          },
+          "event": {
+            "enum": [
+              "claimed",
+              "navigate",
+              "request",
+              "response",
+              "type",
+              "submit",
+              "verify",
+              "verified"
+            ],
+            "title": "Event",
+            "type": "string"
+          },
+          "proof": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proof"
+          },
+          "recorded_at": {
+            "format": "date-time",
+            "title": "Recorded At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "generation",
+          "step",
+          "event",
+          "proof",
+          "recorded_at"
+        ],
+        "title": "BrowserStep",
+        "type": "object"
+      },
       "BusinessDecision": {
         "additionalProperties": false,
         "properties": {
@@ -8741,6 +9281,17 @@
       "ConnectorApproval": {
         "additionalProperties": false,
         "properties": {
+          "browser": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BrowserScope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "verified_zero_cost": {
             "title": "Verified Zero Cost",
             "type": "boolean"
@@ -9962,6 +10513,21 @@
     },
     "additionalProperties": false,
     "properties": {
+      "browser_steps": {
+        "anyOf": [
+          {
+            "items": {
+              "$ref": "#/$defs/BrowserStep"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Browser Steps"
+      },
       "business_decision": {
         "anyOf": [
           {
@@ -10215,6 +10781,128 @@
         "title": "AttachmentPreview",
         "type": "object"
       },
+      "BrowserScope": {
+        "additionalProperties": false,
+        "properties": {
+          "location": {
+            "const": "cloud_browser",
+            "title": "Location",
+            "type": "string"
+          },
+          "site": {
+            "title": "Site",
+            "type": "string"
+          },
+          "result_path": {
+            "title": "Result Path",
+            "type": "string"
+          },
+          "input_label": {
+            "title": "Input Label",
+            "type": "string"
+          },
+          "result_label": {
+            "title": "Result Label",
+            "type": "string"
+          },
+          "sends": {
+            "title": "Sends",
+            "type": "string"
+          },
+          "returns": {
+            "title": "Returns",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "date",
+              "decimal"
+            ],
+            "title": "Format",
+            "type": "string"
+          },
+          "driver": {
+            "const": "@playwright/mcp",
+            "title": "Driver",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          },
+          "browser": {
+            "title": "Browser",
+            "type": "string"
+          }
+        },
+        "required": [
+          "location",
+          "site",
+          "result_path",
+          "input_label",
+          "result_label",
+          "sends",
+          "returns",
+          "format",
+          "driver",
+          "version",
+          "browser"
+        ],
+        "title": "BrowserScope",
+        "type": "object"
+      },
+      "BrowserStep": {
+        "additionalProperties": false,
+        "properties": {
+          "generation": {
+            "title": "Generation",
+            "type": "integer"
+          },
+          "step": {
+            "title": "Step",
+            "type": "integer"
+          },
+          "event": {
+            "enum": [
+              "claimed",
+              "navigate",
+              "request",
+              "response",
+              "type",
+              "submit",
+              "verify",
+              "verified"
+            ],
+            "title": "Event",
+            "type": "string"
+          },
+          "proof": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proof"
+          },
+          "recorded_at": {
+            "format": "date-time",
+            "title": "Recorded At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "generation",
+          "step",
+          "event",
+          "proof",
+          "recorded_at"
+        ],
+        "title": "BrowserStep",
+        "type": "object"
+      },
       "BusinessDecision": {
         "additionalProperties": false,
         "properties": {
@@ -10405,6 +11093,21 @@
       "Call": {
         "additionalProperties": false,
         "properties": {
+          "browser_steps": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/BrowserStep"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Browser Steps"
+          },
           "business_decision": {
             "anyOf": [
               {
@@ -10731,6 +11434,17 @@
       "ConnectorApproval": {
         "additionalProperties": false,
         "properties": {
+          "browser": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BrowserScope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "verified_zero_cost": {
             "title": "Verified Zero Cost",
             "type": "boolean"
@@ -12482,6 +13196,128 @@
         "title": "AttachmentPreview",
         "type": "object"
       },
+      "BrowserScope": {
+        "additionalProperties": false,
+        "properties": {
+          "location": {
+            "const": "cloud_browser",
+            "title": "Location",
+            "type": "string"
+          },
+          "site": {
+            "title": "Site",
+            "type": "string"
+          },
+          "result_path": {
+            "title": "Result Path",
+            "type": "string"
+          },
+          "input_label": {
+            "title": "Input Label",
+            "type": "string"
+          },
+          "result_label": {
+            "title": "Result Label",
+            "type": "string"
+          },
+          "sends": {
+            "title": "Sends",
+            "type": "string"
+          },
+          "returns": {
+            "title": "Returns",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "date",
+              "decimal"
+            ],
+            "title": "Format",
+            "type": "string"
+          },
+          "driver": {
+            "const": "@playwright/mcp",
+            "title": "Driver",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          },
+          "browser": {
+            "title": "Browser",
+            "type": "string"
+          }
+        },
+        "required": [
+          "location",
+          "site",
+          "result_path",
+          "input_label",
+          "result_label",
+          "sends",
+          "returns",
+          "format",
+          "driver",
+          "version",
+          "browser"
+        ],
+        "title": "BrowserScope",
+        "type": "object"
+      },
+      "BrowserStep": {
+        "additionalProperties": false,
+        "properties": {
+          "generation": {
+            "title": "Generation",
+            "type": "integer"
+          },
+          "step": {
+            "title": "Step",
+            "type": "integer"
+          },
+          "event": {
+            "enum": [
+              "claimed",
+              "navigate",
+              "request",
+              "response",
+              "type",
+              "submit",
+              "verify",
+              "verified"
+            ],
+            "title": "Event",
+            "type": "string"
+          },
+          "proof": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proof"
+          },
+          "recorded_at": {
+            "format": "date-time",
+            "title": "Recorded At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "generation",
+          "step",
+          "event",
+          "proof",
+          "recorded_at"
+        ],
+        "title": "BrowserStep",
+        "type": "object"
+      },
       "BusinessDecision": {
         "additionalProperties": false,
         "properties": {
@@ -12672,6 +13508,21 @@
       "Call": {
         "additionalProperties": false,
         "properties": {
+          "browser_steps": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/BrowserStep"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Browser Steps"
+          },
           "business_decision": {
             "anyOf": [
               {
@@ -12998,6 +13849,17 @@
       "ConnectorApproval": {
         "additionalProperties": false,
         "properties": {
+          "browser": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BrowserScope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "verified_zero_cost": {
             "title": "Verified Zero Cost",
             "type": "boolean"
@@ -14343,6 +15205,128 @@
         "title": "AttachmentPreview",
         "type": "object"
       },
+      "BrowserScope": {
+        "additionalProperties": false,
+        "properties": {
+          "location": {
+            "const": "cloud_browser",
+            "title": "Location",
+            "type": "string"
+          },
+          "site": {
+            "title": "Site",
+            "type": "string"
+          },
+          "result_path": {
+            "title": "Result Path",
+            "type": "string"
+          },
+          "input_label": {
+            "title": "Input Label",
+            "type": "string"
+          },
+          "result_label": {
+            "title": "Result Label",
+            "type": "string"
+          },
+          "sends": {
+            "title": "Sends",
+            "type": "string"
+          },
+          "returns": {
+            "title": "Returns",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "date",
+              "decimal"
+            ],
+            "title": "Format",
+            "type": "string"
+          },
+          "driver": {
+            "const": "@playwright/mcp",
+            "title": "Driver",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          },
+          "browser": {
+            "title": "Browser",
+            "type": "string"
+          }
+        },
+        "required": [
+          "location",
+          "site",
+          "result_path",
+          "input_label",
+          "result_label",
+          "sends",
+          "returns",
+          "format",
+          "driver",
+          "version",
+          "browser"
+        ],
+        "title": "BrowserScope",
+        "type": "object"
+      },
+      "BrowserStep": {
+        "additionalProperties": false,
+        "properties": {
+          "generation": {
+            "title": "Generation",
+            "type": "integer"
+          },
+          "step": {
+            "title": "Step",
+            "type": "integer"
+          },
+          "event": {
+            "enum": [
+              "claimed",
+              "navigate",
+              "request",
+              "response",
+              "type",
+              "submit",
+              "verify",
+              "verified"
+            ],
+            "title": "Event",
+            "type": "string"
+          },
+          "proof": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proof"
+          },
+          "recorded_at": {
+            "format": "date-time",
+            "title": "Recorded At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "generation",
+          "step",
+          "event",
+          "proof",
+          "recorded_at"
+        ],
+        "title": "BrowserStep",
+        "type": "object"
+      },
       "BusinessDecision": {
         "additionalProperties": false,
         "properties": {
@@ -14533,6 +15517,21 @@
       "Call": {
         "additionalProperties": false,
         "properties": {
+          "browser_steps": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/BrowserStep"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Browser Steps"
+          },
           "business_decision": {
             "anyOf": [
               {
@@ -14859,6 +15858,17 @@
       "ConnectorApproval": {
         "additionalProperties": false,
         "properties": {
+          "browser": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BrowserScope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "verified_zero_cost": {
             "title": "Verified Zero Cost",
             "type": "boolean"

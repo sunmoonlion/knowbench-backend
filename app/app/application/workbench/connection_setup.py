@@ -76,8 +76,13 @@ async def connect(svc, owner, body, *, target=None, handoff=None):
                 raise CapabilityError(
                     "This service or authentication type is unavailable"
                 )
+            if spec.execution and body.account_label is not None:
+                raise CapabilityError(
+                    "An anonymous browser cannot select a user account"
+                )
             if not body.name.strip() or (
-                not (spec.account_url and body.token)
+                not spec.execution
+                and not (spec.account_url and body.token)
                 and not (body.account_label or "").strip()
             ):
                 raise CapabilityError(
@@ -109,7 +114,9 @@ async def connect(svc, owner, body, *, target=None, handoff=None):
             "auth": auth,
             "account_label": identity["account_label"]
             if identity
-            else body.account_label.strip(),
+            else "anonymous"
+            if spec.execution
+            else (body.account_label or "").strip(),
             **identity,
             "tools": tools,
             "checked_at": datetime.now(UTC).isoformat(),

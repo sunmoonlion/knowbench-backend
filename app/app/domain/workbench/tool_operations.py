@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.domain.workbench.browser_operations import BrowserBinding
 from app.domain.workbench.capabilities import (
     CapabilityError,
     digest,
@@ -99,6 +100,9 @@ class McpOperation(BaseModel):
     effect: Literal["read", "write", "send"]
     resources: tuple[ResourceBinding, ...] = Field(max_length=30)
     formal_execution_cost: FormalExecutionCost | None = None
+    browser: BrowserBinding | None = Field(
+        default=None, exclude_if=lambda val: val is None
+    )
     # Opt-in profiles for reviewed adapters. Scoped reads return records tagged with their requested IDs.
     read_result_id_field: Name | None = None
     read_result_items_field: Name | None = None
@@ -117,6 +121,18 @@ class McpOperation(BaseModel):
             or parts.fragment
         ):
             raise ValueError("Operation requires an HTTPS endpoint without credentials")
+        if self.browser and (
+            self.service_url != self.browser.form.entry
+            or self.effect != "read"
+            or not self.formal_execution_cost
+            or self.read_result_id_field
+            or self.inline_attachments_field
+            or len(self.resources) != 1
+            or self.resources[0].cardinality != "one"
+            or self.resources[0].argument_path != (self.browser.argument_field,)
+            or digest(self.browser.descriptor(self.tool_name)) != self.descriptor_digest
+        ):
+            raise ValueError("Browser forms require one exact, reviewed zero-cost read")
         if self.read_result_id_field and (
             self.effect != "read"
             or len(self.resources) != 1
@@ -163,6 +179,8 @@ class McpOperation(BaseModel):
         return digest(document)
 
     def resolve(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        if self.browser:
+            self.browser.key(arguments)
         attachments = []
         if self.inline_attachments_field:
             files = arguments.get(self.inline_attachments_field, [])
@@ -192,6 +210,7 @@ class McpOperation(BaseModel):
                     }
                 )
         return {
+            **({"browser": self.browser.preview()} if self.browser else {}),
             **({"attachments": attachments} if self.inline_attachments_field else {}),
             **(
                 {
@@ -237,6 +256,13 @@ class OperationCatalog:
             if key in self._operations:
                 raise ValueError("Duplicate MCP operation binding")
             self._operations[key] = operation
+
+    def browser_operations(self, url):
+        return tuple(
+            p
+            for (address, _), p in self._operations.items()
+            if address == url and p.browser
+        )
 
     def formal_policy(self, registration):
         if registration.source in ("skill_script", "registered_script"):

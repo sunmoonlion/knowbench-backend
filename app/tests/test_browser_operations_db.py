@@ -1,0 +1,315 @@
+"""End-to-end authorization boundaries with a synthetic sandbox transport."""
+
+import base64
+import json
+from contextlib import asynccontextmanager
+from uuid import uuid4
+
+import pytest
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from mcp_services_fixture import MAIL, directory
+from mcp_services_fixture import service as registered_service
+from sqlalchemy import text
+from test_capabilities_db import Remote, approval, service
+from test_workbench_ledger_db import OWNER, seed
+from test_workbench_ledger_db import db as db
+from tool_invocation_support import request_call
+
+from app.application.workbench.browser_channel import PROTOCOL, BrowserChannel
+from app.domain.workbench.browser_operations import BrowserBinding, text_proof
+from app.domain.workbench.capabilities import (
+    CapabilityError,
+    ConnectionCreate,
+    SelectionPut,
+    digest,
+    tool_key,
+)
+from app.domain.workbench.capability_contract import Call
+from app.domain.workbench.mcp_services import browser_digest, verify_registry
+from app.domain.workbench.operation_defaults import options
+from app.domain.workbench.skill_execution import public_call
+from app.domain.workbench.tool_operations import McpOperation
+from app.infrastructure.workbench.repository import WorkbenchRepository
+
+WEB = BrowserBinding.model_validate(
+    dict(
+        description="Look up a delivery date",
+        form=dict(
+            entry=MAIL,
+            result_path="/detail",
+            parameter="item",
+            textbox="Order",
+            button="Lookup",
+            heading="Order ",
+            label="Date",
+            format="date",
+        ),
+        inventory=dict(
+            driver="@playwright/mcp",
+            version="fixture",
+            protocol="2025-06-18",
+            engine="1",
+            browser="2",
+            tools={
+                name: "3" * 64
+                for name in [
+                    "browser_click",
+                    "browser_type",
+                    "browser_snapshot",
+                    "browser_navigate",
+                ]
+            },
+        ),
+        argument_field="order",
+        result_field="received",
+    )
+)
+ORDER = McpOperation.model_validate(
+    dict(
+        service_url=MAIL,
+        tool_name="lookup",
+        capability_ref="delivery",
+        operation="read_receipt",
+        version="1",
+        effect="read",
+        browser=WEB,
+        descriptor_digest=digest(WEB.descriptor("lookup")),
+        resources=[dict(resource_role="order", argument_path=["order"])],
+        formal_execution_cost=dict(
+            currency="CNY",
+            incremental_cost="0",
+            evidence_reference="fixture",
+            evidence_digest="sha256:" + "4" * 64,
+        ),
+    )
+)
+
+
+SPEC = registered_service(MAIL).model_copy(
+    update={"authentication": ("none",), "browser_digest": browser_digest([ORDER])}
+)
+
+
+class Worker:
+    def __init__(self):
+        self.docs = []
+        self.loss = False
+        self.changed = False
+        self.opens = 0
+        self.corrupt = False
+
+    @asynccontextmanager
+    async def connect(self, owner, run):
+        self.opens += 1
+        self.seq = 0
+        self.inspect = False
+        yield self
+
+    async def send(self, frame):
+        if "key" in frame:
+            self.crypt = AESGCM(base64.b64decode(frame["key"]))
+        if "inspect" in frame:
+            assert frame == dict(inspect=self.challenge)
+            self.inspect = True
+        if "plan" in frame:
+            self.ident = dict(action=frame["action"], generation=frame["generation"])
+            self.key = frame["plan"]["argument"]
+
+    def documents(self, form, key):
+        return self
+
+    async def read(self, n, authorize):
+        await authorize()
+        self.docs.append(n)
+        if self.loss and n == 3:
+            raise EOFError()
+        return str(n)
+
+    async def receive(self):
+        self.seq += 1
+        if self.seq == 1:
+            self.challenge = str(uuid4())
+            payload: dict = dict(
+                kind="inventory",
+                challenge=self.challenge,
+                inventory=WEB.inventory.model_dump(),
+            )
+            if self.changed:
+                payload["inventory"]["version"] = "different"
+        elif self.inspect:
+            payload = dict(kind="inspected", challenge=self.challenge)
+        elif self.corrupt and self.seq == 8:
+            payload = dict(kind="verified")
+        else:
+
+            def msg(step, n):
+                return dict(
+                    self.ident,
+                    kind="step",
+                    seq=n,
+                    step=step,
+                    proof=text_proof(self.challenge if n == 1 else str(n)),
+                )
+
+            payload = [
+                msg("navigate", 1),
+                dict(self.ident, kind="document", seq=1),
+                msg("type", 2),
+                msg("submit", 3),
+                dict(self.ident, kind="document", seq=3),
+                msg("verify", 4),
+                dict(
+                    self.ident,
+                    kind="verified",
+                    seq=4,
+                    proof=text_proof("4"),
+                    entryDigest=text_proof("1"),
+                    resultDigest=text_proof("3"),
+                    argument=self.key,
+                    value="2026-12-04",
+                ),
+            ][self.seq - 2]
+        return base64.b64encode(
+            self.crypt.encrypt(
+                self.seq.to_bytes(12, "big"),
+                json.dumps(payload).encode(),
+                PROTOCOL.encode(),
+            )
+        ).decode()
+
+
+async def test_sealed_response_only_valid_once():
+    worker = Worker()
+    worker.seq = 0
+    channel = BrowserChannel(worker)
+    await channel.open()
+    frame = await worker.receive()
+    from unittest.mock import AsyncMock
+
+    worker.receive = AsyncMock(return_value=frame)
+    assert json.loads(await channel.receive())["kind"] == "inventory"
+    with pytest.raises(OSError):
+        await channel.receive()
+    with pytest.raises(OSError):
+        await channel.open()
+
+
+def test_no_network_fallback_mixed_site_or_extra_input():
+    verify_registry([SPEC], "test", [], [ORDER])
+    with pytest.raises(ValueError, match="without service review"):
+        verify_registry(
+            [SPEC],
+            "test",
+            [],
+            [
+                ORDER.model_copy(
+                    update={
+                        "browser": WEB.model_copy(
+                            update={
+                                "form": WEB.form.model_copy(update={"button": "Other"})
+                            }
+                        )
+                    }
+                )
+            ],
+        )
+    with pytest.raises(ValueError):
+        verify_registry([registered_service(MAIL)], "test", [], [ORDER])
+    with pytest.raises(ValueError):
+        verify_registry([SPEC], "test", [], [])
+    for payload in [
+        dict(order="abc", url=MAIL),
+        dict(order="../a"),
+        dict(order="a&b"),
+        dict(order=True),
+    ]:
+        with pytest.raises(CapabilityError):
+            ORDER.resolve(payload)
+
+
+@pytest.mark.parametrize("mode", ["ok", "loss", "changed", "invalid"])
+async def test_owner_approval_and_no_replay_after_dispatch(db, monkeypatch, mode):
+    directory(monkeypatch, SPEC)
+    _, _, sid = await seed(db, operations=(ORDER,))
+    remote = Remote()
+    worker = Worker()
+    async with db.begin() as s:
+        await s.execute(
+            text(
+                "UPDATE workbench_mcp_deployments SET config_digest=:hash WHERE service_id=:id"
+            ),
+            dict(hash=SPEC.fingerprint, id=SPEC.service_id),
+        )
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        svc = service(repo, remote, operations=(ORDER,))
+        svc.browser_executor = worker
+        installed = await svc.create_connection(
+            OWNER,
+            ConnectionCreate(
+                operation_id=uuid4(),
+                name="Shipping",
+                service_id=SPEC.service_id,
+                service_revision=1,
+                auth="none",
+            ),
+        )
+        key = tool_key(installed["id"], "lookup")
+        assert worker.opens == 1 and worker.docs == []
+        assert installed["detail"]["account_label"] == "anonymous"
+        assert not options(svc.operations, installed)[key]["pin"]
+        selected = await svc.selection(OWNER, sid)
+        assert (
+            next(t for t in selected["available_tools"] if t["key"] == key)["browser"]
+            == WEB.preview()
+        )
+        await svc.save_selection(
+            OWNER,
+            sid,
+            SelectionPut(
+                revision=selected["revision"], tools=[key], purpose="Check delivery"
+            ),
+        )
+        runtime = await svc.prepare(OWNER, sid)
+        token = runtime["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
+            "Authorization"
+        ].split()[1]
+        requested = await request_call(svc, sid, token, key, {"order": "ABC"})
+        call = await repo.capability_call(OWNER, requested["call_id"])
+        assert public_call(call)["detail"]["approval"]["browser"]["site"] == MAIL
+        assert worker.docs == []
+        worker.corrupt = mode == "invalid"
+        worker.loss = mode == "loss"
+        worker.changed = mode == "changed"
+        result = await svc.decide(OWNER, call["id"], approval(call))
+        expected = {
+            "ok": "succeeded",
+            "loss": "unknown",
+            "invalid": "unknown",
+            "changed": "failed",
+        }[mode]
+        assert result["status"] == expected, result["detail"]["result"]
+        if mode == "ok":
+            assert result["detail"]["result"]["structuredContent"] == dict(
+                order="ABC", received="2026-12-04"
+            )
+        [row] = await repo.capability_calls(OWNER, sid)
+        view = Call.model_validate(public_call(row))
+        assert Call.model_validate(result).browser_steps == view.browser_steps
+        events = [e.event for e in view.browser_steps or []]
+        assert events[0] == "claimed"
+        assert (
+            events[-1]
+            == {
+                "ok": "verified",
+                "loss": "request",
+                "invalid": "verify",
+                "changed": "claimed",
+            }[mode]
+        )
+        assert not await repo.record_browser_step(
+            OWNER, call["id"], 1, 0, "claimed", None
+        )
+        await svc.decide(OWNER, call["id"], approval(call))
+        assert worker.opens == 2 and not remote.calls
+        assert worker.docs == ([] if mode == "changed" else [1, 3])

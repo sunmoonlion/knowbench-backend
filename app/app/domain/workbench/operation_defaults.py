@@ -105,7 +105,10 @@ def options(catalog, asset):
             except CapabilityError:
                 pass
             else:
-                pin = digest([account, policy.descriptor_digest, policy.policy_digest])
+                if not policy.browser:
+                    pin = digest(
+                        [account, policy.descriptor_digest, policy.policy_digest]
+                    )
         entries[key] = {"key": key, "name": name, "pin": pin}
     return entries
 

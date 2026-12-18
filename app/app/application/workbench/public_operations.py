@@ -48,7 +48,10 @@ async def personal_page(svc, owner, service_id, revision, basis, q, offset):
             reviewed = None
         else:
             reviewed = dict(
-                operation=policy.operation, version=policy.version, effect=policy.effect
+                **({"browser": policy.browser.preview()} if policy.browser else {}),
+                operation=policy.operation,
+                version=policy.version,
+                effect=policy.effect,
             )
         items.append(dict(**tool, descriptor_digest=proof, reviewed=reviewed))
     return dict(

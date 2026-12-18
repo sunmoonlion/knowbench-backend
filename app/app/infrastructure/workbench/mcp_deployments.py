@@ -58,7 +58,8 @@ async def availability(db, directory, owner, service_id):
     return "pending"
 
 
-async def choices(db, directory):
+async def choices(db, settings):
+    directory = registry(settings)
     if not directory:
         return []
     rows = (
@@ -82,6 +83,18 @@ async def choices(db, directory):
         current = row if row and row.revision == spec.revision else None
         items.append(
             dto.ServiceChoice(
+                browser_operations=[
+                    dto.BrowserReview(
+                        **op.browser.preview(),
+                        operation=op.operation,
+                        revision=op.version,
+                        policy_digest=op.policy_digest,
+                    )
+                    for op in settings.workbench_capability_operations
+                    if op.service_url == spec.url and op.browser
+                ]
+                if spec.execution
+                else [],
                 service_id=spec.service_id,
                 name=spec.name,
                 revision=spec.revision,
@@ -284,11 +297,23 @@ async def verify(db, settings, ack):
     content = None
     count = None
     try:
-        tools = await RemoteMcp((spec.url,)).discover(
-            spec.url,
-            None,
-            record_page=partial(record_public_page, db, spec, ack.attempt),
-        )
+        save = partial(record_public_page, db, spec, ack.attempt)
+        if spec.execution:
+            from app.application.workbench.browser_lookup import discover
+            from app.infrastructure.workbench.browser_executor import configured_browser
+
+            ops = [
+                op
+                for op in settings.workbench_capability_operations
+                if op.service_url == spec.url
+            ]
+            tools = await discover(
+                configured_browser(settings), ops, job.actor_id, record_page=save
+            )
+        else:
+            tools = await RemoteMcp((spec.url,)).discover(
+                spec.url, None, record_page=save
+            )
         content = fingerprint(tools)
         count = len(tools)
         result = "complete"

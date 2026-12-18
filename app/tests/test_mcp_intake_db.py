@@ -277,7 +277,7 @@ async def test_shared_check_cannot_reactivate_a_stopped_service(empty_db, monkey
     finally:
         release.set()
         await process
-    [status] = await run(db, deployments.choices, directory)
+    [status] = await run(db, deployments.choices, settings)
     assert (
         status.status == "stopped"
         and status.public_status == "stale"

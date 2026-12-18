@@ -23,6 +23,9 @@ class McpService(BaseModel):
     authentication: tuple[Literal["none", "bearer", "oauth"], ...] = Field(
         min_length=1, max_length=2
     )
+    browser_digest: str | None = Field(
+        default=None, pattern=r"^[a-f0-9]{64}$", exclude_if=lambda v: v is None
+    )
     account_url: str | None = Field(
         default=None, max_length=1000, exclude_if=lambda v: v is None
     )
@@ -46,6 +49,12 @@ class McpService(BaseModel):
         ):
             raise ValueError(
                 "MCP endpoints must be reviewed HTTPS URLs without credentials"
+            )
+        if self.execution and (
+            self.authentication != ("none",) or self.audience == "supply"
+        ):
+            raise ValueError(
+                "A fresh cloud browser has no personal provider credentials"
             )
         if self.account_url is not None:
             account = urlsplit(self.account_url)
@@ -74,6 +83,10 @@ class McpService(BaseModel):
             raise ValueError("Unexpected OAuth provider")
         return self
 
+    @property
+    def execution(self):
+        return "cloud_browser" if self.browser_digest else None
+
     def binding(self):
         return dict(service_id=str(self.service_id), service_revision=self.revision)
 
@@ -85,6 +98,11 @@ class McpService(BaseModel):
     @property
     def fingerprint(self) -> str:
         return digest(self.model_dump(mode="json"))
+
+
+def browser_digest(operations):
+    """Seal the approved tool policies, driver versions and page controls into the service version."""
+    return digest(sorted(op.policy_digest for op in operations))
 
 
 def verify_registry(services, environment, providers, operations):
@@ -100,6 +118,22 @@ def verify_registry(services, environment, providers, operations):
         p.service_url in by_url for p in providers if p.protocol != "mcp"
     ):
         raise ValueError("OAuth providers and reviewed MCP services must match")
+    for spec in services:
+        ops = [op for op in operations if op.service_url == spec.url]
+        if (
+            spec.execution
+            and not ops
+            or any(bool(op.browser) != bool(spec.execution) for op in ops)
+        ):
+            raise ValueError("A browser site cannot also be an HTTP MCP endpoint")
+        if spec.execution and (
+            len(ops) > 100 or len({op.browser.inventory for op in ops}) != 1
+        ):
+            raise ValueError("Use one version of the browser tools per site")
+        if spec.execution and browser_digest(ops) != spec.browser_digest:
+            raise ValueError(
+                "Browser policy or inventory changed without service review"
+            )
     if any(op.service_url not in by_url for op in operations):
         raise ValueError(
             "Operation endpoint is not in the reviewed MCP service registry"

@@ -8,6 +8,7 @@ from uuid import UUID
 from pydantic import Field, model_validator
 
 from app.domain.workbench.capabilities import Strict
+from app.domain.workbench.capability_contract import BrowserScope
 from app.domain.workbench.turn_budget import TurnBudget
 
 HELPER = "request_session_operation"
@@ -23,6 +24,7 @@ class MissingOperation(Strict):
 
 
 class OperationOption(Strict):
+    browser: BrowserScope | None = None
     key: str
     connection_id: UUID
     revision: int
@@ -241,6 +243,9 @@ def choices(catalog, assets, directory, demand, targets, detail):
                     operation=tool["name"],
                     description=(tool.get("description") or "")[:500],
                     effect=policy.effect,
+                    browser=BrowserScope(**policy.browser.preview())
+                    if policy.browser
+                    else None,
                     proof=proof,
                     selected=selected,
                 )
