@@ -123,7 +123,7 @@ def approval_preview(call):
     if op.get("effect") not in ("read", "write", "send") or "data_transfer" not in op:
         return None
     return {
-        **({"browser": op["browser"]} if op.get("browser") else {}),
+        **{key: op[key] for key in ("browser", "local", "paired") if op.get(key)},
         "verified_zero_cost": (op.get("formal_execution_cost") or {}).get(
             "incremental_cost"
         )

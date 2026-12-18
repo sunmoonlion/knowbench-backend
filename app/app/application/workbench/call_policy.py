@@ -29,6 +29,7 @@ def authorize_operation(
     native_function=None,
     access: dict | None = None,
     operation_digest: str | None = None,
+    paired: dict | None = None,
 ) -> CallDecision:
     """Resolve only trusted adapters, fail closed on changed or missing mappings.
 
@@ -75,6 +76,14 @@ def authorize_operation(
         if operation_digest != policy.policy_digest:
             raise CapabilityError("Operation policy changed; prepare a new turn")
         operation = policy.resolve(arguments)
+        if scope := operation.get("local"):
+            if not paired or paired.get("location") != scope["location"]:
+                raise CapabilityError("The reviewed Link location is required")
+            operation["paired"] = paired
+        elif paired:
+            raise CapabilityError(
+                "A paired device cannot use a different execution path"
+            )
         if method:
             check_access(access, policy, arguments)
         return CallDecision(operation, True)

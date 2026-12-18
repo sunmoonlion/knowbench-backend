@@ -38,7 +38,8 @@ def exact_policy(asset, operations, impl, need):
     ):
         raise CapabilityError("Connection does not match the selected method")
     policy = operations.formal_policy(registration)
-    if policy.version != impl.version or policy.browser_lookup() != impl.browser:
+    policy.require_location(asset["detail"])
+    if policy.version != impl.version or policy.formal_lookup() != impl.lookup:
         raise CapabilityError("Connection policy is no longer valid")
     check_requirement(need, policy)
     return registration, policy

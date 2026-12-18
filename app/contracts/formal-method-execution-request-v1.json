@@ -88,6 +88,106 @@
       "title": "AccessRequirement",
       "type": "object"
     },
+    "AppLookup": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "const": "read_once",
+          "title": "Action",
+          "type": "string"
+        },
+        "input_label": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Input Label",
+          "type": "string"
+        },
+        "submit_label": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Submit Label",
+          "type": "string"
+        },
+        "result_heading": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Result Heading",
+          "type": "string"
+        },
+        "result_label": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Result Label",
+          "type": "string"
+        },
+        "sends": {
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
+          "title": "Sends",
+          "type": "string"
+        },
+        "returns": {
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
+          "title": "Returns",
+          "type": "string"
+        },
+        "format": {
+          "enum": [
+            "date",
+            "decimal"
+          ],
+          "title": "Format",
+          "type": "string"
+        },
+        "policy_digest": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Policy Digest",
+          "type": "string"
+        },
+        "echo_label": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Echo Label",
+          "type": "string"
+        },
+        "location": {
+          "const": "local_desktop",
+          "title": "Location",
+          "type": "string"
+        },
+        "image": {
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{1,63}\\.exe$",
+          "title": "Image",
+          "type": "string"
+        },
+        "version": {
+          "pattern": "^[0-9]{1,5}(\\.[0-9]{1,5}){1,3}$",
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "input_label",
+        "submit_label",
+        "result_heading",
+        "result_label",
+        "sends",
+        "returns",
+        "format",
+        "policy_digest",
+        "echo_label",
+        "location",
+        "image",
+        "version"
+      ],
+      "title": "AppLookup",
+      "type": "object"
+    },
     "ApprovalRule": {
       "additionalProperties": false,
       "properties": {
@@ -193,27 +293,10 @@
     },
     "BrowserLookup": {
       "additionalProperties": false,
-      "description": "The source is the entry URL. Pin the reviewed read, never a driver or login.",
       "properties": {
-        "location": {
-          "const": "cloud_browser",
-          "title": "Location",
-          "type": "string"
-        },
         "action": {
           "const": "read_once",
           "title": "Action",
-          "type": "string"
-        },
-        "result_path": {
-          "maxLength": 512,
-          "pattern": "^/[a-zA-Z0-9_/-]*$",
-          "title": "Result Path",
-          "type": "string"
-        },
-        "parameter": {
-          "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
-          "title": "Parameter",
           "type": "string"
         },
         "input_label": {
@@ -261,20 +344,36 @@
           ],
           "title": "Format",
           "type": "string"
+        },
+        "location": {
+          "const": "cloud_browser",
+          "title": "Location",
+          "type": "string"
+        },
+        "result_path": {
+          "maxLength": 512,
+          "pattern": "^/[a-zA-Z0-9_/-]*$",
+          "title": "Result Path",
+          "type": "string"
+        },
+        "parameter": {
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
+          "title": "Parameter",
+          "type": "string"
         }
       },
       "required": [
-        "location",
         "action",
-        "result_path",
-        "parameter",
         "input_label",
         "submit_label",
         "result_heading",
         "result_label",
         "sends",
         "returns",
-        "format"
+        "format",
+        "location",
+        "result_path",
+        "parameter"
       ],
       "title": "BrowserLookup",
       "type": "object"
@@ -1071,6 +1170,21 @@
           ],
           "default": null
         },
+        "local": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PageLookup"
+            },
+            {
+              "$ref": "#/$defs/AppLookup"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Local"
+        },
         "asset_id": {
           "anyOf": [
             {
@@ -1217,6 +1331,21 @@
             }
           ],
           "default": null
+        },
+        "local": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PageLookup"
+            },
+            {
+              "$ref": "#/$defs/AppLookup"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Local"
         },
         "requirement_ids": {
           "items": {
@@ -1715,6 +1844,101 @@
         "output"
       ],
       "title": "PackMember",
+      "type": "object"
+    },
+    "PageLookup": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "const": "read_once",
+          "title": "Action",
+          "type": "string"
+        },
+        "input_label": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Input Label",
+          "type": "string"
+        },
+        "submit_label": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Submit Label",
+          "type": "string"
+        },
+        "result_heading": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Result Heading",
+          "type": "string"
+        },
+        "result_label": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Result Label",
+          "type": "string"
+        },
+        "sends": {
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
+          "title": "Sends",
+          "type": "string"
+        },
+        "returns": {
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
+          "title": "Returns",
+          "type": "string"
+        },
+        "format": {
+          "enum": [
+            "date",
+            "decimal"
+          ],
+          "title": "Format",
+          "type": "string"
+        },
+        "policy_digest": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Policy Digest",
+          "type": "string"
+        },
+        "echo_label": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Echo Label",
+          "type": "string"
+        },
+        "location": {
+          "const": "local_browser",
+          "title": "Location",
+          "type": "string"
+        },
+        "site": {
+          "maxLength": 512,
+          "pattern": "^https://(?:[a-z0-9-]+\\.)+[a-z0-9-]+/[a-zA-Z0-9_/-]*$",
+          "title": "Site",
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "input_label",
+        "submit_label",
+        "result_heading",
+        "result_label",
+        "sends",
+        "returns",
+        "format",
+        "policy_digest",
+        "echo_label",
+        "location",
+        "site"
+      ],
+      "title": "PageLookup",
       "type": "object"
     },
     "ProhibitedTermsCheck": {

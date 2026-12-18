@@ -74,6 +74,7 @@ from app.domain.workbench.capabilities import (
     ConnectionRenew,
     DiscoverySettings,
     DiscoveryUpdate,
+    LinkControl,
     SelectionPut,
 )
 from app.domain.workbench.capability_contract import (
@@ -1700,6 +1701,26 @@ async def script_artifact(
                 "Cache-Control": "private, no-store",
             },
         )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.post(
+    "/workbench/capability-calls/{call_id}/link",
+    response_model=Call,
+    response_model_exclude_unset=True,
+)
+async def control_local_action(
+    call_id: UUID,
+    body: LinkControl,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    """原问题的本人回执卡请求暂停、恢复、停止或仅查原设备回执。"""
+    from app.application.workbench.link_control import control
+
+    try:
+        return await control(svc, _actor(user), str(call_id), body)
     except WorkbenchError as exc:
         raise _http(exc) from exc
 

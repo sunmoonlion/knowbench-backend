@@ -19,13 +19,14 @@ from app.application.workbench.browser_channel import PROTOCOL, BrowserChannel
 from app.domain.workbench.browser_operations import BrowserBinding, text_proof
 from app.domain.workbench.capabilities import (
     CapabilityError,
+    CloudTarget,
     ConnectionCreate,
     SelectionPut,
     digest,
     tool_key,
 )
 from app.domain.workbench.capability_contract import Call
-from app.domain.workbench.mcp_services import browser_digest, verify_registry
+from app.domain.workbench.mcp_services import lookup_digest, verify_registry
 from app.domain.workbench.operation_defaults import options
 from app.domain.workbench.skill_execution import public_call
 from app.domain.workbench.tool_operations import McpOperation
@@ -86,7 +87,11 @@ ORDER = McpOperation.model_validate(
 
 
 SPEC = registered_service(MAIL).model_copy(
-    update={"authentication": ("none",), "browser_digest": browser_digest([ORDER])}
+    update={
+        "authentication": ("none",),
+        "locations": ("cloud_browser",),
+        "lookup_digest": lookup_digest([ORDER]),
+    }
 )
 
 
@@ -252,6 +257,7 @@ async def browser_connection(db, monkeypatch):
                 service_id=SPEC.service_id,
                 service_revision=1,
                 auth="none",
+                target=CloudTarget(location="cloud_browser"),
             ),
         )
         yield repo, svc, worker, installed, sid

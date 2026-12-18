@@ -15,6 +15,7 @@ from app.domain.workbench.capabilities import (
     digest,
     require_open_protocol,
 )
+from app.domain.workbench.link_operations import LinkBinding
 from app.domain.workbench.tool_registry import ToolRegistration
 
 Name = Annotated[str, Field(strict=True, min_length=1, max_length=128)]
@@ -103,30 +104,94 @@ class McpOperation(BaseModel):
     browser: BrowserBinding | None = Field(
         default=None, exclude_if=lambda val: val is None
     )
+    local: LinkBinding | None = Field(default=None, exclude_if=lambda val: val is None)
+
+    @property
+    def lookup(self):
+        return self.browser or self.local
+
+    @property
+    def location(self):
+        return (
+            self.local.location
+            if self.local
+            else "cloud_browser"
+            if self.browser
+            else None
+        )
+
+    def lookup_terms(self):
+        if self.browser:
+            return {"browser": self.browser.preview()}
+        if self.local:
+            return {"local": self.local.preview()}
+        return {}
+
     # Opt-in profiles for reviewed adapters. Scoped reads return records tagged with their requested IDs.
     read_result_id_field: Name | None = None
     read_result_items_field: Name | None = None
     read_result_fields: tuple[Name, ...] = Field(default=(), max_length=64)
     inline_attachments_field: Name | None = None
 
-    def browser_lookup(self):
-        if self.browser is None:
-            return None
-        from app.domain.workbench.formal_method_generated import BrowserLookup
+    def require_location(self, detail):
+        paired = detail.get("paired")
+        if (paired or self.local) and (
+            not self.local or not paired or paired.get("location") != self.location
+        ):
+            raise CapabilityError("A matching paired device is required")
 
-        form = self.browser.form
-        return BrowserLookup(
-            location="cloud_browser",
+    def formal_fields(self):
+        lookup = self.formal_lookup()
+        return {"local" if self.local else "browser": lookup} if lookup else {}
+
+    def formal_lookup(self):
+        from app.domain.workbench.formal_method_generated import (
+            AppLookup,
+            BrowserLookup,
+            PageLookup,
+        )
+        from app.domain.workbench.link_operations import LocalPage
+
+        binding = self.lookup
+        if not binding:
+            return None
+        form = binding.form
+        common = dict(
             action="read_once",
-            result_path=form.result_path,
-            parameter=form.parameter,
             input_label=form.textbox,
             submit_label=form.button,
             result_heading=form.heading,
             result_label=form.label,
-            sends=self.browser.argument_field,
-            returns=self.browser.result_field,
+            sends=binding.argument_field,
+            returns=binding.result_field,
             format=form.format,
+        )
+        if self.local:
+            common.update(
+                policy_digest=self.policy_digest, echo_label=self.local.form.echo
+            )
+            target = self.local.target
+            if isinstance(target, LocalPage):
+                return PageLookup.model_validate(
+                    dict(common, location="local_browser", site=target.site)
+                )
+            return AppLookup.model_validate(
+                dict(
+                    common,
+                    location="local_desktop",
+                    image=target.image,
+                    version=target.version,
+                )
+            )
+        if not self.browser:
+            raise CapabilityError("Missing lookup binding")
+        return BrowserLookup.model_validate(
+            dict(
+                common,
+                location="cloud_browser",
+                result_path=self.browser.form.result_path,
+                parameter=self.browser.form.parameter,
+            )
         )
 
     @model_validator(mode="after")
@@ -141,16 +206,18 @@ class McpOperation(BaseModel):
             or parts.fragment
         ):
             raise ValueError("Operation requires an HTTPS endpoint without credentials")
-        if self.browser and (
-            self.service_url != self.browser.form.entry
-            or self.effect != "read"
+        if self.browser and (self.local or self.service_url != self.browser.form.entry):
+            raise ValueError("An operation must have exactly one execution location")
+        lookup = self.lookup
+        if lookup and (
+            self.effect != "read"
             or not self.formal_execution_cost
             or self.read_result_id_field
             or self.inline_attachments_field
             or len(self.resources) != 1
             or self.resources[0].cardinality != "one"
-            or self.resources[0].argument_path != (self.browser.argument_field,)
-            or digest(self.browser.descriptor(self.tool_name)) != self.descriptor_digest
+            or self.resources[0].argument_path != (lookup.argument_field,)
+            or digest(lookup.descriptor(self.tool_name)) != self.descriptor_digest
         ):
             raise ValueError("Browser forms require one exact, reviewed zero-cost read")
         if self.read_result_id_field and (
@@ -199,8 +266,8 @@ class McpOperation(BaseModel):
         return digest(document)
 
     def resolve(self, arguments: dict[str, Any]) -> dict[str, Any]:
-        if self.browser:
-            self.browser.key(arguments)
+        if self.lookup:
+            self.lookup.key(arguments)
         attachments = []
         if self.inline_attachments_field:
             files = arguments.get(self.inline_attachments_field, [])
@@ -230,7 +297,7 @@ class McpOperation(BaseModel):
                     }
                 )
         return {
-            **({"browser": self.browser.preview()} if self.browser else {}),
+            **self.lookup_terms(),
             **({"attachments": attachments} if self.inline_attachments_field else {}),
             **(
                 {
@@ -277,11 +344,11 @@ class OperationCatalog:
                 raise ValueError("Duplicate MCP operation binding")
             self._operations[key] = operation
 
-    def browser_operations(self, url):
+    def lookup_operations(self, url):
         return tuple(
             p
             for (address, _), p in self._operations.items()
-            if address == url and p.browser
+            if address == url and p.lookup
         )
 
     def formal_policy(self, registration):

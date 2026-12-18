@@ -23,7 +23,10 @@ class McpService(BaseModel):
     authentication: tuple[Literal["none", "bearer", "oauth"], ...] = Field(
         min_length=1, max_length=2
     )
-    browser_digest: str | None = Field(
+    locations: tuple[
+        Literal["cloud_browser", "local_browser", "local_desktop"], ...
+    ] = Field(default=(), max_length=3, exclude_if=lambda v: not v)
+    lookup_digest: str | None = Field(
         default=None, pattern=r"^[a-f0-9]{64}$", exclude_if=lambda v: v is None
     )
     account_url: str | None = Field(
@@ -50,11 +53,17 @@ class McpService(BaseModel):
             raise ValueError(
                 "MCP endpoints must be reviewed HTTPS URLs without credentials"
             )
-        if self.execution and (
+        if bool(self.locations) != bool(self.lookup_digest) or len(
+            set(self.locations)
+        ) != len(self.locations):
+            raise ValueError(
+                "Declare the reviewed locations and operation digest together"
+            )
+        if self.locations and (
             self.authentication != ("none",) or self.audience == "supply"
         ):
             raise ValueError(
-                "A fresh cloud browser has no personal provider credentials"
+                "Interactive operations cannot take credentials or a supply identity"
             )
         if self.account_url is not None:
             account = urlsplit(self.account_url)
@@ -83,10 +92,6 @@ class McpService(BaseModel):
             raise ValueError("Unexpected OAuth provider")
         return self
 
-    @property
-    def execution(self):
-        return "cloud_browser" if self.browser_digest else None
-
     def binding(self):
         return dict(service_id=str(self.service_id), service_revision=self.revision)
 
@@ -100,7 +105,7 @@ class McpService(BaseModel):
         return digest(self.model_dump(mode="json"))
 
 
-def browser_digest(operations):
+def lookup_digest(operations):
     """Seal the approved tool policies, driver versions and page controls into the service version."""
     return digest(sorted(op.policy_digest for op in operations))
 
@@ -120,19 +125,22 @@ def verify_registry(services, environment, providers, operations):
         raise ValueError("OAuth providers and reviewed MCP services must match")
     for spec in services:
         ops = [op for op in operations if op.service_url == spec.url]
-        if (
-            spec.execution
-            and not ops
-            or any(bool(op.browser) != bool(spec.execution) for op in ops)
+        if set(spec.locations) != {op.location for op in ops if op.location} or any(
+            bool(op.lookup) != bool(spec.locations) for op in ops
         ):
-            raise ValueError("A browser site cannot also be an HTTP MCP endpoint")
-        if spec.execution and (
-            len(ops) > 100 or len({op.browser.inventory for op in ops}) != 1
-        ):
-            raise ValueError("Use one version of the browser tools per site")
-        if spec.execution and browser_digest(ops) != spec.browser_digest:
             raise ValueError(
-                "Browser policy or inventory changed without service review"
+                "Each operation must match a reviewed location, never an HTTP fallback"
+            )
+        if not spec.locations:
+            continue
+        if (
+            len(ops) > 100
+            or len({op.browser.inventory for op in ops if op.browser}) > 1
+        ):
+            raise ValueError("Use one version of the cloud browser per site")
+        if lookup_digest(ops) != spec.lookup_digest:
+            raise ValueError(
+                "Lookup policy or inventory changed without service review"
             )
     if any(op.service_url not in by_url for op in operations):
         raise ValueError(

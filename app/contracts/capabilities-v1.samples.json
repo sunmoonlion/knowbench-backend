@@ -692,6 +692,96 @@
       "runtime": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
     }
   },
+  "LocalRead": {
+    "local_progress": {
+      "generation": 1,
+      "expires": 1800000000,
+      "revision": 2,
+      "status": "paused",
+      "reason": "none",
+      "events": [
+        {
+          "stage": "claimed",
+          "proof": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ],
+      "control": "pause",
+      "control_revision": 1,
+      "recorded_at": "2026-11-13T00:00:00Z"
+    },
+    "business_decision": null,
+    "id": "44444444-4444-4444-8444-444444444444",
+    "owner_actor_id": "55555555-5555-4555-8555-555555555555",
+    "session_id": "22222222-2222-4222-8222-222222222222",
+    "source_asset_id": "11111111-1111-4111-8111-111111111111",
+    "connection_id": "11111111-1111-4111-8111-111111111111",
+    "interaction_id": "33333333-3333-4333-8333-333333333333",
+    "digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "status": "dispatching",
+    "created_at": "2026-11-13T00:00:00Z",
+    "updated_at": "2026-11-13T00:00:00Z",
+    "detail": {
+      "approval": {
+        "paired": {
+          "location": "local_desktop",
+          "environment_id": "aaaaabbb-1111-4111-8111-111111111111",
+          "device_id": "2222abcc-2222-4222-8222-223344556677"
+        },
+        "local": {
+          "location": "local_desktop",
+          "source": "Delivery.exe",
+          "application_version": "1.2.3",
+          "heading": "Delivery",
+          "input_label": "Order",
+          "submit_label": "Check",
+          "result_label": "Date",
+          "sends": "order",
+          "returns": "received",
+          "format": "date",
+          "driver": "cua-driver",
+          "version": "0.76.8"
+        },
+        "verified_zero_cost": true,
+        "operation": "receipt",
+        "effect": "read",
+        "destination": "https://delivery.example/orders",
+        "arguments_digest": "2837efee645552bdf839ab20af2ed7064e04f2d7c5cdbd42ec2423c1ec7fdd7b",
+        "resources": [
+          {
+            "resource_kind": "connector",
+            "resource_role": "order",
+            "values": [
+              "Q006"
+            ]
+          }
+        ],
+        "attachments": [],
+        "read_until": null,
+        "origin": null,
+        "granted": false,
+        "revoked": false
+      },
+      "connection_id": "11111111-1111-4111-8111-111111111111",
+      "revision": 1,
+      "connection_name": "Delivery",
+      "account_label": "Test account",
+      "purpose": "Check receipt",
+      "tool": {
+        "name": "receipt",
+        "description": "Look up date",
+        "inputSchema": {
+          "type": "object"
+        }
+      },
+      "arguments": {
+        "order": "Q006"
+      },
+      "approval_token": "synthetic-approval-only",
+      "source_asset_id": "11111111-1111-4111-8111-111111111111",
+      "selection_revision": 1,
+      "runtime": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    }
+  },
   "HostCall": {
     "business_decision": {
       "status": "pending",
@@ -1197,6 +1287,7 @@
           }
         },
         "browser": null,
+        "local": null,
         "key": "c_11111111111141118111111111111111_27ce1d1bf4270020",
         "connection_id": "11111111-1111-4111-8111-111111111111",
         "connection_name": "Office mail",
@@ -1281,6 +1372,7 @@
     "title": "Validated private notice",
     "status": "awaiting_approval",
     "call": {
+      "local_progress": null,
       "browser_steps": null,
       "business_decision": {
         "method_basis": null,
@@ -1373,6 +1465,7 @@
         "title": "Validated private notice",
         "status": "awaiting_approval",
         "call": {
+          "local_progress": null,
           "browser_steps": null,
           "business_decision": {
             "method_basis": null,
@@ -1560,6 +1653,7 @@
           }
         },
         "browser": null,
+        "local": null,
         "key": "c_11111111111141118111111111111111_27ce1d1bf4270020",
         "connection_id": "11111111-1111-4111-8111-111111111111",
         "connection_name": "Office mail",

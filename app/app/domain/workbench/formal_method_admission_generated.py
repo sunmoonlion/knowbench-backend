@@ -105,7 +105,7 @@ class FormalMethodSource(ImplementationIdentity):
                 raise ValueError("This implementation does not name an installed asset")
         elif self.asset_id is None or self.asset_revision is None:
             if (
-                self.browser is None
+                self.lookup is None
                 or self.asset_id is not None
                 or self.asset_revision is not None
             ):

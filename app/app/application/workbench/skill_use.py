@@ -69,8 +69,11 @@ async def basis(repo, owner, runtime, intent, skill_id):
         raise CapabilityError("Selected Skill changed or was disabled")
     platform = detail.get("platform")
     if platform:
-        browser = (intent.get("operation") or {}).get("browser")
-        if platform["slug"] != "web-interaction" or not browser:
+        op = intent.get("operation") or {}
+        location = (op.get("browser") or op.get("local") or {}).get("location")
+        from app.domain.workbench.platform_skills import LOCATIONS
+
+        if location not in LOCATIONS.get(platform["slug"], ()):
             raise Forbidden("Skill does not apply to this operation")
     if (
         intent.get("execution_kind") == "skill_script"

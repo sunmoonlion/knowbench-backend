@@ -100,7 +100,7 @@ class SceneRegistry:
             lookups = set()
             for asset in assets:
                 for src in self.methods._sources(asset, subject, now=now):
-                    if src.browser:
+                    if src.lookup:
                         # Multiple accounts may offer one operation. An author
                         # selects its contract, never the executor's account.
                         src = src.model_copy(

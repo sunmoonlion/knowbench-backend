@@ -19,6 +19,10 @@ from app.domain.workbench.ordinary_expert import (
 
 def _rules(root, graph, leaf, operation):
     """Permission identifiers may change across the chain. Compare the actual scopes."""
+    # A reviewed form grants a single interactive lookup. Even a method-wide
+    # read agreement cannot preapprove the operator's next window or submission.
+    if leaf.definition.procedure.implementation.lookup:
+        return None
     (need,) = leaf.definition.access_requirements
     ancestors = [
         root,

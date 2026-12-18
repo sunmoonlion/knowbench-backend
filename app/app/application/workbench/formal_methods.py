@@ -149,17 +149,20 @@ class FormalMethods:
                     continue
                 try:
                     policy = self.operations.require(registered)
+                    policy.require_location(detail)
                 except CapabilityError:
                     continue
                 result.append(
-                    FormalMethodSource(
-                        **common,
-                        kind=protocol,
-                        source=detail["url"],
-                        version=policy.version,
-                        browser=policy.browser_lookup(),
-                        digest="sha256:" + registered.descriptor_digest,
-                        entry=registered.name,
+                    FormalMethodSource.model_validate(
+                        {
+                            **common,
+                            "kind": protocol,
+                            "source": detail["url"],
+                            "version": policy.version,
+                            **policy.formal_fields(),
+                            "digest": "sha256:" + registered.descriptor_digest,
+                            "entry": registered.name,
+                        }
                     )
                 )
             return self._licensed_sources(result, subject, now=now)
@@ -254,8 +257,8 @@ class FormalMethods:
 
             require_data_source(source)
             return True
-        if source.browser and source.asset_id is None:
-            raise CapabilityError("Choose a reviewed browser connection for this run")
+        if source.lookup and source.asset_id is None:
+            raise CapabilityError("Choose a reviewed lookup connection for this run")
         if source.asset_id is None:
             # Platform implementations need their own reviewed source records;
             # being built in does not exempt them from incubation.

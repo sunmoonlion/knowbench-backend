@@ -1,0 +1,349 @@
+"""Paired reads use the real call ledger. Only Windows I/O is simulated."""
+
+import json
+from uuid import UUID, uuid4
+
+import pytest
+from mcp_services_fixture import directory
+from sqlalchemy import text
+from test_browser_operations_db import ORDER, SPEC
+from test_capabilities_db import Remote, approval, service
+from test_link_inventory_db import report
+from test_link_operations import receipt_factory
+from test_workbench_ledger_db import OWNER, seed
+from test_workbench_ledger_db import db as db
+from tool_invocation_support import request_call
+
+from app.application.workbench.capabilities import Capabilities
+from app.application.workbench.link_control import control
+from app.domain.workbench.capabilities import (
+    CapabilityError,
+    ConnectionCreate,
+    LinkControl,
+    PairedTarget,
+    SelectionPut,
+    digest,
+    tool_key,
+)
+from app.domain.workbench.capability_contract import Call
+from app.domain.workbench.errors import WorkbenchError
+from app.domain.workbench.link_inventory import DRIVER, FILES
+from app.domain.workbench.link_operations import LinkBinding
+from app.domain.workbench.mcp_services import lookup_digest, verify_registry
+from app.domain.workbench.skill_execution import public_call
+from app.domain.workbench.tool_operations import McpOperation
+from app.infrastructure.workbench.repository import WorkbenchRepository
+
+
+def operation(name, target):
+    binding = LinkBinding.model_validate(
+        dict(
+            description="Read one record",
+            argument_field="order",
+            result_field="received",
+            form=dict(
+                heading="Delivery",
+                textbox="Number",
+                button="Check",
+                echo="Reference",
+                label="Arrived",
+                format="date",
+            ),
+            target=target,
+            driver_digest=FILES["cua-driver.exe"],
+            driver_version=DRIVER,
+        )
+    )
+    return McpOperation.model_validate(
+        dict(
+            ORDER.model_dump(exclude={"browser"}),
+            local=binding,
+            tool_name=name,
+            descriptor_digest=digest(binding.descriptor(name)),
+        )
+    )
+
+
+WEB = operation(
+    "local_page", dict(mode="browser", site="https://store.example.test/check")
+)
+APP = operation(
+    "local_app",
+    dict(mode="desktop", image="Delivery.exe", binary="1" * 64, version="1.2.3"),
+)
+OPS = (ORDER, WEB, APP)
+SITE = SPEC.model_copy(
+    update=dict(
+        locations=tuple(p.location for p in OPS), lookup_digest=lookup_digest(OPS)
+    )
+)
+
+
+class Link:
+    svc: Capabilities
+
+    def __init__(self, mode):
+        self.mode = mode
+        self.starts = 0
+        self.reads = 0
+        self.probes = 0
+
+    async def call(self, relay_user, method, params, *, wait_seconds):
+        assert relay_user == "relay-owner"
+        if method == "ui/inventory":
+            self.probes += 1
+            return report(params)
+        assert method == "ui/receipt"
+        self.reads += 1
+        assert params == self.request.model_dump(exclude={"task"})
+        return self.result.model_dump()
+
+    async def run_local(self, request, review):
+        self.starts += 1
+        self.request = request
+        assert request.task.key == "ABC" and request.task.account == "User Seven"
+        make = receipt_factory(request)
+        if self.mode == "controls":
+            await self.controls(request, review, make)
+        if self.mode == "stop":
+            for _ in range(2):
+                await control(
+                    self.svc,
+                    OWNER,
+                    request.action_id,
+                    LinkControl(command="stop", generation=1, control_revision=0),
+                )
+            assert (await review(make(revision=1))).directive == "stop"
+            stopped = make(revision=2).model_copy(
+                update={"status": "stopped", "reason": "cancelled"}
+            )
+            await review(stopped)
+            return stopped
+        if request.task.target.mode == "browser":
+            ask = make(status="waiting", pending="launch", revision=5)
+            assert (await review(ask)).challenge == ask.challenge
+            first = ("launch_sent", "launched")
+        else:
+            first = ()
+        fill = make(*first, "approved", revision=9, status="waiting", pending="fill")
+        assert (await review(fill)).challenge == fill.challenge
+        query = make(
+            "fill_sent", "filled", revision=12, status="waiting", pending="query"
+        )
+        assert (await review(query)).challenge == query.challenge
+        self.result = make(
+            "query_sent",
+            "verified",
+            revision=15,
+            status="completed",
+            value="2026-04-18",
+        )
+        if self.mode == "loss":
+            raise TimeoutError
+        await review(self.result)
+        return self.result
+
+    async def controls(self, request, review, make):
+        repo = self.svc.repo
+        async with repo.transaction():
+            await repo.session.execute(
+                text(
+                    "UPDATE workbench_calls SET updated_at=now()-interval '3 minutes' WHERE id=:id"
+                ),
+                dict(id=request.action_id),
+            )
+            await repo.recover_calls(OWNER, request.task.session_id)
+
+        async def apply(command, revision):
+            return await control(
+                self.svc,
+                OWNER,
+                request.action_id,
+                LinkControl(command=command, generation=1, control_revision=revision),
+            )
+
+        for _ in range(2):
+            assert (await apply("pause", 0))["local_progress"]["control_revision"] == 1
+        with pytest.raises(CapabilityError):
+            await apply("resume", 1)
+        assert (await review(make(revision=1))).directive == "pause"
+        assert (await review(make(status="paused", revision=2))).directive == "poll"
+        with pytest.raises(CapabilityError):
+            await apply("stop", 0)
+        await apply("resume", 1)
+        assert (await review(make(status="paused", revision=2))).directive == "resume"
+
+
+@pytest.mark.parametrize("mode", ["ok", "loss", "controls", "stop", "stale"])
+async def test_device_approval_controls_and_recovery(db, monkeypatch, mode):
+    verify_registry([SITE], "test", [], OPS)
+    directory(monkeypatch, SITE)
+    device = uuid4()
+    env, _, sid = await seed(db, operations=OPS, device_id=str(device))
+    async with db.begin() as s:
+        await s.execute(
+            text(
+                "UPDATE workbench_mcp_deployments SET config_digest=:hash WHERE service_id=:id"
+            ),
+            dict(hash=SITE.fingerprint, id=SITE.service_id),
+        )
+        await WorkbenchRepository(s).put_relay_identity(
+            OWNER,
+            relay_user="relay-owner",
+            agent_token_ciphertext="a",
+            sandbox_token_ciphertext="b",
+        )
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        link = Link(mode)
+        remote = Remote()
+        svc = link.svc = service(repo, remote, operations=OPS)
+        svc.link_service = link
+        policy = WEB if mode == "ok" else APP
+        paired = PairedTarget(
+            location="local_browser" if policy == WEB else "local_desktop",
+            environment_id=UUID(str(env)),
+            device_id=device,
+        )
+        connection = ConnectionCreate(
+            operation_id=uuid4(),
+            name="Shipping",
+            service_id=SITE.service_id,
+            service_revision=1,
+            auth="none",
+            account_label="User Seven",
+            target=paired,
+        )
+        if mode == "ok":
+            old = connection.model_dump(exclude={"target"})
+            with pytest.raises(ValueError, match="execution"):
+                ConnectionCreate.model_validate(dict(old, execution="cloud_browser"))
+            with pytest.raises(CapabilityError, match="explicit reviewed"):
+                await svc.create_connection(OWNER, ConnectionCreate.model_validate(old))
+            assert link.starts == link.probes == 0
+            async with repo.transaction():
+                assert not await s.scalar(
+                    text("SELECT 1 FROM workbench_mcp_setups WHERE operation_id=:op"),
+                    {"op": connection.operation_id},
+                )
+        installed = await svc.create_connection(OWNER, connection)
+        assert [t["name"] for t in installed["detail"]["tools"]] == [policy.tool_name]
+        if mode in ("ok", "controls"):
+            from app.application.workbench.formal_methods import FormalMethods
+            from app.domain.workbench.formal_execution import same_implementation
+            from app.domain.workbench.formal_method_admission_generated import (
+                FormalMethodSource,
+            )
+
+            async with repo.transaction():
+                await repo.session.execute(
+                    text(
+                        "INSERT INTO auth_user(id,issuer,subject,roles,scopes) VALUES (:o,'test','author','[]','[]')"
+                    ),
+                    {"o": OWNER},
+                )
+            methods = FormalMethods(repo, operations=OPS)
+            [entry] = (await methods.sources("author"))["items"]
+            assert entry["asset_id"] is None and entry["asset_revision"] is None
+            assert (
+                entry["local"]["location"] == policy.location
+                and entry["local"]["policy_digest"] == policy.policy_digest
+            )
+            assert all(
+                k not in json.dumps(entry)
+                for k in [
+                    str(device),
+                    str(env),
+                    str(installed["id"]),
+                    "User Seven",
+                    "relay-owner",
+                    "cua-driver",
+                ]
+            )
+            [installed_ref] = methods._sources(installed, "author", now=methods.now())
+            assert same_implementation(
+                FormalMethodSource.model_validate(entry), installed_ref
+            )
+            from types import SimpleNamespace
+
+            from app.application.workbench.business_actions import _rules
+
+            leaf = SimpleNamespace(
+                definition=SimpleNamespace(
+                    procedure=SimpleNamespace(implementation=installed_ref)
+                )
+            )
+            assert _rules(None, None, leaf, policy.operation) is None
+            changed = dict(entry, local=dict(entry["local"], policy_digest="d" * 64))
+            assert not same_implementation(
+                FormalMethodSource.model_validate(changed), installed_ref
+            )
+            altered = dict(installed, detail=dict(installed["detail"], paired=None))
+            assert not methods._sources(altered, "author", now=methods.now())
+        selected = await svc.selection(OWNER, sid)
+        key = tool_key(installed["id"], policy.tool_name)
+        assert (
+            next(t for t in selected["available_tools"] if t["key"] == key)["local"][
+                "location"
+            ]
+            == policy.location
+        )
+        await svc.save_selection(
+            OWNER,
+            sid,
+            SelectionPut(
+                revision=selected["revision"], tools=[key], purpose="Check delivery"
+            ),
+        )
+        runtime = await svc.prepare(OWNER, sid)
+        token = runtime["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
+            "Authorization"
+        ].split()[1]
+        requested = await request_call(svc, sid, token, key, {"order": "ABC"})
+        cid = requested["call_id"]
+        call = await repo.capability_call(OWNER, cid)
+        terms = public_call(call)["detail"]["approval"]
+        assert (
+            terms["paired"] == paired.model_dump(mode="json")
+            and not terms["read_until"]
+        )
+        assert not link.starts
+        if mode == "stale":
+            async with repo.transaction():
+                await s.execute(
+                    text(
+                        "UPDATE workbench_environments SET device_id=:new WHERE id=:id"
+                    ),
+                    dict(id=env, new=str(uuid4())),
+                )
+        result = await svc.decide(OWNER, cid, approval(call))
+        if mode in ("stop", "stale"):
+            assert result["status"] == "failed" and not remote.calls
+            assert link.starts == int(mode == "stop")
+            if mode == "stop":
+                assert result["local_progress"]["status"] == "stopped"
+                assert len(result["local_progress"]["events"]) == 1
+            return
+        inspect = LinkControl(command="inspect", generation=1, control_revision=0)
+        if mode == "loss":
+            assert result["status"] == "unknown", result
+            with pytest.raises(WorkbenchError):
+                await control(svc, str(uuid4()), cid, inspect)
+            assert link.reads == 0
+            result = await control(svc, OWNER, cid, inspect)
+        assert result["status"] == "succeeded", result["detail"]["result"]
+        assert result["detail"]["result"]["structuredContent"] == dict(
+            order="ABC", received="2026-04-18"
+        )
+        view = Call.model_validate(result)
+        assert view.local_progress and view.local_progress.status == "completed"
+        assert view.local_progress.events[-1].stage == "verified"
+        assert "challenge" not in json.dumps(
+            result, default=str
+        ) and "relay-owner" not in json.dumps(result, default=str)
+        await svc.decide(OWNER, cid, approval(call))
+        await control(svc, OWNER, cid, inspect)
+        assert (
+            link.reads == int(mode == "loss") and link.starts == 1 and link.probes == 2
+        )
+        assert not remote.calls

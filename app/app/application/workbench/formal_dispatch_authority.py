@@ -128,6 +128,7 @@ async def check_formal_dispatch(svc, owner, call, intent, *, grants=None):
     decision = authorize_operation(
         registration,
         intent["arguments"],
+        paired=asset.get("detail", {}).get("paired"),
         operations=svc.operations,
         method=True,
         access=intent["access"],

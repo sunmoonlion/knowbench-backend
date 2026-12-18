@@ -65,7 +65,21 @@ class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class PairedTarget(Strict):
+    location: Literal["local_browser", "local_desktop"]
+    environment_id: UUID
+    device_id: UUID
+
+
+class CloudTarget(Strict):
+    location: Literal["cloud_browser"]
+
+
 class ConnectionCreate(Strict):
+    target: PairedTarget | CloudTarget | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+
     operation_id: UUID
     name: str = Field(min_length=1, max_length=100)
     service_id: UUID
@@ -78,6 +92,12 @@ class ConnectionCreate(Strict):
 
     @model_validator(mode="after")
     def authentication(self):
+        if isinstance(self.target, PairedTarget) and (
+            self.auth != "none" or not self.account_label
+        ):
+            raise ValueError(
+                "A local connection requires a visible account marker and no secrets"
+            )
         if (self.auth == "bearer") != (self.token is not None):
             raise ValueError(
                 "Credential does not match the selected authentication type"
@@ -128,6 +148,12 @@ class SelectionPut(Strict):
         if any(v < 1 for v in self.skill_revisions.values()):
             raise ValueError("Select exact Skill revisions")
         return self
+
+
+class LinkControl(Strict):
+    command: Literal["pause", "resume", "stop", "inspect"]
+    generation: int = Field(strict=True, ge=1)
+    control_revision: int = Field(strict=True, ge=0)
 
 
 class ActionDecision(Strict):

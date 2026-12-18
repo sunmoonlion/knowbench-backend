@@ -895,8 +895,70 @@
     "type": "object"
   },
   "ConnectionCreate": {
+    "$defs": {
+      "CloudTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "location": {
+            "const": "cloud_browser",
+            "title": "Location",
+            "type": "string"
+          }
+        },
+        "required": [
+          "location"
+        ],
+        "title": "CloudTarget",
+        "type": "object"
+      },
+      "PairedTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "location": {
+            "enum": [
+              "local_browser",
+              "local_desktop"
+            ],
+            "title": "Location",
+            "type": "string"
+          },
+          "environment_id": {
+            "format": "uuid",
+            "title": "Environment Id",
+            "type": "string"
+          },
+          "device_id": {
+            "format": "uuid",
+            "title": "Device Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "location",
+          "environment_id",
+          "device_id"
+        ],
+        "title": "PairedTarget",
+        "type": "object"
+      }
+    },
     "additionalProperties": false,
     "properties": {
+      "target": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/PairedTarget"
+          },
+          {
+            "$ref": "#/$defs/CloudTarget"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Target"
+      },
       "operation_id": {
         "format": "uuid",
         "title": "Operation Id",
@@ -1221,6 +1283,91 @@
         "title": "BrowserScope",
         "type": "object"
       },
+      "LocalScope": {
+        "additionalProperties": false,
+        "properties": {
+          "location": {
+            "enum": [
+              "local_browser",
+              "local_desktop"
+            ],
+            "title": "Location",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "application_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Application Version"
+          },
+          "heading": {
+            "title": "Heading",
+            "type": "string"
+          },
+          "input_label": {
+            "title": "Input Label",
+            "type": "string"
+          },
+          "submit_label": {
+            "title": "Submit Label",
+            "type": "string"
+          },
+          "result_label": {
+            "title": "Result Label",
+            "type": "string"
+          },
+          "sends": {
+            "title": "Sends",
+            "type": "string"
+          },
+          "returns": {
+            "title": "Returns",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "date",
+              "decimal"
+            ],
+            "title": "Format",
+            "type": "string"
+          },
+          "driver": {
+            "const": "cua-driver",
+            "title": "Driver",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "location",
+          "source",
+          "application_version",
+          "heading",
+          "input_label",
+          "submit_label",
+          "result_label",
+          "sends",
+          "returns",
+          "format",
+          "driver",
+          "version"
+        ],
+        "title": "LocalScope",
+        "type": "object"
+      },
       "MissingOperation": {
         "additionalProperties": false,
         "properties": {
@@ -1283,6 +1430,17 @@
             "anyOf": [
               {
                 "$ref": "#/$defs/BrowserScope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "local": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LocalScope"
               },
               {
                 "type": "null"
@@ -1631,6 +1789,91 @@
         "title": "BrowserScope",
         "type": "object"
       },
+      "LocalScope": {
+        "additionalProperties": false,
+        "properties": {
+          "location": {
+            "enum": [
+              "local_browser",
+              "local_desktop"
+            ],
+            "title": "Location",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "application_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Application Version"
+          },
+          "heading": {
+            "title": "Heading",
+            "type": "string"
+          },
+          "input_label": {
+            "title": "Input Label",
+            "type": "string"
+          },
+          "submit_label": {
+            "title": "Submit Label",
+            "type": "string"
+          },
+          "result_label": {
+            "title": "Result Label",
+            "type": "string"
+          },
+          "sends": {
+            "title": "Sends",
+            "type": "string"
+          },
+          "returns": {
+            "title": "Returns",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "date",
+              "decimal"
+            ],
+            "title": "Format",
+            "type": "string"
+          },
+          "driver": {
+            "const": "cua-driver",
+            "title": "Driver",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "location",
+          "source",
+          "application_version",
+          "heading",
+          "input_label",
+          "submit_label",
+          "result_label",
+          "sends",
+          "returns",
+          "format",
+          "driver",
+          "version"
+        ],
+        "title": "LocalScope",
+        "type": "object"
+      },
       "MissingOperation": {
         "additionalProperties": false,
         "properties": {
@@ -1856,6 +2099,17 @@
             "anyOf": [
               {
                 "$ref": "#/$defs/BrowserScope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "local": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LocalScope"
               },
               {
                 "type": "null"
@@ -4872,6 +5126,38 @@
     "title": "ActionDecision",
     "type": "object"
   },
+  "LinkControl": {
+    "additionalProperties": false,
+    "properties": {
+      "command": {
+        "enum": [
+          "pause",
+          "resume",
+          "stop",
+          "inspect"
+        ],
+        "title": "Command",
+        "type": "string"
+      },
+      "generation": {
+        "minimum": 1,
+        "title": "Generation",
+        "type": "integer"
+      },
+      "control_revision": {
+        "minimum": 0,
+        "title": "Control Revision",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "command",
+      "generation",
+      "control_revision"
+    ],
+    "title": "LinkControl",
+    "type": "object"
+  },
   "ReadApproval": {
     "$defs": {
       "ApprovalResource": {
@@ -6211,6 +6497,17 @@
       "ConnectionDetail": {
         "additionalProperties": false,
         "properties": {
+          "paired": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PairedTarget"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "service_id": {
             "anyOf": [
               {
@@ -6429,6 +6726,36 @@
           "scopes"
         ],
         "title": "OAuthAccount",
+        "type": "object"
+      },
+      "PairedTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "location": {
+            "enum": [
+              "local_browser",
+              "local_desktop"
+            ],
+            "title": "Location",
+            "type": "string"
+          },
+          "environment_id": {
+            "format": "uuid",
+            "title": "Environment Id",
+            "type": "string"
+          },
+          "device_id": {
+            "format": "uuid",
+            "title": "Device Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "location",
+          "environment_id",
+          "device_id"
+        ],
+        "title": "PairedTarget",
         "type": "object"
       },
       "PlatformPin": {
@@ -7047,6 +7374,17 @@
       "ConnectionDetail": {
         "additionalProperties": false,
         "properties": {
+          "paired": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PairedTarget"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "service_id": {
             "anyOf": [
               {
@@ -7414,6 +7752,91 @@
         "title": "InstalledRequirement",
         "type": "object"
       },
+      "LocalScope": {
+        "additionalProperties": false,
+        "properties": {
+          "location": {
+            "enum": [
+              "local_browser",
+              "local_desktop"
+            ],
+            "title": "Location",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "application_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Application Version"
+          },
+          "heading": {
+            "title": "Heading",
+            "type": "string"
+          },
+          "input_label": {
+            "title": "Input Label",
+            "type": "string"
+          },
+          "submit_label": {
+            "title": "Submit Label",
+            "type": "string"
+          },
+          "result_label": {
+            "title": "Result Label",
+            "type": "string"
+          },
+          "sends": {
+            "title": "Sends",
+            "type": "string"
+          },
+          "returns": {
+            "title": "Returns",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "date",
+              "decimal"
+            ],
+            "title": "Format",
+            "type": "string"
+          },
+          "driver": {
+            "const": "cua-driver",
+            "title": "Driver",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "location",
+          "source",
+          "application_version",
+          "heading",
+          "input_label",
+          "submit_label",
+          "result_label",
+          "sends",
+          "returns",
+          "format",
+          "driver",
+          "version"
+        ],
+        "title": "LocalScope",
+        "type": "object"
+      },
       "McpRequirement": {
         "additionalProperties": false,
         "properties": {
@@ -7554,6 +7977,17 @@
             ],
             "default": null
           },
+          "local": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LocalScope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "descriptor_digest": {
             "pattern": "^[a-f0-9]{64}$",
             "title": "Descriptor Digest",
@@ -7592,6 +8026,36 @@
           "eligibility"
         ],
         "title": "OperationEvidence",
+        "type": "object"
+      },
+      "PairedTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "location": {
+            "enum": [
+              "local_browser",
+              "local_desktop"
+            ],
+            "title": "Location",
+            "type": "string"
+          },
+          "environment_id": {
+            "format": "uuid",
+            "title": "Environment Id",
+            "type": "string"
+          },
+          "device_id": {
+            "format": "uuid",
+            "title": "Device Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "location",
+          "environment_id",
+          "device_id"
+        ],
+        "title": "PairedTarget",
         "type": "object"
       },
       "PlatformOffer": {
@@ -7868,18 +8332,17 @@
       "Service": {
         "additionalProperties": false,
         "properties": {
-          "execution": {
-            "anyOf": [
-              {
-                "const": "cloud_browser",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Execution"
+          "locations": {
+            "items": {
+              "enum": [
+                "cloud_browser",
+                "local_browser",
+                "local_desktop"
+              ],
+              "type": "string"
+            },
+            "title": "Locations",
+            "type": "array"
           },
           "public_listing": {
             "anyOf": [
@@ -8608,6 +9071,91 @@
         "title": "BrowserScope",
         "type": "object"
       },
+      "LocalScope": {
+        "additionalProperties": false,
+        "properties": {
+          "location": {
+            "enum": [
+              "local_browser",
+              "local_desktop"
+            ],
+            "title": "Location",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "application_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Application Version"
+          },
+          "heading": {
+            "title": "Heading",
+            "type": "string"
+          },
+          "input_label": {
+            "title": "Input Label",
+            "type": "string"
+          },
+          "submit_label": {
+            "title": "Submit Label",
+            "type": "string"
+          },
+          "result_label": {
+            "title": "Result Label",
+            "type": "string"
+          },
+          "sends": {
+            "title": "Sends",
+            "type": "string"
+          },
+          "returns": {
+            "title": "Returns",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "date",
+              "decimal"
+            ],
+            "title": "Format",
+            "type": "string"
+          },
+          "driver": {
+            "const": "cua-driver",
+            "title": "Driver",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "location",
+          "source",
+          "application_version",
+          "heading",
+          "input_label",
+          "submit_label",
+          "result_label",
+          "sends",
+          "returns",
+          "format",
+          "driver",
+          "version"
+        ],
+        "title": "LocalScope",
+        "type": "object"
+      },
       "PublicListing": {
         "additionalProperties": false,
         "properties": {
@@ -8719,6 +9267,17 @@
             "anyOf": [
               {
                 "$ref": "#/$defs/BrowserScope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "local": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LocalScope"
               },
               {
                 "type": "null"
@@ -8991,6 +9550,17 @@
             ],
             "default": null
           },
+          "local": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LocalScope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "key": {
             "title": "Key",
             "type": "string"
@@ -9099,6 +9669,17 @@
       "ConnectionDetail": {
         "additionalProperties": false,
         "properties": {
+          "paired": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PairedTarget"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "service_id": {
             "anyOf": [
               {
@@ -9479,6 +10060,91 @@
         "title": "Issue",
         "type": "object"
       },
+      "LocalScope": {
+        "additionalProperties": false,
+        "properties": {
+          "location": {
+            "enum": [
+              "local_browser",
+              "local_desktop"
+            ],
+            "title": "Location",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "application_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Application Version"
+          },
+          "heading": {
+            "title": "Heading",
+            "type": "string"
+          },
+          "input_label": {
+            "title": "Input Label",
+            "type": "string"
+          },
+          "submit_label": {
+            "title": "Submit Label",
+            "type": "string"
+          },
+          "result_label": {
+            "title": "Result Label",
+            "type": "string"
+          },
+          "sends": {
+            "title": "Sends",
+            "type": "string"
+          },
+          "returns": {
+            "title": "Returns",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "date",
+              "decimal"
+            ],
+            "title": "Format",
+            "type": "string"
+          },
+          "driver": {
+            "const": "cua-driver",
+            "title": "Driver",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "location",
+          "source",
+          "application_version",
+          "heading",
+          "input_label",
+          "submit_label",
+          "result_label",
+          "sends",
+          "returns",
+          "format",
+          "driver",
+          "version"
+        ],
+        "title": "LocalScope",
+        "type": "object"
+      },
       "McpRequirement": {
         "additionalProperties": false,
         "properties": {
@@ -9717,6 +10383,36 @@
           "scopes"
         ],
         "title": "OAuthAccount",
+        "type": "object"
+      },
+      "PairedTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "location": {
+            "enum": [
+              "local_browser",
+              "local_desktop"
+            ],
+            "title": "Location",
+            "type": "string"
+          },
+          "environment_id": {
+            "format": "uuid",
+            "title": "Environment Id",
+            "type": "string"
+          },
+          "device_id": {
+            "format": "uuid",
+            "title": "Device Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "location",
+          "environment_id",
+          "device_id"
+        ],
+        "title": "PairedTarget",
         "type": "object"
       },
       "PlatformPin": {
@@ -10220,6 +10916,106 @@
   },
   "Call": {
     "$defs": {
+      "AppLookup": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "read_once",
+            "title": "Action",
+            "type": "string"
+          },
+          "input_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Input Label",
+            "type": "string"
+          },
+          "submit_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Submit Label",
+            "type": "string"
+          },
+          "result_heading": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Result Heading",
+            "type": "string"
+          },
+          "result_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Result Label",
+            "type": "string"
+          },
+          "sends": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
+            "title": "Sends",
+            "type": "string"
+          },
+          "returns": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
+            "title": "Returns",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "date",
+              "decimal"
+            ],
+            "title": "Format",
+            "type": "string"
+          },
+          "policy_digest": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Policy Digest",
+            "type": "string"
+          },
+          "echo_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Echo Label",
+            "type": "string"
+          },
+          "location": {
+            "const": "local_desktop",
+            "title": "Location",
+            "type": "string"
+          },
+          "image": {
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{1,63}\\.exe$",
+            "title": "Image",
+            "type": "string"
+          },
+          "version": {
+            "pattern": "^[0-9]{1,5}(\\.[0-9]{1,5}){1,3}$",
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "input_label",
+          "submit_label",
+          "result_heading",
+          "result_label",
+          "sends",
+          "returns",
+          "format",
+          "policy_digest",
+          "echo_label",
+          "location",
+          "image",
+          "version"
+        ],
+        "title": "AppLookup",
+        "type": "object"
+      },
       "ApprovalResource": {
         "additionalProperties": false,
         "properties": {
@@ -10273,27 +11069,10 @@
       },
       "BrowserLookup": {
         "additionalProperties": false,
-        "description": "The source is the entry URL. Pin the reviewed read, never a driver or login.",
         "properties": {
-          "location": {
-            "const": "cloud_browser",
-            "title": "Location",
-            "type": "string"
-          },
           "action": {
             "const": "read_once",
             "title": "Action",
-            "type": "string"
-          },
-          "result_path": {
-            "maxLength": 512,
-            "pattern": "^/[a-zA-Z0-9_/-]*$",
-            "title": "Result Path",
-            "type": "string"
-          },
-          "parameter": {
-            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
-            "title": "Parameter",
             "type": "string"
           },
           "input_label": {
@@ -10341,20 +11120,36 @@
             ],
             "title": "Format",
             "type": "string"
+          },
+          "location": {
+            "const": "cloud_browser",
+            "title": "Location",
+            "type": "string"
+          },
+          "result_path": {
+            "maxLength": 512,
+            "pattern": "^/[a-zA-Z0-9_/-]*$",
+            "title": "Result Path",
+            "type": "string"
+          },
+          "parameter": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
+            "title": "Parameter",
+            "type": "string"
           }
         },
         "required": [
-          "location",
           "action",
-          "result_path",
-          "parameter",
           "input_label",
           "submit_label",
           "result_heading",
           "result_label",
           "sends",
           "returns",
-          "format"
+          "format",
+          "location",
+          "result_path",
+          "parameter"
         ],
         "title": "BrowserLookup",
         "type": "object"
@@ -10794,10 +11589,32 @@
       "ConnectorApproval": {
         "additionalProperties": false,
         "properties": {
+          "paired": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PairedTarget"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "browser": {
             "anyOf": [
               {
                 "$ref": "#/$defs/BrowserScope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "local": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LocalScope"
               },
               {
                 "type": "null"
@@ -11287,6 +12104,21 @@
             ],
             "default": null
           },
+          "local": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PageLookup"
+              },
+              {
+                "$ref": "#/$defs/AppLookup"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Local"
+          },
           "asset_id": {
             "anyOf": [
               {
@@ -11635,6 +12467,211 @@
         "title": "InstructionQuote",
         "type": "object"
       },
+      "LocalEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "stage": {
+            "enum": [
+              "claimed",
+              "launch_sent",
+              "launched",
+              "approved",
+              "fill_sent",
+              "filled",
+              "query_sent",
+              "verified"
+            ],
+            "title": "Stage",
+            "type": "string"
+          },
+          "proof": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Proof",
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage",
+          "proof"
+        ],
+        "title": "LocalEvent",
+        "type": "object"
+      },
+      "LocalProgress": {
+        "additionalProperties": false,
+        "properties": {
+          "generation": {
+            "title": "Generation",
+            "type": "integer"
+          },
+          "expires": {
+            "title": "Expires",
+            "type": "integer"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "active",
+                  "waiting",
+                  "paused",
+                  "stopped",
+                  "unknown",
+                  "completed"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "submitted",
+                "type": "string"
+              }
+            ],
+            "title": "Status"
+          },
+          "reason": {
+            "enum": [
+              "none",
+              "cancelled",
+              "disconnected",
+              "expired",
+              "refused",
+              "changed",
+              "takeover",
+              "unavailable",
+              "revoked"
+            ],
+            "title": "Reason",
+            "type": "string"
+          },
+          "events": {
+            "items": {
+              "$ref": "#/$defs/LocalEvent"
+            },
+            "title": "Events",
+            "type": "array"
+          },
+          "control": {
+            "enum": [
+              "run",
+              "pause",
+              "stop"
+            ],
+            "title": "Control",
+            "type": "string"
+          },
+          "control_revision": {
+            "title": "Control Revision",
+            "type": "integer"
+          },
+          "recorded_at": {
+            "format": "date-time",
+            "title": "Recorded At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "generation",
+          "expires",
+          "revision",
+          "status",
+          "reason",
+          "events",
+          "control",
+          "control_revision",
+          "recorded_at"
+        ],
+        "title": "LocalProgress",
+        "type": "object"
+      },
+      "LocalScope": {
+        "additionalProperties": false,
+        "properties": {
+          "location": {
+            "enum": [
+              "local_browser",
+              "local_desktop"
+            ],
+            "title": "Location",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "application_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Application Version"
+          },
+          "heading": {
+            "title": "Heading",
+            "type": "string"
+          },
+          "input_label": {
+            "title": "Input Label",
+            "type": "string"
+          },
+          "submit_label": {
+            "title": "Submit Label",
+            "type": "string"
+          },
+          "result_label": {
+            "title": "Result Label",
+            "type": "string"
+          },
+          "sends": {
+            "title": "Sends",
+            "type": "string"
+          },
+          "returns": {
+            "title": "Returns",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "date",
+              "decimal"
+            ],
+            "title": "Format",
+            "type": "string"
+          },
+          "driver": {
+            "const": "cua-driver",
+            "title": "Driver",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "location",
+          "source",
+          "application_version",
+          "heading",
+          "input_label",
+          "submit_label",
+          "result_label",
+          "sends",
+          "returns",
+          "format",
+          "driver",
+          "version"
+        ],
+        "title": "LocalScope",
+        "type": "object"
+      },
       "MethodRef": {
         "additionalProperties": false,
         "properties": {
@@ -11747,6 +12784,131 @@
           "runtime"
         ],
         "title": "ModelProbeCallDetail",
+        "type": "object"
+      },
+      "PageLookup": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "read_once",
+            "title": "Action",
+            "type": "string"
+          },
+          "input_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Input Label",
+            "type": "string"
+          },
+          "submit_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Submit Label",
+            "type": "string"
+          },
+          "result_heading": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Result Heading",
+            "type": "string"
+          },
+          "result_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Result Label",
+            "type": "string"
+          },
+          "sends": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
+            "title": "Sends",
+            "type": "string"
+          },
+          "returns": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
+            "title": "Returns",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "date",
+              "decimal"
+            ],
+            "title": "Format",
+            "type": "string"
+          },
+          "policy_digest": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Policy Digest",
+            "type": "string"
+          },
+          "echo_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Echo Label",
+            "type": "string"
+          },
+          "location": {
+            "const": "local_browser",
+            "title": "Location",
+            "type": "string"
+          },
+          "site": {
+            "maxLength": 512,
+            "pattern": "^https://(?:[a-z0-9-]+\\.)+[a-z0-9-]+/[a-zA-Z0-9_/-]*$",
+            "title": "Site",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "input_label",
+          "submit_label",
+          "result_heading",
+          "result_label",
+          "sends",
+          "returns",
+          "format",
+          "policy_digest",
+          "echo_label",
+          "location",
+          "site"
+        ],
+        "title": "PageLookup",
+        "type": "object"
+      },
+      "PairedTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "location": {
+            "enum": [
+              "local_browser",
+              "local_desktop"
+            ],
+            "title": "Location",
+            "type": "string"
+          },
+          "environment_id": {
+            "format": "uuid",
+            "title": "Environment Id",
+            "type": "string"
+          },
+          "device_id": {
+            "format": "uuid",
+            "title": "Device Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "location",
+          "environment_id",
+          "device_id"
+        ],
+        "title": "PairedTarget",
         "type": "object"
       },
       "RegisteredFunctionProbeDetail": {
@@ -12037,6 +13199,17 @@
     },
     "additionalProperties": false,
     "properties": {
+      "local_progress": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/LocalProgress"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
       "browser_steps": {
         "anyOf": [
           {
@@ -12254,6 +13427,106 @@
   },
   "Calls": {
     "$defs": {
+      "AppLookup": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "read_once",
+            "title": "Action",
+            "type": "string"
+          },
+          "input_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Input Label",
+            "type": "string"
+          },
+          "submit_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Submit Label",
+            "type": "string"
+          },
+          "result_heading": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Result Heading",
+            "type": "string"
+          },
+          "result_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Result Label",
+            "type": "string"
+          },
+          "sends": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
+            "title": "Sends",
+            "type": "string"
+          },
+          "returns": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
+            "title": "Returns",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "date",
+              "decimal"
+            ],
+            "title": "Format",
+            "type": "string"
+          },
+          "policy_digest": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Policy Digest",
+            "type": "string"
+          },
+          "echo_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Echo Label",
+            "type": "string"
+          },
+          "location": {
+            "const": "local_desktop",
+            "title": "Location",
+            "type": "string"
+          },
+          "image": {
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{1,63}\\.exe$",
+            "title": "Image",
+            "type": "string"
+          },
+          "version": {
+            "pattern": "^[0-9]{1,5}(\\.[0-9]{1,5}){1,3}$",
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "input_label",
+          "submit_label",
+          "result_heading",
+          "result_label",
+          "sends",
+          "returns",
+          "format",
+          "policy_digest",
+          "echo_label",
+          "location",
+          "image",
+          "version"
+        ],
+        "title": "AppLookup",
+        "type": "object"
+      },
       "ApprovalResource": {
         "additionalProperties": false,
         "properties": {
@@ -12307,27 +13580,10 @@
       },
       "BrowserLookup": {
         "additionalProperties": false,
-        "description": "The source is the entry URL. Pin the reviewed read, never a driver or login.",
         "properties": {
-          "location": {
-            "const": "cloud_browser",
-            "title": "Location",
-            "type": "string"
-          },
           "action": {
             "const": "read_once",
             "title": "Action",
-            "type": "string"
-          },
-          "result_path": {
-            "maxLength": 512,
-            "pattern": "^/[a-zA-Z0-9_/-]*$",
-            "title": "Result Path",
-            "type": "string"
-          },
-          "parameter": {
-            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
-            "title": "Parameter",
             "type": "string"
           },
           "input_label": {
@@ -12375,20 +13631,36 @@
             ],
             "title": "Format",
             "type": "string"
+          },
+          "location": {
+            "const": "cloud_browser",
+            "title": "Location",
+            "type": "string"
+          },
+          "result_path": {
+            "maxLength": 512,
+            "pattern": "^/[a-zA-Z0-9_/-]*$",
+            "title": "Result Path",
+            "type": "string"
+          },
+          "parameter": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
+            "title": "Parameter",
+            "type": "string"
           }
         },
         "required": [
-          "location",
           "action",
-          "result_path",
-          "parameter",
           "input_label",
           "submit_label",
           "result_heading",
           "result_label",
           "sends",
           "returns",
-          "format"
+          "format",
+          "location",
+          "result_path",
+          "parameter"
         ],
         "title": "BrowserLookup",
         "type": "object"
@@ -12705,6 +13977,17 @@
       "Call": {
         "additionalProperties": false,
         "properties": {
+          "local_progress": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LocalProgress"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "browser_steps": {
             "anyOf": [
               {
@@ -13046,10 +14329,32 @@
       "ConnectorApproval": {
         "additionalProperties": false,
         "properties": {
+          "paired": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PairedTarget"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "browser": {
             "anyOf": [
               {
                 "$ref": "#/$defs/BrowserScope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "local": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LocalScope"
               },
               {
                 "type": "null"
@@ -13539,6 +14844,21 @@
             ],
             "default": null
           },
+          "local": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PageLookup"
+              },
+              {
+                "$ref": "#/$defs/AppLookup"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Local"
+          },
           "asset_id": {
             "anyOf": [
               {
@@ -13887,6 +15207,211 @@
         "title": "InstructionQuote",
         "type": "object"
       },
+      "LocalEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "stage": {
+            "enum": [
+              "claimed",
+              "launch_sent",
+              "launched",
+              "approved",
+              "fill_sent",
+              "filled",
+              "query_sent",
+              "verified"
+            ],
+            "title": "Stage",
+            "type": "string"
+          },
+          "proof": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Proof",
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage",
+          "proof"
+        ],
+        "title": "LocalEvent",
+        "type": "object"
+      },
+      "LocalProgress": {
+        "additionalProperties": false,
+        "properties": {
+          "generation": {
+            "title": "Generation",
+            "type": "integer"
+          },
+          "expires": {
+            "title": "Expires",
+            "type": "integer"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "active",
+                  "waiting",
+                  "paused",
+                  "stopped",
+                  "unknown",
+                  "completed"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "submitted",
+                "type": "string"
+              }
+            ],
+            "title": "Status"
+          },
+          "reason": {
+            "enum": [
+              "none",
+              "cancelled",
+              "disconnected",
+              "expired",
+              "refused",
+              "changed",
+              "takeover",
+              "unavailable",
+              "revoked"
+            ],
+            "title": "Reason",
+            "type": "string"
+          },
+          "events": {
+            "items": {
+              "$ref": "#/$defs/LocalEvent"
+            },
+            "title": "Events",
+            "type": "array"
+          },
+          "control": {
+            "enum": [
+              "run",
+              "pause",
+              "stop"
+            ],
+            "title": "Control",
+            "type": "string"
+          },
+          "control_revision": {
+            "title": "Control Revision",
+            "type": "integer"
+          },
+          "recorded_at": {
+            "format": "date-time",
+            "title": "Recorded At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "generation",
+          "expires",
+          "revision",
+          "status",
+          "reason",
+          "events",
+          "control",
+          "control_revision",
+          "recorded_at"
+        ],
+        "title": "LocalProgress",
+        "type": "object"
+      },
+      "LocalScope": {
+        "additionalProperties": false,
+        "properties": {
+          "location": {
+            "enum": [
+              "local_browser",
+              "local_desktop"
+            ],
+            "title": "Location",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "application_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Application Version"
+          },
+          "heading": {
+            "title": "Heading",
+            "type": "string"
+          },
+          "input_label": {
+            "title": "Input Label",
+            "type": "string"
+          },
+          "submit_label": {
+            "title": "Submit Label",
+            "type": "string"
+          },
+          "result_label": {
+            "title": "Result Label",
+            "type": "string"
+          },
+          "sends": {
+            "title": "Sends",
+            "type": "string"
+          },
+          "returns": {
+            "title": "Returns",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "date",
+              "decimal"
+            ],
+            "title": "Format",
+            "type": "string"
+          },
+          "driver": {
+            "const": "cua-driver",
+            "title": "Driver",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "location",
+          "source",
+          "application_version",
+          "heading",
+          "input_label",
+          "submit_label",
+          "result_label",
+          "sends",
+          "returns",
+          "format",
+          "driver",
+          "version"
+        ],
+        "title": "LocalScope",
+        "type": "object"
+      },
       "MethodRef": {
         "additionalProperties": false,
         "properties": {
@@ -13999,6 +15524,131 @@
           "runtime"
         ],
         "title": "ModelProbeCallDetail",
+        "type": "object"
+      },
+      "PageLookup": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "read_once",
+            "title": "Action",
+            "type": "string"
+          },
+          "input_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Input Label",
+            "type": "string"
+          },
+          "submit_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Submit Label",
+            "type": "string"
+          },
+          "result_heading": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Result Heading",
+            "type": "string"
+          },
+          "result_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Result Label",
+            "type": "string"
+          },
+          "sends": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
+            "title": "Sends",
+            "type": "string"
+          },
+          "returns": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
+            "title": "Returns",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "date",
+              "decimal"
+            ],
+            "title": "Format",
+            "type": "string"
+          },
+          "policy_digest": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Policy Digest",
+            "type": "string"
+          },
+          "echo_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Echo Label",
+            "type": "string"
+          },
+          "location": {
+            "const": "local_browser",
+            "title": "Location",
+            "type": "string"
+          },
+          "site": {
+            "maxLength": 512,
+            "pattern": "^https://(?:[a-z0-9-]+\\.)+[a-z0-9-]+/[a-zA-Z0-9_/-]*$",
+            "title": "Site",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "input_label",
+          "submit_label",
+          "result_heading",
+          "result_label",
+          "sends",
+          "returns",
+          "format",
+          "policy_digest",
+          "echo_label",
+          "location",
+          "site"
+        ],
+        "title": "PageLookup",
+        "type": "object"
+      },
+      "PairedTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "location": {
+            "enum": [
+              "local_browser",
+              "local_desktop"
+            ],
+            "title": "Location",
+            "type": "string"
+          },
+          "environment_id": {
+            "format": "uuid",
+            "title": "Environment Id",
+            "type": "string"
+          },
+          "device_id": {
+            "format": "uuid",
+            "title": "Device Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "location",
+          "environment_id",
+          "device_id"
+        ],
+        "title": "PairedTarget",
         "type": "object"
       },
       "RegisteredFunctionProbeDetail": {
@@ -14768,6 +16418,106 @@
   },
   "FormalMethodInvocation": {
     "$defs": {
+      "AppLookup": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "read_once",
+            "title": "Action",
+            "type": "string"
+          },
+          "input_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Input Label",
+            "type": "string"
+          },
+          "submit_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Submit Label",
+            "type": "string"
+          },
+          "result_heading": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Result Heading",
+            "type": "string"
+          },
+          "result_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Result Label",
+            "type": "string"
+          },
+          "sends": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
+            "title": "Sends",
+            "type": "string"
+          },
+          "returns": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
+            "title": "Returns",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "date",
+              "decimal"
+            ],
+            "title": "Format",
+            "type": "string"
+          },
+          "policy_digest": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Policy Digest",
+            "type": "string"
+          },
+          "echo_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Echo Label",
+            "type": "string"
+          },
+          "location": {
+            "const": "local_desktop",
+            "title": "Location",
+            "type": "string"
+          },
+          "image": {
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{1,63}\\.exe$",
+            "title": "Image",
+            "type": "string"
+          },
+          "version": {
+            "pattern": "^[0-9]{1,5}(\\.[0-9]{1,5}){1,3}$",
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "input_label",
+          "submit_label",
+          "result_heading",
+          "result_label",
+          "sends",
+          "returns",
+          "format",
+          "policy_digest",
+          "echo_label",
+          "location",
+          "image",
+          "version"
+        ],
+        "title": "AppLookup",
+        "type": "object"
+      },
       "ApprovalResource": {
         "additionalProperties": false,
         "properties": {
@@ -14821,27 +16571,10 @@
       },
       "BrowserLookup": {
         "additionalProperties": false,
-        "description": "The source is the entry URL. Pin the reviewed read, never a driver or login.",
         "properties": {
-          "location": {
-            "const": "cloud_browser",
-            "title": "Location",
-            "type": "string"
-          },
           "action": {
             "const": "read_once",
             "title": "Action",
-            "type": "string"
-          },
-          "result_path": {
-            "maxLength": 512,
-            "pattern": "^/[a-zA-Z0-9_/-]*$",
-            "title": "Result Path",
-            "type": "string"
-          },
-          "parameter": {
-            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
-            "title": "Parameter",
             "type": "string"
           },
           "input_label": {
@@ -14889,20 +16622,36 @@
             ],
             "title": "Format",
             "type": "string"
+          },
+          "location": {
+            "const": "cloud_browser",
+            "title": "Location",
+            "type": "string"
+          },
+          "result_path": {
+            "maxLength": 512,
+            "pattern": "^/[a-zA-Z0-9_/-]*$",
+            "title": "Result Path",
+            "type": "string"
+          },
+          "parameter": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
+            "title": "Parameter",
+            "type": "string"
           }
         },
         "required": [
-          "location",
           "action",
-          "result_path",
-          "parameter",
           "input_label",
           "submit_label",
           "result_heading",
           "result_label",
           "sends",
           "returns",
-          "format"
+          "format",
+          "location",
+          "result_path",
+          "parameter"
         ],
         "title": "BrowserLookup",
         "type": "object"
@@ -15219,6 +16968,17 @@
       "Call": {
         "additionalProperties": false,
         "properties": {
+          "local_progress": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LocalProgress"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "browser_steps": {
             "anyOf": [
               {
@@ -15560,10 +17320,32 @@
       "ConnectorApproval": {
         "additionalProperties": false,
         "properties": {
+          "paired": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PairedTarget"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "browser": {
             "anyOf": [
               {
                 "$ref": "#/$defs/BrowserScope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "local": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LocalScope"
               },
               {
                 "type": "null"
@@ -16053,6 +17835,21 @@
             ],
             "default": null
           },
+          "local": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PageLookup"
+              },
+              {
+                "$ref": "#/$defs/AppLookup"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Local"
+          },
           "asset_id": {
             "anyOf": [
               {
@@ -16402,6 +18199,211 @@
         "type": "object"
       },
       "JsonValue": {},
+      "LocalEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "stage": {
+            "enum": [
+              "claimed",
+              "launch_sent",
+              "launched",
+              "approved",
+              "fill_sent",
+              "filled",
+              "query_sent",
+              "verified"
+            ],
+            "title": "Stage",
+            "type": "string"
+          },
+          "proof": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Proof",
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage",
+          "proof"
+        ],
+        "title": "LocalEvent",
+        "type": "object"
+      },
+      "LocalProgress": {
+        "additionalProperties": false,
+        "properties": {
+          "generation": {
+            "title": "Generation",
+            "type": "integer"
+          },
+          "expires": {
+            "title": "Expires",
+            "type": "integer"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "active",
+                  "waiting",
+                  "paused",
+                  "stopped",
+                  "unknown",
+                  "completed"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "submitted",
+                "type": "string"
+              }
+            ],
+            "title": "Status"
+          },
+          "reason": {
+            "enum": [
+              "none",
+              "cancelled",
+              "disconnected",
+              "expired",
+              "refused",
+              "changed",
+              "takeover",
+              "unavailable",
+              "revoked"
+            ],
+            "title": "Reason",
+            "type": "string"
+          },
+          "events": {
+            "items": {
+              "$ref": "#/$defs/LocalEvent"
+            },
+            "title": "Events",
+            "type": "array"
+          },
+          "control": {
+            "enum": [
+              "run",
+              "pause",
+              "stop"
+            ],
+            "title": "Control",
+            "type": "string"
+          },
+          "control_revision": {
+            "title": "Control Revision",
+            "type": "integer"
+          },
+          "recorded_at": {
+            "format": "date-time",
+            "title": "Recorded At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "generation",
+          "expires",
+          "revision",
+          "status",
+          "reason",
+          "events",
+          "control",
+          "control_revision",
+          "recorded_at"
+        ],
+        "title": "LocalProgress",
+        "type": "object"
+      },
+      "LocalScope": {
+        "additionalProperties": false,
+        "properties": {
+          "location": {
+            "enum": [
+              "local_browser",
+              "local_desktop"
+            ],
+            "title": "Location",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "application_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Application Version"
+          },
+          "heading": {
+            "title": "Heading",
+            "type": "string"
+          },
+          "input_label": {
+            "title": "Input Label",
+            "type": "string"
+          },
+          "submit_label": {
+            "title": "Submit Label",
+            "type": "string"
+          },
+          "result_label": {
+            "title": "Result Label",
+            "type": "string"
+          },
+          "sends": {
+            "title": "Sends",
+            "type": "string"
+          },
+          "returns": {
+            "title": "Returns",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "date",
+              "decimal"
+            ],
+            "title": "Format",
+            "type": "string"
+          },
+          "driver": {
+            "const": "cua-driver",
+            "title": "Driver",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "location",
+          "source",
+          "application_version",
+          "heading",
+          "input_label",
+          "submit_label",
+          "result_label",
+          "sends",
+          "returns",
+          "format",
+          "driver",
+          "version"
+        ],
+        "title": "LocalScope",
+        "type": "object"
+      },
       "MethodRef": {
         "additionalProperties": false,
         "properties": {
@@ -16514,6 +18516,131 @@
           "runtime"
         ],
         "title": "ModelProbeCallDetail",
+        "type": "object"
+      },
+      "PageLookup": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "read_once",
+            "title": "Action",
+            "type": "string"
+          },
+          "input_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Input Label",
+            "type": "string"
+          },
+          "submit_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Submit Label",
+            "type": "string"
+          },
+          "result_heading": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Result Heading",
+            "type": "string"
+          },
+          "result_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Result Label",
+            "type": "string"
+          },
+          "sends": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
+            "title": "Sends",
+            "type": "string"
+          },
+          "returns": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
+            "title": "Returns",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "date",
+              "decimal"
+            ],
+            "title": "Format",
+            "type": "string"
+          },
+          "policy_digest": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Policy Digest",
+            "type": "string"
+          },
+          "echo_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Echo Label",
+            "type": "string"
+          },
+          "location": {
+            "const": "local_browser",
+            "title": "Location",
+            "type": "string"
+          },
+          "site": {
+            "maxLength": 512,
+            "pattern": "^https://(?:[a-z0-9-]+\\.)+[a-z0-9-]+/[a-zA-Z0-9_/-]*$",
+            "title": "Site",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "input_label",
+          "submit_label",
+          "result_heading",
+          "result_label",
+          "sends",
+          "returns",
+          "format",
+          "policy_digest",
+          "echo_label",
+          "location",
+          "site"
+        ],
+        "title": "PageLookup",
+        "type": "object"
+      },
+      "PairedTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "location": {
+            "enum": [
+              "local_browser",
+              "local_desktop"
+            ],
+            "title": "Location",
+            "type": "string"
+          },
+          "environment_id": {
+            "format": "uuid",
+            "title": "Environment Id",
+            "type": "string"
+          },
+          "device_id": {
+            "format": "uuid",
+            "title": "Device Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "location",
+          "environment_id",
+          "device_id"
+        ],
+        "title": "PairedTarget",
         "type": "object"
       },
       "RegisteredFunctionProbeDetail": {
@@ -16876,6 +19003,106 @@
   },
   "FormalMethodInvocations": {
     "$defs": {
+      "AppLookup": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "read_once",
+            "title": "Action",
+            "type": "string"
+          },
+          "input_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Input Label",
+            "type": "string"
+          },
+          "submit_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Submit Label",
+            "type": "string"
+          },
+          "result_heading": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Result Heading",
+            "type": "string"
+          },
+          "result_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Result Label",
+            "type": "string"
+          },
+          "sends": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
+            "title": "Sends",
+            "type": "string"
+          },
+          "returns": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
+            "title": "Returns",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "date",
+              "decimal"
+            ],
+            "title": "Format",
+            "type": "string"
+          },
+          "policy_digest": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Policy Digest",
+            "type": "string"
+          },
+          "echo_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Echo Label",
+            "type": "string"
+          },
+          "location": {
+            "const": "local_desktop",
+            "title": "Location",
+            "type": "string"
+          },
+          "image": {
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{1,63}\\.exe$",
+            "title": "Image",
+            "type": "string"
+          },
+          "version": {
+            "pattern": "^[0-9]{1,5}(\\.[0-9]{1,5}){1,3}$",
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "input_label",
+          "submit_label",
+          "result_heading",
+          "result_label",
+          "sends",
+          "returns",
+          "format",
+          "policy_digest",
+          "echo_label",
+          "location",
+          "image",
+          "version"
+        ],
+        "title": "AppLookup",
+        "type": "object"
+      },
       "ApprovalResource": {
         "additionalProperties": false,
         "properties": {
@@ -16929,27 +19156,10 @@
       },
       "BrowserLookup": {
         "additionalProperties": false,
-        "description": "The source is the entry URL. Pin the reviewed read, never a driver or login.",
         "properties": {
-          "location": {
-            "const": "cloud_browser",
-            "title": "Location",
-            "type": "string"
-          },
           "action": {
             "const": "read_once",
             "title": "Action",
-            "type": "string"
-          },
-          "result_path": {
-            "maxLength": 512,
-            "pattern": "^/[a-zA-Z0-9_/-]*$",
-            "title": "Result Path",
-            "type": "string"
-          },
-          "parameter": {
-            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
-            "title": "Parameter",
             "type": "string"
           },
           "input_label": {
@@ -16997,20 +19207,36 @@
             ],
             "title": "Format",
             "type": "string"
+          },
+          "location": {
+            "const": "cloud_browser",
+            "title": "Location",
+            "type": "string"
+          },
+          "result_path": {
+            "maxLength": 512,
+            "pattern": "^/[a-zA-Z0-9_/-]*$",
+            "title": "Result Path",
+            "type": "string"
+          },
+          "parameter": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
+            "title": "Parameter",
+            "type": "string"
           }
         },
         "required": [
-          "location",
           "action",
-          "result_path",
-          "parameter",
           "input_label",
           "submit_label",
           "result_heading",
           "result_label",
           "sends",
           "returns",
-          "format"
+          "format",
+          "location",
+          "result_path",
+          "parameter"
         ],
         "title": "BrowserLookup",
         "type": "object"
@@ -17327,6 +19553,17 @@
       "Call": {
         "additionalProperties": false,
         "properties": {
+          "local_progress": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LocalProgress"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "browser_steps": {
             "anyOf": [
               {
@@ -17668,10 +19905,32 @@
       "ConnectorApproval": {
         "additionalProperties": false,
         "properties": {
+          "paired": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PairedTarget"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "browser": {
             "anyOf": [
               {
                 "$ref": "#/$defs/BrowserScope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "local": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LocalScope"
               },
               {
                 "type": "null"
@@ -18234,6 +20493,21 @@
             ],
             "default": null
           },
+          "local": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PageLookup"
+              },
+              {
+                "$ref": "#/$defs/AppLookup"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Local"
+          },
           "asset_id": {
             "anyOf": [
               {
@@ -18583,6 +20857,211 @@
         "type": "object"
       },
       "JsonValue": {},
+      "LocalEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "stage": {
+            "enum": [
+              "claimed",
+              "launch_sent",
+              "launched",
+              "approved",
+              "fill_sent",
+              "filled",
+              "query_sent",
+              "verified"
+            ],
+            "title": "Stage",
+            "type": "string"
+          },
+          "proof": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Proof",
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage",
+          "proof"
+        ],
+        "title": "LocalEvent",
+        "type": "object"
+      },
+      "LocalProgress": {
+        "additionalProperties": false,
+        "properties": {
+          "generation": {
+            "title": "Generation",
+            "type": "integer"
+          },
+          "expires": {
+            "title": "Expires",
+            "type": "integer"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "active",
+                  "waiting",
+                  "paused",
+                  "stopped",
+                  "unknown",
+                  "completed"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "submitted",
+                "type": "string"
+              }
+            ],
+            "title": "Status"
+          },
+          "reason": {
+            "enum": [
+              "none",
+              "cancelled",
+              "disconnected",
+              "expired",
+              "refused",
+              "changed",
+              "takeover",
+              "unavailable",
+              "revoked"
+            ],
+            "title": "Reason",
+            "type": "string"
+          },
+          "events": {
+            "items": {
+              "$ref": "#/$defs/LocalEvent"
+            },
+            "title": "Events",
+            "type": "array"
+          },
+          "control": {
+            "enum": [
+              "run",
+              "pause",
+              "stop"
+            ],
+            "title": "Control",
+            "type": "string"
+          },
+          "control_revision": {
+            "title": "Control Revision",
+            "type": "integer"
+          },
+          "recorded_at": {
+            "format": "date-time",
+            "title": "Recorded At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "generation",
+          "expires",
+          "revision",
+          "status",
+          "reason",
+          "events",
+          "control",
+          "control_revision",
+          "recorded_at"
+        ],
+        "title": "LocalProgress",
+        "type": "object"
+      },
+      "LocalScope": {
+        "additionalProperties": false,
+        "properties": {
+          "location": {
+            "enum": [
+              "local_browser",
+              "local_desktop"
+            ],
+            "title": "Location",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "application_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Application Version"
+          },
+          "heading": {
+            "title": "Heading",
+            "type": "string"
+          },
+          "input_label": {
+            "title": "Input Label",
+            "type": "string"
+          },
+          "submit_label": {
+            "title": "Submit Label",
+            "type": "string"
+          },
+          "result_label": {
+            "title": "Result Label",
+            "type": "string"
+          },
+          "sends": {
+            "title": "Sends",
+            "type": "string"
+          },
+          "returns": {
+            "title": "Returns",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "date",
+              "decimal"
+            ],
+            "title": "Format",
+            "type": "string"
+          },
+          "driver": {
+            "const": "cua-driver",
+            "title": "Driver",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "location",
+          "source",
+          "application_version",
+          "heading",
+          "input_label",
+          "submit_label",
+          "result_label",
+          "sends",
+          "returns",
+          "format",
+          "driver",
+          "version"
+        ],
+        "title": "LocalScope",
+        "type": "object"
+      },
       "MethodRef": {
         "additionalProperties": false,
         "properties": {
@@ -18695,6 +21174,131 @@
           "runtime"
         ],
         "title": "ModelProbeCallDetail",
+        "type": "object"
+      },
+      "PageLookup": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "read_once",
+            "title": "Action",
+            "type": "string"
+          },
+          "input_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Input Label",
+            "type": "string"
+          },
+          "submit_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Submit Label",
+            "type": "string"
+          },
+          "result_heading": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Result Heading",
+            "type": "string"
+          },
+          "result_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Result Label",
+            "type": "string"
+          },
+          "sends": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
+            "title": "Sends",
+            "type": "string"
+          },
+          "returns": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
+            "title": "Returns",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "date",
+              "decimal"
+            ],
+            "title": "Format",
+            "type": "string"
+          },
+          "policy_digest": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Policy Digest",
+            "type": "string"
+          },
+          "echo_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Echo Label",
+            "type": "string"
+          },
+          "location": {
+            "const": "local_browser",
+            "title": "Location",
+            "type": "string"
+          },
+          "site": {
+            "maxLength": 512,
+            "pattern": "^https://(?:[a-z0-9-]+\\.)+[a-z0-9-]+/[a-zA-Z0-9_/-]*$",
+            "title": "Site",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "input_label",
+          "submit_label",
+          "result_heading",
+          "result_label",
+          "sends",
+          "returns",
+          "format",
+          "policy_digest",
+          "echo_label",
+          "location",
+          "site"
+        ],
+        "title": "PageLookup",
+        "type": "object"
+      },
+      "PairedTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "location": {
+            "enum": [
+              "local_browser",
+              "local_desktop"
+            ],
+            "title": "Location",
+            "type": "string"
+          },
+          "environment_id": {
+            "format": "uuid",
+            "title": "Environment Id",
+            "type": "string"
+          },
+          "device_id": {
+            "format": "uuid",
+            "title": "Device Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "location",
+          "environment_id",
+          "device_id"
+        ],
+        "title": "PairedTarget",
         "type": "object"
       },
       "RegisteredFunctionProbeDetail": {

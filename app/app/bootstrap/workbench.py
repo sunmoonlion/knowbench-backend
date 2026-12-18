@@ -504,6 +504,17 @@ def capability_service(repo):
 
     settings = get_settings()
     cipher = connection_keys(settings)
+    link_service = None
+    if settings.workbench_relay_admin_url and settings.workbench_token_signing_key:
+        from app.application.workbench.tokens import TokenIssuer
+
+        link_service = build_agent_service(
+            settings.workbench_relay_admin_url,
+            TokenIssuer(
+                settings.workbench_token_signing_key,
+                issuer=settings.workbench_token_issuer,
+            ),
+        )
     data_function = None
     if settings.workbench_token_signing_key and knowbase_v2().function_configured:
         from app.application.workbench.data_function import DataFunction
@@ -560,7 +571,7 @@ def capability_service(repo):
             tuple(
                 service.url
                 for service in settings.workbench_mcp_services
-                if service.audience != "supply" and not service.execution
+                if service.audience != "supply" and not service.locations
             )
         ),
         cipher,
@@ -591,6 +602,7 @@ def capability_service(repo):
         script_material_source=script_source,
         instruction_service=instruction_service,
         browser_executor=configured_browser(settings),
+        link_service=link_service,
         script_executor=SkillExecutor(
             settings.workbench_provisioner_url, settings.workbench_provisioner_token
         )

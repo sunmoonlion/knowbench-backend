@@ -52,6 +52,12 @@ async def _replay(svc, owner, result):
 async def connect(svc, owner, body, *, target=None, handoff=None):
     repo = svc.repo
     op = body.operation_id
+    selected = None if target else body.target
+    paired = (
+        selected.model_dump(mode="json")
+        if selected and selected.location != "cloud_browser"
+        else None
+    )
     request = digest([str(target), str(handoff), body.model_dump(mode="json")])
     async with repo.transaction(independent=True):
         prior = await repo.prior_setup(owner, op, claim=request)
@@ -76,12 +82,30 @@ async def connect(svc, owner, body, *, target=None, handoff=None):
                 raise CapabilityError(
                     "This service or authentication type is unavailable"
                 )
-            if spec.execution and body.account_label is not None:
+            if (
+                bool(spec.locations) != bool(selected)
+                or selected
+                and selected.location not in spec.locations
+            ):
+                raise CapabilityError("Choose an explicit reviewed execution location")
+            if paired:
+                from pydantic import TypeAdapter, ValidationError
+
+                from app.domain.workbench.link_operations import Caption
+
+                try:
+                    TypeAdapter(Caption).validate_python(body.account_label)
+                except ValidationError as exc:
+                    raise CapabilityError(
+                        "Use the visible account marker, never a secret"
+                    ) from exc
+            anonymous = bool(spec.locations and not paired)
+            if anonymous and body.account_label is not None:
                 raise CapabilityError(
                     "An anonymous browser cannot select a user account"
                 )
             if not body.name.strip() or (
-                not spec.execution
+                not anonymous
                 and not (spec.account_url and body.token)
                 and not (body.account_label or "").strip()
             ):
@@ -107,7 +131,11 @@ async def connect(svc, owner, body, *, target=None, handoff=None):
         )
         # Without a verified subject, a complete authorized listing is the only
         # evidence of access. Never persist a token for a failed unverified attempt.
-        tools = [] if identity else await svc._discover(owner, spec.url, body.token)
+        tools = (
+            []
+            if identity
+            else await svc._discover(owner, spec.url, body.token, paired=paired)
+        )
         detail = {
             **spec.binding(),
             "url": spec.url,
@@ -115,8 +143,9 @@ async def connect(svc, owner, body, *, target=None, handoff=None):
             "account_label": identity["account_label"]
             if identity
             else "anonymous"
-            if spec.execution
+            if spec.locations and not paired
             else (body.account_label or "").strip(),
+            **({"paired": paired} if paired else {}),
             **identity,
             "tools": tools,
             "checked_at": datetime.now(UTC).isoformat(),

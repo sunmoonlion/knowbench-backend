@@ -9,6 +9,11 @@ from pydantic import Field
 from app.domain.workbench.capabilities import Strict
 from app.domain.workbench.errors import StaleStateVersion
 
+LOCATIONS = {
+    "web-interaction": ("cloud_browser", "local_browser"),
+    "desktop-interaction": ("local_desktop",),
+}
+
 
 class PlatformPin(Strict):
     slug: str = Field(pattern=r"^[a-z][a-z0-9-]{0,62}$")

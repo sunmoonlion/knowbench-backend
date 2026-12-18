@@ -443,13 +443,10 @@ BrowserLabel = Annotated[
 BrowserField = Annotated[str, Field(pattern=r"^[a-zA-Z][a-zA-Z0-9_]{0,63}$")]
 
 
-class BrowserLookup(Strict):
-    """The source is the entry URL. Pin the reviewed read, never a driver or login."""
+class Lookup(Strict):
+    """Public read contract shared by all execution locations."""
 
-    location: Literal["cloud_browser"]
     action: Literal["read_once"]
-    result_path: str = Field(max_length=512, pattern=r"^/[a-zA-Z0-9_/-]*$")
-    parameter: BrowserField
     input_label: BrowserLabel
     submit_label: BrowserLabel
     result_heading: BrowserLabel
@@ -460,9 +457,41 @@ class BrowserLookup(Strict):
 
     @model_validator(mode="after")
     def distinct(self):
-        if self.sends == self.returns or "//" in self.result_path:
-            raise ValueError("Expected distinct lookup fields and a single result path")
+        if self.sends == self.returns:
+            raise ValueError("Expected distinct lookup fields")
         return self
+
+
+class BrowserLookup(Lookup):
+    location: Literal["cloud_browser"]
+    result_path: str = Field(max_length=512, pattern=r"^/[a-zA-Z0-9_/-]*$")
+    parameter: BrowserField
+
+    @model_validator(mode="after")
+    def path(self):
+        if "//" in self.result_path:
+            raise ValueError("Expected a single result path")
+        return self
+
+
+class PairedLookup(Lookup):
+    """Pin the reviewed controls and binary or site, never a device or login."""
+
+    policy_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+    echo_label: BrowserLabel
+
+
+class PageLookup(PairedLookup):
+    location: Literal["local_browser"]
+    site: str = Field(
+        max_length=512, pattern=r"^https://(?:[a-z0-9-]+\.)+[a-z0-9-]+/[a-zA-Z0-9_/-]*$"
+    )
+
+
+class AppLookup(PairedLookup):
+    location: Literal["local_desktop"]
+    image: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]{1,63}\.exe$")
+    version: str = Field(pattern=r"^[0-9]{1,5}(\.[0-9]{1,5}){1,3}$")
 
 
 class ImplementationIdentity(Strict):
@@ -484,9 +513,19 @@ class ImplementationIdentity(Strict):
     entry: Text
     browser: BrowserLookup | None = Field(default=None, exclude_if=lambda v: v is None)
 
+    local: PageLookup | AppLookup | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+
+    @property
+    def lookup(self):
+        return self.browser or self.local
+
     @model_validator(mode="after")
-    def browser_target(self):
-        if self.browser is not None and (
+    def lookup_target(self):
+        if self.browser and self.local:
+            raise ValueError("A reference has exactly one execution location")
+        if self.lookup is not None and (
             self.kind != "mcp"
             or len(self.source) > 512
             or not re.fullmatch(
@@ -494,7 +533,7 @@ class ImplementationIdentity(Strict):
             )
             or "//" in self.source.removeprefix("https://")
         ):
-            raise ValueError("Browser operations require an exact public MCP entry URL")
+            raise ValueError("Lookups require an exact public MCP entry URL")
         return self
 
     def matches(self, other: ImplementationIdentity) -> bool:

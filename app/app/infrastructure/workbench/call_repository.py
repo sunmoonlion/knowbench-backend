@@ -15,6 +15,8 @@ from app.infrastructure.workbench.capability_repository import DECISION_VIEW, ro
 # script's dedicated collector can decide whether its Job was ever started.
 _DUE = """c.kind='tool' AND (
   (c.status='dispatching' AND c.updated_at < statement_timestamp()-interval '2 minutes'
+    AND NOT EXISTS (SELECT 1 FROM workbench_link_actions l WHERE l.call_id=c.id
+        AND to_timestamp((l.request->'task'->>'expires')::bigint)>statement_timestamp())
     AND (c.origin <> 'managed' OR coalesce(c.detail->>'execution_kind','') NOT IN ('skill_script','formal_script','registry_script'))
     AND (c.detail->>'execution_kind' IS DISTINCT FROM 'formal_instruction' OR EXISTS
       (SELECT 1 FROM workbench_tasks t WHERE t.id=c.task_id AND t.active_attempt_id IS DISTINCT FROM c.attempt_id))) OR

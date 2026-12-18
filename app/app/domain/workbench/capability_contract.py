@@ -6,11 +6,12 @@ from uuid import UUID
 
 from pydantic import Field
 
-from app.domain.workbench.capabilities import Strict
+from app.domain.workbench.capabilities import PairedTarget, Strict
 from app.domain.workbench.connection_changes import ConnectionReceipt
 from app.domain.workbench.connection_oauth import AuthorizationTerms
 from app.domain.workbench.formal_method_admission_generated import FormalMethodSource
 from app.domain.workbench.formal_method_generated import MethodRef
+from app.domain.workbench.link_operations import LocalEvent, Reason, Status
 from app.domain.workbench.mcp_refresh import AffectedSession, RefreshReceipt
 from app.domain.workbench.method_capabilities import (
     AccessRequirement,
@@ -47,6 +48,7 @@ class OAuthAccount(Strict):
 
 
 class ConnectionDetail(Strict):
+    paired: PairedTarget | None = None
     service_id: UUID | None = None
     service_revision: int | None = None
     service_unavailable: bool = False
@@ -119,6 +121,21 @@ class BrowserScope(Strict):
     browser: str
 
 
+class LocalScope(Strict):
+    location: Literal["local_browser", "local_desktop"]
+    source: str
+    application_version: str | None
+    heading: str
+    input_label: str
+    submit_label: str
+    result_label: str
+    sends: str
+    returns: str
+    format: Literal["date", "decimal"]
+    driver: Literal["cua-driver"]
+    version: str
+
+
 class BrowserStep(Strict):
     generation: int
     step: int
@@ -138,6 +155,7 @@ class BrowserStep(Strict):
 
 class ReviewedOperation(Strict):
     browser: BrowserScope | None = None
+    local: LocalScope | None = None
     operation: str
     version: str
     effect: Literal["read", "write", "send"]
@@ -158,7 +176,9 @@ class PublicOperations(Strict):
 
 
 class Service(Strict):
-    execution: Literal["cloud_browser"] | None = None
+    locations: list[Literal["cloud_browser", "local_browser", "local_desktop"]] = Field(
+        default_factory=list
+    )
     public_listing: PublicListing | None
     authorization: AuthorizationTerms | None
     service_id: UUID
@@ -180,6 +200,7 @@ class DependencyOption(Strict):
 
 class OperationEvidence(Strict):
     browser: BrowserScope | None = None
+    local: LocalScope | None = None
     descriptor_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
     effect: Literal["read", "write", "send"] | None
     eligibility: Literal["active", "inactive", "unverified", "held"]
@@ -203,6 +224,7 @@ class InstallationView(Strict):
 
 class AvailableTool(Tool):
     browser: BrowserScope | None = None
+    local: LocalScope | None = None
     key: str
     connection_id: UUID
     connection_name: str
@@ -262,7 +284,9 @@ class ApprovalResource(Strict):
 
 
 class ConnectorApproval(Strict):
+    paired: PairedTarget | None = None
     browser: BrowserScope | None = None
+    local: LocalScope | None = None
     verified_zero_cost: bool
     operation: str
     effect: Literal["read", "write", "send"]
@@ -413,7 +437,20 @@ class BusinessDecision(Strict):
     decided_at: datetime | None
 
 
+class LocalProgress(Strict):
+    generation: int
+    expires: int
+    revision: int
+    status: Status | Literal["submitted"]
+    reason: Reason
+    events: list[LocalEvent]
+    control: Literal["run", "pause", "stop"]
+    control_revision: int
+    recorded_at: datetime
+
+
 class Call(Strict):
+    local_progress: LocalProgress | None = None
     browser_steps: list[BrowserStep] | None = None
     business_decision: BusinessDecision | None = None
     script_funding: (

@@ -83,17 +83,17 @@ async def choices(db, settings):
         current = row if row and row.revision == spec.revision else None
         items.append(
             dto.ServiceChoice(
-                browser_operations=[
-                    dto.BrowserReview(
-                        **op.browser.preview(),
+                lookup_operations=[
+                    (dto.LocalReview if op.local else dto.BrowserReview)(
+                        **op.lookup.preview(),
                         operation=op.operation,
                         revision=op.version,
                         policy_digest=op.policy_digest,
                     )
                     for op in settings.workbench_capability_operations
-                    if op.service_url == spec.url and op.browser
+                    if op.service_url == spec.url and op.lookup
                 ]
-                if spec.execution
+                if spec.locations
                 else [],
                 service_id=spec.service_id,
                 name=spec.name,
@@ -298,7 +298,7 @@ async def verify(db, settings, ack):
     count = None
     try:
         save = partial(record_public_page, db, spec, ack.attempt)
-        if spec.execution:
+        if spec.locations:
             from app.application.workbench.browser_lookup import discover
             from app.infrastructure.workbench.browser_executor import configured_browser
 
@@ -307,9 +307,18 @@ async def verify(db, settings, ack):
                 for op in settings.workbench_capability_operations
                 if op.service_url == spec.url
             ]
-            tools = await discover(
-                configured_browser(settings), ops, job.actor_id, record_page=save
+            # Public review can publish local requirements, never inspect or
+            # impersonate a user's device. Connection setup checks that device.
+            cloud = [op for op in ops if op.browser]
+            tools = (
+                await discover(configured_browser(settings), cloud, job.actor_id)
+                if cloud
+                else []
             )
+            tools.extend(op.local.descriptor(op.tool_name) for op in ops if op.local)
+            if not tools:
+                raise CapabilityError("No reviewed interactive operation")
+            await save(1, tools, None)
         else:
             tools = await RemoteMcp((spec.url,)).discover(
                 spec.url, None, record_page=save

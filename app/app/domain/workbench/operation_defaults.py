@@ -72,11 +72,13 @@ class DefaultReceipt(Strict):
 def reviewed_operation(catalog, asset, tool):
     if operation_held(asset, tool["name"]):
         raise CapabilityError("Check this operation before using it")
-    return catalog.require(
+    policy = catalog.require(
         ToolRegistration.discover(
             connection_source(asset), asset["detail"]["url"], tool
         )
     )
+    policy.require_location(asset["detail"])
+    return policy
 
 
 def options(catalog, asset):
@@ -105,7 +107,7 @@ def options(catalog, asset):
             except CapabilityError:
                 pass
             else:
-                if not policy.browser:
+                if not policy.lookup:
                     pin = digest(
                         [account, policy.descriptor_digest, policy.policy_digest]
                     )

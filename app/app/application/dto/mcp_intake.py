@@ -9,7 +9,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.domain.workbench.capability_contract import BrowserScope
+from app.domain.workbench.capability_contract import BrowserScope, LocalScope
 
 State = Literal["submitted", "reviewing", "accepted", "declined"]
 Queue = Literal["mine", "unclaimed", "decided", "accepted", "assigned"]
@@ -196,8 +196,14 @@ class BrowserReview(BrowserScope):
     policy_digest: str
 
 
+class LocalReview(LocalScope):
+    operation: str
+    revision: str
+    policy_digest: str
+
+
 class ServiceChoice(Strict):
-    browser_operations: list[BrowserReview] = Field(default_factory=list)
+    lookup_operations: list[BrowserReview | LocalReview] = Field(default_factory=list)
     service_id: UUID
     revision: Revision
     name: str

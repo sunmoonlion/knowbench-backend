@@ -347,6 +347,10 @@ class FormalHostCalls:
         asset = await self.capabilities.formal_sources.registry.execution_asset(
             source_owner, source
         )
+        if asset.get("detail", {}).get("paired") and source_owner != owner:
+            raise CapabilityError(
+                "A personal Link device cannot be delegated to another user"
+            )
         registration = live_registration(draft, asset)
         policy = self.capabilities.operations.formal_policy(registration)
         if (
@@ -371,6 +375,7 @@ class FormalHostCalls:
         decision = authorize_operation(
             registration,
             arguments,
+            paired=asset.get("detail", {}).get("paired"),
             operations=self.capabilities.operations,
             method=True,
             access=access,

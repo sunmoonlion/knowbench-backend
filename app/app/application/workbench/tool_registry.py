@@ -52,11 +52,7 @@ def operation_evidence(catalog, asset, original):
         evidence[tool["key"]] = {
             "descriptor_digest": reg.descriptor_digest,
             "effect": effect,
-            **(
-                {"browser": policy.browser.preview()}
-                if policy and policy.browser
-                else {}
-            ),
+            **(policy.lookup_terms() if policy else {}),
             "eligibility": "inactive"
             if asset["status"] != "active"
             else "held"

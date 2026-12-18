@@ -18,6 +18,7 @@ from app.domain.workbench.capabilities import (  # noqa: E402
     ConnectionRenew,
     DiscoverySettings,
     DiscoveryUpdate,
+    LinkControl,
     SelectionPut,
     digest,
     tool_key,
@@ -132,6 +133,7 @@ models = (
     DefaultChange,
     DefaultReceipt,
     ActionDecision,
+    LinkControl,
     ReadApproval,
     ReadWithdrawal,
     ReadWithdrawalReceipt,
@@ -405,6 +407,46 @@ examples["BrowserRead"] = Call.model_validate(
         },
     }
 ).model_dump(mode="json", exclude_unset=True)
+local = json.loads(json.dumps(examples["BrowserRead"]))
+local.pop("browser_steps")
+local["status"] = "dispatching"
+local["detail"]["account_label"] = "Test account"
+local["detail"].pop("result")
+local_terms = local["detail"]["approval"]
+local_terms.pop("browser")
+local_terms["local"] = dict(
+    location="local_desktop",
+    driver="cua-driver",
+    version="0.76.8",
+    source="Delivery.exe",
+    application_version="1.2.3",
+    input_label="Order",
+    submit_label="Check",
+    result_label="Date",
+    heading="Delivery",
+    format="date",
+    sends="order",
+    returns="received",
+)
+local_terms["paired"] = dict(
+    location="local_desktop",
+    environment_id="aaaaabbb-1111-4111-8111-111111111111",
+    device_id="2222abcc-2222-4222-8222-223344556677",
+)
+local["local_progress"] = dict(
+    generation=1,
+    revision=2,
+    control_revision=1,
+    expires=1800000000,
+    status="paused",
+    control="pause",
+    reason="none",
+    recorded_at=now,
+    events=[dict(stage="claimed", proof="0" * 64)],
+)
+examples["LocalRead"] = Call.model_validate(local).model_dump(
+    mode="json", exclude_unset=True
+)
 host = {
     **call,
     "id": "66666666-6666-4666-8666-666666666666",

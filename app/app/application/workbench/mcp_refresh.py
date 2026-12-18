@@ -87,7 +87,13 @@ async def discover_account(svc, owner, asset, spec, attempt, *, resume, setup=No
                 await svc.bearer_identity(
                     spec, token, expected=asset["detail"]["bearer_subject"]
                 )
-            listing = await svc._discover(owner, spec.url, token, record_page=stage)
+            listing = await svc._discover(
+                owner,
+                spec.url,
+                token,
+                record_page=stage,
+                paired=asset["detail"].get("paired"),
+            )
     except CapabilityReauthRequired:
         reauth = True
         if generation:

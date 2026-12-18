@@ -98,10 +98,8 @@ class ReadForm(LookupResult):
         )
 
 
-class BrowserBinding(Binding):
+class LookupBinding(Binding):
     description: Caption
-    inventory: BrowserInventory
-    form: ReadForm
     argument_field: FieldName
     result_field: FieldName
 
@@ -136,6 +134,19 @@ class BrowserBinding(Binding):
             ),
         )
 
+    def key(self, arguments):
+        if set(arguments) != {self.argument_field}:
+            raise CapabilityError("Only the reviewed lookup key may leave the sandbox")
+        key = arguments[self.argument_field]
+        if not isinstance(key, str) or not KEY.fullmatch(key):
+            raise CapabilityError("Invalid lookup key")
+        return key
+
+
+class BrowserBinding(LookupBinding):
+    inventory: BrowserInventory
+    form: ReadForm
+
     def preview(self):
         return dict(
             location="cloud_browser",
@@ -150,13 +161,6 @@ class BrowserBinding(Binding):
             version=self.inventory.version,
             browser=self.inventory.browser,
         )
-
-    def key(self, arguments):
-        if set(arguments) != {self.argument_field}:
-            raise CapabilityError("Only the reviewed lookup key may leave the sandbox")
-        key = arguments[self.argument_field]
-        self.form.target(key)
-        return key
 
 
 class InventoryReport(Binding):

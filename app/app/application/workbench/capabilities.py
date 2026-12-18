@@ -120,6 +120,7 @@ class Capabilities:
         platform_skills=None,
         script_executor: Any = None,
         browser_executor: Any = None,
+        link_service: Any = None,
         script_material_source=None,
         instruction_service=None,
         operations: tuple[McpOperation, ...] = (),
@@ -152,6 +153,7 @@ class Capabilities:
         self.instruction_service = instruction_service
         self.script_executor = script_executor
         self.browser_executor = browser_executor
+        self.link_service = link_service
         self.script_material_source = script_material_source
         self.operations = OperationCatalog(operations, script_tariff=script_tariff)
         from app.domain.workbench.resource_delegation import ResourceDelegationCatalog
@@ -277,7 +279,7 @@ class Capabilities:
                         purpose=s.purpose,
                         authentication=auth,
                         verifies_bearer=bool(s.account_url),
-                        **({"execution": s.execution} if s.execution else {}),
+                        locations=list(s.locations),
                         authorization=self.oauth.terms(s.provider_id),
                         accounts=[],
                         protocol="mcp",
@@ -396,17 +398,33 @@ class Capabilities:
         data = await self.repo.skill_file(owner, asset_id, "SKILL.md")
         return data.decode("utf-8")
 
-    async def _discover(self, owner, url, token, *, record_page=None):
+    async def _discover(self, owner, url, token, *, record_page=None, paired=None):
         if url in self.oauth.urls:
             raise CapabilityError("This connection requires provider authorization")
-        if browser_ops := self.operations.browser_operations(url):
-            from app.application.workbench.browser_lookup import discover
-
+        if ops := self.operations.lookup_operations(url):
             if token:
-                raise CapabilityError("A cloud browser must not receive credentials")
-            tools = await discover(
-                self.browser_executor, browser_ops, owner, record_page=record_page
-            )
+                raise CapabilityError(
+                    "An interactive operation cannot accept a credential"
+                )
+            if paired:
+                from app.application.workbench.link_discovery import (
+                    discover as local_discover,
+                )
+
+                tools = await local_discover(
+                    self, owner, ops, paired, record_page=record_page
+                )
+            else:
+                from app.application.workbench.browser_lookup import discover
+
+                tools = await discover(
+                    self.browser_executor,
+                    [op for op in ops if op.browser],
+                    owner,
+                    record_page=record_page,
+                )
+        elif paired:
+            raise CapabilityError("The paired connection lost its reviewed binding")
         elif self.task_outputs_url and url == self.task_outputs_url and not token:
             from app.application.workbench.task_output_reader import descriptor
 
@@ -569,12 +587,11 @@ class Capabilities:
         }
         by_id = {a["id"]: a for a in assets}
         operation_unavailable = set()
-        cloud_tools = {}
+        lookup_terms = {}
         for key, (asset, tool) in by_tool.items():
             try:
                 policy = self.operation(asset, tool)
-                if policy.browser:
-                    cloud_tools[key] = policy.browser.preview()
+                lookup_terms[key] = policy.lookup_terms()
                 if scope and matches_tool(scope["requirements"], asset, tool):
                     grant = declared_access(scope, policy)
                     if (
@@ -691,7 +708,7 @@ class Capabilities:
                     "connection_id": a["id"],
                     "connection_name": a["name"],
                     "account_label": a["detail"]["account_label"],
-                    **({"browser": cloud_tools[key]} if key in cloud_tools else {}),
+                    **lookup_terms.get(key, {}),
                     "status": "operation_unavailable"
                     if a["status"] == "active" and key in operation_unavailable
                     else a["status"],
@@ -1728,6 +1745,7 @@ class Capabilities:
         decision = authorize_operation(
             registered,
             arguments,
+            paired=connection["detail"].get("paired"),
             operations=self.operations,
             method=bool(selected["runtime"].get("method")),
             access=spec.get("access"),
@@ -2219,6 +2237,7 @@ class Capabilities:
         decision = authorize_operation(
             registered_call(connection, intent),
             intent["arguments"],
+            paired=connection["detail"].get("paired"),
             operations=self.operations,
             method=bool(intent.get("method")),
             access=spec.get("access"),
@@ -2437,7 +2456,15 @@ class Capabilities:
                 # The runner reconciles the asynchronous Job into this same call.
                 return public_call(await self.repo.capability_call(owner, call_id))
             else:
-                if (intent.get("operation") or {}).get("browser"):
+                if (intent.get("operation") or {}).get("local"):
+                    from app.application.workbench.link_dispatch import (
+                        dispatch as local_lookup,
+                    )
+
+                    result = await local_lookup(
+                        self, owner, call, connection, intent, before_send
+                    )
+                elif (intent.get("operation") or {}).get("browser"):
                     from app.application.workbench.browser_lookup import (
                         dispatch as browse,
                     )
@@ -2539,6 +2566,12 @@ class Capabilities:
                 if intent.get("execution_kind") in ("skill_script", "formal_script")
                 else "External outcome is unknown. Check the provider before retrying."
             }
+        return await self.finish_dispatch(owner, call, original_intent, intent, status)
+
+    async def finish_dispatch(
+        self, owner, call, original_intent, intent, status, *, recovered=False
+    ):
+        call_id = call["id"]
         async with self.repo.transaction():
             await self._locked_call_session(owner, call)
             current = await self.repo.capability_call(owner, call_id, lock=True)
@@ -2547,7 +2580,10 @@ class Capabilities:
             if (
                 current["status"] not in ("dispatching", "unknown")
                 or current["status"] == "unknown"
-                and ("result" in current["detail"] or status == "unknown")
+                and (
+                    ("result" in current["detail"] and not recovered)
+                    or status == "unknown"
+                )
                 or any(
                     current.get(k) != call.get(k)
                     for k in (

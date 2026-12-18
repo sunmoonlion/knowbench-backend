@@ -48,7 +48,7 @@ async def personal_page(svc, owner, service_id, revision, basis, q, offset):
             reviewed = None
         else:
             reviewed = dict(
-                **({"browser": policy.browser.preview()} if policy.browser else {}),
+                **policy.lookup_terms(),
                 operation=policy.operation,
                 version=policy.version,
                 effect=policy.effect,

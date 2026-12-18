@@ -5,7 +5,12 @@ from uuid import UUID
 
 from pydantic import Field, model_validator
 
-from app.domain.workbench.browser_operations import Binding, LookupResult, Proof
+from app.domain.workbench.browser_operations import (
+    Binding,
+    LookupBinding,
+    LookupResult,
+    Proof,
+)
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.link_inventory import DRIVER, FILES, PROTOCOL
 
@@ -70,6 +75,47 @@ class LocalApp(Binding):
     image: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]{1,63}\.exe$")
     binary: Proof
     version: str = Field(pattern=r"^[0-9]{1,5}(\.[0-9]{1,5}){1,3}$")
+
+
+class LinkBinding(LookupBinding):
+    target: LocalPage | LocalApp
+    form: LookupForm
+    driver_version: str
+    driver_digest: Proof
+
+    @model_validator(mode="after")
+    def pinned(self):
+        if (
+            self.driver_version != DRIVER
+            or self.driver_digest != FILES["cua-driver.exe"]
+        ):
+            raise ValueError("Review the local driver before enabling this operation")
+        return self
+
+    @property
+    def location(self):
+        return (
+            "local_browser" if isinstance(self.target, LocalPage) else "local_desktop"
+        )
+
+    def preview(self):
+        target = self.target
+        return dict(
+            location=self.location,
+            source=target.site if isinstance(target, LocalPage) else target.image,
+            application_version=None
+            if isinstance(target, LocalPage)
+            else target.version,
+            heading=self.form.heading,
+            input_label=self.form.textbox,
+            submit_label=self.form.button,
+            result_label=self.form.label,
+            sends=self.argument_field,
+            returns=self.result_field,
+            format=self.form.format,
+            driver="cua-driver",
+            version=self.driver_version,
+        )
 
 
 class LocalTask(Binding):
@@ -162,20 +208,23 @@ class LocalEvent(Binding):
     proof: Proof
 
 
+Reason = Literal[
+    "none",
+    "cancelled",
+    "disconnected",
+    "expired",
+    "refused",
+    "changed",
+    "takeover",
+    "unavailable",
+    "revoked",
+]
+
+
 class LocalReceipt(LocalKey):
     revision: int = Field(ge=0, le=10000)
     status: Status
-    reason: Literal[
-        "none",
-        "cancelled",
-        "disconnected",
-        "expired",
-        "refused",
-        "changed",
-        "takeover",
-        "unavailable",
-        "revoked",
-    ]
+    reason: Reason
     events: list[LocalEvent] = Field(min_length=1, max_length=8)
     challenge: Id | None
     pending: Literal["launch", "fill", "query"] | None
