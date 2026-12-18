@@ -6,6 +6,7 @@ import asyncio
 from contextlib import asynccontextmanager
 
 import pytest
+from environment_fixture import simulate_presence
 from sqlalchemy import text
 from test_workbench_ledger_db import OTHER, OWNER
 from test_workbench_ledger_db import db as db  # noqa: F401
@@ -66,7 +67,7 @@ async def test_reporting_twice_keeps_one_machine_and_refreshes_it(db):
             ceiling=CEILING,
         )
     async with book(db) as repo:
-        await repo.set_environment_status(first, "offline")
+        await simulate_presence(repo.session, first, "offline")
     async with book(db) as repo:
         again = await repo.report_environment(
             owner_actor_id=OWNER,
@@ -115,7 +116,7 @@ async def test_reinit_preserves_the_device_id_and_same_host_cannot_replace_it(db
         first = await repo.report_environment(
             device_id=old_id, host="LAPTOP-1", **common
         )
-        await repo.set_environment_status(first, "offline")
+        await simulate_presence(repo.session, first, "offline")
     async with book(db) as repo:
         again = await repo.report_environment(
             device_id=new_id, host="LAPTOP-1", **common
@@ -127,7 +128,7 @@ async def test_reinit_preserves_the_device_id_and_same_host_cannot_replace_it(db
             await repo.report_environment(device_id=old_id, host="LAPTOP-1", **common)
             == first
         )
-        await repo.set_environment_status(first, "offline")
+        await simulate_presence(repo.session, first, "offline")
         copied = await repo.report_environment(
             device_id="33333333-3333-4333-8333-333333333333", host="OTHER-PC", **common
         )
@@ -314,7 +315,7 @@ async def test_same_name_cannot_transfer_a_project(db, original, replacement):
             path="same",
             title="Original",
         )
-        await repo.set_environment_status(env, "offline")
+        await simulate_presence(repo.session, env, "offline")
     connected = agent("laptop", ["/data"])
     connected["machine"].update(device_id=replacement, host="LAPTOP")
     sync = MachineSync(SqlWorkbenchStores(db), Relay({"u-owner": connected}))

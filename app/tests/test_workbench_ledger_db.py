@@ -556,7 +556,8 @@ async def test_restart_can_rebuild_nonterminal_state(db):
         )
     async with db() as s2:  # 新进程视角
         repo = WorkbenchRepository(s2)
-        open_tasks = await repo.list_nonterminal_tasks()
+        open_tasks = await repo.list_tasks(owner_actor_id=OWNER, session_id=sid)
+        assert await repo.list_tasks(owner_actor_id=OTHER, session_id=sid) == []
         assert [str(x["id"]) for x in open_tasks] == [t]
         assert (
             open_tasks[0]["state"] == TaskState.WAITING

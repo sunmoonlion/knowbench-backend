@@ -367,10 +367,6 @@ class WorkbenchStore(Protocol):
         self, environment_id: str, *, owner_actor_id: str
     ) -> None: ...
 
-    async def set_environment_status(
-        self, environment_id: str, status: str
-    ) -> None: ...
-
     async def report_environment(
         self,
         *,
@@ -722,8 +718,6 @@ class WorkbenchStore(Protocol):
     async def commission_tasks(
         self, *, owner_actor_id: str, project_id: str | None = None
     ) -> list[dict[str, Any]]: ...
-
-    async def list_nonterminal_tasks(self) -> list[dict[str, Any]]: ...
 
     async def queue_environment_recovery(
         self, environment_id: str, *, owner_actor_id: str
@@ -1253,10 +1247,6 @@ class WorkbenchStore(Protocol):
 
     async def observed_mcp_call(
         self, *, session_id: str, thread_id: str, turn_id: str, call_id: str
-    ) -> dict[str, Any] | None: ...
-
-    async def get_interaction_by_request(
-        self, *, session_id: str, request_id: str
     ) -> dict[str, Any] | None: ...
 
     async def test_run_for_task(self, task_id: str) -> dict[str, Any] | None:

@@ -13,6 +13,7 @@ from datetime import timedelta
 from decimal import Decimal
 
 import pytest
+from environment_fixture import simulate_presence
 from sqlalchemy import create_engine, inspect, text
 from test_knowbot_test_runs_db import (
     AUTHOR,
@@ -383,7 +384,7 @@ async def test_an_offline_computer_waits_then_gives_up(db):
     try:
         await setup_test_computer(db, fake)
         async with db() as s:
-            await WorkbenchRepository(s).set_environment_status(ENV, "offline")
+            await simulate_presence(s, ENV, "offline")
             await s.commit()
         await accept(db, request(timeout=600))
         conductor = IncubationConductor(

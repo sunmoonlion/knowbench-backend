@@ -6,6 +6,7 @@ import asyncio
 from unittest.mock import AsyncMock
 
 import pytest
+from environment_fixture import simulate_presence
 from sqlalchemy import text
 from test_workbench_ledger_db import OTHER, OWNER, handover, seed
 from test_workbench_ledger_db import db as db  # noqa: F401
@@ -54,7 +55,7 @@ async def environment_wait(factory, env, sid, reason=WaitingReason.ENVIRONMENT):
             task, TaskState.WAITING, waiting_reason=reason, current_step=1
         )
         async with repo.transaction():
-            await repo.set_environment_status(env, "online")
+            await simulate_presence(repo.session, env, "online")
     return task, attempt
 
 
@@ -238,7 +239,7 @@ async def test_offline_or_cancelled_probe_does_not_contact_execution_server(db):
         repo = WorkbenchRepository(s)
         session = await repo.get_session(sid)
         async with repo.transaction():
-            await repo.set_environment_status(env, "offline")
+            await simulate_presence(repo.session, env, "offline")
     await runner._reconnect_task(
         {"task_id": task, "environment_id": env, "control_revision": 0}, session, link
     )

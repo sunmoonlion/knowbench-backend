@@ -11,6 +11,7 @@ import httpx
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
+from environment_fixture import simulate_presence
 from formal_plan_support import setup_plan
 from formal_recursive_support import register_completed, setup_recursive
 from sqlalchemy import text
@@ -116,7 +117,7 @@ async def test_normal_execution_uses_confirmed_revision_and_per_step_approval(
                     repo = WorkbenchRepository(session)
                     match_task = await repo.get_task(view["task_id"])
                     eid = str(match_task["environment_id"])
-                    await repo.set_environment_status(eid, "offline")
+                    await simulate_presence(repo.session, eid, "offline")
                 offline = (
                     await client.get(path + "/execution-preview?revision=1")
                 ).json()
@@ -137,7 +138,7 @@ async def test_normal_execution_uses_confirmed_revision_and_per_step_approval(
                     assert not await repo.latest_task_payload(
                         view["task_id"], "task/formal_expert_execution_confirmed"
                     )
-                    await repo.set_environment_status(eid, "online")
+                    await simulate_presence(repo.session, eid, "online")
             assert view["steps"][1]["from_outputs"]["to"] == {
                 "step": ["first", "first"] if nested else ["first"],
                 "output": "receipt",

@@ -10,6 +10,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from environment_fixture import simulate_presence
 from pydantic import ValidationError
 from sqlalchemy import text
 from test_workbench_ledger_db import db as db  # noqa: F401
@@ -385,10 +386,8 @@ async def test_remote_calls_go_only_to_the_computer_connected_now(make_client, d
     """选的这台此刻没连着（连着的是另一台的本地 link）：不转，回 409（Fable 评审 P2-11）。"""
     async with make_client(A) as http:
         env = await paired_environment(http, db, A)
-        async with db() as s:
-            repo = workbench_store(s)
-            async with repo.transaction():
-                await repo.set_environment_status(env, "offline")
+        async with db.begin() as session:
+            await simulate_presence(session, env, "offline")
         fake = FakeService({"entries": [], "truncated": False})
         use(http, fake)
         r = await http.get(

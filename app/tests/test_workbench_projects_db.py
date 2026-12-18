@@ -13,6 +13,7 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from bound_session_fixture import seed_bound_project, seed_bound_session
 from connection_change_fixture import confirm
+from environment_fixture import simulate_presence
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import IntegrityError
 from test_workbench_ledger_db import OTHER, OWNER, ROOT, seed
@@ -147,7 +148,7 @@ async def test_projects_on_a_removed_machine_stay_listed_with_its_name(db):
     async with db() as s:
         repo = WorkbenchRepository(s)
         async with repo.transaction():
-            await repo.set_environment_status(env, "offline")
+            await simulate_presence(repo.session, env, "offline")
             await repo.remove_environment(env, owner_actor_id=OWNER)
     async with db() as s:
         listed = await ProjectService(WorkbenchRepository(s)).listing(
@@ -882,7 +883,7 @@ async def test_heartbeat_while_removing_a_disconnected_machine(db):
     async with db() as session:
         repo = WorkbenchRepository(session)
         async with repo.transaction():
-            await repo.set_environment_status(env, "offline")
+            await simulate_presence(repo.session, env, "offline")
 
     started = asyncio.Event()
 
@@ -896,7 +897,7 @@ async def test_heartbeat_while_removing_a_disconnected_machine(db):
     async with db() as session:
         repo = WorkbenchRepository(session)
         async with repo.transaction():
-            await repo.set_environment_status(env, "online")
+            await simulate_presence(repo.session, env, "online")
             task = asyncio.create_task(remove())
             await started.wait()
             with pytest.raises(asyncio.TimeoutError):
@@ -939,7 +940,7 @@ async def test_work_review_must_match_after_the_computer_responds(db):
                     competing = WorkbenchRepository(tx)
                     async with competing.transaction():
                         if self.action == "offline":
-                            await competing.set_environment_status(env, "offline")
+                            await simulate_presence(competing.session, env, "offline")
                         elif self.action == "selection":
                             chosen = await competing.capability_selection(
                                 OWNER, sid, lock=True
@@ -968,7 +969,7 @@ async def test_work_review_must_match_after_the_computer_responds(db):
         with pytest.raises(MachineNotConnected):
             await change.confirm(sid, OWNER, review)
         async with repo.transaction():
-            await repo.set_environment_status(env, "online")
+            await simulate_presence(repo.session, env, "online")
         for action in ["selection", "message"]:
             race.action = action
             with pytest.raises(StaleStateVersion):
@@ -1273,7 +1274,7 @@ async def test_queued_work_waits_for_its_device_and_directory(db, claimed, fault
                 original["id"]
             )
             await repo.require_dispatch(ready, begin=True)
-            await repo.set_environment_status(env, "offline")
+            await simulate_presence(repo.session, env, "offline")
         async with repo.transaction():
             with pytest.raises(StaleStateVersion):
                 await repo.require_dispatch(ready)
@@ -1298,7 +1299,7 @@ async def test_cancel_during_device_hold_never_resumes(db):
             project_id=made["id"],
         )
         async with repo.transaction():
-            await repo.set_environment_status(env, "offline")
+            await simulate_presence(repo.session, env, "offline")
         assert (await service.lookup_turn(OWNER, "before-stop"))[
             "status"
         ] == "device_hold"
@@ -1310,7 +1311,7 @@ async def test_cancel_during_device_hold_never_resumes(db):
             operation_id=str(uuid.uuid4()),
         )
         async with repo.transaction():
-            await repo.set_environment_status(env, "online")
+            await simulate_presence(repo.session, env, "online")
             assert not await repo.acquire_leases(runner_id="idle", ttl_seconds=60)
         assert (await service.lookup_turn(OWNER, "before-stop"))[
             "status"
@@ -1333,7 +1334,7 @@ async def test_device_hold_does_not_block_project_chat_on_the_same_sandbox(db):
             project_id=made["id"],
         )
         async with repo.transaction():
-            await repo.set_environment_status(env, "offline")
+            await simulate_presence(repo.session, env, "offline")
         chat, receipt = await platform_turn(
             service,
             None,

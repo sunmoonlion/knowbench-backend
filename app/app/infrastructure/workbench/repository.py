@@ -1,10 +1,8 @@
-"""工作台仓储。与旧 AgentRepository 平行；不共用 agent_* 表。
+"""工作台仓储。
 
-约定：
-- 每个公开方法要么在调用方的 transaction() 里跑，要么自己 @atomic；
-- 事件游标按会话用咨询锁串行分配（与 session_events 同法）；
-- 状态改动一律 compare-and-swap（where state_version = :expected），失败抛 StaleStateVersion；
-- 不在这里判断业务合法性（转换表在 domain），这里只保证原子性。
+公开写操作由调用方的 transaction() 或 @atomic 划定事务。
+事件游标按会话用咨询锁串行分配。领域层判断业务是否合法，
+仓储按预期版本更新状态，冲突时抛出 StaleStateVersion。
 """
 
 from __future__ import annotations
@@ -707,14 +705,6 @@ class WorkbenchRepository(
             {"id": environment_id, "o": owner_actor_id},
         )
 
-    async def set_environment_status(self, environment_id: str, status: str) -> None:
-        await self.session.execute(
-            text(
-                "update workbench_environments set status = :s, last_seen_at = now(), updated_at = now() where id = :id"
-            ),
-            {"s": status, "id": environment_id},
-        )
-
     async def report_environment(
         self,
         *,
@@ -1340,7 +1330,7 @@ class WorkbenchRepository(
         ):
             raise StaleStateVersion("Invalid native thread")
         # Serialize the check across runners. A new statement after the lock
-        # sees a concurrent winner, without deleting ambiguous legacy bindings.
+        # sees a concurrent winner and rejects competing bindings.
         await self.session.execute(
             text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"),
             {"key": f"workbench.thread:{thread_id}"},
@@ -2268,14 +2258,6 @@ class WorkbenchRepository(
             )
             queued += 1
         return queued
-
-    async def list_nonterminal_tasks(self) -> list[dict[str, Any]]:
-        r = await self.session.execute(
-            text(
-                "select * from workbench_tasks where state not in ('SUCCEEDED','REJECTED','FAILED','CANCELLED') order by created_at"
-            )
-        )
-        return [dict(m) for m in r.mappings().all()]
 
     async def cas_task(
         self, task_id: str, *, expected_version: int, **fields: Any
@@ -3417,35 +3399,6 @@ class WorkbenchRepository(
             },
         )
         return result.scalar_one_or_none()
-
-    async def sealed_artifact_model(self, owner, run, case, repetition, step, artifact):
-        # Only schema-checked, sealed instruction evidence for this very artifact.
-        row = await self.session.execute(
-            text("""
-            SELECT item#>>'{governance,instruction,quote,provider}' AS provider,
-                   item#>>'{governance,instruction,usage,model}' AS model
-            FROM workbench_formal_validations v
-            CROSS JOIN LATERAL jsonb_array_elements(v.execution_evidence->'cases') c
-            CROSS JOIN LATERAL jsonb_array_elements(c->'steps') item
-            WHERE v.owner_actor_id=:owner AND v.run_id=:run AND c->>'validated'='true'
-              AND c#>>'{result,case_id}'=:case AND c#>>'{result,repetition}'=:rep
-              AND item->>'slot'=:step AND item#>>'{artifact,id}'=:artifact
-              AND item#>>'{artifact,version}'=:version AND item#>>'{artifact,digest}'=:digest
-              AND item#>>'{governance,instruction,usage,model}'=item#>>'{governance,instruction,quote,model}'
-        """),
-            {
-                "owner": owner,
-                "run": run,
-                "case": case,
-                "rep": str(repetition),
-                "step": step,
-                "artifact": str(artifact["id"]),
-                "version": str(artifact["version"]),
-                "digest": artifact["digest"],
-            },
-        )
-        model = row.mappings().one_or_none()
-        return dict(model) if model else None
 
     async def save_branch_review(self, run_id, case_id, step, review):
         # The caller holds the run lock and has compared the previous draft digest.
@@ -5553,7 +5506,7 @@ class WorkbenchRepository(
         self, *, session_id: str, thread_id: str, turn_id: str, call_id: str
     ) -> dict[str, Any] | None:
         result = await self.session.execute(
-            # A legacy completion without a thread cannot prove the call is still live.
+            # A completion without a thread cannot prove the call is still live.
             text(f"""select e.payload from workbench_session_events e
                     join workbench_sessions s on s.id=e.session_id
                     where e.session_id=:session and s.thread_id=:thread
@@ -5575,19 +5528,6 @@ class WorkbenchRepository(
             },
         )
         row = result.scalar()
-        return dict(row) if row else None
-
-    async def get_interaction_by_request(
-        self, *, session_id: str, request_id: str
-    ) -> dict[str, Any] | None:
-        r = await self.session.execute(
-            text(
-                """select * from workbench_interactions where session_id = :s and kind = 'tool_approval'
-                   and prompt->'subject'->>'request_id' = :r order by created_at desc limit 1"""
-            ),
-            {"s": session_id, "r": request_id},
-        )
-        row = r.mappings().first()
         return dict(row) if row else None
 
 

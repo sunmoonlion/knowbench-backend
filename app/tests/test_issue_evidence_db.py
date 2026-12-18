@@ -4,6 +4,7 @@ import asyncio
 from uuid import UUID, uuid4
 
 import pytest
+from environment_fixture import simulate_presence
 from sqlalchemy import text
 from test_file_versions_db import HUNK, NEW, OLD, PATCH
 from test_runtime_issues_db import OWNER, call, setup
@@ -753,7 +754,7 @@ async def test_device_hold_keeps_the_assigned_issue_and_original_snapshot(
             env = str(
                 (await repo.get_session(str(original.source_session)))["environment_id"]
             )
-            await repo.set_environment_status(env, "offline")
+            await simulate_presence(repo.session, env, "offline")
         current = await call(db, desk.inspect_issue, staff, issue)
         assert current.continuation.state == "device_hold"
         assert (
@@ -764,7 +765,7 @@ async def test_device_hold_keeps_the_assigned_issue_and_original_snapshot(
         with pytest.raises(AppException):
             await call(db, desk.inspect_issue, peer, issue)
         async with repo.transaction():
-            await repo.set_environment_status(env, "online")
+            await simulate_presence(repo.session, env, "online")
         restored = await call(db, desk.inspect_issue, staff, issue)
         assert restored.continuation.state == "queued"
         assert restored.facts == original.facts

@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from commission_client import cancel_commission
+from environment_fixture import simulate_presence
 from httpx import ASGITransport, AsyncClient
 from model_connection_fixture import preference_request
 from sqlalchemy import text
@@ -319,6 +320,7 @@ async def test_session_turn_handover_and_events(make_client, db):  # noqa: F811
 async def test_other_user_sees_nothing(make_client):
     async with make_client(A) as http:
         env, sb, sid = await bootstrap(http)
+        body = await turn_body(http, sid, "x", "intruder")
     async with make_client(B) as http:
         assert (await http.get(f"/api/workbench/sessions/{sid}")).status_code == 404
         assert (
@@ -327,11 +329,7 @@ async def test_other_user_sees_nothing(make_client):
         assert (
             await http.post(
                 f"/api/workbench/sessions/{sid}/turns",
-                json=dict(
-                    text="x",
-                    request_id="intruder",
-                    model_choice=dict(basis="0" * 64, selected=None),
-                ),
+                json=body,
             )
         ).status_code == 404
         assert (await http.get("/api/workbench/sessions")).json()["sessions"] == []
@@ -674,14 +672,14 @@ async def test_an_offline_computer_can_be_removed_but_a_connected_one_cannot(
     async with db() as s:
         repo = WorkbenchRepository(s)
         async with repo.transaction():
-            await repo.set_environment_status(env, "online")
+            await simulate_presence(repo.session, env, "online")
     busy = await http.delete(f"/api/workbench/environments/{env}")
     assert busy.status_code == 409 and busy.json()["code"] == "machine_still_connected"
 
     async with db() as s:
         repo = WorkbenchRepository(s)
         async with repo.transaction():
-            await repo.set_environment_status(env, "offline")
+            await simulate_presence(repo.session, env, "offline")
     gone = await http.delete(f"/api/workbench/environments/{env}")
     assert gone.status_code == 200 and gone.json()["removed"] is True
     assert (await http.get("/api/workbench/environments")).json()["environments"] == []

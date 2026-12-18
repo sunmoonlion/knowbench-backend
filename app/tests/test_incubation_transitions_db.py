@@ -5,6 +5,7 @@ from copy import deepcopy
 
 import pytest
 import pytest_asyncio
+from environment_fixture import simulate_presence
 from test_knowbot_incubations_db import (
     GOOD,
     HANDBACK,
@@ -134,6 +135,6 @@ async def test_replay_after_workspace_removed_returns_previous_receipt(db, compu
     async with db() as session:
         repo = WorkbenchRepository(session)
         async with repo.transaction():
-            await repo.set_environment_status(ENV, "offline")
+            await simulate_presence(repo.session, ENV, "offline")
             await repo.remove_environment(ENV, owner_actor_id=OWNER)
     assert await accept(db, request()) == previous

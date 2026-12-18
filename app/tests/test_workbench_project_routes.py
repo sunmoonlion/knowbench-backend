@@ -7,6 +7,7 @@ import uuid
 
 import pytest
 from commission_client import cancel_commission
+from environment_fixture import simulate_presence
 from internal_task_fixture import task_in_session
 from sqlalchemy import text
 from test_workbench_ledger_db import db as db  # noqa: F401
@@ -809,6 +810,21 @@ async def test_start_checks_only_the_chosen_machine_and_does_not_queue_when_offl
         made = (await project(http, env)).json()
         url = "/api/workbench/sessions"
         args = {"project_id": made["id"], "kind": kind}
+        choice = None
+        if kind == "work":
+            choice = await turn_preview(http, kind=kind, project=made["id"])
+            legacy = await http.post(
+                "/api/workbench/turn-requests",
+                json={
+                    **args,
+                    "request_id": str(uuid.uuid4()),
+                    "text": "核对原项目",
+                    "model_choice": {
+                        k: v for k, v in choice.items() if k != "platform_budget"
+                    },
+                },
+            )
+            assert legacy.status_code == 422
         async with db() as s:
             await s.execute(
                 text(
@@ -827,13 +843,14 @@ async def test_start_checks_only_the_chosen_machine_and_does_not_queue_when_offl
         spaces = (await http.get("/api/workbench/workspaces")).json()["workspaces"]
         assert spaces and not any(space["online"] for space in spaces)
         if kind == "work":
+            assert choice is not None
             first = await http.post(
                 "/api/workbench/turn-requests",
                 json={
                     **args,
                     "request_id": str(uuid.uuid4()),
                     "text": "核对原项目",
-                    "model_choice": dict(basis="0" * 64, selected=None),
+                    "model_choice": choice,
                 },
             )
             assert (
@@ -918,6 +935,7 @@ async def test_cannot_start_on_an_unavailable_sandbox_or_change_an_existing_targ
         opened = await http.post(url, json={"kind": "chat"})
         assert opened.status_code == 201
         sid = opened.json()["session_id"]
+        choice = await turn_preview(http, session=sid)
         async with db() as s:
             await s.execute(
                 text(
@@ -938,7 +956,7 @@ async def test_cannot_start_on_an_unavailable_sandbox_or_change_an_existing_targ
             json=dict(
                 text="仍在原会话",
                 request_id="offline",
-                model_choice=dict(basis="0" * 64, selected=None),
+                model_choice=choice,
             ),
         )
         assert old.status_code == 409 and old.json()["code"] == "no_sandbox"
@@ -980,7 +998,7 @@ async def test_claimed_thread_and_first_turn_wait_for_device_before_any_network(
                     )
                     [cmd] = await repo.claim_commands(claimed_by=runner.runner_id)
                     assert cmd["kind"] == kind
-                    await repo.set_environment_status(env, "offline")
+                    await simulate_presence(repo.session, env, "offline")
                 before = len(fake.requests)
                 await runner._dispatch([cmd])
                 assert await runner.run_once() == 0
@@ -997,7 +1015,7 @@ async def test_claimed_thread_and_first_turn_wait_for_device_before_any_network(
             await disconnect_after_claim("session.start_thread")
             assert not fake.requests
             async with repo.transaction():
-                await repo.set_environment_status(env, "online")
+                await simulate_presence(repo.session, env, "online")
             assert await runner.run_once() == 1
             project_id = str((await repo.get_session(sid))["project_id"])
             path = "/api/workbench/turn-requests"
@@ -1022,7 +1040,7 @@ async def test_claimed_thread_and_first_turn_wait_for_device_before_any_network(
             assert (await http.post(path, json=body)).json() == first
             assert not any(r["method"] == "turn/start" for r in fake.requests)
             async with repo.transaction():
-                await repo.set_environment_status(env, "online")
+                await simulate_presence(repo.session, env, "online")
             assert await runner.run_once() == 1
 
             async def finished():
