@@ -71,12 +71,11 @@ class ConnectionCreate(Strict):
     token: str | None = Field(default=None, min_length=1, max_length=4096, repr=False)
 
 
-class AssetAction(Strict):
+class SkillAction(Strict):
     revision: int = Field(ge=1)
     action: Literal[
         "enable",
         "disable",
-        "disconnect",
         "remove",
     ]
 

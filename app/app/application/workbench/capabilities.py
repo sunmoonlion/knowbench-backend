@@ -350,6 +350,11 @@ class Capabilities:
             "affected_sessions": affected,
             "operation_evidence": operation_evidence(self.operations, asset, selected),
             "refresh": summary(selected),
+            "connection_change": await self.repo.mcp_connection_receipt(
+                owner, str(asset_id)
+            )
+            if asset_id and kind == "connection"
+            else None,
             "services": services,
             "next_service": next_service,
             "requirements": list(options.values()),
@@ -531,6 +536,8 @@ class Capabilities:
             raise CapabilityError("Credential storage is unavailable")
         if asset["status"] == "disconnected":
             raise CapabilityError("Use a new connection after disconnecting")
+        if asset["status"] == "disabled":
+            raise CapabilityError("Resume the account before changing credentials")
         if asset["revision"] != body.revision:
             raise CapabilityError("This connection has changed")
         await self.require_service(
@@ -558,45 +565,25 @@ class Capabilities:
             await self.repo.clear_connection_defaults(owner, updated, "renewed")
         return public_asset(updated)
 
-    async def action(self, owner, asset_id, body):
-        asset = await self.repo.capability_asset(owner, asset_id)
-        if asset["detail"].get("auth") == "oauth":
-            return await self.oauth.action(owner, asset, body)
-        detail = dict(asset["detail"])
-        detail.pop("service_unavailable", None)
-        status, secret = asset["status"], asset["secret"]
-        if body.action == "disconnect":
-            if asset["kind"] != "connection":
-                raise CapabilityError("Use remove to uninstall a Skill")
-            status, secret = "disconnected", None
-            detail["revocation"] = (
-                "local_access_removed; revoke bearer credential at provider if required"
-            )
-        elif body.action == "remove":
-            if asset["kind"] != "skill":
-                raise CapabilityError("Use disconnect for an MCP connection")
-            # Preserve immutable content and past receipts; revoke further use.
-            status, secret = "disconnected", None
-        elif body.action in ("enable", "disable"):
-            if status == "disconnected":
-                raise CapabilityError(
-                    "Removed assets must be installed or connected again"
-                )
-            status = "active" if body.action == "enable" else "disabled"
-        else:
-            raise CapabilityError("Unsupported capability action")
+    async def skill_action(self, owner, asset_id, body):
         async with self.repo.transaction():
-            if asset["kind"] == "connection" and status == "active":
-                await self.require_service(owner, detail, lock=True)
+            asset = await self.repo.capability_asset(owner, asset_id, lock=True)
+            if asset["kind"] != "skill" or asset["status"] == "disconnected":
+                raise CapabilityError("Select an installed Skill")
+            status = {
+                "enable": "active",
+                "disable": "disabled",
+                "remove": "disconnected",
+            }[body.action]
             updated = await self.repo.capability_update(
                 owner,
                 asset_id,
                 body.revision,
                 status=status,
-                detail=detail,
-                secret=secret,
+                detail=asset["detail"],
+                secret=None,
             )
-        return public_asset(updated)
+            return public_asset(updated)
 
     async def selection(self, owner, session_id):
         async with self.repo.transaction():

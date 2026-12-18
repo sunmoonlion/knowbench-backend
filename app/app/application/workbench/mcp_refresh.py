@@ -33,13 +33,23 @@ async def refresh(svc, owner, asset_id, body):
         if not attempt:
             return await repo.refresh_receipt(owner, asset_id, body.operation_id)
 
+    await discover_account(svc, owner, asset, spec, attempt, resume=False)
+    return await repo.refresh_receipt(owner, asset_id, body.operation_id)
+
+
+async def discover_account(svc, owner, asset, spec, attempt, *, resume):
+    repo = svc.repo
+    revision = asset["revision"]
+    asset_id = asset["id"]
+
     async def current():
         # A late page may close only its own job. Never replace a newer credential.
         fresh = await repo.capability_asset(owner, asset_id, lock=True)
         sync = fresh.get("mcp_sync", {})
         if (
-            fresh["status"] == "active"
-            and fresh["revision"] == body.revision
+            fresh["status"] == ("disabled" if resume else "active")
+            and not fresh["detail"].get("service_unavailable")
+            and fresh["revision"] == revision
             and sync.get("discovery_id") == attempt
             and sync.get("status") == "fetching"
             and sync["config_digest"] == spec.fingerprint
@@ -57,22 +67,28 @@ async def refresh(svc, owner, asset_id, body):
 
     listing = None
     sealed = None
+    reauth = False
     try:
         if asset["detail"]["auth"] == "oauth":
-            provider, token, sealed = await svc.oauth.credential(
-                owner, asset_id, body.revision
-            )
+            if resume:
+                provider, token = await svc.oauth.resume_account(asset)
+            else:
+                provider, token, sealed = await svc.oauth.credential(
+                    owner, asset_id, revision
+                )
             listing = await svc.oauth.tools(
                 provider, token, asset["detail"]["oauth"]["scopes"], record_page=stage
             )
         else:
-            listing = await svc._discover(
-                owner, spec.url, svc.secret(asset), record_page=stage
-            )
+            token = svc.secret(asset)
+            if asset["detail"]["auth"] == "bearer" and not token:
+                raise CapabilityReauthRequired("Use a valid credential")
+            listing = await svc._discover(owner, spec.url, token, record_page=stage)
     except CapabilityReauthRequired:
+        reauth = True
         if sealed:
             await svc.oauth.reject(
-                owner, asset_id, body.revision, sealed, "provider_rejected_token"
+                owner, asset_id, revision, sealed, "provider_rejected_token"
             )
     except CapabilityError:
         # Failed listing, never a partial replacement or an inferred removal.
@@ -80,8 +96,22 @@ async def refresh(svc, owner, asset_id, body):
 
     async with repo.transaction(independent=True):
         fresh = await current()
+        result = "stale"
+        publication = None
         if not fresh:
             await repo.close_refresh(attempt, "stale")
+        elif resume and reauth:
+            await repo.close_refresh(attempt, "incomplete")
+            result = "reauth_required"
+            updated = await repo.capability_update(
+                owner,
+                asset_id,
+                revision,
+                status=result,
+                detail={**fresh["detail"], "reauth_reason": "account_check_failed"},
+                secret=None,
+            )
+            publication = updated["revision"]
         else:
             tools = (
                 await repo.staged_operations(attempt) if listing is not None else None
@@ -91,6 +121,7 @@ async def refresh(svc, owner, asset_id, body):
                 or tools is None
                 or fingerprint(tools) != fingerprint(listing)
             ):
+                result = "incomplete"
                 await repo.close_refresh(attempt, "incomplete")
             else:
                 changes, held, continuity = change_set(
@@ -99,16 +130,18 @@ async def refresh(svc, owner, asset_id, body):
                 if await repo.close_refresh(
                     attempt,
                     "complete",
-                    publication=body.revision + 1,
+                    publication=revision + 1,
                     tools=tools,
                     changes=changes,
                     held=held,
                     continuity=continuity,
                 ):
+                    result = "active"
+                    publication = revision + 1
                     await repo.capability_update(
                         owner,
                         asset_id,
-                        body.revision,
+                        revision,
                         status="active",
                         detail={
                             **fresh["detail"],
@@ -117,4 +150,5 @@ async def refresh(svc, owner, asset_id, body):
                         },
                         secret=fresh["secret"],
                     )
-        return await repo.refresh_receipt(owner, asset_id, body.operation_id)
+        if resume:
+            await repo.finish_connection_resume(attempt, result, publication)

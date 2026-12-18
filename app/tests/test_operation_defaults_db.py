@@ -54,7 +54,7 @@ async def test_two_windows_two_accounts_replay_and_revocation(db):
                 "/api/workbench/capabilities/" + first["id"] + "/actions",
                 json={"revision": 1, "action": "default_on"},
             )
-        ).status_code == 422
+        ).status_code == 404
         command = dict(
             basis=view["basis"],
             revision=0,

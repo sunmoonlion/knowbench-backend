@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
+from connection_change_fixture import confirm
 from sqlalchemy import text
 from test_runtime_issues_db import operator
 from test_workbench_ledger_db import db as db
@@ -306,7 +307,6 @@ async def test_directory_and_dispatch_stop_with_same_service(db):
     from tool_invocation_support import request_call
 
     from app.domain.workbench.capabilities import (
-        AssetAction,
         CapabilityError,
         ConnectionRenew,
     )
@@ -357,9 +357,7 @@ async def test_directory_and_dispatch_stop_with_same_service(db):
         ] == "disabled"
         assert (await repo.personal_resource_rows(OWNER))[0]["status"] == "disabled"
         with pytest.raises(CapabilityError):
-            await svc.action(
-                OWNER, account["id"], AssetAction(action="enable", revision=1)
-            )
+            await confirm(svc, OWNER, account["id"], "resume", 1)
         with pytest.raises(CapabilityError):
             await svc.renew(
                 OWNER, account["id"], ConnectionRenew(token="new", revision=1)
@@ -373,9 +371,7 @@ async def test_directory_and_dispatch_stop_with_same_service(db):
             == 1
         )
         assert await session.scalar(text("SELECT count(*) FROM workbench_calls")) == 0
-        disconnected = await svc.action(
-            OWNER, account["id"], AssetAction(action="disconnect", revision=1)
-        )
-        assert disconnected["status"] == "disconnected"
+        disconnected = await confirm(svc, OWNER, account["id"], "disconnect", 1)
+        assert disconnected.status == "disconnected"
     remote.discover.assert_not_awaited()
     assert not remote.calls

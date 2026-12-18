@@ -18,8 +18,8 @@ from tool_invocation_support import (
 from turn_model_fixture import platform_turn
 
 from app.domain.workbench.capabilities import (
-    AssetAction,
     SelectionPut,
+    SkillAction,
     SkillCreate,
 )
 from app.domain.workbench.errors import Forbidden
@@ -160,14 +160,16 @@ async def test_revocation_expiry_recovery_and_explicit_scope(db):
         assert (
             await read_skill(svc, sid, auth, {"skill_id": a["id"], "path": "SKILL.md"})
         )["text"].startswith("Read")
-        await svc.action(OWNER, a["id"], AssetAction(revision=1, action="disable"))
+        await svc.skill_action(
+            OWNER, a["id"], SkillAction(revision=1, action="disable")
+        )
         with pytest.raises(Forbidden):
             await read_skill(svc, sid, auth, {"skill_id": a["id"], "path": "SKILL.md"})
         assert not (await svc.prepare(OWNER, sid))["config"][
             "mcp_servers.sunmoon_capabilities"
         ]["enabled"]
-        enabled = await svc.action(
-            OWNER, a["id"], AssetAction(revision=2, action="enable")
+        enabled = await svc.skill_action(
+            OWNER, a["id"], SkillAction(revision=2, action="enable")
         )
         assert not (await svc.prepare(OWNER, sid))["config"][
             "mcp_servers.sunmoon_capabilities"
@@ -278,7 +280,7 @@ async def test_http_package_import_and_lazy_mcp_read(db):
             assert loaded.status == "read" and loaded.mode == "codex"
             row = await detail(repo, OWNER, loaded.record_id)
             assert row.turn_id and "REFERENCE_SENTINEL" not in row.model_dump_json()
-        actions = f"/api/workbench/capabilities/{asset['id']}/actions"
+        actions = f"/api/workbench/method-skill-center/skills/{asset['id']}/actions"
         assert (
             await http.post(actions, json={"revision": 1, "action": "disable"})
         ).is_success
@@ -345,8 +347,8 @@ async def test_runner_reuses_mcp_subscription_and_refreshes_turn_scope(db):
             async with db() as session:
                 repo = WorkbenchRepository(session)
                 if index == 2:
-                    await service(repo).action(
-                        OWNER, skill["id"], AssetAction(revision=1, action="disable")
+                    await service(repo).skill_action(
+                        OWNER, skill["id"], SkillAction(revision=1, action="disable")
                     )
                 await platform_turn(
                     SessionService(repo), sid, OWNER, "hello", request_id

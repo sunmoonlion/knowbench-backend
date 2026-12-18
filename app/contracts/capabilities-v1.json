@@ -1,4 +1,381 @@
 {
+  "ConnectionChange": {
+    "additionalProperties": false,
+    "properties": {
+      "action": {
+        "enum": [
+          "pause",
+          "resume",
+          "disconnect"
+        ],
+        "title": "Action",
+        "type": "string"
+      },
+      "revision": {
+        "minimum": 1,
+        "title": "Revision",
+        "type": "integer"
+      },
+      "basis": {
+        "pattern": "^[a-f0-9]{64}$",
+        "title": "Basis",
+        "type": "string"
+      },
+      "operation_id": {
+        "format": "uuid",
+        "title": "Operation Id",
+        "type": "string"
+      }
+    },
+    "required": [
+      "action",
+      "revision",
+      "basis",
+      "operation_id"
+    ],
+    "title": "ConnectionChange",
+    "type": "object"
+  },
+  "ConnectionReceipt": {
+    "$defs": {
+      "Impact": {
+        "additionalProperties": false,
+        "properties": {
+          "chat": {
+            "title": "Chat",
+            "type": "integer"
+          },
+          "work": {
+            "title": "Work",
+            "type": "integer"
+          },
+          "sessions": {
+            "title": "Sessions",
+            "type": "integer"
+          },
+          "tasks": {
+            "title": "Tasks",
+            "type": "integer"
+          },
+          "approvals": {
+            "title": "Approvals",
+            "type": "integer"
+          },
+          "in_flight": {
+            "title": "In Flight",
+            "type": "integer"
+          },
+          "unknown": {
+            "title": "Unknown",
+            "type": "integer"
+          },
+          "read_grants": {
+            "title": "Read Grants",
+            "type": "integer"
+          },
+          "listing": {
+            "title": "Listing",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "chat",
+          "work",
+          "sessions",
+          "tasks",
+          "approvals",
+          "in_flight",
+          "unknown",
+          "read_grants",
+          "listing"
+        ],
+        "title": "Impact",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "connection_id": {
+        "format": "uuid",
+        "title": "Connection Id",
+        "type": "string"
+      },
+      "operation_id": {
+        "format": "uuid",
+        "title": "Operation Id",
+        "type": "string"
+      },
+      "revision": {
+        "title": "Revision",
+        "type": "integer"
+      },
+      "publication_revision": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Publication Revision"
+      },
+      "action": {
+        "enum": [
+          "pause",
+          "resume",
+          "disconnect"
+        ],
+        "title": "Action",
+        "type": "string"
+      },
+      "impact": {
+        "$ref": "#/$defs/Impact"
+      },
+      "status": {
+        "enum": [
+          "checking",
+          "active",
+          "disabled",
+          "disconnected",
+          "reauth_required",
+          "stale",
+          "incomplete",
+          "unknown"
+        ],
+        "title": "Status",
+        "type": "string"
+      },
+      "external": {
+        "enum": [
+          "none",
+          "self",
+          "unconfirmed",
+          "revoked"
+        ],
+        "title": "External",
+        "type": "string"
+      },
+      "discovery_id": {
+        "anyOf": [
+          {
+            "format": "uuid",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Discovery Id"
+      },
+      "started_at": {
+        "format": "date-time",
+        "title": "Started At",
+        "type": "string"
+      },
+      "finished_at": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Finished At"
+      }
+    },
+    "required": [
+      "connection_id",
+      "operation_id",
+      "revision",
+      "publication_revision",
+      "action",
+      "impact",
+      "status",
+      "external",
+      "discovery_id",
+      "started_at",
+      "finished_at"
+    ],
+    "title": "ConnectionReceipt",
+    "type": "object"
+  },
+  "ConnectionPreview": {
+    "$defs": {
+      "AffectedSession": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "kind": {
+            "enum": [
+              "chat",
+              "work",
+              "expert"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "operations": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Operations",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "title",
+          "kind",
+          "task_id",
+          "operations"
+        ],
+        "title": "AffectedSession",
+        "type": "object"
+      },
+      "Impact": {
+        "additionalProperties": false,
+        "properties": {
+          "chat": {
+            "title": "Chat",
+            "type": "integer"
+          },
+          "work": {
+            "title": "Work",
+            "type": "integer"
+          },
+          "sessions": {
+            "title": "Sessions",
+            "type": "integer"
+          },
+          "tasks": {
+            "title": "Tasks",
+            "type": "integer"
+          },
+          "approvals": {
+            "title": "Approvals",
+            "type": "integer"
+          },
+          "in_flight": {
+            "title": "In Flight",
+            "type": "integer"
+          },
+          "unknown": {
+            "title": "Unknown",
+            "type": "integer"
+          },
+          "read_grants": {
+            "title": "Read Grants",
+            "type": "integer"
+          },
+          "listing": {
+            "title": "Listing",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "chat",
+          "work",
+          "sessions",
+          "tasks",
+          "approvals",
+          "in_flight",
+          "unknown",
+          "read_grants",
+          "listing"
+        ],
+        "title": "Impact",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "connection_id": {
+        "format": "uuid",
+        "title": "Connection Id",
+        "type": "string"
+      },
+      "revision": {
+        "title": "Revision",
+        "type": "integer"
+      },
+      "action": {
+        "enum": [
+          "pause",
+          "resume",
+          "disconnect"
+        ],
+        "title": "Action",
+        "type": "string"
+      },
+      "basis": {
+        "title": "Basis",
+        "type": "string"
+      },
+      "impact": {
+        "$ref": "#/$defs/Impact"
+      },
+      "affected": {
+        "items": {
+          "$ref": "#/$defs/AffectedSession"
+        },
+        "title": "Affected",
+        "type": "array"
+      }
+    },
+    "required": [
+      "connection_id",
+      "revision",
+      "action",
+      "basis",
+      "impact",
+      "affected"
+    ],
+    "title": "ConnectionPreview",
+    "type": "object"
+  },
   "ConnectionCreate": {
     "additionalProperties": false,
     "properties": {
@@ -1256,7 +1633,7 @@
     "title": "SkillInstall",
     "type": "object"
   },
-  "AssetAction": {
+  "SkillAction": {
     "additionalProperties": false,
     "properties": {
       "revision": {
@@ -1268,7 +1645,6 @@
         "enum": [
           "enable",
           "disable",
-          "disconnect",
           "remove"
         ],
         "title": "Action",
@@ -1279,7 +1655,7 @@
       "revision",
       "action"
     ],
-    "title": "AssetAction",
+    "title": "SkillAction",
     "type": "object"
   },
   "RefreshRequest": {
@@ -4174,6 +4550,116 @@
         "title": "ConnectionDetail",
         "type": "object"
       },
+      "ConnectionReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "connection_id": {
+            "format": "uuid",
+            "title": "Connection Id",
+            "type": "string"
+          },
+          "operation_id": {
+            "format": "uuid",
+            "title": "Operation Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "publication_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Publication Revision"
+          },
+          "action": {
+            "enum": [
+              "pause",
+              "resume",
+              "disconnect"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "impact": {
+            "$ref": "#/$defs/Impact"
+          },
+          "status": {
+            "enum": [
+              "checking",
+              "active",
+              "disabled",
+              "disconnected",
+              "reauth_required",
+              "stale",
+              "incomplete",
+              "unknown"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "external": {
+            "enum": [
+              "none",
+              "self",
+              "unconfirmed",
+              "revoked"
+            ],
+            "title": "External",
+            "type": "string"
+          },
+          "discovery_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Discovery Id"
+          },
+          "started_at": {
+            "format": "date-time",
+            "title": "Started At",
+            "type": "string"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          }
+        },
+        "required": [
+          "connection_id",
+          "operation_id",
+          "revision",
+          "publication_revision",
+          "action",
+          "impact",
+          "status",
+          "external",
+          "discovery_id",
+          "started_at",
+          "finished_at"
+        ],
+        "title": "ConnectionReceipt",
+        "type": "object"
+      },
       "DependencyCandidate": {
         "additionalProperties": false,
         "properties": {
@@ -4230,6 +4716,60 @@
           "service"
         ],
         "title": "DependencyOption",
+        "type": "object"
+      },
+      "Impact": {
+        "additionalProperties": false,
+        "properties": {
+          "chat": {
+            "title": "Chat",
+            "type": "integer"
+          },
+          "work": {
+            "title": "Work",
+            "type": "integer"
+          },
+          "sessions": {
+            "title": "Sessions",
+            "type": "integer"
+          },
+          "tasks": {
+            "title": "Tasks",
+            "type": "integer"
+          },
+          "approvals": {
+            "title": "Approvals",
+            "type": "integer"
+          },
+          "in_flight": {
+            "title": "In Flight",
+            "type": "integer"
+          },
+          "unknown": {
+            "title": "Unknown",
+            "type": "integer"
+          },
+          "read_grants": {
+            "title": "Read Grants",
+            "type": "integer"
+          },
+          "listing": {
+            "title": "Listing",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "chat",
+          "work",
+          "sessions",
+          "tasks",
+          "approvals",
+          "in_flight",
+          "unknown",
+          "read_grants",
+          "listing"
+        ],
+        "title": "Impact",
         "type": "object"
       },
       "McpRequirement": {
@@ -4795,6 +5335,17 @@
         "anyOf": [
           {
             "$ref": "#/$defs/RefreshReceipt"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "connection_change": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ConnectionReceipt"
           },
           {
             "type": "null"

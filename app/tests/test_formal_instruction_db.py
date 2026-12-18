@@ -15,7 +15,7 @@ from test_source_licenses import license_record
 from test_workbench_ledger_db import db as db
 
 from app.application.workbench.formal_methods import FormalMethods
-from app.domain.workbench.capabilities import AssetAction, CapabilityError, SkillCreate
+from app.domain.workbench.capabilities import CapabilityError, SkillAction, SkillCreate
 from app.domain.workbench.errors import NotFound
 from app.domain.workbench.formal_adapter import host_kind, retained_registration
 from app.domain.workbench.formal_execution import validate_values
@@ -159,10 +159,10 @@ async def test_instruction_preparation_rechecks_stored_run_owner_rights_and_entr
         await svc.validate(two, caller="knowlab")
         with pytest.raises(CapabilityError, match="single-turn"):
             await prepare("author", two.run_id, ARGS, caller="knowlab")
-        await service(repo).action(
+        await service(repo).skill_action(
             OWNER,
             asset["id"],
-            AssetAction(action="disable", revision=asset["revision"]),
+            SkillAction(action="disable", revision=asset["revision"]),
         )
         with pytest.raises(CapabilityError, match="Installed source changed"):
             await prepare("author", req.run_id, ARGS, caller="knowlab")

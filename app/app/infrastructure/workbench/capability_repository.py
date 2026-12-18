@@ -14,6 +14,7 @@ from app.domain.workbench.capabilities import DiscoverySettings, default_selecti
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
 from app.domain.workbench.operation_defaults import initial_operations
 from app.domain.workbench.tool_operations import OperationCatalog
+from app.infrastructure.workbench.connection_changes import ConnectionRepository
 from app.infrastructure.workbench.mcp_refresh import RefreshRepository
 from app.infrastructure.workbench.operation_defaults import DefaultRepository
 
@@ -90,7 +91,9 @@ def row(value):
     return result
 
 
-class CapabilityRepositoryMixin(DefaultRepository, RefreshRepository):
+class CapabilityRepositoryMixin(
+    DefaultRepository, RefreshRepository, ConnectionRepository
+):
     default_catalog: OperationCatalog
     session: AsyncSession
     transaction: Callable[[], AbstractAsyncContextManager[Any]]

@@ -8,6 +8,7 @@ from uuid import uuid4
 
 import mcp_services_fixture as mcp_fixture
 import pytest
+from connection_change_fixture import confirm
 from cryptography.fernet import Fernet
 from operation_defaults_fixture import choose_defaults
 from sqlalchemy import text
@@ -21,10 +22,10 @@ from app.application.workbench.capabilities import Capabilities
 from app.application.workbench.mcp_refresh import refresh
 from app.domain.workbench.capabilities import (
     ActionDecision,
-    AssetAction,
     CapabilityError,
     ConnectionCreate,
     SelectionPut,
+    SkillAction,
     SkillCreate,
     tool_key,
 )
@@ -218,7 +219,9 @@ async def test_selection_conflicts_dependencies_disabled_revision_and_method_bou
             frozen["inputs"] == []
             and frozen["config"]["mcp_servers.sunmoon_capabilities"]["enabled"] is False
         )
-        await svc.action(OWNER, skill["id"], AssetAction(revision=1, action="disable"))
+        await svc.skill_action(
+            OWNER, skill["id"], SkillAction(revision=1, action="disable")
+        )
         degraded = await svc.prepare(OWNER, sid)
         assert skill["id"] not in str(degraded["config"])
         assert "excluded from this turn" in str(degraded["inputs"])
@@ -261,7 +264,7 @@ async def test_revocation_after_prompt_rejects_call_and_does_not_resend(db):
         svc = service(repo, remote)
         request = await request_call(svc, sid, token, key, {"to": "r@example.test"})
         call = await repo.capability_call(OWNER, request["call_id"])
-        await svc.action(OWNER, a["id"], AssetAction(revision=1, action="disconnect"))
+        await confirm(svc, OWNER, a["id"], "disconnect", 1)
         with pytest.raises(CapabilityError):
             await svc.decide(OWNER, call["id"], approval(call))
         with pytest.raises(CapabilityError):
@@ -347,9 +350,7 @@ async def test_disconnected_identity_cannot_be_revived_by_replacing_a_credential
     _, asset, _, _, remote = await prepared(db)
     async with db() as session:
         svc = service(WorkbenchRepository(session), remote)
-        prior = await svc.action(
-            OWNER, asset["id"], AssetAction(revision=1, action="disconnect")
-        )
+        prior = await confirm(svc, OWNER, asset["id"], "disconnect", 1)
         from unittest.mock import AsyncMock
 
         remote.discover = AsyncMock(wraps=remote.discover)
@@ -357,12 +358,14 @@ async def test_disconnected_identity_cannot_be_revived_by_replacing_a_credential
             await svc.renew(
                 OWNER,
                 asset["id"],
-                ConnectionRenew(revision=prior["revision"], token="replacement"),
+                ConnectionRenew(
+                    revision=prior.publication_revision, token="replacement"
+                ),
             )
         remote.discover.assert_not_awaited()
         old = await svc.repo.capability_asset(OWNER, asset["id"])
         assert old["status"] == "disconnected" and old["secret"] is None
-        assert old["revision"] == prior["revision"]
+        assert old["revision"] == prior.publication_revision
         fresh = await svc.create_connection(OWNER, body("create-new-connection"))
         assert fresh["id"] != asset["id"] and fresh["revision"] == 1
 
@@ -385,15 +388,11 @@ async def test_changed_connection_does_not_block_chat_or_reuse_old_approval(db, 
             )
         elif change == "disable_enable":
             await choose_defaults(svc, OWNER, asset)
-            disabled = await svc.action(
-                OWNER, asset["id"], AssetAction(revision=1, action="disable")
-            )
-            assert "default_selected" not in disabled
+            disabled = await confirm(svc, OWNER, asset["id"], "pause", 1)
+            assert disabled.status == "disabled"
             assert not (await repo.connection_defaults(OWNER))[asset["id"]]["choices"]
-            enabled = await svc.action(
-                OWNER, asset["id"], AssetAction(revision=2, action="enable")
-            )
-            assert "default_selected" not in enabled
+            enabled = await confirm(svc, OWNER, asset["id"], "resume", 2)
+            assert enabled.status == "active"
             assert not (await repo.connection_defaults(OWNER))[asset["id"]]["choices"]
         else:
             remote.tools[0]["description"] += "changed"
@@ -494,7 +493,7 @@ async def test_prepare_rechecks_asset_after_preflight_and_blocks_schema_refresh(
 
         async def race(owner, session_id):
             view = await original(owner, session_id)
-            await svc.action(owner, a["id"], AssetAction(revision=1, action="disable"))
+            await confirm(svc, owner, a["id"], "pause", 1)
             return view
 
         svc.selection = race

@@ -7,6 +7,7 @@ from copy import deepcopy
 from uuid import uuid4
 
 import pytest
+from connection_change_fixture import confirm
 from resource_support import decide_current
 from sqlalchemy import text
 from test_capabilities_db import (
@@ -29,7 +30,6 @@ from app.application.workbench.read_approvals import (
     withdraw_read,
 )
 from app.domain.workbench.capabilities import (
-    AssetAction,
     CapabilityError,
     SelectionPut,
     tool_key,
@@ -237,9 +237,7 @@ async def test_read_scope_cannot_outlive_or_expand_its_authority(db, change):
                     {"id": first["id"]},
                 )
         if change == "connection":
-            await svc.action(
-                OWNER, asset["id"], AssetAction(revision=1, action="disable")
-            )
+            await confirm(svc, OWNER, asset["id"], "pause", 1)
             with pytest.raises(CapabilityError):
                 await request_call(svc, sid, token, key, args, call_id="after-change")
             return
@@ -359,7 +357,7 @@ async def test_write_approval_is_once_only_and_binds_recipient_body_and_bytes(db
         await asyncio.gather(accept(), accept())
         assert remote.calls == [("send", args)]
         pending = await prompt(svc, sid, token, key, args, "another-action")
-        await svc.action(OWNER, asset["id"], AssetAction(revision=1, action="disable"))
+        await confirm(svc, OWNER, asset["id"], "pause", 1)
         with pytest.raises(CapabilityError):
             await svc.decide(OWNER, pending["id"], approval(pending))
         assert len(remote.calls) == 1

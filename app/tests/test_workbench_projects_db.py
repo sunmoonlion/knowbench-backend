@@ -12,6 +12,7 @@ import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from bound_session_fixture import seed_bound_project, seed_bound_session
+from connection_change_fixture import confirm
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import IntegrityError
 from test_workbench_ledger_db import OTHER, OWNER, ROOT, seed
@@ -1074,7 +1075,7 @@ async def test_conversion_waits_for_the_accepted_turn_even_after_command_deliver
 async def test_work_conversion_keeps_only_reviewed_tools_and_rechecks_withdrawal(db):
     from test_capabilities_db import body, service
 
-    from app.domain.workbench.capabilities import AssetAction, SelectionPut, tool_key
+    from app.domain.workbench.capabilities import SelectionPut, tool_key
 
     env, _ = await machine(db)
     await paired(db)
@@ -1106,7 +1107,7 @@ async def test_work_conversion_keeps_only_reviewed_tools_and_rechecks_withdrawal
         await change.confirm(first, OWNER, review)
         assert (await caps.selection(OWNER, first))["tools"] == [key]
         other = await change.preview(second, OWNER, target)
-        await caps.action(OWNER, asset["id"], AssetAction(revision=1, action="disable"))
+        await confirm(caps, OWNER, asset["id"], "pause", 1)
         with pytest.raises(ConversationChangeRefused):
             await change.confirm(second, OWNER, other)
         unchanged = await repo.get_session(second)

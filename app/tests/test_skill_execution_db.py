@@ -18,8 +18,8 @@ from tool_invocation_support import ObservedCapabilityTransport, request_call
 from app.domain.workbench.ai_roles import NO_AI
 from app.domain.workbench.capabilities import (
     ActionDecision,
-    AssetAction,
     CapabilityError,
+    SkillAction,
     tool_key,
 )
 from app.domain.workbench.skill_package import SkillPackageCreate
@@ -195,10 +195,10 @@ async def test_disabled_skill_stops_running_script(db, method):
         svc = service(WorkbenchRepository(s))
         svc.script_executor = executor
         call, _ = await approve(svc, sid, key, token)
-        await svc.action(
+        await svc.skill_action(
             OWNER,
             asset["id"],
-            AssetAction(action="disable", revision=asset["revision"]),
+            SkillAction(action="disable", revision=asset["revision"]),
         )
         await svc.reconcile_scripts()
         assert (await svc.repo.capability_call(OWNER, call["id"]))["status"] == "failed"

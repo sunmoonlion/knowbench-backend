@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 
 import pytest
+from connection_change_fixture import confirm
 from httpx import ASGITransport, AsyncClient
 from test_capabilities_db import URL, body, service
 from test_capability_routes_db import application
@@ -12,7 +13,6 @@ from test_workbench_ledger_db import db as db
 from tool_invocation_support import read_skill
 
 from app.domain.workbench.capabilities import (
-    AssetAction,
     CapabilityError,
     SelectionPut,
     SkillCreate,
@@ -109,11 +109,7 @@ async def test_install_before_connecting_then_bind_current_account_and_revoke(db
             "enabled_tools"
         ]
         assert second_key in enabled and tool_key(first["id"], "send") not in enabled
-        await svc.action(
-            OWNER,
-            second["id"],
-            AssetAction(revision=second["revision"], action="disable"),
-        )
+        await confirm(svc, OWNER, second["id"], "pause", second["revision"])
         degraded = await svc.prepare(OWNER, sid)
         assert (
             degraded["config"]["mcp_servers.sunmoon_capabilities"]["enabled"] is False

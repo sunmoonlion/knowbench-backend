@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import mcp_services_fixture as mcp_fixture
 import pytest
+from connection_change_fixture import confirm
 from formal_model_support import ModelServer, model_runner, pending_model_call
 from formal_plan_support import advance, freeze, setup_plan
 from formal_recursive_support import accept_request, complete
@@ -29,7 +30,7 @@ from app.application.workbench.task_output_reader import (
 )
 from app.application.workbench.test_runs import KnowbotTestConductor
 from app.bootstrap.workbench import workbench_stores
-from app.domain.workbench.capabilities import AssetAction, CapabilityError
+from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.errors import NotFound
 from app.domain.workbench.formal_execution import FORMAL_RUNTIME
 from app.domain.workbench.formal_method_execution_generated import (
@@ -149,11 +150,7 @@ async def test_disabled_registration_stops_output_reader_before_approval_and_dis
     [action] = pending["actions"]
     async with db() as session:
         svc = factory(WorkbenchRepository(session))
-        await svc.action(
-            OWNER,
-            source["asset_id"],
-            AssetAction(action="disable", revision=source["asset_revision"]),
-        )
+        await confirm(svc, OWNER, source["asset_id"], "pause", source["asset_revision"])
         assert (await svc.formal_sources.sources("author"))["items"] == []
         call = await svc.repo.capability_call(OWNER, action["call_id"])
         with pytest.raises(CapabilityError, match="Installed source changed"):

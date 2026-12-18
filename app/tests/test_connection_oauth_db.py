@@ -11,6 +11,7 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 import httpx
 import mcp_services_fixture as mcp_fixture
 import pytest
+from connection_change_fixture import confirm
 from sqlalchemy import text
 from test_capabilities_db import CIPHER, OPERATION, TOOLS, URL, Remote, approval, body
 from test_capability_routes_db import application, principal
@@ -21,7 +22,6 @@ from tool_invocation_support import request_call
 from app.application.workbench.capabilities import Capabilities
 from app.application.workbench.external_history import ExternalHistory
 from app.domain.workbench.capabilities import (
-    AssetAction,
     CapabilityError,
     CapabilityReauthRequired,
     SelectionPut,
@@ -430,12 +430,10 @@ async def test_parallel_rotation_and_local_disconnect_wins(db, monkeypatch, disc
         if disconnect:
             async with db() as s:
                 svc = p.service(s)
-                removed = await svc.action(
-                    OWNER,
-                    asset["id"],
-                    AssetAction(action="disconnect", revision=asset["revision"]),
+                removed = await confirm(
+                    svc, OWNER, asset["id"], "disconnect", asset["revision"]
                 )
-                assert "unconfirmed" in removed["detail"]["revocation"]
+                assert removed.external == "unconfirmed"
     finally:
         p.resume.set()
     result = await asyncio.gather(one, two, return_exceptions=True)
@@ -771,10 +769,8 @@ async def test_local_tls_exchange_account_task_and_revocation(
                 and result["remote_state"] == "TASK_STATE_COMPLETED"
             )
             assert not result["can_cancel"] and not result["can_check"]
-            receipt = await svc.action(
-                OWNER, asset["id"], AssetAction(revision=1, action="disconnect")
-            )
-            assert receipt["detail"]["revocation"] == "provider_revoked"
+            receipt = await confirm(svc, OWNER, asset["id"], "disconnect", 1)
+            assert receipt.external == "revoked"
     assert paths == [
         "/token",
         "/me",
@@ -814,13 +810,8 @@ async def test_provider_revocation_unconfirmed_still_disables_account_and_old_pr
             raise CapabilityError("Provider unavailable")
 
         monkeypatch.setattr(p.transport, "revoke", unavailable)
-        removed = await svc.action(
-            OWNER, asset["id"], AssetAction(revision=1, action="disconnect")
-        )
-        assert (
-            removed["status"] == "disconnected"
-            and "unconfirmed" in removed["detail"]["revocation"]
-        )
+        removed = await confirm(svc, OWNER, asset["id"], "disconnect", 1)
+        assert removed.status == "disconnected" and removed.external == "unconfirmed"
         p.account = "external-two"
         second = await p.connect("mcp")
         assert second["id"] != asset["id"]
@@ -828,10 +819,11 @@ async def test_provider_revocation_unconfirmed_still_disables_account_and_old_pr
             await svc.decide(OWNER, call["id"], approval(call))
         assert not p.remote.calls
         assert (
-            await svc.action(
-                OWNER, asset["id"], AssetAction(revision=1, action="disconnect")
+            await svc.repo.mcp_connection_receipt(
+                OWNER, asset["id"], removed.operation_id
             )
-        ) == removed
+            == removed
+        )
 
 
 async def historical(p, sid, *, remote_id="remote-id", status=None):
@@ -1212,9 +1204,16 @@ async def test_external_history_routes_limit_to_exact_work_account_and_current_r
         assert (await http.post(url, json=body)).status_code == 409
         assert not (await http.get(original)).json()["submissions"][0]["can_cancel"]
         assert not p.tasks and not p.grants
+        path = "/api/workbench/method-skill-center/connections/" + second["id"]
+        review = (await http.get(path + "/impact?action=disconnect")).json()
         receipt = await http.post(
-            BASE + "/" + second["id"] + "/actions",
-            json={"action": "disconnect", "revision": 1},
+            path + "/changes",
+            json=dict(
+                action="disconnect",
+                revision=1,
+                basis=review["basis"],
+                operation_id=str(uuid4()),
+            ),
         )
         assert receipt.status_code == 200, receipt.text
         old = (await http.get(other)).json()["submissions"][0]

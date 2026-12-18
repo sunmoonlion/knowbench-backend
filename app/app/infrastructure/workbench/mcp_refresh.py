@@ -68,6 +68,9 @@ class RefreshRepository:
         sync = asset.get("mcp_sync", {})
         attempt = sync.get("discovery_id")
         if sync.get("status") not in ("fetching", "unknown"):
+            if operation is None and not sync:
+                prior = (await self.refresh_states(owner, [asset])).get(asset["id"], {})
+                sync = {"held": prior.get("held", [])}
             attempt = uuid4()
             await self.session.execute(
                 text("""
@@ -102,6 +105,8 @@ class RefreshRepository:
                     held=sync.get("held", []),
                 ),
             )
+        if operation is None:
+            return attempt
         await self.session.execute(
             text("""
             INSERT INTO workbench_mcp_refresh_requests(owner_actor_id,operation_id,discovery_id)

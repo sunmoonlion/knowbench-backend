@@ -13,12 +13,12 @@ from tool_invocation_support import ObservedCapabilityTransport
 from app.bootstrap.api import create_app
 from app.domain.workbench.capabilities import (
     ActionDecision,
-    AssetAction,
     ConnectionCreate,
     ConnectionRenew,
     DiscoverySettings,
     DiscoveryUpdate,
     SelectionPut,
+    SkillAction,
     SkillCreate,
 )
 from app.domain.workbench.capability_contract import (
@@ -28,6 +28,11 @@ from app.domain.workbench.capability_contract import (
     InstallationView,
     Selection,
 )
+from app.domain.workbench.connection_changes import (
+    ConnectionChange,
+    ConnectionPreview,
+    ConnectionReceipt,
+)  # noqa: E402
 from app.domain.workbench.connection_oauth import OAuthStart
 from app.domain.workbench.external_history import (  # noqa: E402
     HistoricalAccounts,
@@ -189,6 +194,9 @@ async def test_http_contract_authentication_approval_and_mcp_scope(db):
 
 ROOT = Path(__file__).resolve().parents[1]
 MODELS = (
+    ConnectionChange,
+    ConnectionReceipt,
+    ConnectionPreview,
     RefreshPage,
     RefreshReceipt,
     RefreshRequest,
@@ -210,7 +218,7 @@ MODELS = (
     SkillSourceRequest,
     SkillSourcePreview,
     SkillInstall,
-    AssetAction,
+    SkillAction,
     SelectionPut,
     DiscoverySettings,
     DiscoveryUpdate,

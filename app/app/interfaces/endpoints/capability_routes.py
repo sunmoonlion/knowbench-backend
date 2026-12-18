@@ -24,6 +24,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationErro
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.workbench import (
+    connection_changes,
     mcp_refresh,
     operation_defaults,
     resource_catalog,
@@ -64,13 +65,13 @@ from app.bootstrap.workbench import (
 from app.domain.security import Principal
 from app.domain.workbench.capabilities import (
     ActionDecision,
-    AssetAction,
     CapabilityError,
     ConnectionCreate,
     ConnectionRenew,
     DiscoverySettings,
     DiscoveryUpdate,
     SelectionPut,
+    SkillAction,
     SkillCreate,
 )
 from app.domain.workbench.capability_contract import (
@@ -79,6 +80,12 @@ from app.domain.workbench.capability_contract import (
     Calls,
     InstallationView,
     Selection,
+)
+from app.domain.workbench.connection_changes import (
+    Change,
+    ConnectionChange,
+    ConnectionPreview,
+    ConnectionReceipt,
 )
 from app.domain.workbench.connection_oauth import OAuthStart
 from app.domain.workbench.errors import Forbidden, TestManagedInKnowlab, WorkbenchError
@@ -641,6 +648,68 @@ async def external_receipt(
 
 
 @router.get(
+    "/workbench/method-skill-center/connections/{asset_id}/impact",
+    response_model=ConnectionPreview,
+)
+async def connection_impact(
+    asset_id: UUID,
+    action: Change,
+    response: Response,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    """The shared account panel previews affected choices and unresolved calls."""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        result, _ = await connection_changes.preview(
+            svc, _actor(user), str(asset_id), action
+        )
+        return result
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.post(
+    "/workbench/method-skill-center/connections/{asset_id}/changes",
+    response_model=ConnectionReceipt,
+)
+async def change_connection(
+    asset_id: UUID,
+    body: ConnectionChange,
+    response: Response,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    """Apply the confirmed preview from the center or a historical account."""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await connection_changes.change(svc, _actor(user), str(asset_id), body)
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.get(
+    "/workbench/method-skill-center/connections/{asset_id}/changes/{operation_id}",
+    response_model=ConnectionReceipt,
+)
+async def read_connection_change(
+    asset_id: UUID,
+    operation_id: UUID,
+    response: Response,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    """Recover the original acknowledgement without changing state or resending."""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await svc.repo.mcp_connection_receipt(
+            _actor(user), str(asset_id), operation_id
+        )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.get(
     "/workbench/method-skill-center/connections/{asset_id}/refreshes",
     response_model=RefreshPage,
 )
@@ -1019,18 +1088,18 @@ async def create_skill_package(
 
 
 @router.post(
-    "/workbench/capabilities/{asset_id}/actions",
+    "/workbench/method-skill-center/skills/{asset_id}/actions",
     response_model=Asset,
     response_model_exclude_unset=True,
 )
-async def asset_action(
+async def skill_action(
     asset_id: UUID,
-    body: AssetAction,
+    body: SkillAction,
     user: Principal = Depends(get_web_current_user),
     svc=Depends(service),
 ):
     try:
-        return await svc.action(_actor(user), str(asset_id), body)
+        return await svc.skill_action(_actor(user), str(asset_id), body)
     except WorkbenchError as exc:
         raise _http(exc) from exc
 

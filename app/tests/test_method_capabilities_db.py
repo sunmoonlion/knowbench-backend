@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import pytest
 from call_receipt_support import scan
+from connection_change_fixture import confirm
 from httpx import AsyncClient
 from method_access_support import ACCESS
 from resource_support import decide_current
@@ -24,8 +25,8 @@ from app.application.workbench.ledger import Ledger
 from app.application.workbench.mcp_refresh import refresh
 from app.domain.workbench.ai_roles import NO_AI
 from app.domain.workbench.capabilities import (
-    AssetAction,
     CapabilityError,
+    SkillAction,
     SkillCreate,
     digest,
     tool_key,
@@ -278,7 +279,7 @@ async def test_step_approval_expiry_and_revoke_before_dispatch(db):
             svc, sid, token, key, {"to": "test@example.test"}
         )
         call = await repo.capability_call(OWNER, requested["call_id"])
-        await svc.action(OWNER, conn["id"], AssetAction(revision=1, action="disable"))
+        await confirm(svc, OWNER, conn["id"], "pause", 1)
         with pytest.raises(CapabilityError):
             await svc.decide(OWNER, call["id"], approval(call))
         assert not remote.calls
@@ -416,10 +417,10 @@ async def test_author_catalog_is_owned_active_and_excludes_secrets_and_bodies(db
             "tools": [],
             "skills": [],
         }
-        await service(repo, remote).action(
+        await service(repo, remote).skill_action(
             OWNER,
             skill["id"],
-            AssetAction(action="disable", revision=skill["revision"]),
+            SkillAction(action="disable", revision=skill["revision"]),
         )
         assert [
             v["name"]

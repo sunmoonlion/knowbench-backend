@@ -79,9 +79,15 @@ async def test_preview_install_retry_then_remove_and_scope_rejection(db):
         selection = (
             await http.get(f"/api/workbench/sessions/{sid}/capabilities")
         ).json()
-        assert asset["id"] in selection["skills"]
+        # Installing a package cannot widen an existing conversation.
+        assert asset["id"] not in selection["skills"]
+        _, _, later = await seed(db, root="/home/u/research/after-install")
+        pinned = (
+            await http.get(f"/api/workbench/sessions/{later}/capabilities")
+        ).json()
+        assert pinned["skill_revisions"] == {asset["id"]: asset["revision"]}
         removed = await http.post(
-            f"/api/workbench/capabilities/{asset['id']}/actions",
+            f"/api/workbench/method-skill-center/skills/{asset['id']}/actions",
             json={"action": "remove", "revision": asset["revision"]},
         )
         assert removed.status_code == 200 and removed.json()["status"] == "disconnected"
@@ -89,8 +95,20 @@ async def test_preview_install_retry_then_remove_and_scope_rejection(db):
             await http.get(f"/api/workbench/sessions/{sid}/capabilities")
         ).json()
         assert asset["id"] not in selection["skills"]
+        stopped = (
+            await http.get(f"/api/workbench/sessions/{later}/capabilities")
+        ).json()
+        assert stopped["skill_revisions"] == pinned["skill_revisions"]
+        assert {"ref": asset["id"], "code": "skill_unavailable"} in stopped["issues"]
+        _, _, last = await seed(db, root="/home/u/research/after-remove")
+        assert (
+            asset["id"]
+            not in (
+                await http.get(f"/api/workbench/sessions/{last}/capabilities")
+            ).json()["skills"]
+        )
         cannot_enable = await http.post(
-            f"/api/workbench/capabilities/{asset['id']}/actions",
+            f"/api/workbench/method-skill-center/skills/{asset['id']}/actions",
             json={"action": "enable", "revision": removed.json()["revision"]},
         )
         assert cannot_enable.status_code == 409
@@ -99,3 +117,8 @@ async def test_preview_install_retry_then_remove_and_scope_rejection(db):
             base + "/install", json={**body, "request_id": "install-source-two"}
         )
         assert reinstall.status_code == 201 and reinstall.json()["id"] != asset["id"]
+        original = (
+            await http.get(f"/api/workbench/sessions/{later}/capabilities")
+        ).json()
+        assert original["skill_revisions"] == pinned["skill_revisions"]
+        assert {"ref": asset["id"], "code": "skill_unavailable"} in original["issues"]

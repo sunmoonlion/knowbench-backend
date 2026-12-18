@@ -14,12 +14,12 @@ f = args.consumer
 sys.path.insert(0, str(b))
 from app.domain.workbench.capabilities import (  # noqa: E402
     ActionDecision,
-    AssetAction,
     ConnectionCreate,
     ConnectionRenew,
     DiscoverySettings,
     DiscoveryUpdate,
     SelectionPut,
+    SkillAction,
     SkillCreate,
     tool_key,
 )
@@ -29,6 +29,11 @@ from app.domain.workbench.capability_contract import (  # noqa: E402
     Calls,
     InstallationView,
     Selection,
+)
+from app.domain.workbench.connection_changes import (  # noqa: E402
+    ConnectionChange,
+    ConnectionPreview,
+    ConnectionReceipt,
 )
 from app.domain.workbench.connection_oauth import OAuthStart  # noqa: E402
 from app.domain.workbench.external_history import (  # noqa: E402
@@ -78,6 +83,9 @@ from app.domain.workbench.skill_installation import (  # noqa: E402
 from app.domain.workbench.skill_package import SkillPackageCreate  # noqa: E402
 
 models = (
+    ConnectionChange,
+    ConnectionReceipt,
+    ConnectionPreview,
     ConnectionCreate,
     OAuthStart,
     HandoffRequest,
@@ -93,7 +101,7 @@ models = (
     SkillSourceRequest,
     SkillSourcePreview,
     SkillInstall,
-    AssetAction,
+    SkillAction,
     RefreshRequest,
     RefreshPage,
     RefreshReceipt,

@@ -4,6 +4,7 @@ import asyncio
 from uuid import uuid4
 
 import pytest
+from connection_change_fixture import confirm
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 from test_capabilities_db import (
@@ -22,7 +23,7 @@ from test_workbench_ledger_db import db as db
 from tool_invocation_support import request_call
 
 from app.application.workbench.mcp_refresh import refresh
-from app.domain.workbench.capabilities import AssetAction, CapabilityError
+from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.mcp_refresh import RefreshRequest
 from app.infrastructure.workbench.repository import WorkbenchRepository
 from app.interfaces.http.middleware.auth import get_web_current_user
@@ -69,7 +70,7 @@ async def test_one_claim_per_account_old_entry_closed_and_unverified_page_held(d
         old = "/api/workbench/capabilities/" + first["id"] + "/actions"
         assert (
             await http.post(old, json={"action": "refresh", "revision": 1})
-        ).status_code == 422
+        ).status_code == 404
         assert remote.scans == 0
         remote.tools[0]["description"] += " changed"
         remote.fail_page = True
@@ -183,8 +184,8 @@ async def test_disconnect_beats_late_page(db):
         asset = await svc.create_connection(OWNER, body())
         task = asyncio.create_task(refresh(svc, OWNER, asset["id"], command()))
         await asyncio.wait_for(remote.started.wait(), 5)
-        await service(WorkbenchRepository(other)).action(
-            OWNER, asset["id"], AssetAction(action="disconnect", revision=1)
+        await confirm(
+            service(WorkbenchRepository(other)), OWNER, asset["id"], "disconnect", 1
         )
         remote.finish.set()
         result = await task
@@ -237,7 +238,7 @@ async def test_worker_loss_only_recovers_the_inflight_listing(db):
                 dict(asset=asset["id"]),
             )
         old = await repo.refresh_receipt(OWNER, asset["id"], first.operation_id)
-        assert old.status == "unknown"
+        assert old is not None and old.status == "unknown"
         assert await refresh(svc, OWNER, asset["id"], first) == old
         assert await refresh(svc, OWNER, asset["id"], command()) == old
         assert remote.scans == 1 and not remote.calls

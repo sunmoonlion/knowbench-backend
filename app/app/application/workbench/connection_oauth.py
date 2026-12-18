@@ -19,7 +19,6 @@ from app.domain.workbench.capabilities import (
     CapabilityReauthRequired,
     digest,
     external_account,
-    public_asset,
     require_open_protocol,
 )
 
@@ -108,7 +107,7 @@ class ConnectionOAuth:
                     or info.get("provider_id") != p.provider_id
                     or info.get("issuer") != p.issuer
                     or asset["detail"]["url"] != p.service_url
-                    or asset["status"] == "disconnected"
+                    or asset["status"] not in ("active", "reauth_required")
                     or asset["revision"] != body.revision
                 ):
                     raise CapabilityError("The connection has changed")
@@ -504,81 +503,44 @@ class ConnectionOAuth:
             confirmed = confirmed and accepted
         return confirmed
 
-    async def disconnect(self, owner, asset_id, revision):
-        async with self.repo.transaction():
-            asset = await self.repo.capability_asset(owner, asset_id, lock=True)
-            if asset["status"] == "disconnected":
-                return public_asset(asset)
-            detail = {
-                **asset["detail"],
-                "revocation": "local_access_removed; external_revocation_unconfirmed",
-            }
-            saved = await self.repo.capability_update(
-                owner,
-                asset_id,
-                revision,
-                status="disconnected",
-                detail=detail,
-                secret=None,
-            )
-        # No further use is allowed even when the provider is unreachable.
-        p = self.providers.get(detail["oauth"]["provider_id"])
-        if p and asset["secret"] and self.cipher:
-            try:
-                creds = self.decrypt(asset["secret"])
-            except CapabilityError:
-                return public_asset(saved)
-            if (
+    def pause_safe(self, secret):
+        try:
+            return bool(secret and "refresh_started" not in self.decrypt(secret))
+        except CapabilityError:
+            return False
+
+    async def resume_account(self, asset):
+        info = asset["detail"]["oauth"]
+        provider = self.provider(info["provider_id"])
+        creds = self.decrypt(asset["secret"])
+        if (
+            creds["binding"] != provider.binding()
+            or info["issuer"] != provider.issuer
+            or info["protocol"] != provider.protocol
+            or asset["detail"]["url"] != provider.service_url
+            or creds["expires"] <= self.now().timestamp()
+            or "refresh_started" in creds
+        ):
+            raise CapabilityReauthRequired("Authorize this account again")
+        subject, _ = await self.identity(provider, creds["access"])
+        if subject != info["account_id"]:
+            raise CapabilityReauthRequired("Account changed while paused")
+        return provider, creds["access"]
+
+    async def revoke_disconnected(self, asset):
+        # The local fence has already committed. Only this invocation has the old secret.
+        p = self.providers.get(asset["detail"]["oauth"]["provider_id"])
+        if not p or not asset["secret"] or not self.cipher:
+            return False
+        try:
+            creds = self.decrypt(asset["secret"])
+            return (
                 p.binding() == creds["binding"]
                 and await self.revoke(p, creds)
                 and "refresh_started" not in creds
-            ):
-                async with self.repo.transaction():
-                    detail["revocation"] = "provider_revoked"
-                    saved = await self.repo.capability_update(
-                        owner,
-                        asset_id,
-                        saved["revision"],
-                        status="disconnected",
-                        detail=detail,
-                        secret=None,
-                    )
-        return public_asset(saved)
-
-    async def action(self, owner, asset, body):
-        asset_id = asset["id"]
-        if body.action == "disconnect":
-            return await self.disconnect(owner, asset_id, body.revision)
-        if external_account(asset) and body.action != "disable":
-            require_open_protocol("a2a")
-        async with self.repo.transaction():
-            current = await self.repo.capability_asset(owner, asset_id, lock=True)
-            detail = dict(current["detail"])
-            if detail.get("service_unavailable") and body.action != "disable":
-                raise CapabilityError("This service is unavailable or has changed")
-            detail.pop("service_unavailable", None)
-            secret = current["secret"]
-            if body.action == "disable" and current["status"] == "active":
-                if secret and "refresh_started" in self.decrypt(secret):
-                    secret = None
-                    detail["reauth_reason"] = "refresh_interrupted"
-                    status = "reauth_required"
-                else:
-                    status = "disabled"
-            elif body.action == "enable" and current["status"] == "disabled" and secret:
-                status = "active"
-            else:
-                raise CapabilityError("The connection needs a new authorization")
-            return public_asset(
-                await self.repo.capability_update(
-                    owner,
-                    asset_id,
-                    body.revision,
-                    status=status,
-                    detail=detail,
-                    secret=secret,
-                )
             )
+        except CapabilityError:
+            return False
 
     async def call(self, owner, connection, intent, *, call=None, before_send=None):
         name = intent["tool"]["name"]
