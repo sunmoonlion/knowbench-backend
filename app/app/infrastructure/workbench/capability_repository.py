@@ -314,7 +314,9 @@ class CapabilityRepositoryMixin(DefaultRepository):
                 await self.session.execute(
                     text("""UPDATE workbench_capability_assets
           SET revision=revision+1,status=:status,detail=cast(:detail as jsonb),secret=:secret,updated_at=now()
-          WHERE id=:id AND owner_actor_id=:o AND revision=:revision RETURNING *"""),
+          WHERE id=:id AND owner_actor_id=:o AND revision=:revision
+            AND (status!='disconnected' OR (:status='disconnected' AND CAST(:secret AS text) IS NULL))
+          RETURNING *"""),
                     dict(
                         id=asset_id,
                         o=owner,

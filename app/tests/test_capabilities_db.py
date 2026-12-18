@@ -337,7 +337,7 @@ async def test_real_mcp_adapter_outcomes_are_recorded_without_retry(
         assert len(calls) == dispatches
 
 
-async def test_non_oauth_owner_can_explicitly_replace_disconnected_credential(db):
+async def test_disconnected_identity_cannot_be_revived_by_replacing_a_credential(db):
     from app.domain.workbench.capabilities import ConnectionRenew
 
     _, asset, _, _, remote = await prepared(db)
@@ -346,12 +346,21 @@ async def test_non_oauth_owner_can_explicitly_replace_disconnected_credential(db
         prior = await svc.action(
             OWNER, asset["id"], AssetAction(revision=1, action="disconnect")
         )
-        renewed = await svc.renew(
-            OWNER,
-            asset["id"],
-            ConnectionRenew(revision=prior["revision"], token="replacement"),
-        )
-        assert renewed["status"] == "active" and "default_selected" not in renewed
+        from unittest.mock import AsyncMock
+
+        remote.discover = AsyncMock(wraps=remote.discover)
+        with pytest.raises(CapabilityError, match="new connection"):
+            await svc.renew(
+                OWNER,
+                asset["id"],
+                ConnectionRenew(revision=prior["revision"], token="replacement"),
+            )
+        remote.discover.assert_not_awaited()
+        old = await svc.repo.capability_asset(OWNER, asset["id"])
+        assert old["status"] == "disconnected" and old["secret"] is None
+        assert old["revision"] == prior["revision"]
+        fresh = await svc.create_connection(OWNER, body("create-new-connection"))
+        assert fresh["id"] != asset["id"] and fresh["revision"] == 1
 
 
 @pytest.mark.parametrize("change", ["refresh", "renew", "disable_enable"])

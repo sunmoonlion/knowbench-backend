@@ -507,6 +507,8 @@ class Capabilities:
             raise CapabilityError("This connection requires its own authorization flow")
         if body.token and self.cipher is None:
             raise CapabilityError("Credential storage is unavailable")
+        if asset["status"] == "disconnected":
+            raise CapabilityError("Use a new connection after disconnecting")
         if asset["revision"] != body.revision:
             raise CapabilityError("This connection has changed")
         await self.require_service(
@@ -520,7 +522,6 @@ class Capabilities:
             "auth": "bearer" if body.token else "none",
             "checked_at": datetime.now(UTC).isoformat(),
         }
-        detail.pop("revocation", None)
         async with self.repo.transaction():
             await self.require_service(owner, detail, lock=True)
             updated = await self.repo.capability_update(
