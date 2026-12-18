@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from httpx import ASGITransport, AsyncClient
 from method_access_support import ACCESS
+from pricing_fixture import SAMPLE_PRICES
 from sqlalchemy import text
 from test_capabilities_db import CIPHER
 from test_formal_execution_db import StructuredRemote
@@ -331,6 +332,7 @@ async def model_runner(db, fake, request, factory, sandbox):
         publisher=RedisPublisher(None, "test"),
         runner_id="formal-probe",
         poll_seconds=0.05,
+        prices=SAMPLE_PRICES,
     )
     runner.capabilities = factory
     conductor = KnowbotTestConductor(workbench_stores(db), formal_capabilities=factory)

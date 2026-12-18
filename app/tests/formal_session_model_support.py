@@ -4,6 +4,7 @@ import asyncio
 from uuid import uuid4
 
 from formal_model_support import ModelServer
+from pricing_fixture import SAMPLE_PRICES
 from sqlalchemy import text
 from test_capabilities_db import OWNER
 from test_formal_method_use_routes_db import application
@@ -58,6 +59,7 @@ async def setup(db, *, kind="chat", selected=True):
         publisher=RedisPublisher(None, "test"),
         runner_id="formal-session-model",
         poll_seconds=0.05,
+        prices=SAMPLE_PRICES,
     )
     runner.capabilities = factory
     fake.app = application(db, factory)

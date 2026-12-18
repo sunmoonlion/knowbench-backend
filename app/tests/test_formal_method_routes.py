@@ -424,6 +424,13 @@ async def test_sources_only_list_current_author_assets_and_never_private_fields(
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://127.0.0.1", headers=HEADERS
     ) as http:
+        for kind in ("script", "instruction"):
+            rejected = await http.put(
+                f"{BASE}/users/author/formal-method-sources/"
+                "00000000-0000-4000-8000-000000000001/versions/1",
+                json={"kind": kind, "name": "old", "content": "retired"},
+            )
+            assert rejected.status_code == 404
         own = await http.get(f"{BASE}/users/author/formal-method-sources")
         other = await http.get(f"{BASE}/users/other/formal-method-sources")
         absent = await http.get(f"{BASE}/users/unknown/formal-method-sources")

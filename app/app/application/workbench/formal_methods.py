@@ -208,21 +208,6 @@ class FormalMethods:
     async def sources(self, subject: str) -> dict:
         return await self.registry.sources(subject)
 
-    async def register_direct_source(
-        self, subject: str, source_id, version: int, draft
-    ) -> dict[str, Any]:
-        async with self.repo.transaction():
-            owner = await self._owner(subject)
-            registered = await self.repo.register_direct_revision(
-                owner, source_id, version, draft
-            )
-            row = (
-                registered.model_dump(mode="json")
-                if hasattr(registered, "model_dump")
-                else dict(registered)
-            )
-            return self.registry.direct_source(row).model_dump(mode="json")
-
     async def _source(
         self, owner: str, subject: str, source: FormalMethodSource | None
     ) -> bool:
@@ -755,9 +740,9 @@ class FormalMethods:
                         )
                         for v_method in sorted(
                             v_docs,
-                            key=lambda m: str(m.draft.source.asset_id)
-                            if m.draft.source
-                            else "",
+                            key=lambda m: (
+                                str(m.draft.source.asset_id) if m.draft.source else ""
+                            ),
                         ):
                             if v_method.owner_subject != subject:
                                 raise Forbidden(

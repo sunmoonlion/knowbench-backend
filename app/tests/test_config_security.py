@@ -114,7 +114,14 @@ def test_web_return_to_allowlist_and_admin_root_policy_are_explicit() -> None:
         "/en/dashboard",
         "/zh-CN/login",
         "/en/login",
+        "/zh-CN/workbench/methods",
+        "/en/workbench/methods",
     )
+    for language in ("zh-CN", "en"):
+        target = f"/{language}/workbench/methods"
+        assert settings._path_is_allowed(target, target)
+        for suffix in ("?ref=other", "/new", "/../settings", "#grant"):
+            assert not settings._path_is_allowed(target + suffix, target)
     with pytest.raises(ValueError, match="must match"):
         production_settings(
             web_auth_default_return_to="/private",
