@@ -8,6 +8,7 @@ from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench import collaboration_runtime
 from app.application.workbench.project_service import ProjectService
 from app.application.workbench.turn_models import TurnChoice, turn_models
+from app.application.workbench.usage_reporting import verified_receipt
 from app.domain.workbench.ai_roles import INTERACTOR
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import (
@@ -630,10 +631,27 @@ class SessionService:
     async def usage(self, session_id: str, *, owner_actor_id: str) -> dict[str, Any]:
         """这段对话到现在用了多少、花了多少（估算）。"""
         await self.repo.get_session(session_id, owner_actor_id=owner_actor_id)
+        scope = await self.repo.browser_event_scope(
+            session_id, owner_actor_id=owner_actor_id
+        )
         events = await self.repo.list_record_events(
             session_id=session_id, types=("thread/tokenUsage/updated",)
         )
-        return conversation_usage(events)
+        meters = await self.repo.usage_origins(owner_actor_id, session_id=session_id)
+        receipts = [
+            receipt.model_dump(mode="json")
+            for row in meters
+            if (receipt := verified_receipt(row))
+        ]
+        if scope != await self.repo.browser_event_scope(
+            session_id, owner_actor_id=owner_actor_id
+        ):
+            raise StaleStateVersion("Conversation access changed")
+        return {
+            **conversation_usage(events),
+            "receipts": receipts,
+            "pending_receipts": len(meters) - len(receipts),
+        }
 
     async def view(self, session_id: str, *, owner_actor_id: str) -> dict[str, Any]:
         s = await self.repo.get_session(session_id, owner_actor_id=owner_actor_id)

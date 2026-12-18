@@ -1664,14 +1664,21 @@ class WorkbenchRepository(
         return dict(row) if row else None
 
     async def usage_origins(
-        self, owner: str, *, reference: str | None = None, event: str | None = None
+        self,
+        owner: str,
+        *,
+        reference: str | None = None,
+        session_id: str | None = None,
+        event: str | None = None,
     ) -> list[dict]:
-        """Resolve one accepted usage receipt or the receipts of one opening event."""
-        if (reference is None) == (event is None):
-            raise ValueError("One receipt or opening event required")
+        """Read one original receipt, or the visible meters of one session or event."""
+        if (reference is None) == (session_id is None) or (event and not session_id):
+            raise ValueError("Specify one receipt or session")
         # The immutable outbox must still match the event, task and attempt.
         # Duplicate turn acknowledgements never pick a winner.
-        where = "o.ref=:ref" if reference else "origin.id=:event"
+        where = "o.ref=:ref" if reference else "s.id=:session"
+        if event:
+            where += " AND origin.id=:event"
         rows = await self.session.execute(
             text(f"""
             SELECT o.ref,o.occurred,o.fact,o.ack,s.archived_at IS NOT NULL AS archived,
@@ -1702,13 +1709,13 @@ class WorkbenchRepository(
                         ))
                 )
                 HAVING count(*)=1) origin ON true
-            WHERE {where} AND o.owner=:owner AND o.ack IS NOT NULL
+            WHERE {where} AND o.owner=:owner
                 AND o.fact->>'source'='knowbench' AND NOT {_test_session("s")}
                 AND (o.fact->>'kind'<>'conversation'
                     OR (u.id IS NOT NULL AND {_visible_session_entry("u")}))
             ORDER BY o.occurred,o.ref
             """),
-            dict(owner=owner, ref=reference, event=event),
+            dict(owner=owner, ref=reference, event=event, session=session_id),
         )
         return [dict(r) for r in rows.mappings()]
 

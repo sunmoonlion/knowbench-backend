@@ -3,6 +3,7 @@
 import json
 import os
 from contextlib import AsyncExitStack
+from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import uuid4
 
@@ -24,6 +25,7 @@ from test_workbench_task_runtime_db import drive
 
 from app.application.workbench.instruction_requests import InstructionRequests
 from app.application.workbench.usage_reporting import project
+from app.domain.billing_usage import UsageAck
 from app.domain.workbench.capabilities import CapabilityError
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
@@ -84,6 +86,14 @@ async def test_confirmed_metered_leaf(
         selected_match(db, monkeypatch, expert, refs, OWNER, capabilities) as match,
     ):
         client, path, selected, runner, scoped_factory, _ = match
+        if not instruction:
+            # Expert matching has already used the model. Direct script execution
+            # must add a program receipt without any further model call.
+            async with db() as s:
+                root = await WorkbenchRepository(s).get_task(path.rsplit("/", 1)[-1])
+            session_url = f"/api/workbench/sessions/{root['session_id']}/usage"
+            prior = (await client.get(session_url)).json()
+            assert prior["calls"] == 1
         if instruction:
             stack.driver.formal = lambda repo: scoped_factory(repo).formal_sources
             runner.instructions = stack.driver
@@ -197,6 +207,7 @@ async def test_confirmed_metered_leaf(
             already_sent = len(stack.provider_requests)
         executor.calls.clear()
         private_files = {}
+        early = None
         for i, step in enumerate(view["steps"]):
             await drive(runner)
             async with db() as session:
@@ -336,6 +347,12 @@ async def test_confirmed_metered_leaf(
             elif step["kind"].endswith("_script"):
                 await collect_script(db, scoped_factory)
                 assert executor.calls == [call["id"]]
+                assert (await client.get(path)).json()["execution_state"] != "SUCCEEDED"
+                early = await account_before_delivery(
+                    db, client, call["id"], session_url, prior
+                )
+                assert early["attempt_id"] == str(attempt["id"])
+                assert early["step"] == attempt["step_id"]
         await drive(runner)
         delivery = (await client.get(path)).json()
         assert delivery["execution_state"] == "SUCCEEDED", delivery
@@ -367,9 +384,11 @@ async def test_confirmed_metered_leaf(
             assert bills and all(
                 str(r.task) == str(task) and r.source == "knowbench" for r in bills
             )
-            assert sum(Decimal(r.meter.estimate) for r in bills) == Decimal(
-                budget["used"]
-            )
+            estimates = []
+            for r in bills:
+                assert r.meter.estimate is not None
+                estimates.append(Decimal(r.meter.estimate))
+            assert sum(estimates) == Decimal(budget["used"])
             assert Decimal(budget["reserved"]) == 0
             if instruction:
                 amounts = [
@@ -390,3 +409,68 @@ async def test_confirmed_metered_leaf(
                     * Decimal(quote["per_container_second"])
                 )
                 assert charge["amount"] > 0
+
+        if not instruction:
+            [bill] = bills
+            url = f"/api/workbench/sessions/{bill.session}/usage"
+            assert url == session_url
+            assert early is not None
+            assert early["receipt"]["reference"] == str(bill.reference)
+            result = (await client.get(url)).json()
+            assert result["pending_receipts"] == prior["pending_receipts"]
+            assert result["calls"] == prior["calls"]
+            [receipt] = result["receipts"]
+            assert (
+                receipt["reference"] == str(bill.reference)
+                and receipt["kind"] == "script"
+            )
+            detail = (
+                await client.get("/api/workbench/usage/" + receipt["reference"])
+            ).json()
+            assert (
+                detail["attempt_id"] == str(bill.attempt)
+                and detail["step"] == bill.step
+            )
+            assert detail["execution"]["path"] == "program"
+            assert detail["execution"]["source_id"] == early["execution"]["source_id"]
+            assert detail["execution"]["receipts"] == [receipt]
+            assert executor.calls == [str(bill.reference)]
+
+
+async def account_before_delivery(db, client, call_id, session_url, prior):
+    async with db() as s:
+        row = (
+            (
+                await s.execute(
+                    text("SELECT * FROM workbench_usage_outbox WHERE ref=:call"),
+                    dict(call=call_id),
+                )
+            )
+            .mappings()
+            .one()
+        )
+        bill = project(dict(**row, issuer="https://identity.test", subject="owner"))
+    url = f"/api/workbench/sessions/{bill.session}/usage"
+    summary = (await client.get(url)).json()
+    assert url == session_url
+    assert summary["calls"] == prior["calls"]
+    assert summary["pending_receipts"] == prior["pending_receipts"] + 1
+    assert summary["receipts"] == []
+    ack = UsageAck(
+        reference=bill.reference,
+        evidence=bill.evidence,
+        recorded=datetime.now(UTC),
+        nature="runtime_estimate",
+        amount=bill.meter.estimate,
+    )
+    async with db() as s, s.begin():
+        await s.execute(
+            text("""
+            update workbench_usage_outbox set ack=cast(:ack as jsonb),next_check=null,
+                attempts=attempts+1 where ref=:ref
+        """),
+            dict(ref=bill.reference, ack=ack.model_dump_json()),
+        )
+    origin = (await client.get("/api/workbench/usage/" + str(call_id))).json()
+    assert origin["execution"]["path"] == "program"
+    return origin

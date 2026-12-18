@@ -5,6 +5,8 @@ from decimal import Decimal
 from uuid import uuid4
 
 import pytest
+from alembic.script import ScriptDirectory
+from sqlalchemy import text
 from test_formal_script_execution_db import script_setup, status
 from test_workbench_ledger_db import OWNER
 from test_workbench_ledger_db import db as db
@@ -64,23 +66,38 @@ async def test_root_script_reservation_and_late_reconciliation(db):
         assert Decimal(task["budget"]["used"]) == Decimal("0.12")
         assert Decimal(task["budget"]["reserved"]) == 0
 
-        import importlib.util
-
         from alembic.migration import MigrationContext
         from alembic.operations import Operations
         from test_workbench_ledger_db import ROOT
 
-        spec = importlib.util.spec_from_file_location(
-            "script_meter_migration",
-            ROOT / "alembic/versions/20261120_0049_script_metering.py",
-        )
-        migration = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(migration)
-
         def round_trip(conn):
+            # Round-trip the dependent meters as well. No in-flight transfer or
+            # funding decision may be dropped to test the old ledger format.
+            scripts = ScriptDirectory(str(ROOT / "alembic"))
+            revisions = []
+            for key in ("20261120_0049", "20261218_0111", "20261218_0112"):
+                revision = scripts.get_revision(key)
+                assert revision
+                revisions.append(revision.module)
+            facts = text(
+                "SELECT ref,owner,occurred,fact FROM workbench_meter_facts ORDER BY ref"
+            )
+            original = conn.execute(facts).all()
+            assert any(str(row.ref) == str(call_id) for row in original)
             with Operations.context(MigrationContext.configure(conn)):
-                migration.downgrade()
-                migration.upgrade()
+                for revision in reversed(revisions):
+                    revision.downgrade()
+                for revision in revisions:
+                    revision.upgrade()
+            assert conn.execute(facts).all() == original
+            assert (
+                conn.scalar(
+                    text(
+                        "SELECT count(*) FROM workbench_budget_ledger WHERE note='script-cost/v1:an ordinary historical note'"
+                    )
+                )
+                == 1
+            )
 
         async with repo.transaction():
             await repo.ledger_append(

@@ -3,12 +3,41 @@
 import asyncio
 import logging
 from decimal import Decimal
+from typing import Literal
 from uuid import UUID
 
-from app.domain.billing_usage import Quantities, UsageRecord
+from pydantic import AwareDatetime, BaseModel, ConfigDict, ValidationError
+
+from app.domain.billing_usage import Quantities, UsageAck, UsageRecord
 from app.domain.workbench.capabilities import digest
 
 logger = logging.getLogger(__name__)
+
+
+class BillingReceipt(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reference: UUID
+    currency: Literal["CNY", "USD"]
+    kind: Literal["conversation", "instruction", "script"]
+    occurred: AwareDatetime
+
+
+def verified_receipt(row: dict) -> BillingReceipt | None:
+    try:
+        ack = UsageAck.model_validate(row["ack"])
+        fact = row["fact"]
+        if ack.reference != row["ref"] or ack.evidence != digest(
+            [fact["kind"], str(row["ref"]), fact["stream"]]
+        ):
+            return None
+        return BillingReceipt(
+            reference=ack.reference,
+            currency=fact["currency"],
+            kind=fact["kind"],
+            occurred=row["occurred"],
+        )
+    except (KeyError, ValidationError):
+        return None
 
 
 def measured(raw):

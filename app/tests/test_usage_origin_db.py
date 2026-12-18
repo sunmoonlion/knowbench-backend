@@ -35,10 +35,16 @@ async def test_original_then_missing_ambiguous_and_foreign(db, make_client):
             )
     ref, connection, _ = await record(db, sid)
     path = f"/api/workbench/usage/{ref}"
+    session_path = f"/api/workbench/sessions/{sid}/usage"
     queue, client = UsageQueue(db), Receiver()
     assert await deliver(queue, client)
     async with make_client(OWNER) as http:
         assert (await http.get(path)).status_code == 404
+        initial = await http.get(session_path)
+        assert "no-store" in initial.headers["cache-control"]
+        assert (
+            initial.json()["pending_receipts"] == 1 and initial.json()["receipts"] == []
+        )
     async with db() as s, s.begin():
         await s.execute(text("update workbench_usage_outbox set next_check=now()"))
     assert await deliver(queue, client)
@@ -52,6 +58,10 @@ async def test_original_then_missing_ambiguous_and_foreign(db, make_client):
         assert view["receipt"]["reference"] == str(ref)
         assert view["execution"]["source_id"] == opened["id"]
         assert view["execution"]["receipts"] == [view["receipt"]]
+        matched = (await http.get(session_path)).json()
+        assert matched["pending_receipts"] == 0 and matched["receipts"] == [
+            view["receipt"]
+        ]
         assert "private-" not in r.text and str(connection) not in r.text
         assert (await http.get(path)).json() == view
         assert (await http.post(path)).status_code in (403, 405)

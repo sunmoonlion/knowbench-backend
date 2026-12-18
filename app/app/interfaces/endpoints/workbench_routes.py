@@ -974,10 +974,12 @@ async def locate_usage(
 @router.get("/sessions/{session_id}/usage")
 async def session_usage(
     session_id: str,
+    response: Response,
     principal: Principal = Depends(get_web_current_user),
     session: AsyncSession = Depends(get_db_session),
 ):
-    """这段对话到现在用了多少、花了多少（估算）。实时的数在事件流里，这里是合计。"""
+    """会话费用面板只读原模型估算与可核的账户计量凭据。"""
+    response.headers["Cache-Control"] = "private, no-store"
     try:
         usage = await SessionService(workbench_store(session)).usage(
             session_id,

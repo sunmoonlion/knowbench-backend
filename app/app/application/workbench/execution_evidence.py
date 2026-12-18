@@ -7,7 +7,6 @@ from typing import Literal
 from uuid import UUID
 
 from pydantic import (
-    AwareDatetime,
     BaseModel,
     ConfigDict,
     Field,
@@ -23,7 +22,7 @@ from app.application.workbench.instruction_evidence import (
 )
 from app.application.workbench.review_route_evidence import isolated, review_route
 from app.application.workbench.script_budget import cost_proof
-from app.domain.billing_usage import UsageAck
+from app.application.workbench.usage_reporting import BillingReceipt, verified_receipt
 from app.domain.workbench.ai_roles import (
     INTERACTOR,
     NO_AI,
@@ -56,32 +55,6 @@ OperationStatus = Literal[
     "unknown",
 ]
 _OPERATION_STATUS = TypeAdapter(OperationStatus)
-
-
-class BillingReceipt(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    reference: UUID
-    currency: Literal["CNY", "USD"]
-    kind: Literal["conversation", "instruction", "script"]
-    occurred: AwareDatetime
-
-
-def _verified_receipt(row: dict) -> BillingReceipt | None:
-    try:
-        ack = UsageAck.model_validate(row["ack"])
-        fact = row["fact"]
-        if ack.reference != row["ref"] or ack.evidence != digest(
-            [fact["kind"], str(row["ref"]), fact["stream"]]
-        ):
-            return None
-        return BillingReceipt(
-            reference=ack.reference,
-            currency=fact["currency"],
-            kind=fact["kind"],
-            occurred=row["occurred"],
-        )
-    except (KeyError, ValidationError):
-        return None
 
 
 class ExecutionEvidence(BaseModel):
@@ -616,9 +589,11 @@ async def execution_evidence(
     if result.path != "unknown":
         result.receipts = [
             receipt
-            for row in await repo.usage_origins(owner, event=source_id)
+            for row in await repo.usage_origins(
+                owner, session_id=session_id, event=source_id
+            )
             if row["fact"]["session"] == session_id
-            and (receipt := _verified_receipt(row))
+            and (receipt := verified_receipt(row))
         ]
     if stamp != await repo.browser_event_scope(session_id, owner_actor_id=owner):
         raise StaleStateVersion("Conversation access changed")
@@ -640,7 +615,7 @@ class UsageOrigin(BaseModel):
 
 async def usage_origin(repo: WorkbenchStore, owner: str, reference: str) -> UsageOrigin:
     rows = await repo.usage_origins(owner, reference=reference)
-    if len(rows) != 1 or not (receipt := _verified_receipt(rows[0])):
+    if len(rows) != 1 or not (receipt := verified_receipt(rows[0])):
         raise NotFound("Usage receipt not found")
     row = rows[0]
     fact = row["fact"]

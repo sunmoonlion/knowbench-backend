@@ -594,7 +594,12 @@ class WorkbenchStore(Protocol):
     ) -> dict | None: ...
 
     async def usage_origins(
-        self, owner: str, *, reference: str | None = None, event: str | None = None
+        self,
+        owner: str,
+        *,
+        reference: str | None = None,
+        session_id: str | None = None,
+        event: str | None = None,
     ) -> list[dict]: ...
 
     async def usage_history(
