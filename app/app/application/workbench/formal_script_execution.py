@@ -248,6 +248,7 @@ async def _missing_receipt(svc, call):
         current = await svc.repo.capability_call(owner, cid, lock=True)
         if current["status"] != "dispatching" or current["detail"] != call["detail"]:
             return
+        await svc.repo.funding_unknown(cid)
         await svc.repo.update_call(
             owner,
             cid,

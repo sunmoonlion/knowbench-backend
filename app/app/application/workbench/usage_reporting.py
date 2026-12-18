@@ -107,13 +107,13 @@ async def deliver(queue, client) -> bool:
     return True
 
 
-async def poll(queue, client, stopping):
+async def poll(queue, client, stopping, deliver):
     while not stopping.is_set():
         try:
             if await deliver(queue, client):
                 continue
         except Exception:
-            logger.warning("Usage acknowledgement unavailable")
+            logger.warning("Billing acknowledgement unavailable")
         try:
             await asyncio.wait_for(stopping.wait(), 5)
         except TimeoutError:

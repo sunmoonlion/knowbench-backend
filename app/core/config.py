@@ -540,6 +540,14 @@ class Settings(BaseSettings):
     def validate_base_security(self) -> Settings:
         if (
             self.workbench_script_tariff
+            and self.workbench_script_tariff.payment == "simulation"
+            and self.env != "test"
+        ):
+            raise ValueError(
+                "Script payment simulation is restricted to isolated tests"
+            )
+        if (
+            self.workbench_script_tariff
             and self.workbench_script_tariff.provisioner_url
             != self.workbench_provisioner_url
         ):

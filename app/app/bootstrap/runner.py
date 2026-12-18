@@ -10,6 +10,8 @@ import asyncio
 import logging
 import signal
 
+from app.application.workbench.script_holds import reconcile
+from app.application.workbench.usage_reporting import deliver
 from app.application.workbench.usage_reporting import poll as poll_receipts
 from app.bootstrap.expert_duties import poll as poll_expert_duties
 from app.bootstrap.workbench import (
@@ -23,10 +25,12 @@ from app.bootstrap.workbench import (
     build_test_conductor,
     event_publisher,
 )
+from app.infrastructure.external.script_holds import simulated_client
 from app.infrastructure.external.usage_receiver import receiver
 from app.infrastructure.logging.logging import setup_logging
 from app.infrastructure.storage.postgres import get_postgres
 from app.infrastructure.storage.redis import get_redis
+from app.infrastructure.workbench.script_holds import HoldQueue
 from app.infrastructure.workbench.usage_outbox import UsageQueue
 from core.config import get_settings
 
@@ -107,10 +111,22 @@ async def main() -> None:
         if settings.workbench_output_write_enabled
         else None
     )
+    funding = simulated_client()
+    reservations = (
+        asyncio.create_task(
+            poll_receipts(
+                HoldQueue(get_postgres().session_factory), funding, stopping, reconcile
+            )
+        )
+        if funding
+        else None
+    )
     billing = receiver()
     receipts = (
         asyncio.create_task(
-            poll_receipts(UsageQueue(get_postgres().session_factory), billing, stopping)
+            poll_receipts(
+                UsageQueue(get_postgres().session_factory), billing, stopping, deliver
+            )
         )
         if billing
         else None
@@ -126,6 +142,8 @@ async def main() -> None:
         await runner.run_forever()
     finally:
         stopping.set()
+        if reservations is not None:
+            await reservations
         if receipts is not None:
             await receipts
         if duties is not None:

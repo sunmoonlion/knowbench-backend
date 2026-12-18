@@ -1,0 +1,148 @@
+"""Exercise the real approval, durable funding gate and original script receipt."""
+
+from datetime import UTC, datetime
+from uuid import uuid4
+
+import pytest
+import test_formal_script_execution_db as scripts
+from sqlalchemy import text
+from test_workbench_ledger_db import db as db
+
+from app.application.workbench.script_holds import reconcile
+from app.application.workbench.usage_reporting import deliver
+from app.domain.billing_usage import UsageAck
+from app.domain.script_holds import HoldReceipt
+from app.infrastructure.workbench.repository import WorkbenchRepository
+from app.infrastructure.workbench.script_holds import HoldQueue
+from app.infrastructure.workbench.usage_outbox import UsageQueue
+
+pytestmark = pytest.mark.asyncio
+
+
+class Receiver:
+    def __init__(self):
+        self.calls = []
+        self.hold = uuid4()
+        self.amount = None
+
+    async def send(self, command, *, lookup=None):
+        if lookup is not None:
+            self.amount = command.meter.estimate
+            return UsageAck(
+                reference=command.reference,
+                evidence=command.evidence,
+                recorded=datetime.now(UTC),
+                nature="runtime_estimate",
+                amount=self.amount,
+            )
+        r = command.request
+        self.calls.append(command.action)
+        if len(self.calls) == 1:
+            raise TimeoutError("Hold acknowledged after the connection closed")
+        return HoldReceipt(
+            simulated=True,
+            reference=r.reference,
+            authorization=r.authorization,
+            state="held" if command.action == "lookup" else "spent",
+            issue=None,
+            amount=self.amount,
+            reservation=self.hold,
+        )
+
+
+async def test_before_dispatch_and_restart(db, monkeypatch):
+    monkeypatch.setattr(
+        scripts, "TARIFF", scripts.TARIFF.model_copy(update={"payment": "simulation"})
+    )
+    req, factory, conductor, executor = await scripts.script_setup(db)
+    await conductor.advance(str(req.run_id))
+    pending = await scripts.status(db, req, factory)
+    cid = pending["actions"][0]["call_id"]
+    async with db() as s, s.begin():
+        await s.execute(
+            text("""
+            UPDATE auth_user SET surface='web',organization='test',active=true
+            WHERE id=:owner AND subject='author'
+        """),
+            dict(owner=scripts.OWNER),
+        )
+    await scripts.approve(db, req, factory, pending)
+    assert not executor.calls
+    client = Receiver()
+    assert await reconcile(HoldQueue(db), client)
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        await factory(repo).dispatch_approved(scripts.OWNER, cid)
+        assert not executor.calls
+        await s.execute(text("UPDATE workbench_script_funding SET next_check=now()"))
+        await s.commit()
+    assert await reconcile(HoldQueue(db), client)
+    assert client.calls == ["reserve", "lookup"]
+    for _ in range(2):
+        async with db() as s:
+            await factory(WorkbenchRepository(s)).dispatch_approved(scripts.OWNER, cid)
+    assert executor.calls == [cid]
+    await scripts.collect_script(db, factory)
+    assert not await reconcile(HoldQueue(db), client)
+    assert await deliver(UsageQueue(db), client)
+    assert await reconcile(HoldQueue(db), client)
+    assert client.calls == ["reserve", "lookup", "settle"]
+    async with db() as s:
+        row = (await s.execute(text("SELECT * FROM workbench_script_funding"))).one()
+        assert row.state == "spent" and row.next_check is None
+        assert row.reservation == client.hold
+        assert str(row.amount) == client.amount
+
+
+async def test_original_quote_can_be_read_and_rated_but_cannot_make_another_hold(db):
+    from datetime import timedelta
+    from decimal import Decimal
+
+    from app.application.workbench.script_budget import reserve
+    from app.domain.workbench.errors import IdempotencyConflict
+    from app.domain.workbench.skill_execution import public_call
+
+    req, factory, conductor, executor = await scripts.script_setup(db)
+    await conductor.advance(str(req.run_id))
+    pending = await scripts.status(db, req, factory)
+    cid = pending["actions"][0]["call_id"]
+    async with db() as s, s.begin():
+        await s.execute(
+            text("""
+            UPDATE workbench_calls SET
+             detail=detail #- '{script_quote,payment}' WHERE id=:id
+        """),
+            dict(id=cid),
+        )
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        call = await repo.capability_call(scripts.OWNER, cid)
+        view = public_call(call)
+        assert view["detail"]["script_quote"]["payment"] == "recorded"
+        assert "accept" not in view["business_decision"]["options"]
+        original = call["detail"]["script_quote"]
+        assert "payment" not in original
+        begin = datetime.now(UTC)
+        meter = scripts.ScriptContainerMeter(
+            run_id=cid,
+            job_uid=uuid4(),
+            pod_uid=uuid4(),
+            container_id="test/recorded",
+            started_at=begin,
+            finished_at=begin + timedelta(seconds=2),
+        )
+        assert scripts.rated_usage(original, cid, meter)[0] == Decimal("0.020000")
+    async with db() as s, s.begin():
+        await s.execute(
+            text("""
+            UPDATE workbench_calls SET status='pending_dispatch' WHERE id=:id
+        """),
+            dict(id=cid),
+        )
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        with pytest.raises(IdempotencyConflict):
+            await reserve(repo, scripts.OWNER, cid, original)
+        assert not await repo.script_budget_entries(cid)
+        assert not await s.scalar(text("SELECT count(*) FROM workbench_script_funding"))
+    assert not executor.calls

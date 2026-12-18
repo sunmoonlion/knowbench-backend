@@ -166,7 +166,10 @@ async def close_unsent(repo, task):
         if call["status"] not in unsent or str(call["task_id"]) != task_id:
             continue
         approved = call["status"] == "pending_dispatch"
-        if approved and call["detail"].get("execution_kind") == "formal_script":
+        if approved and call["detail"].get("execution_kind") in (
+            "formal_script",
+            "registry_script",
+        ):
             await settle(
                 repo,
                 owner,

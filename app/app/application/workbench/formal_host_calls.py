@@ -792,7 +792,12 @@ class FormalHostCalls:
                         question=(
                             f"将所示输入和本方法指令发至 {operation['data_transfer']['destination']}，由 {model_quote['provider']} 的 {model_quote['model']} 处理一次，费用上限 {model_quote['maximum']} {model_quote['currency']}。"
                             if model_quote
-                            else f"在 {quote['environment']} 执行本次脚本。容器每运行一秒收取 {quote['per_container_second']} {quote['currency']}，本次根预算最多预留 {quote['maximum']} {quote['currency']}。启动前免费，失败或取消按已运行时间结算。"
+                            else (
+                                "仅扣隔离模拟账户，不发生真实收付款。"
+                                if quote["payment"] == "simulation"
+                                else ""
+                            )
+                            + f"在 {quote['environment']} 执行本次脚本。容器每运行一秒收取 {quote['per_container_second']} {quote['currency']}，本次根预算最多预留 {quote['maximum']} {quote['currency']}。启动前免费，失败或取消按已运行时间结算。"
                             if quote
                             else "请核对产物版本、输出字段、用途和接收方法链。批准即允许沿所示调用链仅传递这些字段，并执行这一次操作。"
                             if context.artifact_read

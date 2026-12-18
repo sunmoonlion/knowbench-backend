@@ -81,6 +81,13 @@ def public_call(call: dict) -> dict:
         call = {**call, "detail": {**call["detail"], "result": None}}
     copy = deepcopy(call)
     copy["status"] = observed_status(call)
+    if copy["detail"].get("execution_kind") in ("formal_script", "registry_script"):
+        quote = copy["detail"]["script_quote"]
+        if "payment" not in quote:
+            # A signed historical snapshot cannot authorize a new funding choice.
+            quote["payment"] = "recorded"
+            if decision := copy.get("business_decision"):
+                decision["options"] = [o for o in decision["options"] if o == "decline"]
     if copy["detail"].get("business_approval_ref"):
         copy["detail"]["approval_token"] = (
             ""  # No pending question for an already approved call.

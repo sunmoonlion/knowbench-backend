@@ -237,7 +237,7 @@ async def drive_script(svc, task_id):
                 owner, attempt["refs"]["capability_call_id"], lock=True
             )
             if (
-                call["status"] != "dispatching"
+                call["status"] not in ("pending_dispatch", "dispatching")
                 and attempt["status"] not in ATTEMPT_TERMINAL
             ):
                 await finish_script(repo, task, attempt, call)
@@ -286,12 +286,40 @@ async def drive_script(svc, task_id):
                 registration_id=str(snap.source.source_id),
                 registration_digest=snap.source.digest,
                 digest=digest([task_id, intent]),
-                status="dispatching",
+                status="pending_dispatch",
                 detail=intent,
             )
         )
         await reserve(repo, owner, cid, snap.quote)
-    # Only the transaction that created the call may send it. Recovery observes this ID.
+    await dispatch_script(svc, owner, call)
+
+
+async def dispatch_script(svc, owner, peek):
+    from app.application.workbench.approved_dispatch import record_dispatch
+    from app.application.workbench.commission_control import held
+
+    repo = svc.repo
+    cid = str(peek["id"])
+    async with repo.transaction(independent=True):
+        task = await repo.get_task(
+            str(peek["task_id"]), owner_actor_id=owner, for_update=True
+        )
+        call = await repo.capability_call(owner, cid, lock=True)
+        intent = call["detail"]
+        if (
+            call["status"] != "pending_dispatch"
+            or held(task)
+            or task.get("cancel_requested_at")
+            or intent.get("execution_kind") != "registry_script"
+        ):
+            return
+        if intent["script_quote"][
+            "payment"
+        ] == "simulation" and not await repo.funding_ready(cid):
+            return
+        await record_dispatch(repo, owner, call, "dispatching")
+        call["status"] = "dispatching"
+    # Only this committed claim may prepare the container.
     prepared = False
     try:
         async with repo.transaction():

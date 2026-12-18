@@ -309,6 +309,26 @@ class BusinessDecision(Strict):
 
 class Call(Strict):
     business_decision: BusinessDecision | None = None
+    script_funding: (
+        Literal[
+            "pending",
+            "held",
+            "uncertain",
+            "unknown",
+            "not_started",
+            "settle",
+            "spent",
+            "released",
+            "check_original",
+            "sim_funds_short",
+            "sim_daily_limit",
+            "sim_monthly_limit",
+            "sim_price",
+            "sim_funds_discrepancy",
+            "sim_missing_usage",
+        ]
+        | None
+    ) = None
     receipt_retry_at: datetime | None = None
     receipt_problem: str | None = None
     id: UUID

@@ -134,6 +134,11 @@ async def dispatch(svc, owner, call_id):
     peek = await repo.capability_call(owner, call_id)
     if peek["status"] != "pending_dispatch":
         return public_call(peek)
+    if peek["detail"].get("execution_kind") == "registry_script":
+        from app.application.workbench.source_tasks import dispatch_script
+
+        await dispatch_script(svc, owner, peek)
+        return public_call(await repo.capability_call(owner, call_id))
     try:
         grants = await svc._dispatch_grants(owner, peek["detail"])
     except WorkbenchError:
@@ -172,6 +177,12 @@ async def dispatch(svc, owner, call_id):
                 )
             await record_dispatch(repo, owner, call, "not_dispatched")
             return public_call(await repo.capability_call(owner, call_id))
+        if (
+            call["detail"].get("execution_kind") == "formal_script"
+            and call["detail"]["script_quote"]["payment"] == "simulation"
+            and not await repo.funding_ready(call_id)
+        ):
+            return public_call(call)
         await record_dispatch(repo, owner, call, "dispatching")
     # Never recover past the committed claim. Adapters recheck again just before I/O.
     call["status"] = "dispatching"

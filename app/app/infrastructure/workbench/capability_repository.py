@@ -44,7 +44,9 @@ DECISION_VIEW = """
      and i.prompt->'subject'->>'capability_call_id'=c.id::text
      and i.prompt->'subject'->>'approval_kind'='business'
      and i.prompt->'subject'->>'native_binding' is null and i.prompt->'subject'->>'request_id' is null
- ) AS business_decision
+ ) AS business_decision,
+ (SELECT coalesce(f.issue,f.state) FROM workbench_script_funding f
+         WHERE f.reference=c.id) AS script_funding
 """
 
 # Only a reserve without a final debit, or a settled Job awaiting deletion, is due.
@@ -64,6 +66,8 @@ INSTRUCTION_CLEANUP = """a.ended_at IS NOT NULL
 def row(value):
     result = dict(value)
     # Calls without a matching interaction keep their original ledger shape.
+    if result.get("script_funding") is None:
+        result.pop("script_funding", None)
     if result.get("business_decision") is None:
         result.pop("business_decision", None)
     for key in (

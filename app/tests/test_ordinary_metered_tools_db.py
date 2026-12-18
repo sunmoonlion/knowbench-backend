@@ -131,6 +131,7 @@ async def test_confirmed_metered_leaf(
                 "/responses"
             )
         else:
+            assert quote["payment"] == "budget"
             assert Decimal(quote["per_container_second"]) == Decimal("0.01")
         if review_case:
             review = view["steps"][1]

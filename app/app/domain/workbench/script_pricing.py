@@ -20,6 +20,7 @@ Money = Annotated[
 
 class ScriptTariff(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
+    payment: Literal["budget", "simulation"] = "budget"
     environment: str = Field(min_length=1, max_length=128)
     revision: int = Field(ge=1, strict=True)
     destination: str
@@ -37,6 +38,7 @@ class ScriptTariff(BaseModel):
     def quote(self):
         # 90 s Job deadline plus 1 s termination grace. In excess, settlement needs reconciliation.
         return {
+            "payment": self.payment,
             "environment": self.environment,
             "revision": self.revision,
             "currency": self.currency,

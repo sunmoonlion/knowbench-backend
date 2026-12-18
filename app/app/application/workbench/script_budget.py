@@ -45,6 +45,7 @@ async def reserve(repo, owner, call_id, quote):
             or call["detail"].get("execution_kind")
             not in ("formal_script", "registry_script")
             or call["detail"].get("script_quote") != quote
+            or quote.get("payment") not in ("budget", "simulation")
         ):
             raise IdempotencyConflict(
                 "Script reservation differs from approved dispatch"
