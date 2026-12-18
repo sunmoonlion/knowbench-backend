@@ -160,6 +160,18 @@ def test_one_linear_canonical_migration_chain() -> None:
         "20261218_0116_skill_discovery.py",
         "20261218_0117_operation_defaults.py",
         "20261218_0118_mcp_intake.py",
+        "20261218_0119_mcp_refresh.py",
+        "20261218_0120_connection_changes.py",
+        "20261218_0121_connection_credentials.py",
+        "20261218_0122_connection_setups.py",
+        "20261218_0123_oauth_operations.py",
+        "20261218_0124_operation_needs.py",
+        "20261218_0125_need_handoffs.py",
+        "20261218_0126_mcp_contracts.py",
+        "20261218_0127_browser_steps.py",
+        "20261218_0128_skill_imports.py",
+        "20261218_0129_skill_versions.py",
+        "20261218_0130_skill_checks.py",
     ]
     contents = [path.read_text() for path in revisions]
     for path, content in zip(revisions, contents, strict=True):
