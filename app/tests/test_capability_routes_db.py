@@ -40,6 +40,11 @@ from app.domain.workbench.formal_method_calls import (
     FormalMethodInvocation,
     FormalMethodInvocations,
 )
+from app.domain.workbench.operation_defaults import (
+    DefaultChange,
+    DefaultReceipt,
+    OperationDefaults,
+)
 from app.domain.workbench.read_approvals import (
     ReadApproval,
     ReadWithdrawal,
@@ -183,6 +188,9 @@ async def test_http_contract_authentication_approval_and_mcp_scope(db):
 
 ROOT = Path(__file__).resolve().parents[1]
 MODELS = (
+    OperationDefaults,
+    DefaultChange,
+    DefaultReceipt,
     ConnectionCreate,
     OAuthStart,
     HandoffRequest,

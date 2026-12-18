@@ -56,6 +56,7 @@ from app.domain.workbench.method_capabilities import (
     matches_tool,
 )
 from app.domain.workbench.models import InteractionPrompt
+from app.domain.workbench.operation_defaults import reviewed_operation
 from app.domain.workbench.platform_tools import DATA_PLANNING_TOOLS
 from app.domain.workbench.projects import ExecutionScene
 from app.domain.workbench.skill_dependencies import (
@@ -88,7 +89,6 @@ from app.domain.workbench.tool_operations import McpOperation, OperationCatalog
 from app.domain.workbench.tool_registry import (
     ToolRegistration,
     check_session_entry,
-    connection_source,
 )
 from app.domain.workbench.tool_schema import schema_validator
 
@@ -170,11 +170,7 @@ class Capabilities:
         )
 
     def operation(self, asset, tool):
-        return self.operations.require(
-            ToolRegistration.discover(
-                connection_source(asset), asset["detail"]["url"], tool
-            )
-        )
+        return reviewed_operation(self.operations, asset, tool)
 
     def runtime_tools(self, runtime):
         """Do not rediscover revoked policies through an already-prepared scope."""
@@ -455,24 +451,10 @@ class Capabilities:
                 if body.token
                 else None,
             )
+            await self.repo.clear_connection_defaults(owner, updated, "renewed")
         return public_asset(updated)
 
     async def action(self, owner, asset_id, body):
-        if body.action in ("default_on", "default_off"):
-            async with self.repo.transaction():
-                asset = await self.repo.capability_asset(owner, asset_id, lock=True)
-                enabled = body.action == "default_on"
-                if enabled and external_account(asset):
-                    require_open_protocol("a2a")
-                if enabled and asset["status"] != "active":
-                    raise CapabilityError(
-                        "Only active capabilities can be selected by default"
-                    )
-                return public_asset(
-                    await self.repo.capability_default(
-                        owner, asset_id, body.revision, enabled
-                    )
-                )
         asset = await self.repo.capability_asset(owner, asset_id)
         if asset["detail"].get("auth") == "oauth":
             return await self.oauth.action(owner, asset, body)
@@ -603,7 +585,11 @@ class Capabilities:
                 await self.repo.resource_decisions(owner, str(scope["task"]["id"]))
             )
             detail = paths.get(scope["context"], {})
-        issues = selection_issues(scope, detail, assets) if scope else []
+        issues = (
+            selection_issues(scope, detail, assets)
+            if scope
+            else list(detail.get("default_issues", []))
+        )
         formal_methods = (
             detail.get("formal_methods", [])
             if not scope

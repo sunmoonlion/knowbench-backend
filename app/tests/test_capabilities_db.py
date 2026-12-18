@@ -8,6 +8,7 @@ from uuid import uuid4
 
 import pytest
 from cryptography.fernet import Fernet
+from operation_defaults_fixture import choose_defaults
 from sqlalchemy import text
 from test_workbench_ledger_db import OTHER, OWNER, seed
 from test_workbench_ledger_db import db as db
@@ -142,8 +143,8 @@ async def test_connection_ownership_encryption_idempotence_and_defaults(db):
         with pytest.raises(NotFound):
             await repo.capability_asset(OTHER, a["id"])
         assert await svc.repo.capability_assets(OTHER) == []
-        await svc.action(OWNER, a["id"], AssetAction(revision=1, action="default_on"))
-    _, _, sid = await seed(db)
+        await choose_defaults(svc, OWNER, a)
+    _, _, sid = await seed(db, operations=(OPERATION,))
     async with db() as s:
         svc = service(WorkbenchRepository(s))
         selected = await svc.selection(OWNER, sid)
@@ -151,10 +152,8 @@ async def test_connection_ownership_encryption_idempotence_and_defaults(db):
             selected["tools"] == [tool_key(a["id"], "send")]
             and selected["issues"] == []
         )
-        changed = await svc.action(
-            OWNER, a["id"], AssetAction(revision=1, action="default_off")
-        )
-        assert changed["revision"] == 1
+        changed = await choose_defaults(svc, OWNER, a, work=[])
+        assert changed.revision == 2
         assert (await svc.selection(OWNER, sid))["tools"] == selected["tools"]
         assert not (await svc.selection(OWNER, sid))["issues"]
     _, _, later = await seed(db)
@@ -351,7 +350,7 @@ async def test_non_oauth_owner_can_explicitly_replace_disconnected_credential(db
             asset["id"],
             ConnectionRenew(revision=prior["revision"], token="replacement"),
         )
-        assert renewed["status"] == "active" and not renewed["default_selected"]
+        assert renewed["status"] == "active" and "default_selected" not in renewed
 
 
 @pytest.mark.parametrize("change", ["refresh", "renew", "disable_enable"])
@@ -371,17 +370,17 @@ async def test_changed_connection_does_not_block_chat_or_reuse_old_approval(db, 
                 OWNER, asset["id"], ConnectionRenew(revision=1, token="replacement")
             )
         elif change == "disable_enable":
-            await svc.action(
-                OWNER, asset["id"], AssetAction(revision=1, action="default_on")
-            )
+            await choose_defaults(svc, OWNER, asset)
             disabled = await svc.action(
                 OWNER, asset["id"], AssetAction(revision=1, action="disable")
             )
-            assert disabled["default_selected"] is False
+            assert "default_selected" not in disabled
+            assert not (await repo.connection_defaults(OWNER))[asset["id"]]["choices"]
             enabled = await svc.action(
                 OWNER, asset["id"], AssetAction(revision=2, action="enable")
             )
-            assert enabled["default_selected"] is False
+            assert "default_selected" not in enabled
+            assert not (await repo.connection_defaults(OWNER))[asset["id"]]["choices"]
         else:
             await svc.action(
                 OWNER, asset["id"], AssetAction(revision=1, action="refresh")

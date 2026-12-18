@@ -474,9 +474,9 @@ async def test_expired_or_revoked_grant_cannot_authorize_next_call(
         p.scopes = ""
     async with db() as s:
         svc = p.service(s)
-        await svc.action(
-            OWNER, asset["id"], AssetAction(action="default_on", revision=1)
-        )
+        from operation_defaults_fixture import choose_defaults
+
+        await choose_defaults(svc, OWNER, asset)
         with pytest.raises(CapabilityReauthRequired):
             await svc.oauth.call(
                 OWNER,
@@ -485,8 +485,12 @@ async def test_expired_or_revoked_grant_cannot_authorize_next_call(
             )
         current = await svc.repo.capability_asset(OWNER, asset["id"])
         assert current["status"] == "reauth_required" and current["secret"] is None
+        assert not any(
+            (await svc.repo.connection_defaults(OWNER))[asset["id"]]["choices"].values()
+        )
         assert (
-            not current["default_selected"] and current["revision"] > asset["revision"]
+            "default_selected" not in current
+            and current["revision"] > asset["revision"]
         )
     with pytest.raises(CapabilityReauthRequired):
         await p.lease(asset)

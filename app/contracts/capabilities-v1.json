@@ -1259,8 +1259,6 @@
           "enable",
           "disable",
           "disconnect",
-          "default_on",
-          "default_off",
           "refresh",
           "remove"
         ],
@@ -1407,6 +1405,204 @@
       "operation_id"
     ],
     "title": "DiscoveryUpdate",
+    "type": "object"
+  },
+  "OperationDefaults": {
+    "$defs": {
+      "DefaultOption": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "pattern": "^c_[a-f0-9]{32}_[a-f0-9]{16}$",
+            "title": "Key",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "name",
+          "available"
+        ],
+        "title": "DefaultOption",
+        "type": "object"
+      },
+      "ModeChoices": {
+        "additionalProperties": false,
+        "properties": {
+          "selected": {
+            "items": {
+              "pattern": "^c_[a-f0-9]{32}_[a-f0-9]{16}$",
+              "type": "string"
+            },
+            "title": "Selected",
+            "type": "array"
+          },
+          "unavailable": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Unavailable",
+            "type": "array"
+          },
+          "remaining": {
+            "maximum": 50,
+            "minimum": 0,
+            "title": "Remaining",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "selected",
+          "unavailable",
+          "remaining"
+        ],
+        "title": "ModeChoices",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "connection_id": {
+        "format": "uuid",
+        "title": "Connection Id",
+        "type": "string"
+      },
+      "asset_revision": {
+        "title": "Asset Revision",
+        "type": "integer"
+      },
+      "revision": {
+        "title": "Revision",
+        "type": "integer"
+      },
+      "reason": {
+        "enum": [
+          "unset",
+          "legacy",
+          "inactive",
+          "renewed",
+          "saved"
+        ],
+        "title": "Reason",
+        "type": "string"
+      },
+      "basis": {
+        "pattern": "^[a-f0-9]{64}$",
+        "title": "Basis",
+        "type": "string"
+      },
+      "options": {
+        "items": {
+          "$ref": "#/$defs/DefaultOption"
+        },
+        "title": "Options",
+        "type": "array"
+      },
+      "chat": {
+        "$ref": "#/$defs/ModeChoices"
+      },
+      "work": {
+        "$ref": "#/$defs/ModeChoices"
+      }
+    },
+    "required": [
+      "connection_id",
+      "asset_revision",
+      "revision",
+      "reason",
+      "basis",
+      "options",
+      "chat",
+      "work"
+    ],
+    "title": "OperationDefaults",
+    "type": "object"
+  },
+  "DefaultChange": {
+    "additionalProperties": false,
+    "properties": {
+      "operation_id": {
+        "format": "uuid",
+        "title": "Operation Id",
+        "type": "string"
+      },
+      "revision": {
+        "minimum": 0,
+        "title": "Revision",
+        "type": "integer"
+      },
+      "asset_revision": {
+        "minimum": 1,
+        "title": "Asset Revision",
+        "type": "integer"
+      },
+      "basis": {
+        "pattern": "^[a-f0-9]{64}$",
+        "title": "Basis",
+        "type": "string"
+      },
+      "chat": {
+        "items": {
+          "pattern": "^c_[a-f0-9]{32}_[a-f0-9]{16}$",
+          "type": "string"
+        },
+        "maxItems": 50,
+        "title": "Chat",
+        "type": "array"
+      },
+      "work": {
+        "items": {
+          "pattern": "^c_[a-f0-9]{32}_[a-f0-9]{16}$",
+          "type": "string"
+        },
+        "maxItems": 50,
+        "title": "Work",
+        "type": "array"
+      }
+    },
+    "required": [
+      "operation_id",
+      "revision",
+      "asset_revision",
+      "basis",
+      "chat",
+      "work"
+    ],
+    "title": "DefaultChange",
+    "type": "object"
+  },
+  "DefaultReceipt": {
+    "additionalProperties": false,
+    "properties": {
+      "connection_id": {
+        "format": "uuid",
+        "title": "Connection Id",
+        "type": "string"
+      },
+      "revision": {
+        "title": "Revision",
+        "type": "integer"
+      },
+      "operation_id": {
+        "format": "uuid",
+        "title": "Operation Id",
+        "type": "string"
+      }
+    },
+    "required": [
+      "connection_id",
+      "revision",
+      "operation_id"
+    ],
+    "title": "DefaultReceipt",
     "type": "object"
   },
   "ActionDecision": {
@@ -3244,10 +3440,6 @@
         "title": "Status",
         "type": "string"
       },
-      "default_selected": {
-        "title": "Default Selected",
-        "type": "boolean"
-      },
       "detail": {
         "anyOf": [
           {
@@ -3276,7 +3468,6 @@
       "name",
       "revision",
       "status",
-      "default_selected",
       "detail",
       "created_at",
       "updated_at"
@@ -3320,10 +3511,6 @@
             "title": "Status",
             "type": "string"
           },
-          "default_selected": {
-            "title": "Default Selected",
-            "type": "boolean"
-          },
           "detail": {
             "anyOf": [
               {
@@ -3352,7 +3539,6 @@
           "name",
           "revision",
           "status",
-          "default_selected",
           "detail",
           "created_at",
           "updated_at"
@@ -3992,10 +4178,6 @@
             "title": "Status",
             "type": "string"
           },
-          "default_selected": {
-            "title": "Default Selected",
-            "type": "boolean"
-          },
           "detail": {
             "anyOf": [
               {
@@ -4024,7 +4206,6 @@
           "name",
           "revision",
           "status",
-          "default_selected",
           "detail",
           "created_at",
           "updated_at"

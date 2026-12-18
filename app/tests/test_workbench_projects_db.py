@@ -1096,9 +1096,9 @@ async def test_work_conversion_keeps_only_reviewed_tools_and_rechecks_withdrawal
                     revision=selection["revision"], tools=[key], purpose="Review"
                 ),
             )
-        await caps.action(
-            OWNER, asset["id"], AssetAction(revision=1, action="default_on")
-        )
+        from operation_defaults_fixture import choose_defaults
+
+        await choose_defaults(caps, OWNER, asset)
         change = WorkConversion(repo, FakeAgent({"type": "dir"}), caps)
         assert (await change.preview(third, OWNER, target)).capabilities == []
         review = await change.preview(first, OWNER, target)

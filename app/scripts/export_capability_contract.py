@@ -42,6 +42,11 @@ from app.domain.workbench.formal_method_calls import (  # noqa: E402
     FormalMethodInvocation,
     FormalMethodInvocations,
 )
+from app.domain.workbench.operation_defaults import (  # noqa: E402
+    DefaultChange,
+    DefaultReceipt,
+    OperationDefaults,
+)
 from app.domain.workbench.read_approvals import (  # noqa: E402
     ReadApproval,
     ReadWithdrawal,
@@ -87,6 +92,9 @@ models = (
     SelectionPut,
     DiscoverySettings,
     DiscoveryUpdate,
+    OperationDefaults,
+    DefaultChange,
+    DefaultReceipt,
     ActionDecision,
     ReadApproval,
     ReadWithdrawal,
@@ -134,7 +142,6 @@ asset = {
     "name": "Office mail",
     "revision": 1,
     "status": "active",
-    "default_selected": False,
     "detail": {
         "url": "https://tools.example.test/mcp",
         "account_label": "office@example.test",
@@ -152,7 +159,6 @@ skill = {
     "name": "notice",
     "revision": 1,
     "status": "active",
-    "default_selected": False,
     "detail": {
         "description": "Write a notice",
         "version": "1",

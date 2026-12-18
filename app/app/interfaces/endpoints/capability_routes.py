@@ -24,6 +24,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationErro
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.workbench import (
+    operation_defaults,
     resource_catalog,
     resource_grants,
     resource_handoffs,
@@ -92,6 +93,11 @@ from app.domain.workbench.formal_method_calls import (
 )
 from app.domain.workbench.formal_method_generated import MethodRef
 from app.domain.workbench.method_search import DirectoryBrowse, PlanningQuery
+from app.domain.workbench.operation_defaults import (
+    DefaultChange,
+    DefaultReceipt,
+    OperationDefaults,
+)
 from app.domain.workbench.read_approvals import (
     ReadApproval,
     ReadWithdrawal,
@@ -617,6 +623,44 @@ async def external_receipt(
         return await ExternalHistory(svc).act(
             _actor(user), str(connection_id), str(call_id), body
         )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.get(
+    "/workbench/method-skill-center/connections/{asset_id}/defaults",
+    response_model=OperationDefaults,
+)
+async def view_connection_defaults(
+    asset_id: UUID,
+    response: Response,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    """The connection panel edits a single account with separate chat and work columns."""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        view, _, _ = await operation_defaults.inspect(svc, _actor(user), asset_id)
+        return view
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.put(
+    "/workbench/method-skill-center/connections/{asset_id}/defaults",
+    response_model=DefaultReceipt,
+)
+async def save_connection_defaults(
+    asset_id: UUID,
+    body: DefaultChange,
+    response: Response,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    """Store exactly the reviewed operations. Existing selections are immutable here."""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await operation_defaults.save(svc, _actor(user), asset_id, body)
     except WorkbenchError as exc:
         raise _http(exc) from exc
 

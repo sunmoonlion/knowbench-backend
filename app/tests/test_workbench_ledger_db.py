@@ -99,10 +99,16 @@ OTHER = str(uuid.uuid4())
 
 
 async def seed(
-    factory, *, kind="work", owner=OWNER, root="/home/u/research/proj", device_id=None
+    factory,
+    *,
+    kind="work",
+    owner=OWNER,
+    root="/home/u/research/proj",
+    device_id=None,
+    operations=(),
 ):
     async with factory() as s:
-        repo = WorkbenchRepository(s)
+        repo = WorkbenchRepository(s, operations=operations)
         async with repo.transaction():
             env = await repo.register_environment(
                 owner_actor_id=owner,
@@ -590,7 +596,9 @@ async def test_stale_error_after_resume(db):
             "task_id"
         ]
         async with repo.transaction():
-            await repo.create_duty(origin, {}, period)
+            await repo.create_duty(
+                origin, {"match_budget": {"limit": "1", "currency": "CNY"}}, period
+            )
             await repo.approve_duty_output(origin, {"sample": True})
         (observed,) = await repo.due_duties(period)
         before = await repo.duty(origin)

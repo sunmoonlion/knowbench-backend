@@ -12,6 +12,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.workbench.capabilities import DiscoverySettings, default_selection
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
+from app.domain.workbench.operation_defaults import initial_operations
+from app.domain.workbench.tool_operations import OperationCatalog
+from app.infrastructure.workbench.operation_defaults import DefaultRepository
 
 # Both approval routes read the same original decision. Expose no answer token,
 # free text, native binding or vendor result through this projection.
@@ -86,7 +89,8 @@ def row(value):
     return result
 
 
-class CapabilityRepositoryMixin:
+class CapabilityRepositoryMixin(DefaultRepository):
+    default_catalog: OperationCatalog
     session: AsyncSession
     transaction: Callable[[], AbstractAsyncContextManager[Any]]
     get_session: Callable[..., Awaitable[dict[str, Any]]]
@@ -168,7 +172,7 @@ class CapabilityRepositoryMixin:
         rows = (
             await self.session.execute(
                 text(
-                    "SELECT id,owner_actor_id,kind,name,revision,status,default_selected,"
+                    "SELECT id,owner_actor_id,kind,name,revision,status,"
                     "detail,created_at,updated_at FROM workbench_capability_assets "
                     "WHERE owner_actor_id=:o ORDER BY id"
                     + (" FOR UPDATE" if lock else "")
@@ -270,7 +274,7 @@ class CapabilityRepositoryMixin:
             (
                 await self.session.execute(
                     text("""UPDATE workbench_capability_assets
-          SET revision=revision+1,status=:status,default_selected=CASE WHEN :status = 'active' AND status = 'active' THEN default_selected ELSE false END,detail=cast(:detail as jsonb),secret=:secret,updated_at=now()
+          SET revision=revision+1,status=:status,detail=cast(:detail as jsonb),secret=:secret,updated_at=now()
           WHERE id=:id AND owner_actor_id=:o AND revision=:revision RETURNING *"""),
                     dict(
                         id=asset_id,
@@ -287,24 +291,10 @@ class CapabilityRepositoryMixin:
         )
         if not result:
             raise StaleStateVersion("capability changed; reload before saving")
-        return row(result)
-
-    async def capability_default(self, owner, asset_id, revision, enabled):
-        result = (
-            (
-                await self.session.execute(
-                    text("""UPDATE workbench_capability_assets
-            SET default_selected=:v, updated_at=now()
-            WHERE owner_actor_id=:o AND id=:id AND revision=:r RETURNING *"""),
-                    {"o": owner, "id": asset_id, "r": revision, "v": enabled},
-                )
-            )
-            .mappings()
-            .first()
-        )
-        if not result:
-            raise StaleStateVersion("capability changed; reload before saving")
-        return row(result)
+        updated = row(result)
+        if status != "active":
+            await self.clear_connection_defaults(owner, updated, "inactive")
+        return updated
 
     async def discovery_settings(self, owner):
         row = (
@@ -369,7 +359,12 @@ class CapabilityRepositoryMixin:
 
     async def capability_initialize(self, owner, session_id, kind):
         settings = await self.discovery_settings(owner)
-        detail = default_selection(await self.capability_assets(owner), kind, settings)
+        records = (
+            await self.connection_defaults(owner) if kind in ("chat", "work") else {}
+        )
+        assets = await self.capability_assets(owner) if kind in ("chat", "work") else []
+        operations = initial_operations(self.default_catalog, assets, records, kind)
+        detail = default_selection(assets, kind, settings, operations)
         await self.session.execute(
             text("""INSERT INTO workbench_capability_selections
             (session_id,owner_actor_id,detail) VALUES (:s,:o,cast(:d as jsonb))"""),

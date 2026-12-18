@@ -204,18 +204,26 @@ def build_output_writer(session_factory: async_sessionmaker[AsyncSession], setti
 
 def workbench_store(session: AsyncSession) -> WorkbenchStore:
     """用调用方已有的数据库会话开一本账（网页接口的每个请求一个会话）。"""
-    return WorkbenchRepository(session)
+    return WorkbenchRepository(
+        session, operations=get_settings().workbench_capability_operations
+    )
 
 
 def web_workbench_store(session: AsyncSession) -> WorkbenchStore:
     """Browser surface excludes knowlab test objects; runtime keeps the full ledger."""
-    return WorkbenchRepository(session, browser_view=True)
+    return WorkbenchRepository(
+        session,
+        browser_view=True,
+        operations=get_settings().workbench_capability_operations,
+    )
 
 
 def workbench_stores(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> WorkbenchStores:
-    return SqlWorkbenchStores(session_factory)
+    return SqlWorkbenchStores(
+        session_factory, operations=get_settings().workbench_capability_operations
+    )
 
 
 def app_server_connector() -> AppServerConnector:

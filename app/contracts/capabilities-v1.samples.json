@@ -5,7 +5,6 @@
     "name": "Office mail",
     "revision": 1,
     "status": "active",
-    "default_selected": false,
     "detail": {
       "url": "https://tools.example.test/mcp",
       "account_label": "office@example.test",
@@ -98,7 +97,6 @@
         "name": "notice",
         "revision": 1,
         "status": "active",
-        "default_selected": false,
         "detail": {
           "description": "Write a notice",
           "version": "1",
@@ -910,7 +908,6 @@
         "name": "notice",
         "revision": 1,
         "status": "active",
-        "default_selected": false,
         "detail": {
           "source": null,
           "description": "Write a notice",
@@ -1242,7 +1239,6 @@
         "name": "notice",
         "revision": 1,
         "status": "active",
-        "default_selected": false,
         "detail": {
           "source": null,
           "description": "Write a notice",

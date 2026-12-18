@@ -578,7 +578,12 @@ class WorkbenchRepository(
     AuthorizationRepositoryMixin,
     FormalMethodRepositoryMixin,
 ):
-    def __init__(self, session: AsyncSession, *, browser_view: bool = False):
+    def __init__(
+        self, session: AsyncSession, *, browser_view: bool = False, operations=()
+    ):
+        from app.domain.workbench.tool_operations import OperationCatalog
+
+        self.default_catalog = OperationCatalog(operations)
         self.session = session
         self.browser_view = browser_view
         self._depth = 0
@@ -1151,7 +1156,11 @@ class WorkbenchRepository(
                 "origin": origin,
             },
         )
-        await self.capability_initialize(owner_actor_id, sid, kind)
+        await self.capability_initialize(
+            owner_actor_id,
+            sid,
+            kind if origin in (None, "direct_answer") else "internal",
+        )
         return sid
 
     async def attach_session_project(self, session_id: str, *, project_id: str) -> None:
@@ -5572,10 +5581,13 @@ class WorkbenchRepository(
 class SqlWorkbenchStores:
     """端口 `WorkbenchStores` 的实现：每个工作单元一个数据库会话、一个仓储。"""
 
-    def __init__(self, session_factory: async_sessionmaker[AsyncSession]):
+    def __init__(
+        self, session_factory: async_sessionmaker[AsyncSession], *, operations=()
+    ):
         self._sessions = session_factory
+        self._operations = operations
 
     @asynccontextmanager
     async def __call__(self):
         async with self._sessions() as session:
-            yield WorkbenchRepository(session)
+            yield WorkbenchRepository(session, operations=self._operations)

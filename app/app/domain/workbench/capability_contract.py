@@ -77,7 +77,6 @@ class Asset(Strict):
     name: str
     revision: int
     status: Literal["active", "disabled", "disconnected", "reauth_required"]
-    default_selected: bool
     detail: ConnectionDetail | SkillDetail
     created_at: datetime
     updated_at: datetime

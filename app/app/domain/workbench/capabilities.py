@@ -76,8 +76,6 @@ class AssetAction(Strict):
         "enable",
         "disable",
         "disconnect",
-        "default_on",
-        "default_off",
         "refresh",
         "remove",
     ]
@@ -214,24 +212,10 @@ def public_asset(asset: dict) -> dict:
 
 
 def default_selection(
-    assets: list[dict], kind: str, settings: DiscoverySettings
+    assets: list[dict], kind: str, settings: DiscoverySettings, operations
 ) -> dict:
     """Freeze defaults once, when the conversation is created."""
-    chosen = [
-        a
-        for a in assets
-        if kind in ("chat", "work")
-        and a["kind"] == "connection"
-        and a["status"] == "active"
-        and a["default_selected"]
-        and not external_account(a)
-    ]
-    tools = [
-        tool_key(a["id"], t["name"])
-        for a in chosen
-        if a["kind"] == "connection"
-        for t in a["detail"].get("tools", [])
-    ][:50]
+    tools, bindings, issues = operations
     discover = (kind == "chat" and settings.chat) or (kind == "work" and settings.work)
     skills = {
         a["id"]: skill_snapshot(a)
@@ -244,6 +228,6 @@ def default_selection(
         "skill_snapshot": skills,
         "skill_mode": "auto" if discover else "explicit",
         "purpose": "",
-        "bindings": {a["id"]: a["revision"] for a in chosen}
-        | {k: v["revision"] for k, v in skills.items()},
+        "default_issues": issues,
+        "bindings": bindings | {k: v["revision"] for k, v in skills.items()},
     }
