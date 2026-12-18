@@ -385,13 +385,27 @@
         "type": "string"
       },
       "service_id": {
-        "format": "uuid",
-        "title": "Service Id",
-        "type": "string"
+        "anyOf": [
+          {
+            "format": "uuid",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Service Id"
       },
       "service_revision": {
-        "title": "Service Revision",
-        "type": "integer"
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Service Revision"
       },
       "service_name": {
         "title": "Service Name",
@@ -404,9 +418,70 @@
       "auth": {
         "enum": [
           "bearer",
-          "none"
+          "none",
+          "oauth"
         ],
         "title": "Auth",
+        "type": "string"
+      },
+      "provider_id": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Provider Id"
+      },
+      "expires_at": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Expires At"
+      },
+      "requested": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Requested"
+      },
+      "granted": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Granted"
+      },
+      "revocation": {
+        "enum": [
+          "none",
+          "manual",
+          "confirmed"
+        ],
+        "title": "Revocation",
         "type": "string"
       },
       "target_id": {
@@ -447,6 +522,13 @@
       "status": {
         "enum": [
           "checking",
+          "authorizing",
+          "exchanging",
+          "granted",
+          "expired",
+          "cancelled",
+          "denied",
+          "external_unconfirmed",
           "discovering",
           "unknown",
           "connected",
@@ -519,6 +601,11 @@
       "service_name",
       "connection_name",
       "auth",
+      "provider_id",
+      "expires_at",
+      "requested",
+      "granted",
+      "revocation",
       "target_id",
       "target_revision",
       "handoff_id",
@@ -543,13 +630,27 @@
             "type": "string"
           },
           "service_id": {
-            "format": "uuid",
-            "title": "Service Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Id"
           },
           "service_revision": {
-            "title": "Service Revision",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Revision"
           },
           "service_name": {
             "title": "Service Name",
@@ -562,9 +663,70 @@
           "auth": {
             "enum": [
               "bearer",
-              "none"
+              "none",
+              "oauth"
             ],
             "title": "Auth",
+            "type": "string"
+          },
+          "provider_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Id"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "requested": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested"
+          },
+          "granted": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Granted"
+          },
+          "revocation": {
+            "enum": [
+              "none",
+              "manual",
+              "confirmed"
+            ],
+            "title": "Revocation",
             "type": "string"
           },
           "target_id": {
@@ -605,6 +767,13 @@
           "status": {
             "enum": [
               "checking",
+              "authorizing",
+              "exchanging",
+              "granted",
+              "expired",
+              "cancelled",
+              "denied",
+              "external_unconfirmed",
               "discovering",
               "unknown",
               "connected",
@@ -677,6 +846,11 @@
           "service_name",
           "connection_name",
           "auth",
+          "provider_id",
+          "expires_at",
+          "requested",
+          "granted",
+          "revocation",
           "target_id",
           "target_revision",
           "handoff_id",
@@ -795,6 +969,16 @@
   "OAuthStart": {
     "additionalProperties": false,
     "properties": {
+      "operation_id": {
+        "format": "uuid",
+        "title": "Operation Id",
+        "type": "string"
+      },
+      "basis_digest": {
+        "pattern": "^[a-f0-9]{64}$",
+        "title": "Basis Digest",
+        "type": "string"
+      },
       "service_id": {
         "format": "uuid",
         "title": "Service Id",
@@ -862,6 +1046,8 @@
       }
     },
     "required": [
+      "operation_id",
+      "basis_digest",
       "service_id",
       "service_revision",
       "name"
@@ -1051,6 +1237,18 @@
     },
     "additionalProperties": false,
     "properties": {
+      "authorization_id": {
+        "anyOf": [
+          {
+            "format": "uuid",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Authorization Id"
+      },
       "reference": {
         "format": "uuid",
         "title": "Reference",
@@ -1130,6 +1328,7 @@
       }
     },
     "required": [
+      "authorization_id",
       "reference",
       "kind",
       "expires_at",
@@ -4808,6 +5007,43 @@
         "title": "Asset",
         "type": "object"
       },
+      "AuthorizationTerms": {
+        "additionalProperties": false,
+        "properties": {
+          "provider_id": {
+            "title": "Provider Id",
+            "type": "string"
+          },
+          "scopes": {
+            "items": {
+              "pattern": "^[\\x21\\x23-\\x5B\\x5D-\\x7E]{1,128}$",
+              "type": "string"
+            },
+            "title": "Scopes",
+            "type": "array"
+          },
+          "required": {
+            "items": {
+              "pattern": "^[\\x21\\x23-\\x5B\\x5D-\\x7E]{1,128}$",
+              "type": "string"
+            },
+            "title": "Required",
+            "type": "array"
+          },
+          "basis_digest": {
+            "title": "Basis Digest",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider_id",
+          "scopes",
+          "required",
+          "basis_digest"
+        ],
+        "title": "AuthorizationTerms",
+        "type": "object"
+      },
       "ConnectionDetail": {
         "additionalProperties": false,
         "properties": {
@@ -5454,6 +5690,16 @@
       "Service": {
         "additionalProperties": false,
         "properties": {
+          "authorization": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/AuthorizationTerms"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "service_id": {
             "format": "uuid",
             "title": "Service Id",
@@ -5505,6 +5751,7 @@
           }
         },
         "required": [
+          "authorization",
           "service_id",
           "revision",
           "name",
@@ -5706,6 +5953,16 @@
     },
     "additionalProperties": false,
     "properties": {
+      "authorization": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/AuthorizationTerms"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
       "refresh": {
         "anyOf": [
           {
@@ -5789,6 +6046,7 @@
       }
     },
     "required": [
+      "authorization",
       "operation_evidence",
       "asset",
       "services",

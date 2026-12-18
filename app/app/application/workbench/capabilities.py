@@ -275,6 +275,7 @@ class Capabilities:
                         purpose=s.purpose,
                         authentication=auth,
                         verifies_bearer=bool(s.account_url),
+                        authorization=self.oauth.terms(s.provider_id),
                         accounts=[],
                         protocol="mcp",
                     )
@@ -346,6 +347,11 @@ class Capabilities:
             )
         return {
             "asset": asset,
+            "authorization": self.oauth.terms(
+                (selected["detail"].get("oauth") or {}).get("provider_id")
+            )
+            if selected
+            else None,
             "affected_sessions": affected,
             "operation_evidence": operation_evidence(self.operations, asset, selected),
             "refresh": summary(selected),

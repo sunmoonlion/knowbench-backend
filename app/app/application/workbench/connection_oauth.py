@@ -7,21 +7,24 @@ import json
 import secrets
 from datetime import UTC, datetime, timedelta
 from urllib.parse import urlencode, urlsplit
-from uuid import uuid4
 
 from cryptography.fernet import InvalidToken
 
 from app.application.workbench.call_policy import send_mcp
+from app.application.workbench.connection_setup import save_account
+from app.application.workbench.mcp_refresh import discover_account
+from app.application.workbench.resource_handoffs import require_open
 from app.application.workbench.tool_registry import mcp_catalog
 from app.domain.workbench.capabilities import (
     CapabilityAuthOutcomeUnknown,
     CapabilityError,
     CapabilityReauthRequired,
+    DifferentAccount,
     digest,
-    external_account,
     require_open_protocol,
 )
 from app.domain.workbench.connection_credentials import seal, unseal
+from app.domain.workbench.errors import StaleStateVersion, WorkbenchError
 
 
 class ConnectionOAuth:
@@ -78,59 +81,109 @@ class ConnectionOAuth:
         except CapabilityError:
             return None
 
+    def terms(self, provider_id):
+        provider = self.providers.get(provider_id)
+        if not provider or provider.protocol != "mcp" or self.cipher is None:
+            return None
+        required = {
+            scope for scopes in provider.tool_scopes.values() for scope in scopes
+        }
+        return dict(
+            provider_id=provider_id,
+            scopes=list(provider.scopes),
+            required=sorted(required),
+            basis_digest=provider.binding(),
+        )
+
+    async def _target(self, owner, p, spec, uid, revision, expected=None):
+        if not uid:
+            return None
+        asset = await self.repo.capability_asset(owner, str(uid), lock=True)
+        info = asset["detail"].get("oauth") or {}
+        if (
+            asset["kind"] != "connection"
+            or asset["detail"].get("service_id") != str(spec.service_id)
+            or asset["detail"].get("service_revision") != spec.revision
+            or info.get("protocol") != p.protocol
+            or info.get("provider_id") != p.provider_id
+            or info.get("issuer") != p.issuer
+            or asset["detail"]["url"] != p.service_url
+            or asset["status"] not in ("active", "reauth_required")
+            or asset["revision"] != revision
+            or not info.get("account_id")
+            or expected
+            and expected != info["account_id"]
+        ):
+            raise StaleStateVersion("Check the original account and revision")
+        return asset
+
+    async def _close(self, owner, tx, status, *, previous="authorizing"):
+        await self.repo.move_setup(owner, tx["operation_id"], status, previous=previous)
+        route = (
+            "unknown" if status in ("unknown", "external_unconfirmed") else "cancelled"
+        )
+        await self.repo.advance_handoff(owner, tx["handoff_id"], "authorizing", route)
+
+    async def cancel(self, owner, op):
+        async with self.repo.transaction(independent=True):
+            row = await self.repo.locked_authorization(owner, operation=op)
+            if row.status == "authorizing":
+                await self.repo.consume_verifier(owner, op, None)
+                await self._close(owner, row, "expired" if row.expired else "cancelled")
+            return await self.repo.setup_result(owner, op)
+
     async def start(self, owner, body):
-        spec = (await self.repo.personal_mcp_services(owner)).get(body.service_id)
-        if not spec or not spec.provider_id or spec.revision != body.service_revision:
-            raise CapabilityError("This service is unavailable or has changed")
-        p = self.provider(spec.provider_id)
-        require_open_protocol(p.protocol)
-        if p.service_url != spec.url:
-            raise CapabilityError("The provider configuration changed")
-        verifier, state = secrets.token_urlsafe(48), secrets.token_urlsafe(32)
         origin = urlsplit(self.origin)
         if origin.scheme != "https" and not (
             origin.scheme == "http"
             and origin.hostname in ("localhost", "127.0.0.1", "::1")
         ):
             raise CapabilityError("The registered web callback requires HTTPS")
-        redirect = self.callback(p)
-        context = {
-            **body.model_dump(mode="json"),
-            "binding": p.binding(),
-            "redirect": redirect,
-        }
-        async with self.repo.transaction():
-            if body.handoff_id:
-                from app.application.workbench.resource_handoffs import require_open
-
-                await require_open(self.service, owner, body.handoff_id, "mcp")
-                await self.repo.advance_handoff(
-                    owner, body.handoff_id, "open", "authorizing"
+        request = digest(body.model_dump(mode="json"))
+        op = body.operation_id
+        async with self.repo.transaction(independent=True):
+            if await self.repo.prior_setup(owner, op, claim=request):
+                raise StaleStateVersion("Check the original authorization result")
+            for overdue in await self.repo.overdue_authorizations(owner):
+                await self.repo.consume_verifier(owner, overdue.operation_id, None)
+                await self._close(owner, overdue, "expired")
+            await require_open(self.service, owner, body.handoff_id, "mcp")
+            spec = (await self.repo.personal_mcp_services(owner, lock=True)).get(
+                body.service_id
+            )
+            if (
+                not spec
+                or not spec.provider_id
+                or "oauth" not in spec.authentication
+                or spec.revision != body.service_revision
+            ):
+                raise CapabilityError("This service is unavailable or has changed")
+            p = self.provider(spec.provider_id)
+            require_open_protocol(p.protocol)
+            if p.service_url != spec.url or p.binding() != body.basis_digest:
+                raise CapabilityError(
+                    "Review the current provider and requested scopes"
                 )
-            if body.connection_id:
-                asset = await self.repo.capability_asset(
-                    owner, str(body.connection_id), lock=True
-                )
-                info = asset["detail"].get("oauth") or {}
-                if (
-                    asset["detail"].get("service_id") != str(body.service_id)
-                    or asset["detail"].get("service_revision") != body.service_revision
-                    or info.get("protocol") != p.protocol
-                    or info.get("provider_id") != p.provider_id
-                    or info.get("issuer") != p.issuer
-                    or asset["detail"]["url"] != p.service_url
-                    or asset["status"] not in ("active", "reauth_required")
-                    or asset["revision"] != body.revision
-                ):
-                    raise CapabilityError("The connection has changed")
-            await self._service(owner, p, context, lock=True)
-            await self.repo.start_connection_oauth(
+            asset = await self._target(
+                owner, p, spec, body.connection_id, body.revision
+            )
+            verifier, state = secrets.token_urlsafe(48), secrets.token_urlsafe(32)
+            redirect = self.callback(p)
+            await self.repo.begin_setup(
                 owner,
-                p.provider_id,
-                digest(state),
-                self.encrypt(verifier),
-                context,
-                self.now() + timedelta(minutes=10),
+                op,
+                request,
+                spec,
+                "oauth",
+                body.handoff_id,
+                asset,
+                asset["name"] if asset else body.name.strip(),
+            )
+            await self.repo.register_authorization(
+                owner, body, p, digest(state), self.encrypt(verifier), redirect
+            )
+            await self.repo.advance_handoff(
+                owner, body.handoff_id, "open", "authorizing"
             )
         challenge = (
             base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
@@ -227,183 +280,199 @@ class ConnectionOAuth:
             p.service_url, allowed(tools), protocol=p.protocol
         ).descriptors()
 
-    def _destination(self, ctx, status, asset_id=None):
+    def _destination(self, tx, asset_id=None):
         query = {"kind": "mcp"}
-        if ctx.get("handoff_id"):
-            query["handoff"] = str(ctx["handoff_id"])
+        if tx.handoff_id:
+            query["handoff"] = str(tx.handoff_id)
         if asset_id:
             query["asset"] = str(asset_id)
-        if status != "completed":
-            query["authorization"] = "incomplete" if status == "cancelled" else "check"
-        return f"{self.origin}/{ctx['locale']}/workbench/methods?" + urlencode(query)
+        query["operation"] = str(tx.operation_id)
+        return f"{self.origin}/{tx.locale}/workbench/methods?" + urlencode(query)
 
-    async def finish(self, owner, provider_id, state, issuer, code, denied):
-        p = self.provider(provider_id)
-        require_open_protocol(p.protocol)
-        state_hash = digest(state)
-        fingerprint = digest([issuer, code, denied])
-        async with self.repo.transaction():
-            tx = await self.repo.consume_connection_oauth(
-                owner, provider_id, state_hash
-            )
-            if tx is None:
-                receipt = await self.repo.oauth_receipt(
-                    owner, provider_id, state_hash, fingerprint
-                )
-                if not receipt:
-                    raise CapabilityError(
-                        "The authorization has expired or was already used"
-                    )
-                return self._destination(
-                    receipt, receipt["status"], receipt["asset_id"]
-                )
-            ctx = tx["context"]
-            await self.repo.claim_oauth_callback(
-                owner, provider_id, state_hash, ctx, fingerprint
-            )
-        try:
-            if (
-                issuer is not None
-                and issuer != p.issuer
-                or p.binding() != ctx["binding"]
-                or self.callback(p) != ctx["redirect"]
-            ):
-                raise CapabilityError("The authorization did not complete")
-            if denied:
-                async with self.repo.transaction():
-                    await self.repo.record_oauth_result(owner, state_hash, "cancelled")
-                return self._destination(ctx, "cancelled")
-            if not code:
-                raise CapabilityError("The authorization did not complete")
-            return await self._exchange(owner, p, state, code, tx)
-        except Exception:
-            async with self.repo.transaction():
-                await self.repo.record_oauth_result(owner, state_hash, "unknown")
-            raise
-
-    async def _service(self, owner, p, ctx, *, lock=False):
-        return await self.service.require_service(
+    async def _current(self, owner, p, tx):
+        spec = await self.service.require_service(
             owner,
             dict(
                 url=p.service_url,
                 auth="oauth",
                 oauth=dict(provider_id=p.provider_id),
-                service_id=ctx.get("service_id"),
-                service_revision=ctx.get("service_revision"),
+                service_id=tx.service_id,
+                service_revision=tx.service_revision,
             ),
-            lock=lock,
+            lock=True,
         )
+        target = await self._target(
+            owner, p, spec, tx.target_id, tx.target_revision, tx.expected_subject
+        )
+        return spec, target
 
-    async def _exchange(self, owner, p, state, code, tx):
-        ctx = tx["context"]
-        spec = await self._service(owner, p, ctx)
-        if ctx["connection_id"]:
-            async with self.repo.transaction():
-                target = await self.repo.capability_asset(owner, ctx["connection_id"])
-                if (
-                    external_account(target)
-                    or target["revision"] != ctx["revision"]
-                    or target["status"] == "disconnected"
+    async def finish(
+        self, owner, provider_id, state, issuer, code, denied, *, provider_failure=False
+    ):
+        if provider_id in self.providers:
+            require_open_protocol(self.providers[provider_id].protocol)
+        fingerprint = digest([issuer, code, denied])
+        async with self.repo.transaction(independent=True):
+            tx = await self.repo.locked_authorization(
+                owner, state=digest(state), provider=provider_id
+            )
+            if tx.status != "authorizing":
+                if tx.callback_digest != fingerprint and not (
+                    tx.callback_digest is None and tx.status in ("cancelled", "expired")
                 ):
-                    raise CapabilityError("The connection changed before authorization")
-        response = await self.transport.token(
-            p,
-            {
-                "grant_type": "authorization_code",
-                "code": code,
-                "redirect_uri": ctx["redirect"],
-                "code_verifier": self.decrypt(tx["verifier"]),
-            },
-        )
-        creds, scopes = self.tokens(response, p.scopes)
-        try:
-            subject, label = await self.identity(p, creds["access"])
-            if (
-                ctx["connection_id"]
-                and target["detail"]["oauth"]["account_id"] != subject
-            ):
-                await self.revoke(p, creds)
-                raise CapabilityError("Use a new connection for a different account")
-            descriptors = await self.tools(p, creds["access"], scopes)
-        except Exception:
-            if not ctx["connection_id"]:
-                await self.revoke(p, creds)
-            raise
-        detail = {
-            **spec.binding(),
-            "url": p.service_url,
-            "account_label": label,
-            "auth": "oauth",
-            "tools": descriptors,
-            "checked_at": self.now().isoformat(),
-            "oauth": {
-                "provider_id": p.provider_id,
-                "protocol": p.protocol,
-                "issuer": p.issuer,
-                "account_id": subject,
-                "scopes": scopes,
-            },
-        }
-        creds["binding"] = p.binding()
-        asset_id = ctx["connection_id"] or str(uuid4())
-        changed = False
-        saved = None
-        try:
-            async with self.repo.transaction():
-                await self._service(owner, p, ctx, lock=True)
-                if ctx["connection_id"]:
-                    asset = await self.repo.capability_asset(
-                        owner, ctx["connection_id"], lock=True
+                    raise CapabilityError("Check the original authorization response")
+                return self._destination(tx, tx.connection_id)
+            op = tx.operation_id
+            await self.repo.consume_verifier(owner, op, fingerprint)
+            if tx.expired:
+                await self._close(owner, tx, "expired")
+                return self._destination(tx)
+            try:
+                p = self.provider(provider_id)
+                require_open_protocol(p.protocol)
+                if (
+                    issuer is not None
+                    and issuer != p.issuer
+                    or tx.binding != p.binding()
+                    or tx.redirect_uri != self.callback(p)
+                    or tx.requested is not None
+                    and list(p.scopes) != tx.requested
+                ):
+                    raise CapabilityError("Review provider settings")
+                if denied or not code:
+                    await self._close(
+                        owner,
+                        tx,
+                        "unavailable"
+                        if provider_failure
+                        else "denied"
+                        if denied
+                        else "rejected",
                     )
-                    changed = (
-                        asset["revision"] != ctx["revision"]
-                        or asset["status"] == "disconnected"
-                    )
-                    if not changed:
-                        saved = await self.repo.capability_update(
-                            owner,
-                            asset["id"],
-                            asset["revision"],
-                            status="active",
-                            detail=detail,
-                            credential=seal(
-                                self.cipher, owner, asset_id, detail, creds
-                            ),
-                        )
-                else:
-                    saved = await self.repo.capability_insert(
-                        {
-                            "id": asset_id,
-                            "owner_actor_id": owner,
-                            "kind": "connection",
-                            "name": ctx["name"],
-                            "status": "active",
-                            "detail": detail,
-                            "request_id": "oauth:" + digest(state),
-                            "request_digest": digest(ctx),
-                        },
-                        credential=seal(self.cipher, owner, asset_id, detail, creds),
-                    )
-                if saved is not None:
-                    await self.repo.record_oauth_result(
-                        owner, digest(state), "completed", saved
-                    )
-        except Exception:
-            if not ctx["connection_id"]:
-                from app.domain.workbench.errors import NotFound
+                    return self._destination(tx)
+                spec, _ = await self._current(owner, p, tx)
+                verifier = self.decrypt(tx.verifier)
+            except WorkbenchError as error:
+                await self._close(
+                    owner,
+                    tx,
+                    "changed"
+                    if isinstance(error, StaleStateVersion)
+                    else "unavailable",
+                )
+                return self._destination(tx)
+            await self.repo.move_setup(owner, op, "exchanging", previous="authorizing")
 
-                # A lost commit acknowledgement may leave a usable connection.
-                try:
-                    async with self.repo.transaction():
-                        await self.repo.capability_asset(owner, asset_id)
-                except NotFound:
-                    await self.revoke(p, creds)
-            raise
-        if ctx["connection_id"] and changed:
-            if asset["status"] == "disconnected":
-                await self.revoke(p, creds)
-            raise CapabilityError("The connection changed during authorization")
-        return self._destination(ctx, "completed", asset_id)
+        response = creds = saved = attempt = None
+        try:
+            response = await self.transport.token(
+                p,
+                dict(
+                    grant_type="authorization_code",
+                    code=code,
+                    redirect_uri=tx.redirect_uri,
+                    code_verifier=verifier,
+                ),
+            )
+            creds, scopes = self.tokens(response, p.scopes)
+            async with self.repo.transaction(independent=True):
+                await self.repo.record_grant(owner, op, scopes)
+                await self.repo.move_setup(owner, op, "granted", previous="exchanging")
+            subject, label = await self.identity(p, creds["access"])
+            if tx.expected_subject and subject != tx.expected_subject:
+                raise DifferentAccount("Use a new connection for a different account")
+            detail = {
+                **spec.binding(),
+                "url": p.service_url,
+                "auth": "oauth",
+                "tools": [],
+                "account_label": label,
+                "checked_at": self.now().isoformat(),
+                "oauth": dict(
+                    provider_id=p.provider_id,
+                    protocol=p.protocol,
+                    issuer=p.issuer,
+                    account_id=subject,
+                    scopes=scopes,
+                ),
+            }
+            creds["binding"] = p.binding()
+            async with self.repo.transaction(independent=True):
+                current, target = await self._current(owner, p, tx)
+                if current.fingerprint != spec.fingerprint:
+                    raise StaleStateVersion("Service changed during authorization")
+                saved, attempt = await save_account(
+                    self.service,
+                    owner,
+                    op,
+                    tx.request_digest,
+                    spec,
+                    target,
+                    tx.connection_name,
+                    detail,
+                    creds,
+                    tx.handoff_id,
+                    discover=True,
+                )
+        except Exception as error:
+            if response is None and isinstance(error, CapabilityReauthRequired):
+                async with self.repo.transaction(independent=True):
+                    await self._close(owner, tx, "rejected", previous="exchanging")
+                return self._destination(tx)
+            destination = await self._reconcile(
+                owner,
+                p,
+                tx,
+                creds,
+                error,
+                saved,
+                attempt,
+                bool(response and response.get("access_token")),
+            )
+            if destination or not saved:
+                return destination
+            # Only the callback that saved this exact request can reach its first listing.
+
+        await discover_account(
+            self.service, owner, saved, spec, attempt, resume=False, setup=op
+        )
+        return self._destination(tx, saved["id"])
+
+    async def _reconcile(self, owner, p, tx, creds, error, saved, attempt, issued):
+        # Losing the commit acknowledgement must never withdraw a linked grant.
+        op = tx.operation_id
+        async with self.repo.transaction(independent=True):
+            result = await self.repo.locked_authorization(owner, operation=op)
+            if (
+                saved
+                and result.status == "discovering"
+                and str(result.connection_id) == saved["id"]
+                and result.revision == saved["revision"]
+                and str(result.discovery_id) == str(attempt)
+            ):
+                return None
+            if result.connection_id or result.status not in ("granted", "exchanging"):
+                return self._destination(tx, result.connection_id)
+            mismatch = isinstance(error, DifferentAccount)
+            revoke = not tx.target_id or mismatch
+            if tx.target_id and not revoke:
+                asset = await self.repo.capability_asset(owner, tx.target_id, lock=True)
+                revoke = asset["status"] == "disconnected"
+            status = (
+                "different_account"
+                if mismatch
+                else "changed"
+                if isinstance(error, StaleStateVersion)
+                else "external_unconfirmed"
+                if issued
+                else "unknown"
+            )
+            await self._close(owner, tx, status, previous=result.status)
+            await self.repo.record_revocation(owner, op, "manual")
+        if creds and revoke and await self.revoke(p, creds):
+            async with self.repo.transaction(independent=True):
+                await self.repo.record_revocation(owner, op, "confirmed")
+        return self._destination(tx)
 
     async def invalidate(self, owner, asset, reason):
         detail = {**asset["detail"], "reauth_reason": reason}

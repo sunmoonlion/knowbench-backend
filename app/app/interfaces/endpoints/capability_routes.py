@@ -921,8 +921,23 @@ async def record_choice(
         raise _http(exc) from exc
 
 
-@router.post("/workbench/capabilities/oauth/start")
-async def start_connection_oauth(
+@router.post(
+    "/workbench/method-skill-center/authorizations/{operation_id}/cancel",
+    response_model=ConnectionResult,
+)
+async def cancel_authorization(
+    operation_id: UUID,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    try:
+        return await svc.oauth.cancel(_actor(user), operation_id)
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.post("/workbench/method-skill-center/authorizations")
+async def start_authorization(
     body: OAuthStart,
     user: Principal = Depends(get_web_current_user),
     svc=Depends(service),
@@ -946,6 +961,7 @@ async def finish_connection_oauth(
         any(len(params.getlist(k)) > 1 for k in ("state", "iss", "code", "error"))
         or not 1 <= len(params.get("state", "")) <= 128
         or len(params.get("code", "")) > 4096
+        or ("code" in params and "error" in params)
     ):
         raise _http(WorkbenchError("Invalid authorization response"))
     try:
@@ -956,6 +972,8 @@ async def finish_connection_oauth(
             params.get("iss"),
             params.get("code"),
             "error" in params,
+            provider_failure="error" in params
+            and params.get("error") != "access_denied",
         )
         return RedirectResponse(
             location,

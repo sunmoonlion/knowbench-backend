@@ -45,10 +45,12 @@
     "updated_at": "2026-11-13T00:00:00Z"
   },
   "InstallationView": {
+    "authorization": null,
     "operation_evidence": {},
     "asset": null,
     "services": [
       {
+        "authorization": null,
         "service_id": "a470cd7f-288f-4b56-bea0-14c1e955fabc",
         "revision": 1,
         "name": "Mail",

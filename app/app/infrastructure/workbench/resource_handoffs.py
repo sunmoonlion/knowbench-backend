@@ -67,8 +67,10 @@ class ResourceHandoffRepository:
                 await self.session.execute(
                     text(
                         """
-            SELECT * FROM workbench_resource_handoffs
-             WHERE owner_actor_id=:owner AND reference=:reference
+            SELECT h.*,(SELECT s.operation_id FROM workbench_mcp_setups s
+                WHERE s.owner_actor_id=h.owner_actor_id AND s.handoff_id=h.reference AND s.auth='oauth'
+                ORDER BY s.started_at DESC,s.operation_id DESC LIMIT 1) AS authorization_id
+            FROM workbench_resource_handoffs h WHERE owner_actor_id=:owner AND reference=:reference
         """
                         + (" FOR UPDATE" if lock else "")
                     ),
@@ -103,62 +105,3 @@ class ResourceHandoffRepository:
         )
         if not row.first():
             raise StaleStateVersion("Maintenance already handled. Check its receipt.")
-
-    async def claim_oauth_callback(self, owner, provider, state, context, fingerprint):
-        await self.session.execute(
-            text("""
-           INSERT INTO workbench_oauth_receipts(state_hash,owner_actor_id,provider_id,handoff_id,locale,status,callback_digest)
-           VALUES(:state,:owner,:provider,:handoff,:locale,'pending',:fingerprint)
-        """),
-            {
-                "state": state,
-                "owner": owner,
-                "provider": provider,
-                "handoff": context.get("handoff_id"),
-                "locale": context["locale"],
-                "fingerprint": fingerprint,
-            },
-        )
-
-    async def oauth_receipt(self, owner, provider, state, fingerprint):
-        return (
-            (
-                await self.session.execute(
-                    text("""
-          SELECT status,handoff_id,locale,asset_id FROM workbench_oauth_receipts
-          WHERE owner_actor_id=:owner AND state_hash=:state AND provider_id=:provider AND callback_digest=:fingerprint
-        """),
-                    {
-                        "state": state,
-                        "owner": owner,
-                        "provider": provider,
-                        "fingerprint": fingerprint,
-                    },
-                )
-            )
-            .mappings()
-            .first()
-        )
-
-    async def record_oauth_result(self, owner, state, status, asset=None):
-        result = await self.session.execute(
-            text("""
-            UPDATE workbench_oauth_receipts SET status=:status,asset_id=:id,asset_revision=:revision
-             WHERE owner_actor_id=:owner AND state_hash=:state AND status='pending'
-             RETURNING handoff_id
-        """),
-            {
-                "owner": owner,
-                "state": state,
-                "status": status,
-                "id": asset["id"] if asset else None,
-                "revision": asset["revision"] if asset else None,
-            },
-        )
-        row = result.mappings().first()
-        if row:
-            await self.advance_handoff(
-                owner, row["handoff_id"], "authorizing", status, asset
-            )
-        elif status != "unknown":
-            raise StaleStateVersion("Authorization result already recorded")

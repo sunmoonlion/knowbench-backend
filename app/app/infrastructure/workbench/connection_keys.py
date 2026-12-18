@@ -41,7 +41,12 @@ async def rotate_connection_keys(session, keys):
             "ciphertext",
             "true",
         ),
-        ("workbench_connection_oauth", "state_hash", "verifier", "expires_at>now()"),
+        (
+            "workbench_mcp_oauth",
+            "state_hash",
+            "verifier",
+            "verifier IS NOT NULL AND expires_at>now()",
+        ),
     ):
         cursor = None
         while True:

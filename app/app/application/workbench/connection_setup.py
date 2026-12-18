@@ -114,10 +114,6 @@ async def connect(svc, owner, body, *, target=None, handoff=None):
             "tools": tools,
             "checked_at": datetime.now(UTC).isoformat(),
         }
-        uid = target or str(uuid4())
-        credential = (
-            seal(svc.cipher, owner, uid, detail, body.token) if body.token else None
-        )
         async with repo.transaction(independent=True):
             await resource_handoffs.require_open(svc, owner, handoff, "mcp")
             if asset is not None:
@@ -128,41 +124,19 @@ async def connect(svc, owner, body, *, target=None, handoff=None):
                 current = await svc.require_service(owner, detail, lock=True)
             if current.fingerprint != spec.fingerprint:
                 raise StaleStateVersion("The service changed during verification")
-            if target:
-                saved = await repo.capability_update(
-                    owner,
-                    uid,
-                    body.revision,
-                    status="active",
-                    detail=detail,
-                    credential=credential,
-                )
-                await repo.clear_connection_defaults(owner, saved, "renewed")
-            else:
-                saved = await repo.capability_insert(
-                    dict(
-                        id=uid,
-                        owner_actor_id=owner,
-                        kind="connection",
-                        name=body.name.strip(),
-                        status="active",
-                        request_id="mcp:" + str(op),
-                        request_digest=request,
-                        detail=detail,
-                    ),
-                    credential=credential,
-                )
-            attempt = (
-                await repo.open_refresh(owner, saved, spec, None) if identity else None
-            )
-            await repo.move_setup(
+            saved, attempt = await save_account(
+                svc,
                 owner,
                 op,
-                "discovering" if attempt else "connected",
-                saved=saved,
-                discovery=attempt,
+                request,
+                spec,
+                asset,
+                asset["name"] if asset else body.name.strip(),
+                detail,
+                body.token,
+                handoff,
+                discover=bool(identity),
             )
-            await repo.advance_handoff(owner, handoff, "open", "completed", saved)
     except WorkbenchError as exc:
         status = (
             "different_account"
@@ -180,3 +154,50 @@ async def connect(svc, owner, body, *, target=None, handoff=None):
         await discover_account(svc, owner, saved, spec, attempt, resume=False, setup=op)
         return await _replay(svc, owner, await repo.setup_result(owner, op))
     return public_asset(saved)
+
+
+async def save_account(
+    svc, owner, op, request, spec, target, name, detail, secret, handoff, *, discover
+):
+    """Persist the checked identity, key reference, listing request and owner receipt together."""
+    repo = svc.repo
+    uid = target["id"] if target else str(uuid4())
+    credential = seal(svc.cipher, owner, uid, detail, secret) if secret else None
+    if target:
+        saved = await repo.capability_update(
+            owner,
+            uid,
+            target["revision"],
+            status="active",
+            detail=detail,
+            credential=credential,
+        )
+        await repo.clear_connection_defaults(owner, saved, "renewed")
+    else:
+        saved = await repo.capability_insert(
+            dict(
+                id=uid,
+                owner_actor_id=owner,
+                kind="connection",
+                name=name,
+                status="active",
+                request_id="mcp:" + str(op),
+                request_digest=request,
+                detail=detail,
+            ),
+            credential=credential,
+        )
+    attempt = await repo.open_refresh(owner, saved, spec, None) if discover else None
+    oauth = detail["auth"] == "oauth"
+    await repo.move_setup(
+        owner,
+        op,
+        "discovering" if attempt else "connected",
+        saved=saved,
+        discovery=attempt,
+        previous="granted" if oauth else "checking",
+    )
+    await repo.advance_handoff(
+        owner, handoff, "authorizing" if oauth else "open", "completed", saved
+    )
+    return saved, attempt

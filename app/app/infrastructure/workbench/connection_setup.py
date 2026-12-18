@@ -8,16 +8,22 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.domain.workbench.connection_setup import ConnectionResult, ConnectionResults
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
 from app.infrastructure.workbench.mcp_intake import one
+from app.infrastructure.workbench.oauth_operations import Authorizations
 
 _FIELDS = """
     operation_id,service_id,service_revision,service_name,connection_name,auth,target_id,target_revision,handoff_id,
     connection_id,revision,discovery_id,started_at,finished_at,
-    CASE WHEN finished_at IS NULL AND started_at<statement_timestamp()-interval '2 minutes'
+    provider_id,expires_at,requested,granted,coalesce(revocation,'none') AS revocation,
+    CASE WHEN status='authorizing' THEN CASE WHEN expires_at<=statement_timestamp() THEN 'expired' ELSE status END
+        WHEN finished_at IS NULL AND coalesce(claimed_at,started_at)<statement_timestamp()-interval '2 minutes'
         THEN 'unknown' ELSE status END AS status
 """
 
 
-class ConnectionSetups:
+_RESULTS = "workbench_mcp_setups LEFT JOIN workbench_mcp_oauth USING(owner_actor_id,operation_id)"
+
+
+class ConnectionSetups(Authorizations):
     session: AsyncSession
 
     async def setup_result(self, owner, operation):
@@ -35,7 +41,7 @@ class ConnectionSetups:
             )
         row = await one(
             self.session,
-            f"""SELECT {_FIELDS}, request_digest FROM workbench_mcp_setups
+            f"""SELECT {_FIELDS}, request_digest FROM {_RESULTS}
             WHERE owner_actor_id=:owner AND operation_id=:op""",
             owner=owner,
             op=operation,
@@ -59,7 +65,7 @@ class ConnectionSetups:
             (
                 await self.session.execute(
                     text(f"""
-            SELECT {_FIELDS} FROM workbench_mcp_setups WHERE owner_actor_id=:owner {cursor}
+            SELECT {_FIELDS} FROM {_RESULTS} WHERE owner_actor_id=:owner {cursor}
             ORDER BY started_at DESC,operation_id DESC LIMIT 13
         """),
                     args,
@@ -78,8 +84,8 @@ class ConnectionSetups:
             self.session,
             """
             INSERT INTO workbench_mcp_setups(owner_actor_id,operation_id,request_digest,service_id,
-                service_revision,auth,handoff_id,target_id,target_revision,expected_subject,service_name,connection_name)
-            VALUES(:owner,:op,:request,:service,:version,:auth,:handoff,:target,:revision,:subject,:service_name,:connection_name)
+                service_revision,auth,handoff_id,target_id,target_revision,expected_subject,service_name,connection_name,status)
+            VALUES(:owner,:op,:request,:service,:version,:auth,:handoff,:target,:revision,:subject,:service_name,:connection_name,:phase)
             ON CONFLICT DO NOTHING RETURNING operation_id""",
             owner=owner,
             op=op,
@@ -92,17 +98,26 @@ class ConnectionSetups:
             handoff=handoff,
             target=asset["id"] if asset else None,
             revision=asset["revision"] if asset else None,
-            subject=asset["detail"]["bearer_subject"] if asset else None,
+            phase="authorizing" if auth == "oauth" else "checking",
+            subject=(
+                asset["detail"]["oauth"]["account_id"]
+                if auth == "oauth"
+                else asset["detail"]["bearer_subject"]
+            )
+            if asset
+            else None,
         )
         if not claimed:
             raise StaleStateVersion("Check the original connection result")
 
-    async def move_setup(self, owner, operation, status, *, saved=None, discovery=None):
+    async def move_setup(
+        self, owner, operation, status, *, saved=None, discovery=None, previous=None
+    ):
         changed = await one(
             self.session,
             """
             UPDATE workbench_mcp_setups SET status=:status,
-              finished_at=CASE WHEN :status='discovering' THEN NULL ELSE clock_timestamp() END,
+              finished_at=CASE WHEN :status IN ('discovering','exchanging','granted','unknown') THEN NULL ELSE clock_timestamp() END,
               connection_id=coalesce(connection_id,:asset),revision=coalesce(revision,:revision),
               discovery_id=coalesce(discovery_id,:discovery)
             WHERE owner_actor_id=:owner AND operation_id=:op AND status=:previous
@@ -113,7 +128,8 @@ class ConnectionSetups:
             asset=saved["id"] if saved else None,
             revision=saved["revision"] if saved else None,
             discovery=discovery,
-            previous="discovering" if discovery and not saved else "checking",
+            previous=previous
+            or ("discovering" if discovery and not saved else "checking"),
         )
         if not changed:
             raise StaleStateVersion("Check the original connection result")

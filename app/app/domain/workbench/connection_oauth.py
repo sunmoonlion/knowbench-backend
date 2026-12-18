@@ -75,7 +75,16 @@ class OAuthProvider(Strict):
         return digest(self.model_dump(mode="json", exclude={"client_secret"}))
 
 
+class AuthorizationTerms(Strict):
+    provider_id: str
+    scopes: list[Scope]
+    required: list[Scope]
+    basis_digest: str
+
+
 class OAuthStart(Strict):
+    operation_id: UUID
+    basis_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
     service_id: UUID
     service_revision: int = Field(strict=True, ge=1)
     name: str = Field(min_length=1, max_length=100, pattern=r"\S")

@@ -54,6 +54,7 @@ class ReturnLocation(Strict):
 
 
 class HandoffReceipt(Strict):
+    authorization_id: UUID | None
     reference: UUID
     kind: Kind
     expires_at: datetime

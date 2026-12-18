@@ -8,6 +8,7 @@ from pydantic import Field
 
 from app.domain.workbench.capabilities import Strict
 from app.domain.workbench.connection_changes import ConnectionReceipt
+from app.domain.workbench.connection_oauth import AuthorizationTerms
 from app.domain.workbench.formal_method_admission_generated import FormalMethodSource
 from app.domain.workbench.formal_method_generated import MethodRef
 from app.domain.workbench.mcp_refresh import AffectedSession, RefreshReceipt
@@ -96,6 +97,7 @@ class AccountLink(Strict):
 
 
 class Service(Strict):
+    authorization: AuthorizationTerms | None
     service_id: UUID
     revision: int
     name: str
@@ -120,6 +122,7 @@ class OperationEvidence(Strict):
 
 
 class InstallationView(Strict):
+    authorization: AuthorizationTerms | None
     refresh: RefreshReceipt | None = None
     connection_change: ConnectionReceipt | None = None
     affected_sessions: list[AffectedSession] = Field(default_factory=list)

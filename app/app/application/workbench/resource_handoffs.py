@@ -94,6 +94,7 @@ async def _origin(svc, owner, sid, task_id, key):
 
 def _receipt(row, location, source):
     return HandoffReceipt(
+        authorization_id=row.get("authorization_id"),
         location=location,
         source=source,
         **{

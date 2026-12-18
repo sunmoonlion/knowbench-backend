@@ -204,6 +204,7 @@ skill = {
     "updated_at": now,
 }
 installation = {
+    "authorization": None,
     "operation_evidence": {},
     "asset": None,
     "services": [
@@ -217,6 +218,7 @@ installation = {
             "accounts": [],
             "authentication": ["none", "bearer"],
             "verifies_bearer": False,
+            "authorization": None,
         }
     ],
     "requirements": [],

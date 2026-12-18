@@ -36,10 +36,6 @@ def directory(monkeypatch, *services):
     )
 
 
-def oauth() -> dict:
-    return service(MAIL, oauth=True).binding()
-
-
 async def enable_identity(db, monkeypatch):
     spec = McpService.model_validate(
         dict(service(MAIL).model_dump(), account_url="https://tools.example.test/me")

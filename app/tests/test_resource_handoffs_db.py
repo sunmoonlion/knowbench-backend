@@ -3,7 +3,6 @@
 import asyncio
 from uuid import uuid4
 
-import mcp_services_fixture as mcp_fixture
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 from test_capabilities_db import Remote, body
@@ -203,12 +202,12 @@ async def test_oauth_late_return_replays_only_result(db, monkeypatch):
         data = await original(db, http)
         ref = (await http.post(ROOT, json=data)).json()["reference"]
         request = {
-            **mcp_fixture.oauth(),
+            **provider.request(),
             "name": "account",
             "locale": "en",
             "handoff_id": ref,
         }
-        start = CAP + "/oauth/start"
+        start = "/api/workbench/method-skill-center/authorizations"
         assert (
             await http.post(start, json={**request, "return_to": "/en/workbench/chat"})
         ).status_code == 422
@@ -234,9 +233,15 @@ async def test_oauth_late_return_replays_only_result(db, monkeypatch):
             saved["source"] == "expired"
             and saved["status"] == "completed"
             and saved["result_revision"] == 2
+            and saved["authorization_id"] == request["operation_id"]
         )
         assert result.headers["location"].endswith(
-            "handoff=" + ref + "&asset=" + saved["asset_id"]
+            "handoff="
+            + ref
+            + "&asset="
+            + saved["asset_id"]
+            + "&operation="
+            + request["operation_id"]
         )
         assert (await finish()).headers["location"] == result.headers["location"]
         assert len(provider.grants) == 1

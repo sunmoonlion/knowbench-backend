@@ -5,6 +5,7 @@ import base64
 import hashlib
 import json
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 from urllib.parse import parse_qs, urlsplit
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
@@ -38,6 +39,8 @@ from app.interfaces.http.middleware.auth import get_web_current_user
 A2A = "https://agent.example.test/rpc"
 ORIGIN = "https://bench.example.test"
 BASE = "/api/workbench/capabilities"
+CENTER = "/api/workbench/method-skill-center"
+AUTH = CENTER + "/authorizations"
 # Pre-closure descriptors. Test data only.
 A2A_TASK = {
     "name": "a2a_get_task",
@@ -125,10 +128,11 @@ class Provider:
         self.scopes = "use"
         self.issue_refresh = True
         self.providers = []
-        for protocol, url, name in [
+        profiles: list[tuple[Literal["a2a", "mcp"], str, str]] = [
             ("a2a", A2A, A2A_TASK["name"]),
             ("mcp", URL, TOOLS[0]["name"]),
-        ]:
+        ]
+        for protocol, url, name in profiles:
             self.providers.append(
                 OAuthProvider(
                     provider_id=protocol,
@@ -232,6 +236,13 @@ class Provider:
         svc.oauth.now = lambda: self.now
         return svc
 
+    def request(self) -> dict:
+        return dict(
+            **mcp_fixture.service(URL, oauth=True).binding(),
+            operation_id=str(uuid4()),
+            basis_digest=self.providers[1].binding(),
+        )
+
     def grant(self, start):
         query = parse_qs(urlsplit(start["authorization_url"]).query)
         assert query["code_challenge_method"] == ["S256"]
@@ -249,7 +260,7 @@ class Provider:
             )
             state = self.grant(
                 await svc.oauth.start(
-                    OWNER, OAuthStart(**mcp_fixture.oauth(), name="Account", **target)
+                    OWNER, OAuthStart(**self.request(), name="Account", **target)
                 )
             )
             await svc.oauth.finish(OWNER, protocol, state, None, state, False)
@@ -296,10 +307,36 @@ async def test_callback_ownership_expiry_pkce_replay_and_account_switch(
             s["authentication"] == ["oauth"] for s in catalog["services"]
         )
 
+        policy = catalog["services"][0]["authorization"]
+        assert policy == dict(
+            scopes=["use"],
+            required=["use"],
+            provider_id="mcp",
+            basis_digest=provider.request()["basis_digest"],
+        )
+        assert (
+            await http.post(
+                BASE + "/oauth/start", json=dict(**provider.request(), name="removed")
+            )
+        ).status_code == 404
+        assert (
+            await http.post(
+                AUTH,
+                json={**provider.request(), "name": "stale", "basis_digest": "0" * 64},
+            )
+        ).status_code == 409
+
+        async def status(response):
+            assert response.status_code == 303
+            op = parse_qs(urlsplit(response.headers["location"]).query)["operation"][0]
+            return (await http.get(CENTER + "/connection-results/" + op)).json()[
+                "status"
+            ]
+
         async def start():
             res = await http.post(
-                BASE + "/oauth/start",
-                json={**mcp_fixture.oauth(), "name": "MCP", "locale": "en"},
+                AUTH,
+                json={**provider.request(), "name": "MCP", "locale": "en"},
             )
             assert res.status_code == 200, res.text
             return provider.grant(res.json())
@@ -315,24 +352,28 @@ async def test_callback_ownership_expiry_pkce_replay_and_account_switch(
             BASE + "/oauth/mcp/callback",
             params={"state": state, "error": "access_denied"},
         )
-        assert (
-            declined.status_code == 303
-            and "authorization=incomplete" in declined.headers["location"]
-        )
+        assert declined.status_code == 303 and await status(declined) == "denied"
         assert (await finish(state)).status_code == 409 and not provider.grants
+        state = await start()
+        failed = await http.get(
+            BASE + "/oauth/mcp/callback",
+            params={"state": state, "error": "server_error"},
+        )
+        assert await status(failed) == "unavailable" and not provider.grants
         state = await start()
         owner = OTHER
         assert (await finish(state)).status_code == 409
         owner = OWNER
-        assert (await finish(state, iss="https://wrong.example")).status_code == 409
+        assert (
+            await status(await finish(state, iss="https://wrong.example"))
+            == "unavailable"
+        )
         assert (await finish(state)).status_code == 409 and not provider.grants
         state = await start()
         async with db() as s:
-            await s.execute(
-                text("UPDATE workbench_connection_oauth SET expires_at=now()")
-            )
+            await s.execute(text("UPDATE workbench_mcp_oauth SET expires_at=now()"))
             await s.commit()
-        assert (await finish(state)).status_code == 409
+        assert await status(await finish(state)) == "expired" and not provider.grants
         state = await start()
         result = await finish(state)
         assert result.status_code == 303 and result.headers["location"].startswith(
@@ -370,8 +411,19 @@ async def test_callback_ownership_expiry_pkce_replay_and_account_switch(
             )
         ).status_code == 409
     provider.account = "external-two"
-    with pytest.raises(CapabilityError, match="different account"):
-        await provider.connect("mcp", asset)
+    async with db() as s:
+        switch = provider.service(s)
+        body2 = OAuthStart(
+            **provider.request(),
+            name="other",
+            connection_id=asset["id"],
+            revision=asset["revision"],
+        )
+        state = provider.grant(await switch.oauth.start(OWNER, body2))
+        await switch.oauth.finish(OWNER, "mcp", state, None, state, False)
+        check = await switch.repo.setup_result(OWNER, body2.operation_id)
+        assert check.status == "different_account" and check.revocation == "confirmed"
+        assert check.connection_id is None and not provider.remote.calls
     second = await provider.connect("mcp")
     assert second["id"] != asset["id"]
     async with db() as s:
@@ -454,6 +506,7 @@ async def test_parallel_rotation_and_local_disconnect_wins(db, monkeypatch, disc
         with pytest.raises(CapabilityReauthRequired):
             await p.lease(asset)
     else:
+        assert not isinstance(result[0], BaseException)
         assert result[0] == result[1] and result[0][1] == "test-access-2"
 
 
@@ -524,19 +577,15 @@ async def test_rewrap_preserves_pending_authorization_rotating_claim_and_old_bea
         svc.cipher = svc.oauth.cipher = ring
         return svc
 
-    p.service = service
+    monkeypatch.setattr(p, "service", service)
     async with db() as s:
         svc = p.service(s)
-        svc.oauth.cipher = old
+        svc.cipher = svc.oauth.cipher = old
         pending = p.grant(
-            await svc.oauth.start(
-                OWNER, OAuthStart(**mcp_fixture.oauth(), name="Pending")
-            )
+            await svc.oauth.start(OWNER, OAuthStart(**p.request(), name="Pending"))
         )
         first = p.grant(
-            await svc.oauth.start(
-                OWNER, OAuthStart(**mcp_fixture.oauth(), name="First")
-            )
+            await svc.oauth.start(OWNER, OAuthStart(**p.request(), name="First"))
         )
         await svc.oauth.finish(OWNER, "mcp", first, None, first, False)
         asset = (await svc.repo.capability_assets(OWNER))[0]
@@ -724,7 +773,14 @@ async def test_local_tls_exchange_account_task_and_revocation(
         try:
             head = (await reader.readuntil(b"\r\n\r\n")).decode("ascii").split("\r\n")
             method, path, _ = head[0].split()
-            headers = httpx.Headers(line.split(": ", 1) for line in head[1:] if line)
+            headers = httpx.Headers(
+                [
+                    (key, value)
+                    for line in head[1:]
+                    if line
+                    for key, _, value in [line.partition(": ")]
+                ]
+            )
             body = await reader.readexactly(int(headers.get("content-length", "0")))
             req = httpx.Request(
                 method,
@@ -834,7 +890,7 @@ async def test_provider_revocation_unconfirmed_still_disables_account_and_old_pr
         )
 
 
-async def historical(p, sid, *, remote_id="remote-id", status=None):
+async def historical(p, sid, *, remote_id: str | None = "remote-id", status=None):
     """Insert a pre-closure submission without invoking any external tool."""
     provider = p.providers[0] = p.providers[0].model_copy(
         update={"tool_scopes": {n: ("use",) for n in A2A_TOOLS}}
@@ -938,7 +994,7 @@ async def current(history, asset):
     ][0]
 
 
-def receipt_action(view, action="check"):
+def receipt_action(view, action: Literal["check", "cancel"] = "check"):
     return ReceiptAction(
         action=action,
         session_id=view["session_id"],
@@ -1103,7 +1159,7 @@ async def test_closed_a2a_rejects_new_and_queued_actions(db, monkeypatch):
         assert not p.tasks and not p.remote.calls and not p.grants
 
 
-@pytest.mark.parametrize("stage", ["identity", "tools", "capability_insert"])
+@pytest.mark.parametrize("stage", ["identity", "capability_insert"])
 async def test_first_connection_returns_issued_tokens_after_local_failure(
     db, monkeypatch, stage
 ):
@@ -1114,15 +1170,21 @@ async def test_first_connection_returns_issued_tokens_after_local_failure(
         svc = provider.service(session)
         state = provider.grant(
             await svc.oauth.start(
-                OWNER, OAuthStart(**mcp_fixture.oauth(), name="Incomplete")
+                OWNER, OAuthStart(**provider.request(), name="Incomplete")
             )
         )
         target = svc.repo if stage == "capability_insert" else svc.oauth
         monkeypatch.setattr(
             target, stage, AsyncMock(side_effect=RuntimeError("fixture unavailable"))
         )
-        with pytest.raises(RuntimeError, match="fixture unavailable"):
-            await svc.oauth.finish(OWNER, "mcp", state, None, state, False)
+        first = await svc.oauth.finish(OWNER, "mcp", state, None, state, False)
+        assert first == await svc.oauth.finish(OWNER, "mcp", state, None, state, False)
+        [result] = (await svc.repo.setup_results(OWNER, None)).items
+        assert (
+            result.status == "external_unconfirmed"
+            and result.revocation == "confirmed"
+            and result.granted == ["use"]
+        )
         assert not await svc.repo.capability_assets(OWNER)
         assert provider.revoked == ["test-refresh-1", "test-access-1"]
 
@@ -1158,9 +1220,7 @@ async def test_external_history_routes_limit_to_exact_work_account_and_current_r
         assert not any(s.get("protocol") == "a2a" for s in catalog["services"])
         assert catalog["asset"] is None and "assets" not in catalog
         assert (
-            await http.post(
-                BASE + "/oauth/start", json={"provider_id": "a2a", "name": "x"}
-            )
+            await http.post(AUTH, json={"provider_id": "a2a", "name": "x"})
         ).status_code == 422
         response = await http.get(path, params={"status": "active", "limit": 1})
         assert response.status_code == 200, response.text
@@ -1296,3 +1356,228 @@ async def test_no_acceptance_or_resend_from_uncertain_external_receipt(
         )
         assert events == ["CancelTask" if cancel else "ListTasks"]
         assert await svc.repo.capability_call(OWNER, sent["id"]) == sent
+
+
+@pytest.mark.parametrize("action", ["cancel", "expired", "offline", "profile"])
+async def test_authorization_before_exchange_never_reopens(db, monkeypatch, action):
+    provider = Provider(db, monkeypatch)
+    async with db() as s:
+        svc = provider.service(s)
+        request = OAuthStart(**provider.request(), name="cancel me")
+        op = request.operation_id
+        state = provider.grant(await svc.oauth.start(OWNER, request))
+        from app.domain.workbench.errors import NotFound, StaleStateVersion
+
+        with pytest.raises(StaleStateVersion):
+            await svc.oauth.start(OWNER, request)
+        with pytest.raises(NotFound):
+            await svc.repo.setup_result(OTHER, op)
+        with pytest.raises(CapabilityError):
+            await svc.oauth.cancel(OTHER, op)
+        original = await svc.repo.setup_result(OWNER, op)
+        assert original.status == "authorizing" and original.requested == ["use"]
+        if action == "cancel":
+            assert (await svc.oauth.cancel(OWNER, op)).status == "cancelled"
+        elif action == "expired":
+            await s.execute(text("UPDATE workbench_mcp_oauth SET expires_at=now()"))
+            await s.commit()
+            assert (await svc.repo.setup_result(OWNER, op)).status == "expired"
+            await svc.oauth.start(
+                OWNER, OAuthStart(**provider.request(), name="a separate request")
+            )
+        elif action == "offline":
+            mcp_fixture.directory(monkeypatch)
+        else:
+            svc.oauth.providers["mcp"] = provider.providers[1].model_copy(
+                update={"scopes": ("use", "changed")}
+            )
+        url = await svc.oauth.finish(OWNER, "mcp", state, None, state, False)
+        assert str(op) in url and state not in url
+        assert url == await svc.oauth.finish(OWNER, "mcp", state, None, state, False)
+        result = await svc.oauth.cancel(OWNER, op)
+        assert (
+            result.status
+            == dict(
+                cancel="cancelled",
+                expired="expired",
+                profile="unavailable",
+                offline="unavailable",
+            )[action]
+        )
+        assert (
+            not result.connection_id and result.finished_at and result.granted is None
+        )
+        assert (
+            not provider.grants and not provider.revoked and not provider.remote.calls
+        )
+        assert not await s.scalar(
+            text("SELECT verifier FROM workbench_mcp_oauth WHERE operation_id=:op"),
+            {"op": op},
+        )
+
+
+@pytest.mark.parametrize("loss", ["listing", "commit", "callback"])
+async def test_authorization_recovery_keeps_verified_grant(db, monkeypatch, loss):
+    provider = Provider(db, monkeypatch)
+    seen = []
+    provider.providers[1] = provider.providers[1].model_copy(
+        update={"scopes": ("use", "profile")}
+    )
+    async with db() as s:
+        svc = provider.service(s)
+        req = OAuthStart(**provider.request(), name="test office")
+        state = provider.grant(await svc.oauth.start(OWNER, req))
+        commit = s.commit
+        discover = provider.remote.discover
+        if loss == "commit":
+
+            async def lost_ack():
+                await commit()
+                if seen:
+                    return
+                async with db() as peer:
+                    if (
+                        await WorkbenchRepository(peer).setup_result(
+                            OWNER, req.operation_id
+                        )
+                    ).connection_id:
+                        seen.append("commit")
+                        raise ConnectionError("acknowledgement lost")
+
+            monkeypatch.setattr(s, "commit", lost_ack)
+
+        async def listing(url, token, *, record_page=None):
+            async with db() as peer:
+                repo = WorkbenchRepository(peer)
+                item = await repo.setup_result(OWNER, req.operation_id)
+                assert (
+                    item.status == "discovering"
+                    and item.discovery_id
+                    and item.granted == ["use"]
+                )
+                account = await repo.capability_asset(OWNER, str(item.connection_id))
+                assert account["credential_ref"] and account["detail"]["tools"] == []
+            seen.append("listing")
+            result = await discover(url, token, record_page=record_page)
+            if loss == "listing":
+                raise CapabilityError("page two offline")
+            return result
+
+        monkeypatch.setattr(provider.remote, "discover", listing)
+        callback = await svc.oauth.finish(OWNER, "mcp", state, None, state, False)
+        monkeypatch.setattr(s, "commit", commit)
+        assert callback == await svc.oauth.finish(
+            OWNER, "mcp", state, None, state, False
+        )
+        row = await svc.repo.setup_result(OWNER, req.operation_id)
+        assert (
+            row.status
+            == dict(commit="connected", listing="incomplete", callback="connected")[
+                loss
+            ]
+        )
+        assert (
+            row.requested == ["use", "profile"]
+            and row.granted == ["use"]
+            and row.revocation == "none"
+        )
+        assert str(row.connection_id) in callback
+        assert seen == (["commit", "listing"] if loss == "commit" else ["listing"])
+        [saved] = await svc.repo.capability_assets(OWNER)
+        assert bool(saved["detail"]["tools"]) == (loss != "listing")
+        assert (
+            "credential_ref" not in saved
+            and saved["revision"] == 1
+            and row.discovery_id
+        )
+        stored = await svc.repo.capability_asset(OWNER, saved["id"])
+        assert stored["credential_ref"]
+        assert (
+            not provider.revoked
+            and provider.grants == ["authorization_code"]
+            and not provider.remote.calls
+        )
+
+
+async def test_disconnect_or_repeated_callback_during_verification(db, monkeypatch):
+    provider = Provider(db, monkeypatch)
+    target = await provider.connect()
+    async with db() as s:
+        svc = provider.service(s)
+        req = OAuthStart(
+            **provider.request(), name="renew", connection_id=target["id"], revision=1
+        )
+        state = provider.grant(await svc.oauth.start(OWNER, req))
+        identity = svc.oauth.identity
+
+        async def delay(p, token):
+            async with db() as peer:
+                second = provider.service(peer)
+                returned = await second.oauth.finish(
+                    OWNER, "mcp", state, None, state, False
+                )
+                assert str(req.operation_id) in returned
+                assert (
+                    await second.oauth.cancel(OWNER, req.operation_id)
+                ).status == "granted"
+                await confirm(second, OWNER, target["id"], "disconnect", 1)
+            return await identity(p, token)
+
+        monkeypatch.setattr(svc.oauth, "identity", delay)
+        await svc.oauth.finish(OWNER, "mcp", state, None, state, False)
+        receipt = await svc.repo.setup_result(OWNER, req.operation_id)
+        assert (
+            receipt.status == "changed"
+            and receipt.revocation == "confirmed"
+            and receipt.connection_id is None
+        )
+        stored = await svc.repo.capability_asset(OWNER, target["id"])
+        assert stored["status"] == "disconnected" and stored["credential_ref"] is None
+        assert (
+            len(provider.grants) == 2
+            and len(provider.revoked) == 4
+            and not provider.remote.calls
+        )
+
+
+@pytest.mark.parametrize("cause", ["refused", "unsupported", "timeout"])
+async def test_exchange_failure_never_claims_an_unknown_grant_twice(
+    db, monkeypatch, cause
+):
+    from unittest.mock import AsyncMock
+
+    provider = Provider(db, monkeypatch)
+    async with db() as s:
+        svc = provider.service(s)
+        req = OAuthStart(**provider.request(), name="exchange")
+        state = provider.grant(await svc.oauth.start(OWNER, req))
+        failure = AsyncMock(
+            side_effect=CapabilityReauthRequired("invalid grant")
+            if cause == "refused"
+            else TimeoutError()
+            if cause == "timeout"
+            else None,
+            return_value={"access_token": "unsupported", "token_type": "other"},
+        )
+        monkeypatch.setattr(svc.oauth.transport, "token", failure)
+        location = await svc.oauth.finish(OWNER, "mcp", state, None, state, False)
+        assert (
+            await svc.oauth.finish(OWNER, "mcp", state, None, state, False) == location
+        )
+        assert failure.await_count == 1
+        receipt = await svc.repo.setup_result(OWNER, req.operation_id)
+        assert (
+            receipt.status
+            == dict(
+                refused="rejected",
+                unsupported="external_unconfirmed",
+                timeout="unknown",
+            )[cause]
+        )
+        assert receipt.revocation == ("none" if cause == "refused" else "manual")
+        assert bool(receipt.finished_at) == (cause != "timeout")
+        assert (
+            not receipt.connection_id
+            and not receipt.granted
+            and not provider.remote.calls
+        )
