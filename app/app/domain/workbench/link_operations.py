@@ -1,0 +1,217 @@
+"""Private, one-call form checks on a paired Link. No executable or path is sent."""
+
+from typing import Annotated, Literal
+from uuid import UUID
+
+from pydantic import Field, model_validator
+
+from app.domain.workbench.browser_operations import Binding, LookupResult, Proof
+from app.domain.workbench.capabilities import digest
+from app.domain.workbench.link_inventory import DRIVER, FILES, PROTOCOL
+
+BEGIN = "ui/begin"
+DECIDE = "ui/decision"
+RECEIPT = "ui/receipt"
+
+Caption = Annotated[
+    str,
+    Field(
+        pattern=r"^[A-Za-z0-9_().\-\u4e00-\u9fff][A-Za-z0-9 _()./\-\u4e00-\u9fff]{0,62}[A-Za-z0-9_().\-\u4e00-\u9fff]$"
+    ),
+]
+Key = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")]
+Id = Annotated[
+    str,
+    Field(
+        pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    ),
+]
+
+
+class LookupForm(LookupResult):
+    heading: Caption
+    textbox: Caption
+    button: Caption
+    echo: Caption
+    label: Caption
+
+    @model_validator(mode="after")
+    def distinct(self):
+        labels = (self.heading, self.textbox, self.button, self.echo, self.label)
+        if (
+            len(set(labels)) != len(labels)
+            or self.echo.startswith(self.label)
+            or self.label.startswith(self.echo)
+        ):
+            raise ValueError("Ambiguous form")
+        return self
+
+
+class LocalPage(Binding):
+    mode: Literal["browser"]
+    site: str = Field(
+        max_length=512,
+        pattern=r"^https://([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}/[a-zA-Z0-9_/-]*$",
+    )
+
+    @model_validator(mode="after")
+    def exact_site(self):
+        if "//" in self.site[8:] or self.site[8:].split("/", 1)[0].split(".")[-1] in (
+            "local",
+            "localhost",
+            "internal",
+        ):
+            raise ValueError("Use the exact approved public page")
+        return self
+
+
+class LocalApp(Binding):
+    mode: Literal["desktop"]
+    image: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]{1,63}\.exe$")
+    binary: Proof
+    version: str = Field(pattern=r"^[0-9]{1,5}(\.[0-9]{1,5}){1,3}$")
+
+
+class LocalTask(Binding):
+    relay_user: str = Field(pattern=r"^[A-Za-z0-9:_@.\-]{1,128}$")
+    session_id: Id
+    turn_digest: Proof
+    request_digest: Proof
+    permission_digest: Proof
+    driver_digest: Proof
+    driver_version: str = Field(max_length=32)
+    issued: int = Field(gt=0)
+    expires: int = Field(gt=0)
+    purpose: Literal["verify_record"]
+    destination: Literal["original_question"]
+    cost: Literal["0"]
+    account: Caption
+    key: Key
+    form: LookupForm
+    target: LocalPage | LocalApp
+
+    @model_validator(mode="after")
+    def limited(self):
+        if (
+            not 0 < self.expires - self.issued <= 300
+            or self.driver_digest != FILES["cua-driver.exe"]
+            or self.driver_version != DRIVER
+            or self.account in self.form.model_dump().values()
+        ):
+            raise ValueError("Invalid local scope")
+        return self
+
+
+class LocalKey(Binding):
+    protocol: Literal["link-ui/v1"]
+    action_id: Id
+    device_id: Id
+    generation: int = Field(gt=0, le=2147483647)
+    task_digest: Proof
+
+    @classmethod
+    def for_task(
+        cls, action_id: UUID, device_id: str, generation: int, task: LocalTask
+    ):
+        return cls(
+            protocol=PROTOCOL,
+            action_id=str(action_id),
+            device_id=device_id,
+            generation=generation,
+            task_digest=digest(task.model_dump()),
+        )
+
+
+class Begin(LocalKey):
+    task: LocalTask
+
+    @model_validator(mode="after")
+    def bound(self):
+        if self.task_digest != digest(self.task.model_dump()):
+            raise ValueError("Mismatched local task")
+        return self
+
+
+class Decision(LocalKey):
+    revision: int = Field(ge=0, le=10000)
+    directive: Literal["poll", "allow", "pause", "resume", "stop", "revoke"]
+    challenge: Id | None
+
+    @model_validator(mode="after")
+    def permit(self):
+        if (self.directive == "allow") != (self.challenge is not None):
+            raise ValueError("One challenge per action")
+        return self
+
+
+Stage = Literal[
+    "claimed",
+    "launch_sent",
+    "launched",
+    "approved",
+    "fill_sent",
+    "filled",
+    "query_sent",
+    "verified",
+]
+Status = Literal["active", "waiting", "paused", "stopped", "unknown", "completed"]
+
+
+class LocalEvent(Binding):
+    stage: Stage
+    proof: Proof
+
+
+class LocalReceipt(LocalKey):
+    revision: int = Field(ge=0, le=10000)
+    status: Status
+    reason: Literal[
+        "none",
+        "cancelled",
+        "disconnected",
+        "expired",
+        "refused",
+        "changed",
+        "takeover",
+        "unavailable",
+        "revoked",
+    ]
+    events: list[LocalEvent] = Field(min_length=1, max_length=8)
+    challenge: Id | None
+    pending: Literal["launch", "fill", "query"] | None
+    value: str | None
+
+    @model_validator(mode="after")
+    def ordered(self):
+        trace = [event.stage for event in self.events]
+        expected = ["claimed"]
+        if trace[1:2] == ["launch_sent"]:
+            expected.extend(["launch_sent", "launched"])
+        expected.extend(["approved", "fill_sent", "filled", "query_sent", "verified"])
+        current = trace[-1]
+        if trace != expected[: len(trace)] or self.revision < len(trace):
+            raise ValueError("Invalid event sequence")
+        if self.status == "waiting":
+            if (
+                self.challenge is None
+                or self.pending is None
+                or self.pending
+                != {"claimed": "launch", "approved": "fill", "filled": "query"}.get(
+                    current
+                )
+            ):
+                raise ValueError("Unexpected step")
+        elif self.challenge is not None or self.pending is not None:
+            raise ValueError("Unexpected permission request")
+        if (self.status in ("completed", "active", "waiting", "paused")) != (
+            self.reason == "none"
+        ):
+            raise ValueError("Missing local disposition")
+        if self.status == "completed":
+            if current != "verified" or not self.value or len(self.value) > 32:
+                raise ValueError("Missing readback")
+        elif self.value is not None or (
+            self.status == "stopped" and current.endswith("_sent")
+        ):
+            raise ValueError("Unverified local outcome")
+        return self

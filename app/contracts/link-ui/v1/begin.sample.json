@@ -1,0 +1,35 @@
+{
+  "protocol": "link-ui/v1",
+  "action_id": "40000000-0000-4000-8000-000000000004",
+  "device_id": "10000000-0000-4000-8000-000000000001",
+  "generation": 1,
+  "task_digest": "4bfc44db1531f612c724c069c32c42ece1f20635d41d72ec4afc49246a345882",
+  "task": {
+    "relay_user": "u-isolated",
+    "session_id": "30000000-0000-4000-8000-000000000003",
+    "turn_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+    "request_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+    "permission_digest": "3333333333333333333333333333333333333333333333333333333333333333",
+    "driver_digest": "eba788d346fbc61325d14f4b4bdc772b65a5a26683687008e7baa8599ef64503",
+    "driver_version": "0.76.8",
+    "issued": 1800000000,
+    "expires": 1800000240,
+    "purpose": "verify_record",
+    "destination": "original_question",
+    "cost": "0",
+    "account": "测试员工 7",
+    "key": "WEB92",
+    "form": {
+      "format": "date",
+      "heading": "收货核对",
+      "textbox": "单号",
+      "button": "查收货",
+      "echo": "订单",
+      "label": "签收日期"
+    },
+    "target": {
+      "mode": "browser",
+      "site": "https://parcel.test/ticket"
+    }
+  }
+}

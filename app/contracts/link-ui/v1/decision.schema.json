@@ -1,0 +1,73 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "protocol": {
+      "const": "link-ui/v1",
+      "title": "Protocol",
+      "type": "string"
+    },
+    "action_id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Action Id",
+      "type": "string"
+    },
+    "device_id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Device Id",
+      "type": "string"
+    },
+    "generation": {
+      "exclusiveMinimum": 0,
+      "maximum": 2147483647,
+      "title": "Generation",
+      "type": "integer"
+    },
+    "task_digest": {
+      "pattern": "^[a-f0-9]{64}$",
+      "title": "Task Digest",
+      "type": "string"
+    },
+    "revision": {
+      "maximum": 10000,
+      "minimum": 0,
+      "title": "Revision",
+      "type": "integer"
+    },
+    "directive": {
+      "enum": [
+        "poll",
+        "allow",
+        "pause",
+        "resume",
+        "stop",
+        "revoke"
+      ],
+      "title": "Directive",
+      "type": "string"
+    },
+    "challenge": {
+      "anyOf": [
+        {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Challenge"
+    }
+  },
+  "required": [
+    "protocol",
+    "action_id",
+    "device_id",
+    "generation",
+    "task_digest",
+    "revision",
+    "directive",
+    "challenge"
+  ],
+  "title": "Decision",
+  "type": "object"
+}

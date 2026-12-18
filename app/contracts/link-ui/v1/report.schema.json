@@ -49,7 +49,7 @@
           "items": {
             "type": "string"
           },
-          "maxItems": 9,
+          "maxItems": 10,
           "title": "Tools",
           "type": "array"
         }

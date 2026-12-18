@@ -29,7 +29,11 @@ COMMON = {
     "end_session": ["session"],
     "list_windows": ["session", "pid"],
 }
+# A standalone browser cannot be bound safely from a PID alone. This exact
+# profile is started locally only after a separate user decision.
+PREPARE = {"allow_launch": True, "profile": {"mode": "isolated_new"}}
 BROWSER = {
+    "browser_prepare": ["session", *PREPARE],
     "get_browser_state": [
         "session",
         "pid",
@@ -75,6 +79,8 @@ VIEWS = {
     },
 }
 FIELD_TYPES = {
+    "allow_launch": "boolean",
+    "profile": "object",
     **dict.fromkeys(
         [
             "session",

@@ -41,7 +41,22 @@ class BrowserInventory(Binding):
     tools: BrowserTools
 
 
-class ReadForm(Binding):
+class LookupResult(Binding):
+    format: Literal["date", "decimal"]
+
+    def check_value(self, value: str):
+        if self.format == "date":
+            try:
+                if date.fromisoformat(value).isoformat() == value:
+                    return
+            except ValueError:
+                pass
+        elif re.fullmatch(r"-?(0|[1-9][0-9]{0,19})(\.[0-9]{1,10})?", value):
+            return
+        raise CapabilityError("Invalid result format")
+
+
+class ReadForm(LookupResult):
     entry: str = Field(min_length=10, max_length=512)
     result_path: str = Field(min_length=1, max_length=512)
     parameter: FieldName
@@ -49,7 +64,6 @@ class ReadForm(Binding):
     button: Caption
     heading: Caption
     label: Caption
-    format: Literal["date", "decimal"]
 
     @model_validator(mode="after")
     def site(self):
@@ -82,17 +96,6 @@ class ReadForm(Binding):
             f"https://{urlsplit(self.entry).hostname}{self.result_path}?"
             + urlencode({self.parameter: key})
         )
-
-    def check_value(self, value: str):
-        if self.format == "date":
-            try:
-                if date.fromisoformat(value).isoformat() == value:
-                    return
-            except ValueError:
-                pass
-        elif re.fullmatch(r"-?(0|[1-9][0-9]{0,19})(\.[0-9]{1,10})?", value):
-            return
-        raise CapabilityError("Invalid result format")
 
 
 class BrowserBinding(Binding):

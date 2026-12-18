@@ -40,6 +40,16 @@ def report(params) -> dict[str, Any]:
     )
 
 
+def test_only_an_isolated_browser_can_qualify():
+    req = ui.inspect_request(str(uuid4()), uuid4())
+    assert ui.PREPARE == {"allow_launch": True, "profile": {"mode": "isolated_new"}}
+    for missing in ui.BROWSER:
+        raw = report(req.model_dump())
+        raw["tools"].remove(missing)
+        result = ui.inspect_receipt(req, raw)
+        assert result["desktop"] and not result["browser"]
+
+
 def test_two_surfaces_are_independent_and_driver_output_never_reaches_the_web():
     req = ui.inspect_request(str(uuid4()), uuid4())
     for fields, surface, other in [
