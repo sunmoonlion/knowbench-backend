@@ -324,28 +324,20 @@ async def test_formal_script_charges_root_and_freezes_after_a_real_approval(
         repo = WorkbenchRepository(session)
         svc = factory(repo)
         await svc.formal_sources.register(frozen, caller="knowlab")
-        from app.application.workbench.tool_registry import (
-            formal_registration,
-            installed_registration,
-        )
+        from app.application.workbench.resource_catalog import search
+        from app.domain.workbench.resource_catalog import ResourceSearch
+        from app.domain.workbench.skill_execution import script_tool
 
-        implementation = await formal_registration(repo, OWNER, frozen.reference)
-        assert (implementation.method_kind, implementation.runner_route) == (
-            "tool",
-            "formal_script",
-        )
-        installation = await installed_registration(
-            repo, OWNER, str(implementation.source_asset_id)
-        )
-        assert (
-            implementation.source_kind == "skill_script"
-            and implementation.source_entry == req.draft.source.entry
-        )
-        assert installation.revision == implementation.source_revision
-        assert [(entry.kind, entry.entry) for entry in installation.entries] == [
-            ("skill_instruction", "SKILL.md"),
-            ("skill_script", "skill_run"),
-        ]
+        source = frozen.draft.source
+        assert source is not None and req.draft.source is not None
+        installation = await repo.capability_asset(OWNER, str(source.asset_id))
+        assert source.kind == "skill_script" and source.entry == req.draft.source.entry
+        assert installation["revision"] == source.authorization_revision
+        tool = script_tool(installation)
+        assert tool and tool["name"] == "skill_run"
+        assert await repo.skill_file(OWNER, str(source.asset_id), "SKILL.md")
+        listing = await search(repo, OWNER, ResourceSearch.model_validate({}))
+        assert [r.kind for r in listing.items if r.kind != "mcp"] == ["skill"]
         got = await FormalMethodCatalog(
             repo, svc.formal_sources, svc.operations
         ).resolve_owned(OWNER, frozen.reference)
@@ -704,20 +696,15 @@ async def mixed_expert(
             repo = WorkbenchRepository(session)
             svc = factory(repo)
             await svc.formal_sources.register(frozen, caller="knowlab")
-            from app.application.workbench.tool_registry import formal_registration
-            from app.domain.workbench.registry_views import FormalRegistration
-
-            detail = await formal_registration(repo, OWNER, frozen.reference)
-            listing = await repo.registry_inventory(OWNER)
-            registered = [
-                FormalRegistration.model_validate(row) for row in listing["formal"]
-            ]
-            assert detail in registered
-            assert (detail.method_kind, detail.runner_route) == (
-                "expert",
-                "orchestration",
+            row = await repo.formal_method(
+                OWNER, str(frozen.reference.method_id), frozen.reference.version
             )
-            assert detail.source_asset_id is None and detail.dependencies
+            assert row is not None
+            assert row["document"]["reference"] == frozen.reference.model_dump(
+                mode="json"
+            )
+            assert not row["document"]["draft"].get("source")
+            assert row["document"]["validation"]["dependencies"]
             await FormalMethodCatalog(
                 repo, svc.formal_sources, svc.operations
             ).resolve_owned_admission(
@@ -771,17 +758,14 @@ async def test_registered_script_in_private_fixed_expert(db):
     expert, child, leaves, factory, conductor = await mixed_expert(
         db, "success", executor=PinnedExecutor(), registered=True
     )
-    from app.application.workbench.tool_registry import formal_registration
     from app.domain.workbench.errors import Forbidden
 
     async with db() as session:
         repo = WorkbenchRepository(session)
-        revision = await formal_registration(repo, OWNER, leaves[1].reference)
-        assert revision.source_asset_id is None and revision.source_revision == 1
-        assert (
-            revision.runner_route == "formal_script"
-            and revision.source_kind == "registered_script"
-        )
+        source = leaves[1].draft.source
+        assert source.asset_id is None and source.authorization_revision == 1
+        assert source.kind == "registered_script"
+        assert await repo.direct_revision(OWNER, source.source, 1, source.digest)
         with pytest.raises(Forbidden, match="delivery rights"):
             await factory(repo).formal_sources.delivery(
                 "author", leaves[1].reference, market=False

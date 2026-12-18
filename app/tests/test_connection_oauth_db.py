@@ -251,7 +251,7 @@ class Provider:
                 )
             )
             await svc.oauth.finish(OWNER, protocol, state, None, state, False)
-            assets = await svc.assets(OWNER)
+            assets = await svc.repo.capability_assets(OWNER)
             return next(
                 a
                 for a in assets
@@ -285,7 +285,11 @@ async def test_callback_ownership_expiry_pkce_replay_and_account_switch(
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="https://testserver"
     ) as http:
-        catalog = (await http.get(BASE)).json()
+        catalog = (
+            await http.get(
+                "/api/workbench/method-skill-center/installations/connection"
+            )
+        ).json()
         assert catalog["services"] and all(
             s["authentication"] == ["oauth"] for s in catalog["services"]
         )
@@ -331,15 +335,25 @@ async def test_callback_ownership_expiry_pkce_replay_and_account_switch(
         result = await finish(state)
         assert (
             result.status_code == 303
-            and result.headers["location"]
-            == ORIGIN + "/en/workbench/settings/connections"
+            and result.headers["location"] == ORIGIN + "/en/workbench/methods?kind=mcp"
         )
         assert (await finish(state)).status_code == 409
-        public = (await http.get(BASE)).json()
+        [row] = (
+            await http.post(
+                "/api/workbench/method-skill-center/resources/search",
+                json={"kind": "mcp"},
+            )
+        ).json()["items"][:1]
+        public = (
+            await http.get(
+                "/api/workbench/method-skill-center/installations/connection",
+                params={"asset_id": row["id"], "revision": row["revision"]},
+            )
+        ).json()
         assert "test-access-" not in json.dumps(
             public
         ) and "test-refresh-" not in json.dumps(public)
-        asset = public["assets"][0]
+        asset = public["asset"]
         assert asset["detail"]["oauth"]["account_id"] == "external-one"
         assert (
             await http.post(BASE + "/connections", json=body().model_dump(mode="json"))
@@ -504,7 +518,7 @@ async def test_rewrap_preserves_pending_authorization_rotating_claim_and_old_bea
             await svc.oauth.start(OWNER, OAuthStart(provider_id="mcp", name="First"))
         )
         await svc.oauth.finish(OWNER, "mcp", first, None, first, False)
-        asset = (await svc.assets(OWNER))[0]
+        asset = (await svc.repo.capability_assets(OWNER))[0]
         legacy = Capabilities(WorkbenchRepository(s), Remote(), old)
         bearer = await legacy.create_connection(OWNER, body())
     p.expire()
@@ -1017,7 +1031,11 @@ async def test_closed_a2a_rejects_new_and_queued_actions(db, monkeypatch):
             await oauth.finish(OWNER, "a2a", "old", None, "code", False)
         with pytest.raises(CapabilityError):
             await oauth.tools(p.providers[0], "unused", ["use"])
-        assert not (await svc.assets(OWNER))[0]["detail"]["tools"]
+        from app.domain.workbench.capabilities import public_asset
+
+        assert not public_asset((await svc.repo.capability_assets(OWNER))[0])["detail"][
+            "tools"
+        ]
         assert not svc.formal_sources._sources(asset, "author", now=p.now)
         selected = await svc.selection(OWNER, sid)
         assert not selected["available_tools"]
@@ -1083,7 +1101,7 @@ async def test_first_connection_returns_issued_tokens_after_local_failure(
         )
         with pytest.raises(RuntimeError, match="fixture unavailable"):
             await svc.oauth.finish(OWNER, "mcp", state, None, state, False)
-        assert not await svc.assets(OWNER)
+        assert not await svc.repo.capability_assets(OWNER)
         assert provider.revoked == ["test-refresh-1", "test-access-1"]
 
 
@@ -1110,9 +1128,13 @@ async def test_external_history_routes_limit_to_exact_work_account_and_current_r
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="https://testserver"
     ) as http:
-        catalog = (await http.get(BASE)).json()
+        catalog = (
+            await http.get(
+                "/api/workbench/method-skill-center/installations/connection"
+            )
+        ).json()
         assert not any(s.get("protocol") == "a2a" for s in catalog["services"])
-        assert all(not a["detail"]["tools"] for a in catalog["assets"])
+        assert catalog["asset"] is None and "assets" not in catalog
         assert (
             await http.post(
                 BASE + "/oauth/start", json={"provider_id": "a2a", "name": "x"}

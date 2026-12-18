@@ -36,13 +36,24 @@ async def test_author_registers_without_skill_or_incubation(
     async with AsyncClient(
         transport=ASGITransport(app), base_url="http://testserver"
     ) as client:
-        assert (await client.get(base)).status_code == 401
+        assert (await client.get(path, params={"digest": digest})).status_code == 401
         client.cookies.set(auth._web_profile.session_cookie_name, "author")
         headers = {
             "X-CSRF-Token": browser.csrf_token,
             "Origin": next(iter(auth._web_profile.frontend_origins)),
         }
         assert (await client.put(path, json=draft)).status_code == 403
+        assert (await client.get(base)).status_code == 404
+        assert (
+            await client.get("/api/workbench/method-skill-center")
+        ).status_code == 404
+        versions = f"{base}/{sid}?revision=1"
+        if kind == "instruction":
+            assert (
+                await client.put(path, json=draft, headers=headers)
+            ).status_code == 422
+            assert (await client.get(versions)).status_code == 404
+            return
         r1, r2 = await asyncio.gather(
             *(client.put(path, json=draft, headers=headers) for _ in range(2))
         )
@@ -58,13 +69,7 @@ async def test_author_registers_without_skill_or_incubation(
                 "digest": digest,
             }
         )
-        assert (await client.get(base)).json() == [r1.json()]
-        assert (await client.get("/api/workbench/method-skill-center")).json()[
-            "formal"
-        ] == []
-        assert (await client.get("/api/workbench/method-skill-center")).json()[
-            "installed"
-        ] == []
+        assert (await client.get(versions)).json() == [r1.json()]
         edit = {**draft, "content": "updated\n"}
         assert (await client.put(path, json=edit, headers=headers)).status_code == 409
         assert (
@@ -74,6 +79,10 @@ async def test_author_registers_without_skill_or_incubation(
             await client.put(f"{base}/{sid}/2", json=edit, headers=headers)
         ).status_code == 200
         assert (await client.put(path, json=draft, headers=headers)).json() == r1.json()
+        assert (await client.get(versions)).status_code == 409
+        result = await client.get(f"{base}/{sid}?revision=2")
+        assert [r["version"] for r in result.json()] == [2, 1]
+        assert all("content" not in r for r in result.json())
         got = await client.get(path, params={"digest": digest})
         assert (
             got.json()["content"] == content
@@ -83,7 +92,7 @@ async def test_author_registers_without_skill_or_incubation(
             await client.get(path, params={"digest": "sha256:" + "0" * 64})
         ).status_code == 404
         client.cookies.set(auth._web_profile.session_cookie_name, "other")
-        assert (await client.get(base)).json() == []
+        assert (await client.get(versions)).status_code == 404
         assert (await client.get(path, params={"digest": digest})).status_code == 404
 
         latest = f"{base}/{sid}/2"
@@ -104,5 +113,5 @@ async def test_author_registers_without_skill_or_incubation(
         assert all(
             r.status_code == 200 and r.json() == {"withdrawn": True} for r in results
         )
-        assert (await client.get(base)).json() == []
+        assert (await client.get(versions)).status_code == 404
         assert (await client.put(path, json=draft, headers=headers)).status_code == 409

@@ -3,81 +3,14 @@
 from app.domain.workbench.capabilities import (
     CapabilityError,
     require_open_protocol,
-    tool_key,
 )
-from app.domain.workbench.errors import NotFound
-from app.domain.workbench.formal_method_admission_generated import FrozenFormalMethod
-from app.domain.workbench.formal_method_generated import MethodRef
 from app.domain.workbench.native_functions import BINDINGS, native_registration
-from app.domain.workbench.registry_views import (
-    FormalRegistration,
-    InstallationEntry,
-    InstalledRegistration,
-)
 from app.domain.workbench.skill_execution import script_tool
 from app.domain.workbench.tool_registry import (
     ToolRegistration,
     ToolRegistry,
     connection_registration,
-    connection_source,
 )
-
-
-async def installed_registration(
-    repo, owner: str, asset_id: str
-) -> InstalledRegistration:
-    asset = await repo.capability_asset(owner, asset_id)
-    detail = asset["detail"]
-    entries = []
-    if asset["kind"] == "connection":
-        protocol = connection_source(asset)
-        catalog = mcp_catalog(detail["url"], detail.get("tools", []), protocol=protocol)
-        entries = [
-            InstallationEntry(
-                kind=protocol, entry=tool.name, tool_key=tool_key(asset_id, tool.name)
-            )
-            for tool in catalog.registrations()
-        ]
-    elif asset["kind"] == "skill":
-        entries.append(InstallationEntry(kind="skill_instruction", entry="SKILL.md"))
-        if tool := script_tool(asset):
-            entries.append(
-                InstallationEntry(
-                    kind="skill_script",
-                    entry=tool["name"],
-                    tool_key=tool_key(asset_id, tool["name"]),
-                )
-            )
-    return InstalledRegistration(
-        asset_id=asset["id"],
-        revision=asset["revision"],
-        status=asset["status"],
-        entries=entries,
-    )
-
-
-async def formal_registration(
-    repo, owner: str, reference: MethodRef
-) -> FormalRegistration:
-    row = await repo.formal_method(owner, str(reference.method_id), reference.version)
-    if not row or row["digest"] != reference.digest:
-        raise NotFound("Formal method registration not found")
-    frozen = FrozenFormalMethod.model_validate(row["document"])
-    if frozen.reference != reference:
-        raise CapabilityError("Registered method differs from the requested version")
-    source = frozen.draft.source
-    return FormalRegistration(
-        reference=reference,
-        title=frozen.draft.definition.capability_declaration.title,
-        procedure_kind=frozen.draft.definition.procedure.kind,
-        allowed_callers=frozen.draft.allowed_callers,
-        source_asset_id=source.asset_id if source else None,
-        source_revision=source.authorization_revision if source else None,
-        source_entry=source.entry if source else None,
-        source_kind=source.kind if source else None,
-        source_digest=source.digest if source else None,
-        dependencies=frozen.validation.dependencies,
-    )
 
 
 async def registered_functions(repo, *, data_available, name=None):

@@ -152,42 +152,26 @@ class AuthorTrial:
             assert await self.factory(repo).formal_sources.register(
                 version, caller="knowlab"
             )
-            from app.application.workbench.tool_registry import (
-                formal_registration,
-                installed_registration,
+            row = await repo.formal_method(
+                OWNER, str(version.reference.method_id), version.reference.version
             )
-
-            method = await formal_registration(repo, OWNER, version.reference)
-            assert (method.method_kind, method.runner_route) == (
-                "tool",
-                "formal_instruction",
+            assert row is not None
+            assert row["document"]["reference"] == version.reference.model_dump(
+                mode="json"
             )
-            assert "host" in method.allowed_callers
-            registered = version.draft.source.kind == "registered_instruction"
+            assert "host" in row["document"]["draft"]["allowed_callers"]
+            source = version.draft.source
+            assert source is not None
+            assert row["document"]["draft"]["source"] == source.model_dump(mode="json")
+            registered = source.kind == "registered_instruction"
             if registered:
-                assert method.source_asset_id is None and method.source_revision == 1
-                assert (
-                    method.source_kind == "registered_instruction"
-                    and method.source_entry == "summary.md"
-                )
-                assert method.source_digest == version.draft.source.digest
+                assert source.asset_id is None and source.authorization_revision == 1
+                assert source.entry == "summary.md"
             else:
-                asset = await installed_registration(
-                    repo, OWNER, str(method.source_asset_id)
-                )
-                assert (
-                    method.path == "formal"
-                    and method.source_kind == "skill_instruction"
-                )
-                assert (
-                    asset.path == "installed"
-                    and asset.revision == method.source_revision
-                )
-                assert method.source_entry == "SKILL.md"
-                assert any(
-                    e.entry == method.source_entry and e.tool_key is None
-                    for e in asset.entries
-                )
+                asset = await repo.capability_asset(OWNER, str(source.asset_id))
+                assert source.kind == "skill_instruction" and source.entry == "SKILL.md"
+                assert asset["revision"] == source.authorization_revision
+                assert await repo.skill_file(OWNER, str(source.asset_id), "SKILL.md")
             formal = self.factory(repo).formal_sources
             catalog = FormalMethodCatalog(repo, formal, formal.operations)
             assert (
@@ -396,17 +380,12 @@ async def fixed_instruction_plan(db, decision, *, registered=False, independent=
     await drive(s)
     leaf = await trial.finish(db)
     if registered:
-        from app.domain.workbench.registry_sources import SourceDraft
+        from instruction_history_fixture import instruction_row
 
         async with s.host() as svc, svc.repo.transaction():
             source = leaf.draft.source
-            await svc.repo.register_direct_revision(
-                OWNER,
-                source.source,
-                2,
-                SourceDraft(
-                    kind="instruction", name=source.entry, content="Different revision."
-                ),
+            await instruction_row(
+                svc.repo, OWNER, source.source, 2, source.entry, "Different revision."
             )
     route = partial(
         InstructionRequests.for_account,

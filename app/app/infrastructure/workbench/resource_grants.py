@@ -12,7 +12,7 @@ class ResourceGrantsRepository:
             (
                 await self.session.execute(
                     text("""
-            SELECT source_id,version,kind,name,withdrawn_at
+            SELECT source_id,version,kind,name,withdrawn_at,registered_at
             FROM workbench_registry_sources WHERE owner_actor_id=:owner
         """),
                     {"owner": owner},

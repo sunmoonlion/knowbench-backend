@@ -141,7 +141,7 @@ async def test_connection_ownership_encryption_idempotence_and_defaults(db):
         )
         with pytest.raises(NotFound):
             await repo.capability_asset(OTHER, a["id"])
-        assert await svc.assets(OTHER) == []
+        assert await svc.repo.capability_assets(OTHER) == []
         await svc.action(OWNER, a["id"], AssetAction(revision=1, action="default_on"))
     _, _, sid = await seed(db)
     async with db() as s:

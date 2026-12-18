@@ -204,8 +204,10 @@ class ConnectionOAuth:
             or self.callback(p) != ctx["redirect"]
         ):
             raise CapabilityError("The authorization did not complete")
-        location = f"{self.origin}/{ctx['locale']}/workbench/settings/connections"
-        query = {"returnTo": ctx["return_to"]} if ctx.get("return_to") else {}
+        location = f"{self.origin}/{ctx['locale']}/workbench/methods"
+        query = {"kind": "mcp"}
+        if ctx.get("return_to"):
+            query["returnTo"] = ctx["return_to"]
         if denied:
             return location + "?" + urlencode({**query, "authorization": "incomplete"})
         if not code:

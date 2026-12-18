@@ -36,10 +36,10 @@ async def test_install_before_connecting_then_bind_current_account_and_revoke(db
                 tool_requirements=[{"url": URL, "name": "send"}],
             ),
         )
-        assert (await svc.assets(OWNER))[0]["detail"]["dependency_status"][0][
-            "status"
-        ] == "connection_required"
-        assert await svc.assets(OTHER) == []
+        assert (await svc.installation(OWNER, "skill", skill["id"], skill["revision"]))[
+            "asset"
+        ]["detail"]["dependency_status"][0]["status"] == "connection_required"
+        assert await svc.repo.capability_assets(OTHER) == []
         # Auto discovery includes guidance without granting any connection tools.
         prepared = await svc.prepare(OWNER, sid)
         assert (
@@ -72,7 +72,10 @@ async def test_install_before_connecting_then_bind_current_account_and_revoke(db
                 base_url="http://testserver",
             ) as http:
                 for name, path in (
-                    ("connector-catalog", "/api/workbench/capabilities"),
+                    (
+                        "connector-installation",
+                        f"/api/workbench/method-skill-center/installations/skill?asset_id={skill['id']}&revision={skill['revision']}",
+                    ),
                     (
                         "connector-selection",
                         f"/api/workbench/sessions/{sid}/capabilities",

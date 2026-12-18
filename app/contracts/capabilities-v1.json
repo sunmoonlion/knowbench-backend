@@ -2961,7 +2961,7 @@
     "title": "Asset",
     "type": "object"
   },
-  "Catalog": {
+  "InstallationView": {
     "$defs": {
       "Asset": {
         "additionalProperties": false,
@@ -3146,6 +3146,30 @@
           "status"
         ],
         "title": "DependencyCandidate",
+        "type": "object"
+      },
+      "DependencyOption": {
+        "additionalProperties": false,
+        "properties": {
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "service": {
+            "title": "Service",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "name",
+          "service"
+        ],
+        "title": "DependencyOption",
         "type": "object"
       },
       "McpRequirement": {
@@ -3480,17 +3504,15 @@
     },
     "additionalProperties": false,
     "properties": {
-      "script_execution_enabled": {
-        "default": false,
-        "title": "Script Execution Enabled",
-        "type": "boolean"
-      },
-      "assets": {
-        "items": {
-          "$ref": "#/$defs/Asset"
-        },
-        "title": "Assets",
-        "type": "array"
+      "asset": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Asset"
+          },
+          {
+            "type": "null"
+          }
+        ]
       },
       "services": {
         "items": {
@@ -3499,25 +3521,30 @@
         "title": "Services",
         "type": "array"
       },
-      "skill_formats": {
+      "requirements": {
         "items": {
-          "type": "string"
+          "$ref": "#/$defs/DependencyOption"
         },
-        "title": "Skill Formats",
+        "title": "Requirements",
         "type": "array"
       },
       "runtime_enabled": {
         "title": "Runtime Enabled",
         "type": "boolean"
+      },
+      "script_execution_enabled": {
+        "title": "Script Execution Enabled",
+        "type": "boolean"
       }
     },
     "required": [
-      "assets",
+      "asset",
       "services",
-      "skill_formats",
-      "runtime_enabled"
+      "requirements",
+      "runtime_enabled",
+      "script_execution_enabled"
     ],
-    "title": "Catalog",
+    "title": "InstallationView",
     "type": "object"
   },
   "Selection": {
@@ -6306,6 +6333,35 @@
         ],
         "default": null
       },
+      "script_funding": {
+        "anyOf": [
+          {
+            "enum": [
+              "pending",
+              "held",
+              "uncertain",
+              "unknown",
+              "not_started",
+              "settle",
+              "spent",
+              "released",
+              "check_original",
+              "sim_funds_short",
+              "sim_daily_limit",
+              "sim_monthly_limit",
+              "sim_price",
+              "sim_funds_discrepancy",
+              "sim_missing_usage"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Script Funding"
+      },
       "receipt_retry_at": {
         "anyOf": [
           {
@@ -6719,6 +6775,35 @@
               }
             ],
             "default": null
+          },
+          "script_funding": {
+            "anyOf": [
+              {
+                "enum": [
+                  "pending",
+                  "held",
+                  "uncertain",
+                  "unknown",
+                  "not_started",
+                  "settle",
+                  "spent",
+                  "released",
+                  "check_original",
+                  "sim_funds_short",
+                  "sim_daily_limit",
+                  "sim_monthly_limit",
+                  "sim_price",
+                  "sim_funds_discrepancy",
+                  "sim_missing_usage"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Script Funding"
           },
           "receipt_retry_at": {
             "anyOf": [
@@ -8945,6 +9030,35 @@
             ],
             "default": null
           },
+          "script_funding": {
+            "anyOf": [
+              {
+                "enum": [
+                  "pending",
+                  "held",
+                  "uncertain",
+                  "unknown",
+                  "not_started",
+                  "settle",
+                  "spent",
+                  "released",
+                  "check_original",
+                  "sim_funds_short",
+                  "sim_daily_limit",
+                  "sim_monthly_limit",
+                  "sim_price",
+                  "sim_funds_discrepancy",
+                  "sim_missing_usage"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Script Funding"
+          },
           "receipt_retry_at": {
             "anyOf": [
               {
@@ -10763,6 +10877,35 @@
               }
             ],
             "default": null
+          },
+          "script_funding": {
+            "anyOf": [
+              {
+                "enum": [
+                  "pending",
+                  "held",
+                  "uncertain",
+                  "unknown",
+                  "not_started",
+                  "settle",
+                  "spent",
+                  "released",
+                  "check_original",
+                  "sim_funds_short",
+                  "sim_daily_limit",
+                  "sim_monthly_limit",
+                  "sim_price",
+                  "sim_funds_discrepancy",
+                  "sim_missing_usage"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Script Funding"
           },
           "receipt_retry_at": {
             "anyOf": [

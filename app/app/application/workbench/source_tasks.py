@@ -52,19 +52,15 @@ async def preview(svc, owner, session_id, body):
             "A registered source requires an owned expert project session"
         )
     source, content = await resolve(repo, owner, body)
-    if source.kind == "script":
-        quote = script_quote(svc)
-        try:
-            script_input(source, content, body.arguments)
-        except ValueError as exc:
-            raise CapabilityError(
-                "Source name or arguments are invalid for the script executor"
-            ) from exc
-    else:
-        if svc.instruction_service is None:
-            raise CapabilityError("Dedicated instruction execution is unavailable")
-        service = await svc.instruction_service(svc.formal_sources, owner)
-        quote = await service.account_quote(owner, session, "CNY")
+    if source.kind != "script":
+        raise CapabilityError("Only an active program can start a new source task")
+    quote = script_quote(svc)
+    try:
+        script_input(source, content, body.arguments)
+    except ValueError as exc:
+        raise CapabilityError(
+            "Source name or arguments are invalid for the script executor"
+        ) from exc
     if Decimal(quote["maximum"]) > body.budget_limit:
         raise CapabilityError("The maximum execution cost exceeds the task budget")
     return SourceTask(

@@ -24,6 +24,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationErro
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.workbench import (
+    resource_catalog,
     resource_grants,
     resource_history,
     resource_returns,
@@ -51,10 +52,6 @@ from app.application.workbench.resource_permissions import (
     resource_page,
     resource_receipt,
 )
-from app.application.workbench.tool_registry import (
-    formal_registration,
-    installed_registration,
-)
 from app.bootstrap.workbench import (
     capability_service,
     knowbase_v2,
@@ -75,7 +72,7 @@ from app.domain.workbench.capability_contract import (
     Asset,
     Call,
     Calls,
-    Catalog,
+    InstallationView,
     Selection,
 )
 from app.domain.workbench.connection_oauth import OAuthStart
@@ -92,7 +89,6 @@ from app.domain.workbench.formal_method_calls import (
 )
 from app.domain.workbench.formal_method_generated import MethodRef
 from app.domain.workbench.method_search import DirectoryBrowse, PlanningQuery
-from app.domain.workbench.native_registry import NATIVE_ACTIONS
 from app.domain.workbench.read_approvals import (
     ReadApproval,
     ReadWithdrawal,
@@ -103,11 +99,7 @@ from app.domain.workbench.registry_sources import (
     SourceDraft,
     SourceRevision,
 )
-from app.domain.workbench.registry_views import (
-    FormalRegistration,
-    InstalledRegistration,
-    RegistryInventory,
-)
+from app.domain.workbench.resource_catalog import PersonalResourcePage, ResourceSearch
 from app.domain.workbench.resource_grants import GrantFilters, Grants
 from app.domain.workbench.resource_history import (
     UsageDetail,
@@ -167,15 +159,22 @@ def formal_service(svc=Depends(service)):
 
 
 @router.get(
-    "/workbench/method-skill-center/sources", response_model=list[RegisteredSource]
+    "/workbench/method-skill-center/sources/{source_id}",
+    response_model=list[RegisteredSource],
 )
-async def list_direct_sources(
+async def program_versions(
+    source_id: UUID,
     response: Response,
+    revision: int = Query(ge=1, le=2147483647),
     user: Principal = Depends(get_web_current_user),
     svc=Depends(service),
 ):
+    """The program detail opens only versions of the selected, still-visible row."""
     response.headers["Cache-Control"] = "private, no-store"
-    return await svc.repo.direct_registrations(_actor(user))
+    try:
+        return await svc.repo.program_versions(_actor(user), source_id, revision)
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
 
 
 @router.put(
@@ -232,7 +231,12 @@ async def read_direct_source(
 ):
     response.headers["Cache-Control"] = "private, no-store"
     try:
-        return await svc.repo.direct_revision(_actor(user), source_id, version, digest)
+        row = await svc.repo.direct_revision(_actor(user), source_id, version, digest)
+        if row["kind"] != "script":
+            from app.domain.workbench.errors import NotFound
+
+            raise NotFound("Program not found")
+        return row
     except WorkbenchError as exc:
         raise _http(exc) from exc
 
@@ -276,7 +280,7 @@ async def execute_source_task(
         raise _http(exc) from exc
 
 
-@router.post("/workbench/method-skill-center/directory-browse")
+@router.post("/workbench/planning/methods/browse")
 async def browse_directory(
     response: Response,
     body: DirectoryBrowse,
@@ -297,8 +301,8 @@ async def browse_directory(
         raise _http(exc) from exc
 
 
-@router.post("/workbench/method-skill-center/planning-methods")
-async def method_skill_center_planning_methods(
+@router.post("/workbench/planning/methods")
+async def list_planning_methods(
     response: Response,
     body: PlanningQuery,
     user: Principal = Depends(get_web_current_user),
@@ -315,7 +319,7 @@ async def method_skill_center_planning_methods(
         raise _http(exc) from exc
 
 
-@router.post("/workbench/method-skill-center/planning-methods/declaration")
+@router.post("/workbench/planning/methods/declaration")
 async def planning_declaration(
     response: Response,
     body: MethodRef,
@@ -441,50 +445,20 @@ async def usage_visibility(
         raise _http(exc) from exc
 
 
-@router.get("/workbench/method-skill-center", response_model=RegistryInventory)
-async def method_skill_center_inventory(
-    response: Response,
-    user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
-):
-    response.headers["Cache-Control"] = "private, no-store"
-    records = await svc.repo.registry_inventory(_actor(user))
-    return {**records, "native": NATIVE_ACTIONS}
-
-
-@router.get(
-    "/workbench/method-skill-center/installed/{asset_id}",
-    response_model=InstalledRegistration,
+@router.post(
+    "/workbench/method-skill-center/resources/search",
+    response_model=PersonalResourcePage,
 )
-async def inspect_installation(
-    asset_id: UUID,
+async def personal_resources(
     response: Response,
+    body: ResourceSearch,
     user: Principal = Depends(get_web_current_user),
     svc=Depends(service),
 ):
+    """The shared center requests one owner-scoped resource page, never a method catalog."""
     response.headers["Cache-Control"] = "private, no-store"
     try:
-        return await installed_registration(svc.repo, _actor(user), str(asset_id))
-    except WorkbenchError as exc:
-        raise _http(exc) from exc
-
-
-@router.get(
-    "/workbench/method-skill-center/formal/{method_id}/{version}",
-    response_model=FormalRegistration,
-)
-async def inspect_registered_method(
-    method_id: UUID,
-    response: Response,
-    version: int = Path(ge=1),
-    digest: str = Query(pattern=r"^sha256:[a-f0-9]{64}$"),
-    user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
-):
-    response.headers["Cache-Control"] = "private, no-store"
-    try:
-        ref = MethodRef(method_id=method_id, version=version, digest=digest)
-        return await formal_registration(svc.repo, _actor(user), ref)
+        return await resource_catalog.search(svc.repo, _actor(user), body)
     except WorkbenchError as exc:
         raise _http(exc) from exc
 
@@ -541,32 +515,24 @@ async def renew_connection(
 
 
 @router.get(
-    "/workbench/capabilities", response_model=Catalog, response_model_exclude_unset=True
+    "/workbench/method-skill-center/installations/{kind}",
+    response_model=InstallationView,
+    response_model_exclude_unset=True,
 )
-async def list_capabilities(
-    user: Principal = Depends(get_web_current_user), svc=Depends(service)
+async def installation_view(
+    kind: Literal["connection", "skill"],
+    response: Response,
+    asset_id: UUID | None = None,
+    revision: int | None = Query(None, ge=1),
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
 ):
-    return {
-        "assets": await svc.assets(_actor(user)),
-        "services": [
-            {"url": url, "authentication": ["none", "bearer"]}
-            for url in svc.remote.allowed_urls
-            if url not in svc.oauth.urls
-        ]
-        + [
-            {
-                "url": p.service_url,
-                "authentication": ["oauth"],
-                "provider_id": p.provider_id,
-                "protocol": p.protocol,
-            }
-            for p in svc.oauth.providers.values()
-            if svc.cipher is not None and p.protocol == "mcp"
-        ],
-        "skill_formats": ["instruction-markdown", "skill-package-zip"],
-        "runtime_enabled": bool(svc.runtime_url),
-        "script_execution_enabled": svc.script_executor is not None,
-    }
+    """Only the shared center opens one account or Skill, or its matching add form."""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await svc.installation(_actor(user), kind, asset_id, revision)
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
 
 
 def history_page(at, after):

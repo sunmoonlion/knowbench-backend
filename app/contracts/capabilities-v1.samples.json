@@ -34,88 +34,8 @@
     "created_at": "2026-11-13T00:00:00Z",
     "updated_at": "2026-11-13T00:00:00Z"
   },
-  "Catalog": {
-    "assets": [
-      {
-        "id": "11111111-1111-4111-8111-111111111111",
-        "kind": "connection",
-        "name": "Office mail",
-        "revision": 1,
-        "status": "active",
-        "default_selected": false,
-        "detail": {
-          "url": "https://tools.example.test/mcp",
-          "account_label": "office@example.test",
-          "auth": "bearer",
-          "tools": [
-            {
-              "name": "send",
-              "description": "Send one notice",
-              "inputSchema": {
-                "type": "object",
-                "properties": {
-                  "to": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "to"
-                ],
-                "additionalProperties": false
-              },
-              "key": "c_11111111111141118111111111111111_27ce1d1bf4270020"
-            }
-          ],
-          "checked_at": "2026-11-13T00:00:00Z"
-        },
-        "created_at": "2026-11-13T00:00:00Z",
-        "updated_at": "2026-11-13T00:00:00Z"
-      },
-      {
-        "id": "33333333-3333-4333-8333-333333333333",
-        "kind": "skill",
-        "name": "notice",
-        "revision": 1,
-        "status": "active",
-        "default_selected": false,
-        "detail": {
-          "description": "Write a notice",
-          "version": "1",
-          "digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-          "dependencies": [
-            "c_11111111111141118111111111111111_27ce1d1bf4270020"
-          ],
-          "dependency_status": [
-            {
-              "service_url": "https://tools.example.test/mcp",
-              "tool_name": "send",
-              "legacy_tool_key": "c_11111111111141118111111111111111_27ce1d1bf4270020",
-              "status": "available",
-              "candidates": [
-                {
-                  "key": "c_11111111111141118111111111111111_27ce1d1bf4270020",
-                  "connection_id": "11111111-1111-4111-8111-111111111111",
-                  "connection_name": "Office mail",
-                  "account_label": "office@example.test",
-                  "status": "active"
-                }
-              ]
-            }
-          ],
-          "format": "instruction-markdown",
-          "files": [
-            {
-              "path": "SKILL.md",
-              "size": 55,
-              "sha256": "2223132aaf877b0e184c55f54fe457cddca329118d907c686d95127d5a923b4e",
-              "media_type": "text/plain"
-            }
-          ]
-        },
-        "created_at": "2026-11-13T00:00:00Z",
-        "updated_at": "2026-11-13T00:00:00Z"
-      }
-    ],
+  "InstallationView": {
+    "asset": null,
     "services": [
       {
         "url": "https://tools.example.test/mcp",
@@ -125,10 +45,9 @@
         ]
       }
     ],
-    "skill_formats": [
-      "instruction-markdown"
-    ],
-    "runtime_enabled": true
+    "requirements": [],
+    "runtime_enabled": true,
+    "script_execution_enabled": false
   },
   "Selection": {
     "session_id": "22222222-2222-4222-8222-222222222222",
@@ -1066,6 +985,7 @@
         "answer_id": null,
         "decided_at": null
       },
+      "script_funding": null,
       "receipt_retry_at": null,
       "receipt_problem": null,
       "id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
@@ -1148,6 +1068,7 @@
             "answer_id": null,
             "decided_at": null
           },
+          "script_funding": null,
           "receipt_retry_at": null,
           "receipt_problem": null,
           "id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",

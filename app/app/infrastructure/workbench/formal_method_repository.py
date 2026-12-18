@@ -93,11 +93,31 @@ class FormalMethodRepositoryMixin:
         rows = await self.session.execute(
             text("""
             SELECT source_id,version,kind,name,digest FROM workbench_registry_sources
-            WHERE owner_actor_id=:owner AND withdrawn_at IS NULL ORDER BY name, source_id, version DESC
+            WHERE owner_actor_id=:owner AND kind='script' AND withdrawn_at IS NULL ORDER BY name, source_id, version DESC
         """),
             {"owner": owner},
         )
         return rows.mappings().all()
+
+    async def program_versions(self, owner, source_id, revision):
+        rows = (
+            (
+                await self.session.execute(
+                    text("""
+            SELECT source_id,version,kind,name,digest FROM workbench_registry_sources
+            WHERE owner_actor_id=:owner AND kind='script' AND source_id=:sid AND withdrawn_at IS NULL
+            ORDER BY version DESC"""),
+                    {"owner": owner, "sid": source_id},
+                )
+            )
+            .mappings()
+            .all()
+        )
+        if not rows:
+            raise NotFound("Program not found")
+        if rows[0]["version"] != revision:
+            raise StaleStateVersion("Program changed. Reload the resource page.")
+        return rows
 
     async def direct_revision(self, owner, source_id, version, digest):
         row = (
@@ -136,7 +156,7 @@ class FormalMethodRepositoryMixin:
                 await self.session.execute(
                     text("""
             SELECT version,digest,withdrawn_at FROM workbench_registry_sources
-            WHERE owner_actor_id=:owner AND source_id=:id ORDER BY version DESC LIMIT 1
+            WHERE owner_actor_id=:owner AND kind='script' AND source_id=:id ORDER BY version DESC LIMIT 1
         """),
                     params,
                 )
@@ -380,41 +400,6 @@ class FormalMethodRepositoryMixin:
             },
         )
         return [dict(r) for r in rows.mappings()]
-
-    async def registry_inventory(self, owner):
-        """Project only user-facing metadata. No credentials, file bodies or test evidence."""
-        params = {"owner": owner}
-        installations = await self.session.execute(
-            text("""
-            SELECT id AS asset_id, name, kind, revision, status, detail->>'account_label' AS account_label
-            FROM workbench_capability_assets WHERE owner_actor_id=:owner ORDER BY name,id
-        """),
-            params,
-        )
-        methods = await self.session.execute(
-            text("""
-            SELECT document->'reference' AS reference,
-                   document#>>'{draft,definition,procedure,kind}' AS procedure_kind,
-                   document#>'{draft,allowed_callers}' AS allowed_callers,
-                   document#>>'{draft,definition,capability_declaration,title}' AS title,
-                   document#>>'{draft,source,asset_id}' AS source_asset_id,
-                   CASE WHEN document#>>'{draft,source,kind}' IN ('registered_script','registered_instruction','service_function')
-                        THEN (document#>>'{draft,source,version}')::int
-                        ELSE (document#>>'{draft,source,asset_revision}')::int END AS source_revision,
-                   document#>>'{draft,source,entry}' AS source_entry,
-                   document#>>'{draft,source,kind}' AS source_kind,
-                   document#>>'{draft,source,digest}' AS source_digest,
-                   document#>'{validation,dependencies}' AS dependencies,
-                   CASE WHEN jsonb_typeof(document#>'{draft,variant}') = 'object'
-                        THEN document#>'{draft,variant}' ELSE NULL END AS variant
-            FROM workbench_formal_methods WHERE owner_actor_id=:owner ORDER BY title,method_id,version DESC
-        """),
-            params,
-        )
-        return {
-            "installed": installations.mappings().all(),
-            "formal": methods.mappings().all(),
-        }
 
     async def formal_method_references(self, owner):
         result = await self.session.execute(

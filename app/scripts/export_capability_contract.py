@@ -25,7 +25,7 @@ from app.domain.workbench.capability_contract import (  # noqa: E402
     Asset,
     Call,
     Calls,
-    Catalog,
+    InstallationView,
     Selection,
 )
 from app.domain.workbench.connection_oauth import OAuthStart  # noqa: E402
@@ -83,7 +83,7 @@ models = (
     ResourceDecision,
     ResourceReceipt,
     Asset,
-    Catalog,
+    InstallationView,
     Selection,
     Call,
     Calls,
@@ -159,11 +159,12 @@ skill = {
     "created_at": now,
     "updated_at": now,
 }
-catalog = {
-    "assets": [asset, skill],
+installation = {
+    "asset": None,
     "services": [{"url": asset["detail"]["url"], "authentication": ["none", "bearer"]}],
-    "skill_formats": ["instruction-markdown"],
+    "requirements": [],
     "runtime_enabled": True,
+    "script_execution_enabled": False,
 }
 selection = {
     "session_id": SID,
@@ -222,14 +223,13 @@ call = {
         "approval_token": "synthetic-approval-only",
     },
 }
-catalog["assets"][1] = public_skill_asset(skill, [asset])
 selection["available_skills"] = [public_skill_asset(skill, [asset], [key])]
 call = public_call(call)
 examples = {
     m.__name__: m.model_validate(v).model_dump(mode="json", exclude_unset=True)
     for m, v in [
         (Asset, asset),
-        (Catalog, catalog),
+        (InstallationView, installation),
         (Selection, selection),
         (Call, call),
         (Calls, {"calls": [call]}),

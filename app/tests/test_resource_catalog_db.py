@@ -1,0 +1,151 @@
+"""Exercise actual owner checks, grouped versions and page boundaries."""
+
+from uuid import uuid4
+
+from httpx import ASGITransport, AsyncClient
+from instruction_history_fixture import instruction_row
+from sqlalchemy import text
+from test_capabilities_db import OTHER, OWNER, body, service
+from test_capability_routes_db import application
+from test_workbench_ledger_db import db as db
+from test_workbench_routes import principal
+
+from app.domain.workbench.registry_sources import SourceDraft
+from app.infrastructure.workbench.repository import WorkbenchRepository
+from app.interfaces.http.middleware.auth import get_web_current_user
+
+ROOT = "/api/workbench/method-skill-center"
+
+
+async def test_resource_paging_rechecks_owner_filter_and_visibility(db):
+    first, second, legacy = uuid4(), uuid4(), uuid4()
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        async with repo.transaction():
+            old = await instruction_row(
+                repo, OWNER, legacy, 1, "Secret", "Old instructions"
+            )
+            for owner, sid, version, name in (
+                (OWNER, first, 1, "Private older name"),
+                (OWNER, first, 2, "Office"),
+                (OWNER, second, 1, "Office Archive"),
+                (OTHER, first, 1, "Other user"),
+            ):
+                await repo.register_direct_revision(
+                    owner,
+                    sid,
+                    version,
+                    SourceDraft(kind="script", name=name, content="private"),
+                )
+    app = application(db, None)
+    url = ROOT + "/resources/search"
+    async with AsyncClient(
+        transport=ASGITransport(app), base_url="http://testserver"
+    ) as http:
+
+        async def search(**params):
+            return await http.post(
+                url,
+                json={
+                    "kind": "program",
+                    "limit": 1,
+                    "term": " ＯＦＦＩＣＥ ",
+                    **params,
+                },
+            )
+
+        result = await search()
+        data = result.json()
+        assert data["total"] == 2
+        assert (
+            data["items"][0]["id"] == str(first) and data["items"][0]["revision"] == 2
+        )
+        assert (
+            "Secret" not in result.text
+            and "private" not in result.text
+            and "digest" not in result.text
+        )
+        assert (await search(term="Private")).json()["total"] == 0
+        assert (await search(asset_id=str(second))).json()["total"] == 1
+        assert (await search(owner=OTHER)).status_code == 422
+        assert (await search(page=2)).status_code == 422
+        next_page = {"page": 2, "revision": data["revision"]}
+        assert (await search(**next_page, term="")).status_code == 409
+        assert (await search(**next_page, limit=2)).status_code == 409
+        assert (await search(**next_page, attention=True)).status_code == 409
+        app.dependency_overrides[get_web_current_user] = lambda: principal(OTHER)
+        assert (await search(**next_page)).status_code == 409
+        assert (await search(term="")).json()["total"] == 1
+        app.dependency_overrides[get_web_current_user] = lambda: principal(OWNER)
+        assert (
+            await http.post(ROOT + "/grants/search", json={"asset_id": str(legacy)})
+        ).json()["matched"] == 0
+        [history] = (
+            await http.post(
+                ROOT + "/grants/search",
+                json={"asset_id": str(legacy), "view": "inactive"},
+            )
+        ).json()["items"]
+        assert history["paths"][0]["state"] == "unavailable"
+        old_path = f"{ROOT}/sources/{legacy}/1?digest={old['digest']}"
+        assert (await http.get(old_path)).status_code == 404
+        assert (await http.delete(old_path)).status_code == 404
+        async with db() as s:
+            async with s.begin():
+                await s.execute(
+                    text(
+                        "UPDATE workbench_registry_sources SET name='changed' WHERE kind='instruction' OR (source_id=:sid AND version=1)"
+                    ),
+                    {"sid": first},
+                )
+        assert (await search(**next_page)).json()["items"][0]["id"] == str(second)
+        versions = (await http.get(f"{ROOT}/sources/{second}?revision=1")).json()
+        assert (
+            await http.delete(
+                f"{ROOT}/sources/{second}/1?digest={versions[0]['digest']}"
+            )
+        ).status_code == 200
+        assert (await search(**next_page)).status_code == 409
+        assert (await search()).json()["total"] == 1
+        async with db() as s:
+            assert (
+                await s.execute(
+                    text(
+                        "SELECT withdrawn_at IS NULL FROM workbench_registry_sources WHERE source_id=:id"
+                    ),
+                    {"id": legacy},
+                )
+            ).scalar_one()
+
+
+async def test_personal_accounts_and_repair_filter(db):
+    async with db() as s:
+        svc = service(WorkbenchRepository(s))
+        a = await svc.create_connection(OWNER, body("first-owner"))
+        b = await svc.create_connection(
+            OWNER, body("second-owner").model_copy(update={"account_label": "Archive"})
+        )
+        async with svc.repo.transaction():
+            await s.execute(
+                text(
+                    "UPDATE workbench_capability_assets SET status='reauth_required' WHERE id=:id"
+                ),
+                {"id": a["id"]},
+            )
+    app = application(db, None)
+    async with AsyncClient(
+        transport=ASGITransport(app), base_url="http://testserver"
+    ) as http:
+        r = await http.post(ROOT + "/resources/search", json={"kind": "mcp"})
+        rows = r.json()["items"]
+        assert len(rows) == 4 and rows[0]["id"] == a["id"]
+        for q, pin in [({"attention": True}, a), ({"term": "archive"}, b)]:
+            data = (await http.post(ROOT + "/resources/search", json=q)).json()
+            assert data["total"] == 1 and data["items"][0]["id"] == pin["id"]
+        app.dependency_overrides[get_web_current_user] = lambda: principal(OTHER)
+        assert (
+            await http.get(
+                ROOT + "/installations/connection",
+                params={"asset_id": a["id"], "revision": a["revision"]},
+            )
+        ).status_code == 404

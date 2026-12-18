@@ -72,24 +72,25 @@ async def test_approved_host_function_freezes_with_exact_provider_receipt(db):
     issuer = TokenIssuer(signer.as_pem(private=True).decode())
     await exercise_function(db, rev, issuer, ["row-1"])
 
-    from app.application.workbench.tool_registry import formal_registration
-    from app.domain.workbench.registry_views import FormalRegistration
+    from app.domain.workbench.formal_method_admission_generated import (
+        FrozenFormalMethod,
+    )
 
     async with db() as session:
         repo = WorkbenchRepository(session)
-        inventory = await repo.registry_inventory(OWNER)
-        [summary] = [
-            FormalRegistration.model_validate(row)
-            for row in inventory["formal"]
-            if row["source_kind"] == "service_function"
+        [frozen] = [
+            FrozenFormalMethod.model_validate(r["document"])
+            for r in await repo.list_formal_methods(OWNER)
+            if (r["document"]["draft"].get("source") or {}).get("kind")
+            == "service_function"
         ]
-        exact = await formal_registration(repo, OWNER, summary.reference)
-        assert (
-            exact.reference == summary.reference
-            and exact.source_digest == summary.source_digest
+        source = frozen.draft.source
+        assert source is not None and source.authorization_revision == 1
+        row = await repo.formal_method(
+            OWNER, str(frozen.reference.method_id), frozen.reference.version
         )
-        assert exact.source_revision == 1
-        assert summary.source_revision == exact.source_revision
+        assert row is not None and row["digest"] == frozen.reference.digest
+        assert source.digest == row["document"]["draft"]["source"]["digest"]
 
 
 async def exercise_function(

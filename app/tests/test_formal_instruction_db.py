@@ -44,22 +44,21 @@ async def install(db, *, registered=False, review_fixture=False):
     async with db() as session:
         repo = WorkbenchRepository(session)
         if registered:
-            from app.domain.workbench.registry_sources import SourceDraft
+            from instruction_history_fixture import instruction_row
+
+            from app.application.workbench.registry_catalog import SceneRegistry
 
             async with repo.transaction():
-                asset = await repo.register_direct_revision(
-                    OWNER,
-                    uuid4(),
-                    1,
-                    SourceDraft(kind="instruction", name="summary.md", content=ENTRY),
+                asset = await instruction_row(
+                    repo, OWNER, uuid4(), 1, "summary.md", ENTRY
                 )
             license = None
             svc = FormalMethods(repo)
-            source = next(
-                s
+            assert not any(
+                s["kind"] == "registered_instruction"
                 for s in (await svc.sources("author"))["items"]
-                if s["kind"] == "registered_instruction"
             )
+            source = SceneRegistry.direct_source(asset).model_dump(mode="json")
         else:
             asset = await service(repo).create_skill(
                 OWNER,

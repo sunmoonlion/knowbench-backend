@@ -90,12 +90,18 @@ class Service(Strict):
     protocol: Literal["mcp", "a2a"] | None = None
 
 
-class Catalog(Strict):
-    script_execution_enabled: bool = False
-    assets: list[Asset]
+class DependencyOption(Strict):
+    url: str
+    name: str
+    service: str
+
+
+class InstallationView(Strict):
+    asset: Asset | None
     services: list[Service]
-    skill_formats: list[str]
+    requirements: list[DependencyOption]
     runtime_enabled: bool
+    script_execution_enabled: bool
 
 
 class AvailableTool(Tool):

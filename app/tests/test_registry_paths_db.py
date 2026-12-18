@@ -36,44 +36,41 @@ async def test_installed_send_and_expert_leaf_share_source_and_require_separate_
     async with AsyncClient(
         transport=ASGITransport(app), base_url="http://testserver"
     ) as http:
-        inventory = await http.get("/api/workbench/method-skill-center")
-        assert inventory.status_code == 200, inventory.text
-        listing = inventory.json()
-        assert any(
-            row["reference"] == ref.model_dump(mode="json") for row in listing["formal"]
-        )
-        assert any(row["asset_id"] == ctx.asset["id"] for row in listing["installed"])
-        assert any(row["name"] == "permissions" for row in listing["native"])
-        assert (
-            await http.get("/api/workbench/method-skill-center/activity")
-        ).status_code == 404
-        assert (
-            await http.post("/api/workbench/method-skill-center/usage/search", json={})
-        ).json()["items"] == []
-        asset = (await http.get(installed)).json()
-        method = (await http.get(formal, params={"digest": ref.digest})).json()
-        assert asset["path"] == "installed" and method["path"] == "formal"
-        assert asset["asset_id"] == method["source_asset_id"]
-        assert method["reference"] == ref.model_dump(mode="json")
-        assert method in listing["formal"]
-        assert (method["method_kind"], method["runner_route"]) == ("tool", "formal_mcp")
-        assert method["allowed_callers"]
-        assert (
-            await http.get(formal, params={"digest": "sha256:" + "0" * 64})
-        ).status_code == 404
+        root = "/api/workbench/method-skill-center"
+        for path in [
+            root,
+            root + "/activity",
+            installed,
+            formal + "?digest=" + ref.digest,
+        ]:
+            assert (await http.get(path)).status_code == 404
+        assert (await http.post(root + "/usage/search", json={})).json()["items"] == []
+        url = root + "/resources/search"
+        page = await http.post(url, json={})
+        assert page.status_code == 200 and "no-store" in page.headers["cache-control"]
+        body = page.json()
+        assert set(body) == {"items", "revision", "total", "checked_at"}
+        assert str(ref.method_id) not in page.text and "inputSchema" not in page.text
+        assert {"data", "materials", ctx.asset["id"]} <= {
+            r["id"] for r in body["items"]
+        }
+        [installed_row] = [r for r in body["items"] if r["id"] == ctx.asset["id"]]
+        assert installed_row["kind"] == "mcp"
+        assert installed_row["account"] == ctx.asset["detail"]["account_label"]
+        assert "tools" not in installed_row and "detail" not in installed_row
         app.dependency_overrides[get_web_current_user] = lambda: principal(OTHER)
-        assert (await http.get("/api/workbench/method-skill-center")).json()[
-            "formal"
-        ] == []
-        assert (await http.get("/api/workbench/method-skill-center")).json()[
-            "installed"
-        ] == []
+        assert (
+            await http.post(url, json={"revision": body["revision"]})
+        ).status_code == 409
+        assert {r["id"] for r in (await http.post(url, json={})).json()["items"]} == {
+            "materials",
+            "data",
+        }
         assert (await http.get(installed)).status_code == 404
         assert (
             await http.get(formal, params={"digest": ref.digest})
         ).status_code == 404
-    key = tool_key(asset["asset_id"], "send")
-    assert asset["entries"] == [{"kind": "mcp", "entry": "send", "tool_key": key}]
+    key = tool_key(ctx.asset["id"], "send")
     async with db() as session:
         repo = WorkbenchRepository(session)
         async with repo.transaction():
@@ -128,11 +125,11 @@ async def test_installed_send_and_expert_leaf_share_source_and_require_separate_
         native = await repo.capability_call(OWNER, requested["call_id"])
         expert = await repo.capability_call(OWNER, step["actions"][0]["call_id"])
         assert native["registration_id"] == expert["registration_id"]
-        assert (
-            native["source_asset_id"] == expert["source_asset_id"] == asset["asset_id"]
-        )
+        assert native["source_asset_id"] == expert["source_asset_id"] == ctx.asset["id"]
         assert native["parent_call_id"] is None and expert["parent_call_id"]
-        assert expert["detail"]["formal_host"]["reference"] == method["reference"]
+        assert expert["detail"]["formal_host"]["reference"] == ref.model_dump(
+            mode="json"
+        )
         assert not ctx.remote.calls
         with pytest.raises(Forbidden):
             await svc.decide(OWNER, native["id"], approval(expert))
@@ -178,9 +175,16 @@ async def test_installation_and_two_derived_methods_in_one_turn(db):
         for request in (first, second):
             async with db() as session:
                 repo = WorkbenchRepository(session)
-                await FormalExecutions(repo, factory(repo)).accept(
-                    request, caller="knowlab"
-                )
+                from trial_model_fixture import approve_models
+
+                service = FormalExecutions(repo, factory(repo))
+                if request is first:
+                    _, _, request = await service.load(
+                        request.owner_subject, str(request.run_id), "knowlab"
+                    )
+                else:
+                    request = await approve_models(service, request)
+                    await service.accept(request, caller="knowlab")
             await _decide_case(
                 db,
                 fake,
@@ -546,10 +550,20 @@ async def test_question_and_declaration_search_use_qualified_versions_and_pinned
         svc.formal_sources.market = market
         return svc
 
-    url = "/api/workbench/method-skill-center/planning-methods"
+    url = "/api/workbench/planning/methods"
     async with AsyncClient(
         transport=ASGITransport(application(db, factory)), base_url="http://testserver"
     ) as http:
+        for retired in (
+            "planning-methods",
+            "planning-methods/declaration",
+            "directory-browse",
+        ):
+            assert (
+                await http.post(
+                    f"/api/workbench/method-skill-center/{retired}", json={}
+                )
+            ).status_code == 404
         for offset, ref in enumerate([v2, expert.reference]):
             page = await http.post(
                 url,

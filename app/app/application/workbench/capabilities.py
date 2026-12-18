@@ -225,9 +225,68 @@ class Capabilities:
         except (InvalidToken, UnicodeDecodeError) as exc:
             raise CapabilityError("The connection credential is unavailable") from exc
 
-    async def assets(self, owner):
-        assets = await self.repo.capability_assets(owner)
-        return [public_skill_asset(a, assets) for a in assets]
+    async def installation(self, owner, kind, asset_id, revision):
+        from app.domain.workbench.errors import NotFound, StaleStateVersion
+
+        if (asset_id is None) != (revision is None):
+            raise CapabilityError("Choose an installation and its revision together")
+        services = []
+        options = {}
+        asset = None
+        if kind == "connection" and not asset_id:
+            services = [
+                {"url": url, "authentication": ["none", "bearer"]}
+                for url in self.remote.allowed_urls
+                if url not in self.oauth.urls
+            ] + [
+                {
+                    "url": p.service_url,
+                    "authentication": ["oauth"],
+                    "provider_id": p.provider_id,
+                    "protocol": "mcp",
+                }
+                for p in self.oauth.providers.values()
+                if self.cipher is not None and p.protocol == "mcp"
+            ]
+        if asset_id or kind == "skill":
+            assets = [
+                a
+                for a in await self.repo.capability_assets(owner)
+                if not external_account(a)
+            ]
+            if asset_id:
+                selected = next(
+                    (
+                        a
+                        for a in assets
+                        if a["id"] == str(asset_id) and a["kind"] == kind
+                    ),
+                    None,
+                )
+                if selected is None:
+                    raise NotFound("Installation not found")
+                if selected["revision"] != revision:
+                    raise StaleStateVersion(
+                        "Installation changed. Reload the resource list."
+                    )
+                asset = public_skill_asset(selected, assets)
+            else:
+                for a in assets:
+                    if a["kind"] != "connection" or a["status"] != "active":
+                        continue
+                    url = a["detail"]["url"]
+                    for tool in a["detail"].get("tools", []):
+                        options.setdefault(
+                            (url, tool["name"]),
+                            {"url": url, "name": tool["name"], "service": a["name"]},
+                        )
+        return {
+            "asset": asset,
+            "services": services,
+            "requirements": list(options.values()),
+            "runtime_enabled": bool(self.runtime_url),
+            "script_execution_enabled": self.script_executor is not None,
+        }
 
     async def installed_instructions(self, owner, asset_id):
         # The installer may inspect their own stored version, including a disabled one.

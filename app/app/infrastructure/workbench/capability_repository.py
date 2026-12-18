@@ -143,6 +143,27 @@ class CapabilityRepositoryMixin:
             ).scalar_one()
         )
 
+    async def personal_resource_rows(self, owner):
+        # One statement for the visible installations, their dependencies and the
+        # current program per source. Exclude credentials, files and method graphs.
+        rows = await self.session.execute(
+            text("""
+            SELECT id::text AS id, kind, name, revision, status, updated_at, detail
+              FROM workbench_capability_assets
+             WHERE owner_actor_id=:owner
+               AND (kind='skill' OR (kind='connection' AND
+                    COALESCE(detail#>>'{oauth,protocol}','mcp')='mcp'))
+            UNION ALL
+            (SELECT DISTINCT ON (source_id) source_id::text, 'program', name, version,
+                    'active', registered_at, '{}'::jsonb
+               FROM workbench_registry_sources
+              WHERE owner_actor_id=:owner AND kind='script' AND withdrawn_at IS NULL
+              ORDER BY source_id, version DESC)
+        """),
+            {"owner": owner},
+        )
+        return [dict(r) for r in rows.mappings()]
+
     async def capability_assets(self, owner, *, lock=False):
         rows = (
             await self.session.execute(

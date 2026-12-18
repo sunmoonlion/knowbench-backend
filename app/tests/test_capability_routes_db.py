@@ -23,7 +23,7 @@ from app.domain.workbench.capability_contract import (
     Asset,
     Call,
     Calls,
-    Catalog,
+    InstallationView,
     Selection,
 )
 from app.domain.workbench.connection_oauth import OAuthStart
@@ -79,10 +79,23 @@ async def test_http_contract_authentication_approval_and_mcp_scope(db):
     async with AsyncClient(
         transport=ObservedCapabilityTransport(app, db), base_url="http://testserver"
     ) as http:
-        assert (await http.get("/api/workbench/capabilities")).status_code == 200
-        catalog = (await http.get("/api/workbench/capabilities")).json()
-        assert "only-server-knows" not in json.dumps(catalog)
-        assert catalog["assets"][0]["detail"]["tools"][0]["key"] == key
+        assert (await http.get("/api/workbench/capabilities")).status_code == 404
+        url = "/api/workbench/method-skill-center/installations/connection"
+        data = (await http.get(url)).json()
+        assert data["asset"] is None and "assets" not in data
+        pin = {"asset_id": asset["id"], "revision": asset["revision"]}
+        assert (
+            await http.get(url, params={"asset_id": asset["id"]})
+        ).status_code == 409
+        assert (
+            await http.get(url, params={**pin, "revision": asset["revision"] + 1})
+        ).status_code == 409
+        result = await http.get(url, params=pin)
+        assert (
+            "only-server-knows" not in result.text
+            and "no-store" in result.headers["cache-control"]
+        )
+        assert result.json()["asset"]["detail"]["tools"][0]["key"] == key
         selection = (
             await http.get(f"/api/workbench/sessions/{sid}/capabilities")
         ).json()
@@ -185,7 +198,7 @@ MODELS = (
     ResourceDecision,
     ResourceReceipt,
     Asset,
-    Catalog,
+    InstallationView,
     Selection,
     Call,
     Calls,

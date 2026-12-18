@@ -12,7 +12,7 @@ SourceKind = Literal["script", "instruction"]
 
 
 class SourceDraft(Strict):
-    kind: SourceKind
+    kind: Literal["script"]
     name: str = Field(min_length=1, max_length=200)
     content: str = Field(min_length=1, max_length=262144)
 
@@ -44,9 +44,7 @@ class SourceRevision(RegisteredSource):
 
         value = cls.model_validate({k: row[k] for k in cls.model_fields})
         if (
-            SourceDraft(
-                kind=value.kind, name=value.name, content=value.content
-            ).content_digest()
+            "sha256:" + hashlib.sha256(value.content.encode("utf-8")).hexdigest()
             != value.digest
         ):
             raise CapabilityError(

@@ -1,7 +1,7 @@
 import base64
 import json
 from functools import partial
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from model_connection_fixture import register_model
@@ -36,12 +36,14 @@ async def setup(db, kind, script="print(1)"):
                     sandbox_id=sandbox,
                     base_url=ROUTE.base_url,
                 )
-            draft = SourceDraft(
-                kind=kind,
-                name="run.py" if kind == "script" else "摘要",
-                content=script if kind == "script" else "把本次参数概括为一句话。",
-            )
-            source = await repo.register_direct_revision(OWNER, uuid4(), 1, draft)
+                from instruction_history_fixture import instruction_row
+
+                source = await instruction_row(
+                    repo, OWNER, uuid4(), 1, "摘要", "把本次参数概括为一句话。"
+                )
+            else:
+                draft = SourceDraft(kind="script", name="run.py", content=script)
+                source = await repo.register_direct_revision(OWNER, uuid4(), 1, draft)
     request = SourceTaskInput(
         source_id=source["source_id"],
         version=1,
@@ -70,7 +72,28 @@ async def setup(db, kind, script="print(1)"):
 
 
 async def confirm(svc, sid, req):
-    snap = await preview(svc, OWNER, sid, req)
+    from app.application.workbench.source_tasks import hand_over_source, resolve
+    from app.domain.workbench.source_tasks import SourceTask
+
+    source, _ = await resolve(svc.repo, OWNER, req)
+    if source.kind == "instruction":
+        with pytest.raises(CapabilityError, match="Only an active program"):
+            await preview(svc, OWNER, sid, req)
+        # A previously accepted task remains identifiable by its original receipt.
+        session = await svc.repo.get_session(str(sid), owner_actor_id=OWNER)
+        model = await svc.instruction_service(svc.formal_sources, OWNER)
+        snap = SourceTask(
+            owner=UUID(str(OWNER)),
+            session_id=sid,
+            source=source,
+            arguments=req.arguments,
+            budget_limit=req.budget_limit,
+            quote=await model.account_quote(OWNER, session, "CNY"),
+        )
+        async with svc.repo.transaction():
+            await hand_over_source(svc.repo, OWNER, snap, "source-task-01")
+    else:
+        snap = await preview(svc, OWNER, sid, req)
     body = SourceTaskConfirmation(
         **req.model_dump(),
         approval_digest=snap.task_columns()["pack_digest"],
@@ -198,9 +221,14 @@ async def test_instruction_uses_registered_text_and_revocation_blocks_claim(
             "arguments": {"to": "office"},
         }
         if withdraw_source:
+            from sqlalchemy import text
+
             async with repo.transaction():
-                await repo.withdraw_direct_source(
-                    OWNER, req.source_id, req.version, req.digest
+                await repo.session.execute(
+                    text(
+                        "UPDATE workbench_registry_sources SET withdrawn_at=now() WHERE owner_actor_id=:owner AND source_id=:source"
+                    ),
+                    {"owner": OWNER, "source": req.source_id},
                 )
         else:
             await ledger.request_cancel(tid, control="runtime", owner_actor_id=OWNER)
@@ -237,12 +265,9 @@ async def test_registered_instruction_through_dedicated_runner(db):
             repo = WorkbenchRepository(session)
             tid = await confirm(service(repo), sid, req)
             async with repo.transaction():
-                await repo.register_direct_revision(
-                    OWNER,
-                    req.source_id,
-                    2,
-                    SourceDraft(kind="instruction", name="摘要", content="新版"),
-                )
+                from instruction_history_fixture import instruction_row
+
+                await instruction_row(repo, OWNER, req.source_id, 2, "摘要", "新版")
             [cred] = await repo.list_credentials(OWNER)
         wire = leaf_responses_body(
             instruction_input("把本次参数概括为一句话。", req.arguments),
@@ -549,15 +574,14 @@ def test_direct_service_evidence_requires_null_asset_and_connection():
         assert not call_matches_source({field: "None"}, source)
 
 
-@pytest.mark.parametrize("kind", ["script", "instruction"])
-async def test_withdraw_source_blocks_all_revisions_and_stale_confirmations(db, kind):
-    sid, req, service, _ = await setup(db, kind)
+async def test_withdraw_source_blocks_all_revisions_and_stale_confirmations(db):
+    sid, req, service, _ = await setup(db, "script")
     async with db() as session:
         repo = WorkbenchRepository(session)
         svc = service(repo)
         await preview(svc, OWNER, sid, req)
         tid = await confirm(svc, sid, req)
-        edit = SourceDraft(kind=kind, name="revised", content="second")
+        edit = SourceDraft(kind="script", name="revised", content="second")
         async with repo.transaction():
             second = await repo.register_direct_revision(OWNER, req.source_id, 2, edit)
         with pytest.raises(NotFound):
@@ -585,11 +609,10 @@ async def test_withdraw_source_blocks_all_revisions_and_stale_confirmations(db, 
                 await repo.register_direct_revision(OWNER, req.source_id, 3, edit)
         with pytest.raises(NotFound):
             await preview(svc, OWNER, sid, req)
-        if kind == "script":
-            await drive_script(svc, tid)
-            task = await repo.get_task(tid)
-            assert task["state"] in ("REJECTED", "FAILED")
-            assert not task["active_attempt_id"]
+        await drive_script(svc, tid)
+        task = await repo.get_task(tid)
+        assert task["state"] in ("REJECTED", "FAILED")
+        assert not task["active_attempt_id"]
 
 
 @pytest.mark.parametrize(

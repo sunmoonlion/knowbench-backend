@@ -91,8 +91,12 @@ async def _qualifications(svc, owner, subject, now, assets):
             asset_id=key,
             version=v,
             effect=row["kind"],
-            state="withdrawn" if row["withdrawn_at"] else "active",
-            changed_at=row["withdrawn_at"],
+            state="withdrawn"
+            if row["withdrawn_at"]
+            else "active"
+            if row["kind"] == "script"
+            else "unavailable",
+            changed_at=row["withdrawn_at"] or row["registered_at"],
         )
         yield Grant(
             grant_id=uuid5(UUID(owner), f"source/{key}/{v}"),
