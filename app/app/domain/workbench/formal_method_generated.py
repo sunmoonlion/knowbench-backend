@@ -437,7 +437,35 @@ def apply_projection_lens(value: Any, lens: ProjectionLens) -> Any:
     return transform_one(value)
 
 
-class ImplementationRef(Strict):
+BrowserLabel = Annotated[
+    str, Field(min_length=1, max_length=120, pattern=r"^[^\x00-\x1f\x7f]+$")
+]
+BrowserField = Annotated[str, Field(pattern=r"^[a-zA-Z][a-zA-Z0-9_]{0,63}$")]
+
+
+class BrowserLookup(Strict):
+    """The source is the entry URL. Pin the reviewed read, never a driver or login."""
+
+    location: Literal["cloud_browser"]
+    action: Literal["read_once"]
+    result_path: str = Field(max_length=512, pattern=r"^/[a-zA-Z0-9_/-]*$")
+    parameter: BrowserField
+    input_label: BrowserLabel
+    submit_label: BrowserLabel
+    result_heading: BrowserLabel
+    result_label: BrowserLabel
+    sends: BrowserField
+    returns: BrowserField
+    format: Literal["date", "decimal"]
+
+    @model_validator(mode="after")
+    def distinct(self):
+        if self.sends == self.returns or "//" in self.result_path:
+            raise ValueError("Expected distinct lookup fields and a single result path")
+        return self
+
+
+class ImplementationIdentity(Strict):
     """A portable source, never an author's credential or private connection ID."""
 
     kind: Literal[
@@ -454,6 +482,29 @@ class ImplementationRef(Strict):
     version: Text
     digest: Digest
     entry: Text
+    browser: BrowserLookup | None = Field(default=None, exclude_if=lambda v: v is None)
+
+    @model_validator(mode="after")
+    def browser_target(self):
+        if self.browser is not None and (
+            self.kind != "mcp"
+            or len(self.source) > 512
+            or not re.fullmatch(
+                r"https://(?:[a-z0-9-]+\.)+[a-z0-9-]+/[a-zA-Z0-9_/-]*", self.source
+            )
+            or "//" in self.source.removeprefix("https://")
+        ):
+            raise ValueError("Browser operations require an exact public MCP entry URL")
+        return self
+
+    def matches(self, other: ImplementationIdentity) -> bool:
+        return all(
+            getattr(self, field) == getattr(other, field)
+            for field in ImplementationIdentity.model_fields
+        )
+
+
+class ImplementationRef(ImplementationIdentity):
     requirement_ids: tuple[Name, ...] = Field(max_length=30)
 
 

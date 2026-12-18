@@ -87,6 +87,8 @@ class SceneRegistry:
         if source.is_registered:
             revision = await self.check_direct_source(owner, source)
             return self.registered_asset(source, revision)
+        if source.asset_id is None:
+            raise CapabilityError("This run has no selected installation")
         return await self.repo.capability_asset(owner, str(source.asset_id), lock=True)
 
     async def sources(self, subject):
@@ -94,11 +96,20 @@ class SceneRegistry:
             owner = await self.methods._owner(subject)
             assets = await self.repo.capability_assets(owner)
             now = self.methods.now()
-            candidates = [
-                src
-                for asset in assets
-                for src in self.methods._sources(asset, subject, now=now)
-            ]
+            candidates = []
+            lookups = set()
+            for asset in assets:
+                for src in self.methods._sources(asset, subject, now=now):
+                    if src.browser:
+                        # Multiple accounts may offer one operation. An author
+                        # selects its contract, never the executor's account.
+                        src = src.model_copy(
+                            update={"asset_id": None, "asset_revision": None}
+                        )
+                        if src in lookups:
+                            continue
+                        lookups.add(src)
+                    candidates.append(src)
             candidates.extend(
                 self.direct_source(row)
                 for row in await self.repo.direct_registrations(owner)

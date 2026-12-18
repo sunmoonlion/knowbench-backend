@@ -44,7 +44,11 @@ from app.domain.workbench.skill_package import (
 )
 from app.domain.workbench.source_licenses import SourceIdentity, SourceLicenseCatalog
 from app.domain.workbench.tool_operations import OperationCatalog
-from app.domain.workbench.tool_registry import ToolRegistry, connection_source
+from app.domain.workbench.tool_registry import (
+    ToolRegistry,
+    connection_source,
+    operation_held,
+)
 
 
 class FormalMethods:
@@ -141,6 +145,8 @@ class FormalMethods:
                 protocol, detail["url"], detail.get("tools", [])
             )
             for registered in catalog.registrations():
+                if operation_held(asset, registered.name):
+                    continue
                 try:
                     policy = self.operations.require(registered)
                 except CapabilityError:
@@ -151,6 +157,7 @@ class FormalMethods:
                         kind=protocol,
                         source=detail["url"],
                         version=policy.version,
+                        browser=policy.browser_lookup(),
                         digest="sha256:" + registered.descriptor_digest,
                         entry=registered.name,
                     )
@@ -247,6 +254,8 @@ class FormalMethods:
 
             require_data_source(source)
             return True
+        if source.browser and source.asset_id is None:
+            raise CapabilityError("Choose a reviewed browser connection for this run")
         if source.asset_id is None:
             # Platform implementations need their own reviewed source records;
             # being built in does not exempt them from incubation.

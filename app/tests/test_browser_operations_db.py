@@ -227,8 +227,8 @@ def test_no_network_fallback_mixed_site_or_extra_input():
             ORDER.resolve(payload)
 
 
-@pytest.mark.parametrize("mode", ["ok", "loss", "changed", "invalid"])
-async def test_owner_approval_and_no_replay_after_dispatch(db, monkeypatch, mode):
+@asynccontextmanager
+async def browser_connection(db, monkeypatch):
     directory(monkeypatch, SPEC)
     _, _, sid = await seed(db, operations=(ORDER,))
     remote = Remote()
@@ -254,6 +254,78 @@ async def test_owner_approval_and_no_replay_after_dispatch(db, monkeypatch, mode
                 auth="none",
             ),
         )
+        yield repo, svc, worker, installed, sid
+
+
+async def test_formal_catalog_pins_only_the_reviewed_read_and_never_the_account(
+    db, monkeypatch
+):
+    from test_source_licenses import license_record
+
+    from app.application.workbench.formal_methods import FormalMethods
+    from app.domain.workbench.formal_execution import same_implementation
+    from app.domain.workbench.formal_method_admission_generated import (
+        FormalMethodSource,
+    )
+
+    async with browser_connection(db, monkeypatch) as (repo, _, worker, installed, _):
+        async with repo.transaction():
+            await repo.session.execute(
+                text("""INSERT INTO auth_user(id,issuer,subject,roles,scopes)
+                       VALUES (:o,'test','author','[]','[]')"""),
+                {"o": OWNER},
+            )
+        methods = FormalMethods(repo, operations=(ORDER,))
+        [pending] = (await methods.sources("author"))["items"]
+        assert pending["license_basis"] == "pending"
+        license = license_record(pending)
+        methods = FormalMethods(repo, operations=(ORDER,), source_licenses=(license,))
+        [entry] = (await methods.sources("author"))["items"]
+        assert entry["license_basis"] == license.basis
+        assert entry["asset_id"] is None and entry["asset_revision"] is None
+        assert entry["browser"]["result_path"] == WEB.form.result_path
+        assert entry["browser"]["sends"] == "order"
+        assert entry["browser"]["returns"] == "received"
+        assert not any(
+            key in json.dumps(entry)
+            for key in [str(installed["id"]), "anonymous", "@playwright"]
+        )
+        ref = FormalMethodSource.model_validate(entry)
+        [local] = methods._sources(installed, "author", now=methods.now())
+        assert same_implementation(ref, local)
+        assert not same_implementation(ref, ref)
+        changed = dict(entry["browser"], result_path="/different")
+        assert not same_implementation(
+            FormalMethodSource.model_validate(dict(entry, browser=changed)), local
+        )
+        with pytest.raises(CapabilityError):
+            await methods.registry.execution_asset(OWNER, ref)
+        with pytest.raises(CapabilityError):
+            await methods._source(OWNER, "author", ref)
+        for status in ("incomplete", "unknown", "stale"):
+            assert not methods._sources(
+                dict(installed, mcp_sync={"status": status}),
+                "author",
+                now=methods.now(),
+            )
+        assert not methods._sources(
+            dict(installed, mcp_sync={"held": ["lookup"]}), "author", now=methods.now()
+        )
+        assert not methods._sources(
+            dict(installed, status="disabled"), "author", now=methods.now()
+        )
+        assert worker.opens == 1 and worker.docs == []
+
+
+@pytest.mark.parametrize("mode", ["ok", "loss", "changed", "invalid"])
+async def test_owner_approval_and_no_replay_after_dispatch(db, monkeypatch, mode):
+    async with browser_connection(db, monkeypatch) as (
+        repo,
+        svc,
+        worker,
+        installed,
+        sid,
+    ):
         key = tool_key(installed["id"], "lookup")
         assert worker.opens == 1 and worker.docs == []
         assert installed["detail"]["account_label"] == "anonymous"
@@ -311,5 +383,6 @@ async def test_owner_approval_and_no_replay_after_dispatch(db, monkeypatch, mode
             OWNER, call["id"], 1, 0, "claimed", None
         )
         await svc.decide(OWNER, call["id"], approval(call))
-        assert worker.opens == 2 and not remote.calls
+        assert isinstance(svc.remote, Remote)
+        assert worker.opens == 2 and not svc.remote.calls
         assert worker.docs == ([] if mode == "changed" else [1, 3])

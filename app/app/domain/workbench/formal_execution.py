@@ -51,6 +51,7 @@ def same_implementation(original, local):
         and original.version == local.version
         and original.digest == local.digest
         and original.entry == local.entry
+        and original.browser == local.browser
         and local.asset_id is not None
         and (
             original.source == local.source

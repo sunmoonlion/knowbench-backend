@@ -109,6 +109,26 @@ class McpOperation(BaseModel):
     read_result_fields: tuple[Name, ...] = Field(default=(), max_length=64)
     inline_attachments_field: Name | None = None
 
+    def browser_lookup(self):
+        if self.browser is None:
+            return None
+        from app.domain.workbench.formal_method_generated import BrowserLookup
+
+        form = self.browser.form
+        return BrowserLookup(
+            location="cloud_browser",
+            action="read_once",
+            result_path=form.result_path,
+            parameter=form.parameter,
+            input_label=form.textbox,
+            submit_label=form.button,
+            result_heading=form.heading,
+            result_label=form.label,
+            sends=self.browser.argument_field,
+            returns=self.browser.result_field,
+            format=form.format,
+        )
+
     @model_validator(mode="after")
     def valid_definition(self):
         parts = urlsplit(self.service_url)

@@ -151,6 +151,94 @@
       "title": "ApprovalRule",
       "type": "object"
     },
+    "BrowserLookup": {
+      "additionalProperties": false,
+      "description": "The source is the entry URL. Pin the reviewed read, never a driver or login.",
+      "properties": {
+        "location": {
+          "const": "cloud_browser",
+          "title": "Location",
+          "type": "string"
+        },
+        "action": {
+          "const": "read_once",
+          "title": "Action",
+          "type": "string"
+        },
+        "result_path": {
+          "maxLength": 512,
+          "pattern": "^/[a-zA-Z0-9_/-]*$",
+          "title": "Result Path",
+          "type": "string"
+        },
+        "parameter": {
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
+          "title": "Parameter",
+          "type": "string"
+        },
+        "input_label": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Input Label",
+          "type": "string"
+        },
+        "submit_label": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Submit Label",
+          "type": "string"
+        },
+        "result_heading": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Result Heading",
+          "type": "string"
+        },
+        "result_label": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Result Label",
+          "type": "string"
+        },
+        "sends": {
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
+          "title": "Sends",
+          "type": "string"
+        },
+        "returns": {
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$",
+          "title": "Returns",
+          "type": "string"
+        },
+        "format": {
+          "enum": [
+            "date",
+            "decimal"
+          ],
+          "title": "Format",
+          "type": "string"
+        }
+      },
+      "required": [
+        "location",
+        "action",
+        "result_path",
+        "parameter",
+        "input_label",
+        "submit_label",
+        "result_heading",
+        "result_label",
+        "sends",
+        "returns",
+        "format"
+      ],
+      "title": "BrowserLookup",
+      "type": "object"
+    },
     "CallerValue": {
       "additionalProperties": false,
       "properties": {
@@ -493,7 +581,6 @@
     },
     "ImplementationRef": {
       "additionalProperties": false,
-      "description": "A portable source, never an author's credential or private connection ID.",
       "properties": {
         "kind": {
           "enum": [
@@ -534,6 +621,17 @@
           "pattern": "\\S",
           "title": "Entry",
           "type": "string"
+        },
+        "browser": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BrowserLookup"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "requirement_ids": {
           "items": {
