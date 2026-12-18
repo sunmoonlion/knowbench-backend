@@ -116,6 +116,7 @@ class Capabilities:
         web_origin="",
         runtime_url: str = "",
         skill_source: Any = None,
+        platform_skills=None,
         script_executor: Any = None,
         browser_executor: Any = None,
         script_material_source=None,
@@ -146,6 +147,7 @@ class Capabilities:
             raise ValueError("An OAuth provider cannot claim an internal service URL")
         self.data_function = data_function
         self.skill_source = skill_source
+        self.platform_skills = platform_skills or {}
         self.instruction_service = instruction_service
         self.script_executor = script_executor
         self.browser_executor = browser_executor
@@ -365,6 +367,9 @@ class Capabilities:
         return {
             "asset": asset,
             "history": history,
+            "platform_offers": [item.offer for item in self.platform_skills.values()]
+            if kind == "skill"
+            else [],
             "authorization": self.oauth.terms(
                 (selected["detail"].get("oauth") or {}).get("provider_id")
             )

@@ -23,6 +23,7 @@ def edition(row):
         files=detail["files"],
         source=detail.get("source"),
         imported_from=detail.get("imported_from"),
+        platform=detail.get("platform"),
         tools=[
             dict(url=t["url"], name=t["name"])
             for t in detail.get("tool_requirements", [])
@@ -71,6 +72,12 @@ def match_target(rows, target):
 def same_source(rows, data, path):
     matching = []
     for row in rows:
+        if data["source"]["kind"] == "platform":
+            if (row["detail"].get("platform") or {}).get("slug") == data["source"][
+                "slug"
+            ]:
+                matching.append(row)
+            continue
         source = row["detail"].get("source")
         if source and (source["repository"].casefold(), source["path"]) == (
             data["repository"].casefold(),
@@ -82,6 +89,19 @@ def same_source(rows, data, path):
     return matching[0] if matching else None
 
 
+def changed_release(other, data):
+    if data["source"]["kind"] == "platform":
+        prior = other["detail"]["platform"]
+        candidate = data["source"]
+        if candidate["release"] < prior["release"] or (
+            candidate["release"] == prior["release"]
+            and candidate["sha256"] != prior["sha256"]
+        ):
+            raise StaleStateVersion("Platform publication identity changed")
+        return candidate["release"] > prior["release"]
+    return other["detail"]["source"]["commit"] != data["commit"]
+
+
 def compatible_source(head, source):
     origin = head["detail"].get("imported_from")
     kind = source["kind"]
@@ -89,6 +109,12 @@ def compatible_source(head, source):
         origin == "repository"
         and kind == "repository"
         and head["source_url"] == source["url"]
+    ):
+        return
+    if (
+        origin == kind == "platform"
+        and head["detail"]["platform"]["slug"] == source["slug"]
+        and changed_release(head, {"source": source})
     ):
         return
     if origin in ("zip", "markdown") and kind in ("zip", "markdown"):
@@ -113,6 +139,9 @@ def comparison(head, data, item):
                     commit=data.get("commit"),
                     repository=data.get("repository"),
                     kind=data["source"]["kind"],
+                    platform=data["source"]
+                    if data["source"]["kind"] == "platform"
+                    else None,
                 )
             ),
         ),
@@ -132,11 +161,11 @@ async def compare_import(repo, owner, target, data):
                 raise StaleStateVersion("The original repository path disappeared")
         for item in data["candidates"]:
             item["comparison"] = comparison(head, data, item)
-    elif source["kind"] == "repository":
+    elif source["kind"] in ("repository", "platform"):
         installed = await repo.skill_editions(owner)
         for item in data["candidates"]:
             other = same_source(installed, data, item["path"])
-            if other and other["detail"]["source"]["commit"] != data["commit"]:
+            if other and changed_release(other, data):
                 item["comparison"] = comparison(other, data, item)
 
 
@@ -159,7 +188,10 @@ async def change_target(repo, owner, data, item, body):
 def identical_version(rows, fields, label):
     for row in rows:
         old = row["detail"]
-        if fields.get("source"):
+        if fields.get("platform"):
+            if fields["platform"] != old.get("platform"):
+                continue
+        elif fields.get("source"):
             if fields["source"] != old.get("source"):
                 continue
         elif (fields["version"], fields["digest"]) != (old["version"], old["digest"]):

@@ -7,6 +7,7 @@ from app.application.workbench import skill_versions as versions
 from app.application.workbench.resource_handoffs import require_open
 from app.domain.workbench.capabilities import CapabilityError, digest, public_asset
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
+from app.domain.workbench.platform_skills import PlatformInput, published
 from app.domain.workbench.skill_installation import (
     TECHNICAL_NAME,
     ArchiveInput,
@@ -16,6 +17,14 @@ from app.domain.workbench.skill_installation import (
     repository_packages,
 )
 from app.domain.workbench.skill_package import instruction_package, unpack_skill
+
+
+def platform_package(svc, source):
+    publication = published(svc.platform_skills, source)
+    package = instruction_package(publication.content)
+    item = candidate(package)
+    item.update(name=publication.offer.name, version=publication.offer.version)
+    return item, package
 
 
 def local_package(source):
@@ -76,7 +85,10 @@ async def preview(svc, owner, body: SkillPreview):
             return page(row)
     source = body.source
     data: dict = {"source": source.model_dump()}
-    if isinstance(source, RepositoryInput):
+    if isinstance(source, PlatformInput):
+        item, _ = platform_package(svc, source)
+        data["candidates"] = [item]
+    elif isinstance(source, RepositoryInput):
         result = await download(svc, source)
         packages = await asyncio.to_thread(
             repository_packages, result["archive"], result["prefix"]
@@ -115,6 +127,11 @@ async def materialize(svc, preview_id, data, selected):
     source = SkillPreview.model_validate(
         dict(preview_id=preview_id, source=data["source"])
     ).source
+    if isinstance(source, PlatformInput):
+        item, package = platform_package(svc, source)
+        if item != selected:
+            raise StaleStateVersion("Review the current platform Skill")
+        return package
     if isinstance(source, RepositoryInput):
         # Resolve the user's link again. An updated branch must not silently replace
         # the preview. GitHubSkills always downloads by the resolved immutable SHA.
@@ -159,6 +176,10 @@ def selected_skill(data, body):
         raise StaleStateVersion("Review the declared dependencies")
     fields["tool_requirements"] = declared
     fields["imported_from"] = body.kind
+    if body.kind == "platform":
+        if declared != item["requirements"]:
+            raise StaleStateVersion("Review the published dependencies")
+        fields["platform"] = PlatformInput.model_validate(data["source"]).identity()
     if body.kind == "repository":
         fields["source"] = dict(
             repository=data["repository"], commit=data["commit"], path=item["path"]
@@ -187,7 +208,13 @@ async def install(svc, owner, preview_id, body, *, handoff=None):
     resources = material.pop("resources")
     material.pop("content", None)
     label = fields.pop("name")
-    name = label if TECHNICAL_NAME.fullmatch(label) else "skill-" + item["digest"][:24]
+    name = (
+        fields["platform"]["slug"]
+        if body.kind == "platform"
+        else (
+            label if TECHNICAL_NAME.fullmatch(label) else "skill-" + item["digest"][:24]
+        )
+    )
     async with svc.repo.transaction():
         current = await svc.repo.skill_import(owner, preview_id, lock=True)
         previous = await receipt(svc, owner, body.operation_id, proof)
@@ -202,13 +229,13 @@ async def install(svc, owner, preview_id, body, *, handoff=None):
         if head and handoff is not None:
             raise StaleStateVersion("Switch the version separately before choosing it")
         fields["digest"] = item["digest"]
-        if not head and body.kind == "repository":
+        if not head and body.kind in ("repository", "platform"):
             other = versions.same_source(
                 await svc.repo.skill_editions(owner), data, item["path"]
             )
             if other:
                 rows = [other]
-                if other["detail"]["source"]["commit"] != data["commit"]:
+                if versions.changed_release(other, data):
                     raise StaleStateVersion("Review the new version before switching")
         existing = versions.identical_version(rows, fields, label)
         if existing:

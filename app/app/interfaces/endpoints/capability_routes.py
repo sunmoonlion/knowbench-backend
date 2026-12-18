@@ -498,7 +498,9 @@ async def personal_resources(
     """The shared center requests one owner-scoped resource page, never a method catalog."""
     response.headers["Cache-Control"] = "private, no-store"
     try:
-        return await resource_catalog.search(svc.repo, _actor(user), body)
+        return await resource_catalog.search(
+            svc.repo, _actor(user), body, platform_skills=svc.platform_skills
+        )
     except WorkbenchError as exc:
         raise _http(exc) from exc
 

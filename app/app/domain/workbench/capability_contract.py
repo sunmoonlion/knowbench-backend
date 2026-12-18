@@ -17,6 +17,7 @@ from app.domain.workbench.method_capabilities import (
     McpRequirement,
     MethodCapabilities,
 )
+from app.domain.workbench.platform_skills import PlatformOffer, PlatformPin
 from app.domain.workbench.registry_sources import RegisteredSource
 from app.domain.workbench.resource_delegation import (
     DelegationOption,
@@ -65,9 +66,12 @@ class InstalledRequirement(McpRequirement):
 
 
 class SkillDetail(Strict):
+    platform: PlatformPin | None = None
     source: SkillSource | None = None
     display_name: str | None = None
-    imported_from: Literal["repository", "markdown", "written", "zip"] | None = None
+    imported_from: (
+        Literal["repository", "markdown", "written", "zip", "platform"] | None
+    ) = None
     description: str
     version: str
     digest: str
@@ -182,6 +186,7 @@ class OperationEvidence(Strict):
 
 
 class InstallationView(Strict):
+    platform_offers: list[PlatformOffer] = Field(default_factory=list)
     history: SkillHistory | None = None
     authorization: AuthorizationTerms | None
     refresh: RefreshReceipt | None = None

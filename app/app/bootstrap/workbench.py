@@ -498,6 +498,7 @@ def capability_service(repo):
     from app.infrastructure.workbench.capability_mcp import RemoteMcp
     from app.infrastructure.workbench.connection_keys import connection_keys
     from app.infrastructure.workbench.connection_oauth import OAuthTransport
+    from app.infrastructure.workbench.platform_skills import platform_catalog
     from app.infrastructure.workbench.skill_executor import SkillExecutor
     from app.infrastructure.workbench.skill_sources import GitHubSkills
 
@@ -586,6 +587,7 @@ def capability_service(repo):
         business_reviews=settings.workbench_business_coverage_reviews,
         resource_delegations=settings.workbench_resource_delegations,
         skill_source=GitHubSkills(),
+        platform_skills=platform_catalog(),
         script_material_source=script_source,
         instruction_service=instruction_service,
         browser_executor=configured_browser(settings),

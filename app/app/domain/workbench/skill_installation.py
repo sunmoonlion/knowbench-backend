@@ -17,6 +17,7 @@ from pydantic import UUID4, Field, TypeAdapter, ValidationError, model_validator
 
 from app.domain.workbench.capabilities import CapabilityError, Strict
 from app.domain.workbench.method_capabilities import McpRequirement
+from app.domain.workbench.platform_skills import PlatformInput, PlatformPin
 from app.domain.workbench.skill_package import (
     MAX_FILE,
     MAX_FILES,
@@ -101,7 +102,9 @@ class SkillPin(Strict):
 class SkillPreview(Strict):
     update: SkillPin | None = None
     preview_id: UUID4
-    source: RepositoryInput | WrittenInput | ArchiveInput = Field(discriminator="kind")
+    source: RepositoryInput | WrittenInput | ArchiveInput | PlatformInput = Field(
+        discriminator="kind"
+    )
 
 
 class SkillFile(Strict):
@@ -112,6 +115,7 @@ class SkillFile(Strict):
 
 
 class SkillEdition(Strict):
+    platform: PlatformPin | None = None
     id: UUID4
     name: str
     description: str
@@ -120,7 +124,9 @@ class SkillEdition(Strict):
     files: list[SkillFile]
     tools: list[McpRequirement]
     source: SkillSource | None
-    imported_from: Literal["written", "markdown", "zip", "repository"] | None
+    imported_from: (
+        Literal["written", "markdown", "zip", "repository", "platform"] | None
+    )
 
 
 class SkillObservation(Strict):
@@ -165,7 +171,7 @@ class SkillCandidate(Strict):
 
 class SkillPage(Strict):
     preview_id: UUID4
-    kind: Literal["repository", "written", "markdown", "zip"]
+    kind: Literal["repository", "written", "markdown", "zip", "platform"]
     repository: str | None
     commit: str | None
     expires_at: datetime
@@ -177,7 +183,7 @@ class SkillPage(Strict):
 class SkillConfirmation(Strict):
     switch: SkillSwitch | None = None
     operation_id: UUID4
-    kind: Literal["repository", "written", "markdown", "zip"]
+    kind: Literal["repository", "written", "markdown", "zip", "platform"]
     path: str = Field(max_length=500)
     digest: str = Field(pattern=r"^[a-f0-9]{64}$")
     name: str | None = Field(default=None, min_length=1, max_length=100)

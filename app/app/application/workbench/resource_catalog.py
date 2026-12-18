@@ -5,6 +5,7 @@ from unicodedata import normalize
 
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import StaleStateVersion
+from app.domain.workbench.platform_skills import newer
 from app.domain.workbench.resource_catalog import (
     PersonalResourcePage,
     Resource,
@@ -44,6 +45,7 @@ def _origin(detail, locale):
         )
     zh = locale == "zh-CN"
     return {
+        "platform": "平台提供" if zh else "Platform",
         "markdown": "Markdown 文件" if zh else "Markdown file",
         "zip": "ZIP 包" if zh else "ZIP archive",
         "written": "本人编写" if zh else "Written by me",
@@ -101,8 +103,13 @@ def _item(row, connections, locale):
     )
 
 
-async def search(repo, owner: str, query: ResourceSearch) -> PersonalResourcePage:
+async def search(
+    repo, owner: str, query: ResourceSearch, *, platform_skills=None
+) -> PersonalResourcePage:
     rows = await repo.personal_resource_rows(owner)
+    for row in rows:
+        if row["kind"] == "skill" and newer(platform_skills or {}, row["detail"]):
+            row["has_update"] = True
     connections = [r for r in rows if r["kind"] == "connection"]
     items = list(_builtins(query.locale))
     items.extend(_item(row, connections, query.locale) for row in rows)

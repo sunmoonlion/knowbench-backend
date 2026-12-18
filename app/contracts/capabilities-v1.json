@@ -2855,6 +2855,39 @@
         "title": "ArchiveInput",
         "type": "object"
       },
+      "PlatformInput": {
+        "additionalProperties": false,
+        "properties": {
+          "slug": {
+            "pattern": "^[a-z][a-z0-9-]{0,62}$",
+            "title": "Slug",
+            "type": "string"
+          },
+          "release": {
+            "minimum": 1,
+            "title": "Release",
+            "type": "integer"
+          },
+          "sha256": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          },
+          "kind": {
+            "const": "platform",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug",
+          "release",
+          "sha256",
+          "kind"
+        ],
+        "title": "PlatformInput",
+        "type": "object"
+      },
       "RepositoryInput": {
         "additionalProperties": false,
         "properties": {
@@ -2952,6 +2985,7 @@
         "discriminator": {
           "mapping": {
             "markdown": "#/$defs/WrittenInput",
+            "platform": "#/$defs/PlatformInput",
             "repository": "#/$defs/RepositoryInput",
             "written": "#/$defs/WrittenInput",
             "zip": "#/$defs/ArchiveInput"
@@ -2967,6 +3001,9 @@
           },
           {
             "$ref": "#/$defs/ArchiveInput"
+          },
+          {
+            "$ref": "#/$defs/PlatformInput"
           }
         ],
         "title": "Source"
@@ -3002,6 +3039,33 @@
           "name"
         ],
         "title": "McpRequirement",
+        "type": "object"
+      },
+      "PlatformPin": {
+        "additionalProperties": false,
+        "properties": {
+          "slug": {
+            "pattern": "^[a-z][a-z0-9-]{0,62}$",
+            "title": "Slug",
+            "type": "string"
+          },
+          "release": {
+            "minimum": 1,
+            "title": "Release",
+            "type": "integer"
+          },
+          "sha256": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug",
+          "release",
+          "sha256"
+        ],
+        "title": "PlatformPin",
         "type": "object"
       },
       "SkillCandidate": {
@@ -3127,6 +3191,17 @@
       "SkillEdition": {
         "additionalProperties": false,
         "properties": {
+          "platform": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PlatformPin"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "id": {
             "format": "uuid4",
             "title": "Id",
@@ -3179,7 +3254,8 @@
                   "written",
                   "markdown",
                   "zip",
-                  "repository"
+                  "repository",
+                  "platform"
                 ],
                 "type": "string"
               },
@@ -3317,7 +3393,8 @@
           "repository",
           "written",
           "markdown",
-          "zip"
+          "zip",
+          "platform"
         ],
         "title": "Kind",
         "type": "string"
@@ -3473,7 +3550,8 @@
           "repository",
           "written",
           "markdown",
-          "zip"
+          "zip",
+          "platform"
         ],
         "title": "Kind",
         "type": "string"
@@ -6353,6 +6431,33 @@
         "title": "OAuthAccount",
         "type": "object"
       },
+      "PlatformPin": {
+        "additionalProperties": false,
+        "properties": {
+          "slug": {
+            "pattern": "^[a-z][a-z0-9-]{0,62}$",
+            "title": "Slug",
+            "type": "string"
+          },
+          "release": {
+            "minimum": 1,
+            "title": "Release",
+            "type": "integer"
+          },
+          "sha256": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug",
+          "release",
+          "sha256"
+        ],
+        "title": "PlatformPin",
+        "type": "object"
+      },
       "RegisteredTool": {
         "additionalProperties": false,
         "properties": {
@@ -6438,6 +6543,17 @@
       "SkillDetail": {
         "additionalProperties": false,
         "properties": {
+          "platform": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PlatformPin"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "source": {
             "anyOf": [
               {
@@ -6468,7 +6584,8 @@
                   "written",
                   "markdown",
                   "zip",
-                  "repository"
+                  "repository",
+                  "platform"
                 ],
                 "type": "string"
               },
@@ -7477,6 +7594,88 @@
         "title": "OperationEvidence",
         "type": "object"
       },
+      "PlatformOffer": {
+        "additionalProperties": false,
+        "properties": {
+          "slug": {
+            "pattern": "^[a-z][a-z0-9-]{0,62}$",
+            "title": "Slug",
+            "type": "string"
+          },
+          "release": {
+            "minimum": 1,
+            "title": "Release",
+            "type": "integer"
+          },
+          "sha256": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          },
+          "locations": {
+            "items": {
+              "enum": [
+                "cloud_browser",
+                "local_browser",
+                "local_desktop"
+              ],
+              "type": "string"
+            },
+            "title": "Locations",
+            "type": "array"
+          }
+        },
+        "required": [
+          "slug",
+          "release",
+          "sha256",
+          "name",
+          "description",
+          "version",
+          "locations"
+        ],
+        "title": "PlatformOffer",
+        "type": "object"
+      },
+      "PlatformPin": {
+        "additionalProperties": false,
+        "properties": {
+          "slug": {
+            "pattern": "^[a-z][a-z0-9-]{0,62}$",
+            "title": "Slug",
+            "type": "string"
+          },
+          "release": {
+            "minimum": 1,
+            "title": "Release",
+            "type": "integer"
+          },
+          "sha256": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug",
+          "release",
+          "sha256"
+        ],
+        "title": "PlatformPin",
+        "type": "object"
+      },
       "PublicListing": {
         "additionalProperties": false,
         "properties": {
@@ -7810,6 +8009,17 @@
       "SkillDetail": {
         "additionalProperties": false,
         "properties": {
+          "platform": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PlatformPin"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "source": {
             "anyOf": [
               {
@@ -7840,7 +8050,8 @@
                   "written",
                   "markdown",
                   "zip",
-                  "repository"
+                  "repository",
+                  "platform"
                 ],
                 "type": "string"
               },
@@ -7905,6 +8116,17 @@
       "SkillEdition": {
         "additionalProperties": false,
         "properties": {
+          "platform": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PlatformPin"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "id": {
             "format": "uuid4",
             "title": "Id",
@@ -7957,7 +8179,8 @@
                   "written",
                   "markdown",
                   "zip",
-                  "repository"
+                  "repository",
+                  "platform"
                 ],
                 "type": "string"
               },
@@ -8191,6 +8414,13 @@
     },
     "additionalProperties": false,
     "properties": {
+      "platform_offers": {
+        "items": {
+          "$ref": "#/$defs/PlatformOffer"
+        },
+        "title": "Platform Offers",
+        "type": "array"
+      },
       "history": {
         "anyOf": [
           {
@@ -9489,6 +9719,33 @@
         "title": "OAuthAccount",
         "type": "object"
       },
+      "PlatformPin": {
+        "additionalProperties": false,
+        "properties": {
+          "slug": {
+            "pattern": "^[a-z][a-z0-9-]{0,62}$",
+            "title": "Slug",
+            "type": "string"
+          },
+          "release": {
+            "minimum": 1,
+            "title": "Release",
+            "type": "integer"
+          },
+          "sha256": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug",
+          "release",
+          "sha256"
+        ],
+        "title": "PlatformPin",
+        "type": "object"
+      },
       "RegisteredTool": {
         "additionalProperties": false,
         "properties": {
@@ -9635,6 +9892,17 @@
       "SkillDetail": {
         "additionalProperties": false,
         "properties": {
+          "platform": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PlatformPin"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "source": {
             "anyOf": [
               {
@@ -9665,7 +9933,8 @@
                   "written",
                   "markdown",
                   "zip",
-                  "repository"
+                  "repository",
+                  "platform"
                 ],
                 "type": "string"
               },

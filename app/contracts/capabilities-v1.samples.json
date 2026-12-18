@@ -1212,6 +1212,7 @@
         "revision": 1,
         "status": "active",
         "detail": {
+          "platform": null,
           "source": null,
           "display_name": "notice",
           "imported_from": "written",
@@ -1574,6 +1575,7 @@
         "revision": 1,
         "status": "active",
         "detail": {
+          "platform": null,
           "source": null,
           "display_name": "notice",
           "imported_from": "written",
