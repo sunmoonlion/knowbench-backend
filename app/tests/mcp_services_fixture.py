@@ -40,6 +40,20 @@ def oauth() -> dict:
     return service(MAIL, oauth=True).binding()
 
 
+async def enable_identity(db, monkeypatch):
+    spec = McpService.model_validate(
+        dict(service(MAIL).model_dump(), account_url="https://tools.example.test/me")
+    )
+    directory(monkeypatch, spec)
+    async with db.begin() as s:
+        await s.execute(
+            text(
+                "UPDATE workbench_mcp_deployments SET config_digest=:digest WHERE service_id=:sid"
+            ),
+            dict(digest=spec.fingerprint, sid=spec.service_id),
+        )
+
+
 async def publish(session, monkeypatch):
     plain = [service(url) for url in (MAIL, RECORDS, OUTPUT)]
     directory(monkeypatch, *plain)

@@ -64,7 +64,12 @@ class Remote:
     def __init__(self):
         self.calls = []
         self.tools = deepcopy(TOOLS)
+        self.subject = "test-account"
         self.fail = False
+
+    async def account(self, spec, token):
+        assert spec.account_url == "https://tools.example.test/me"
+        return {"sub": self.subject, "name": "Office"}
 
     async def discover(self, url, token, *, record_page=None):
         if record_page:
@@ -84,6 +89,7 @@ def service(repo, remote=None, *, operations=(OPERATION,)):
         remote or Remote(),
         CIPHER,
         runtime_url="http://api.test/api/mcp/capabilities",
+        oauth_transport=remote,
         operations=operations,
     )
 
@@ -96,6 +102,7 @@ def body(key="create-connection-1", **changes):
         service_id=mcp_fixture.service(URL).service_id,
         service_revision=1,
         token="only-server-knows",
+        auth="bearer",
         **changes,
     )
 
@@ -373,7 +380,11 @@ async def test_disconnected_identity_cannot_be_revived_by_replacing_a_credential
 
 
 @pytest.mark.parametrize("change", ["refresh", "renew", "disable_enable"])
-async def test_changed_connection_does_not_block_chat_or_reuse_old_approval(db, change):
+async def test_changed_connection_does_not_block_chat_or_reuse_old_approval(
+    db, change, monkeypatch
+):
+    if change == "renew":
+        await mcp_fixture.enable_identity(db, monkeypatch)
     from app.domain.workbench.capabilities import ConnectionRenew
 
     sid, asset, key, token, remote = await prepared(db)
@@ -509,7 +520,10 @@ async def test_prepare_rechecks_asset_after_preflight_and_blocks_schema_refresh(
             await request_call(svc, sid, token, key, {"to": "reader@example.test"})
 
 
-async def test_renew_requires_reconfirmation_and_completed_scope_cannot_stage_calls(db):
+async def test_renew_requires_reconfirmation_and_completed_scope_cannot_stage_calls(
+    db, monkeypatch
+):
+    await mcp_fixture.enable_identity(db, monkeypatch)
     from app.domain.workbench.capabilities import ConnectionRenew
 
     sid, a, key, token, remote = await prepared(db)

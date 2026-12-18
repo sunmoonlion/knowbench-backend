@@ -165,6 +165,7 @@ asset = {
         "url": "https://tools.example.test/mcp",
         "account_label": "office@example.test",
         "auth": "bearer",
+        "bearer_verified": False,
         "tools": [{**tool, "key": key}],
         "checked_at": now,
     },
@@ -209,6 +210,7 @@ installation = {
             "protocol": "mcp",
             "accounts": [],
             "authentication": ["none", "bearer"],
+            "verifies_bearer": False,
         }
     ],
     "requirements": [],

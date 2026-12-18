@@ -30,7 +30,10 @@ from app.interfaces.http.middleware.auth import get_web_current_user
 ROOT = "/api/workbench/method-skill-center/connections/"
 
 
-async def test_two_windows_two_accounts_replay_and_revocation(db):
+async def test_two_windows_two_accounts_replay_and_revocation(db, monkeypatch):
+    from mcp_services_fixture import enable_identity
+
+    await enable_identity(db, monkeypatch)
     remote = Remote()
     async with db() as s:
         svc = service(WorkbenchRepository(s), remote)

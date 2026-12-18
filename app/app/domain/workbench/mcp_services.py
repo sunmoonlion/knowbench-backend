@@ -23,6 +23,9 @@ class McpService(BaseModel):
     authentication: tuple[Literal["none", "bearer", "oauth"], ...] = Field(
         min_length=1, max_length=2
     )
+    account_url: str | None = Field(
+        default=None, max_length=1000, exclude_if=lambda v: v is None
+    )
     provider_id: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_-]{0,63}$")
 
     @model_validator(mode="after")
@@ -44,6 +47,22 @@ class McpService(BaseModel):
             raise ValueError(
                 "MCP endpoints must be reviewed HTTPS URLs without credentials"
             )
+        if self.account_url is not None:
+            account = urlsplit(self.account_url)
+            if (
+                "bearer" not in self.authentication
+                or account.scheme != "https"
+                or account.netloc != parsed.netloc
+                or account.query
+                or account.fragment
+                or not account.path.strip("/")
+                or account.path == parsed.path
+                or not self.account_url.isascii()
+                or not self.account_url.isprintable()
+                or " " in self.account_url
+                or chr(92) in self.account_url
+            ):
+                raise ValueError("Use a reviewed, same-origin bearer account endpoint")
         if bool(self.allowed_actors) != (self.audience == "restricted"):
             raise ValueError("Only restricted services specify personal eligibility")
         if len(set(self.authentication)) != len(self.authentication):

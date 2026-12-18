@@ -112,6 +112,7 @@ async def reader(db):
                 update={
                     "service_id": mcp_fixture.service(URL).service_id,
                     "token": None,
+                    "auth": "none",
                 }
             ),
         )

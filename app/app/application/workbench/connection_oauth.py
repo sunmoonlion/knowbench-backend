@@ -182,8 +182,13 @@ class ConnectionOAuth:
         }, granted
 
     async def identity(self, p, token):
+        return await self.account_identity(p, token, p.account_field, p.label_field)
+
+    async def account_identity(self, p, token, subject_field="sub", label_field="name"):
+        if not self.transport or not p.account_url:
+            raise CapabilityError("The account cannot be verified")
         account = await self.transport.account(p, token)
-        subject = account.get(p.account_field)
+        subject = account.get(subject_field)
         if (
             not isinstance(subject, str)
             or not subject.strip()
@@ -193,7 +198,7 @@ class ConnectionOAuth:
             raise CapabilityReauthRequired(
                 "The provider account could not be identified"
             )
-        label = account.get(p.label_field)
+        label = account.get(label_field)
         display = label.strip()[:100] if isinstance(label, str) else ""
         return (
             subject,

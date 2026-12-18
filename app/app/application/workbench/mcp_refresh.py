@@ -83,6 +83,10 @@ async def discover_account(svc, owner, asset, spec, attempt, *, resume):
             token = await svc.bearer(owner, asset, resume=resume)
             if asset["detail"]["auth"] == "bearer" and not token:
                 raise CapabilityReauthRequired("Use a valid credential")
+            if asset["detail"].get("bearer_subject"):
+                await svc.bearer_identity(
+                    spec, token, expected=asset["detail"]["bearer_subject"]
+                )
             listing = await svc._discover(owner, spec.url, token, record_page=stage)
     except CapabilityReauthRequired:
         reauth = True
@@ -100,7 +104,7 @@ async def discover_account(svc, owner, asset, spec, attempt, *, resume):
         publication = None
         if not fresh:
             await repo.close_refresh(attempt, "stale")
-        elif resume and reauth:
+        elif reauth:
             await repo.close_refresh(attempt, "incomplete")
             result = "reauth_required"
             updated = await repo.capability_update(

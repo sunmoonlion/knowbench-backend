@@ -11,6 +11,7 @@
       "url": "https://tools.example.test/mcp",
       "account_label": "office@example.test",
       "auth": "bearer",
+      "bearer_verified": false,
       "tools": [
         {
           "name": "send",
@@ -58,6 +59,7 @@
           "bearer"
         ],
         "protocol": "mcp",
+        "verifies_bearer": false,
         "accounts": []
       }
     ],

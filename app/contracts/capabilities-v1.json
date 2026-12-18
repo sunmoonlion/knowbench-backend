@@ -402,9 +402,25 @@
         "type": "integer"
       },
       "account_label": {
-        "maxLength": 100,
-        "minLength": 1,
-        "title": "Account Label",
+        "anyOf": [
+          {
+            "maxLength": 100,
+            "minLength": 1,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Account Label"
+      },
+      "auth": {
+        "enum": [
+          "bearer",
+          "none"
+        ],
+        "title": "Auth",
         "type": "string"
       },
       "token": {
@@ -412,6 +428,7 @@
           {
             "maxLength": 4096,
             "minLength": 1,
+            "pattern": "^[!-~]+$",
             "type": "string"
           },
           {
@@ -427,7 +444,7 @@
       "name",
       "service_id",
       "service_revision",
-      "account_label"
+      "auth"
     ],
     "title": "ConnectionCreate",
     "type": "object"
@@ -1274,22 +1291,16 @@
         "type": "integer"
       },
       "token": {
-        "anyOf": [
-          {
-            "maxLength": 4096,
-            "minLength": 1,
-            "type": "string"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "default": null,
-        "title": "Token"
+        "maxLength": 4096,
+        "minLength": 1,
+        "pattern": "^[!-~]+$",
+        "title": "Token",
+        "type": "string"
       }
     },
     "required": [
-      "revision"
+      "revision",
+      "token"
     ],
     "title": "ConnectionRenew",
     "type": "object"
@@ -3835,6 +3846,11 @@
             ],
             "default": null
           },
+          "bearer_verified": {
+            "default": false,
+            "title": "Bearer Verified",
+            "type": "boolean"
+          },
           "reauth_reason": {
             "anyOf": [
               {
@@ -4504,6 +4520,11 @@
             ],
             "default": null
           },
+          "bearer_verified": {
+            "default": false,
+            "title": "Bearer Verified",
+            "type": "boolean"
+          },
           "reauth_reason": {
             "anyOf": [
               {
@@ -5122,6 +5143,10 @@
             "title": "Protocol",
             "type": "string"
           },
+          "verifies_bearer": {
+            "title": "Verifies Bearer",
+            "type": "boolean"
+          },
           "accounts": {
             "items": {
               "$ref": "#/$defs/AccountLink"
@@ -5138,6 +5163,7 @@
           "purpose",
           "authentication",
           "protocol",
+          "verifies_bearer",
           "accounts"
         ],
         "title": "Service",
@@ -5705,6 +5731,11 @@
               }
             ],
             "default": null
+          },
+          "bearer_verified": {
+            "default": false,
+            "title": "Bearer Verified",
+            "type": "boolean"
           },
           "reauth_reason": {
             "anyOf": [

@@ -52,6 +52,7 @@ class ConnectionDetail(Strict):
     account_label: str
     auth: Literal["none", "bearer", "oauth"]
     oauth: OAuthAccount | None = None
+    bearer_verified: bool = False
     reauth_reason: str | None = None
     tools: list[RegisteredTool]
     checked_at: str
@@ -102,6 +103,7 @@ class Service(Strict):
     purpose: str
     authentication: list[Literal["none", "bearer", "oauth"]]
     protocol: Literal["mcp"]
+    verifies_bearer: bool
     accounts: list[AccountLink]
 
 

@@ -48,6 +48,10 @@ class CapabilityReauthRequired(CapabilityError):
     code = "capability_reauth_required"
 
 
+class DifferentAccount(CapabilityReauthRequired):
+    code = "capability_different_account"
+
+
 class CapabilityOutcomeUnknown(CapabilityError):
     """Dispatch may have happened, but no authoritative result was received."""
 
@@ -67,8 +71,19 @@ class ConnectionCreate(Strict):
     name: str = Field(min_length=1, max_length=100)
     service_id: UUID
     service_revision: int = Field(strict=True, ge=1)
-    account_label: str = Field(min_length=1, max_length=100)
-    token: str | None = Field(default=None, min_length=1, max_length=4096, repr=False)
+    account_label: str | None = Field(default=None, min_length=1, max_length=100)
+    auth: Literal["bearer", "none"]
+    token: str | None = Field(
+        default=None, min_length=1, max_length=4096, repr=False, pattern=r"^[!-~]+$"
+    )
+
+    @model_validator(mode="after")
+    def authentication(self):
+        if (self.auth == "bearer") != (self.token is not None):
+            raise ValueError(
+                "Credential does not match the selected authentication type"
+            )
+        return self
 
 
 class SkillAction(Strict):
@@ -81,8 +96,8 @@ class SkillAction(Strict):
 
 
 class ConnectionRenew(Strict):
-    revision: int = Field(ge=1)
-    token: str | None = Field(default=None, min_length=1, max_length=4096, repr=False)
+    revision: int = Field(ge=1, strict=True)
+    token: str = Field(min_length=1, max_length=4096, repr=False, pattern=r"^[!-~]+$")
 
 
 class SkillCreate(Strict):
@@ -207,7 +222,8 @@ def public_asset(asset: dict) -> dict:
 
     if asset["kind"] == "connection":
         public["detail"] = {
-            **asset["detail"],
+            **{k: v for k, v in asset["detail"].items() if k != "bearer_subject"},
+            "bearer_verified": bool(asset["detail"].get("bearer_subject")),
             "tools": [
                 {**t, "key": tool_key(asset["id"], t["name"])}
                 for t in asset["detail"].get("tools", [])

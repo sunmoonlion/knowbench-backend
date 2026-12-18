@@ -274,6 +274,7 @@ class Capabilities:
                         provider=s.provider,
                         purpose=s.purpose,
                         authentication=auth,
+                        verifies_bearer=bool(s.account_url),
                         accounts=[],
                         protocol="mcp",
                     )
@@ -388,18 +389,41 @@ class Capabilities:
             raise CapabilityError("This service is unavailable or has changed")
         return service
 
+    async def bearer_identity(self, service, token, *, expected=None):
+        from app.domain.workbench.capabilities import CapabilityReauthRequired
+
+        if not service.account_url or not token:
+            if expected:
+                raise CapabilityReauthRequired("The account cannot be verified")
+            return {}
+        subject, label = await self.oauth.account_identity(service, token)
+        key = digest([service.account_url, subject])
+        if expected and key != expected:
+            from app.domain.workbench.capabilities import DifferentAccount
+
+            raise DifferentAccount("Use a new connection for a different account")
+        return {"bearer_subject": key, "account_label": label}
+
     async def create_connection(self, owner, body):
         if body.token and self.cipher is None:
             raise CapabilityError("Credential storage is unavailable")
         directory = await self.repo.personal_mcp_services(owner)
         service = directory.get(body.service_id)
-        auth = "bearer" if body.token else "none"
+        auth = body.auth
         if (
             not service
             or service.revision != body.service_revision
             or auth not in service.authentication
         ):
             raise CapabilityError("This service or authentication type is unavailable")
+        if not body.name.strip() or (
+            not (service.account_url and body.token)
+            and not (body.account_label or "").strip()
+        ):
+            raise CapabilityError(
+                "Supply a name and an account label for unverified connections"
+            )
+        identity = await self.bearer_identity(service, body.token)
         tools = await self._discover(owner, service.url, body.token)
         asset = {
             "id": str(uuid.uuid4()),
@@ -413,7 +437,8 @@ class Capabilities:
                 **service.binding(),
                 "url": service.url,
                 "account_label": body.account_label,
-                "auth": "bearer" if body.token else "none",
+                "auth": auth,
+                **identity,
                 "tools": tools,
                 "checked_at": datetime.now(UTC).isoformat(),
             },
@@ -541,14 +566,22 @@ class Capabilities:
             raise CapabilityError("Resume the account before changing credentials")
         if asset["revision"] != body.revision:
             raise CapabilityError("This connection has changed")
-        await self.require_service(
-            owner, {**asset["detail"], "auth": "bearer" if body.token else "none"}
-        )
-        tools = await self._discover(owner, asset["detail"]["url"], body.token)
+        spec = await self.require_service(owner, asset["detail"])
+        expected = asset["detail"].get("bearer_subject")
+        if (
+            asset["detail"].get("auth") != "bearer"
+            or not spec.account_url
+            or not expected
+        ):
+            raise CapabilityError(
+                "The account cannot be verified. Use a new connection"
+            )
+        identity = await self.bearer_identity(spec, body.token, expected=expected)
+        tools = await self._discover(owner, spec.url, body.token)
         detail = {
             **asset["detail"],
             "tools": tools,
-            "auth": "bearer" if body.token else "none",
+            **identity,
             "checked_at": datetime.now(UTC).isoformat(),
         }
         async with self.repo.transaction():
@@ -559,9 +592,7 @@ class Capabilities:
                 body.revision,
                 status="active",
                 detail=detail,
-                credential=seal(self.cipher, owner, asset_id, detail, body.token)
-                if body.token
-                else None,
+                credential=seal(self.cipher, owner, asset_id, detail, body.token),
             )
             await self.repo.clear_connection_defaults(owner, updated, "renewed")
         return public_asset(updated)

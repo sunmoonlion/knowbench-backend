@@ -26,6 +26,7 @@ def authority(owner, connection, detail, ref):
             detail.get("service_revision"),
             detail["url"],
             detail.get("oauth"),
+            *([detail["bearer_subject"]] if detail.get("bearer_subject") else []),
         ]
     )
 

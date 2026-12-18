@@ -139,6 +139,7 @@ async def test_connection_registration_refuses_duplicate_tools_before_saving():
     svc = Capabilities(repo, remote)
     body = ConnectionCreate(
         request_id="synthetic-create-1",
+        auth="none",
         name="Synthetic",
         account_label="Synthetic account",
         service_id=spec.service_id,
