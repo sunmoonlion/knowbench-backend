@@ -78,15 +78,6 @@ ACTIONS = {
     "support_transfer": [
         "knowbench.support"
     ],
-    "billing_read": [
-        "knowbench.finance"
-    ],
-    "settlement": [
-        "knowbench.finance"
-    ],
-    "refund": [
-        "knowbench.finance"
-    ],
     "system_settings": [
         "knowbench.system"
     ],
@@ -123,4 +114,4 @@ PAGES = {
         "knowbench.integration"
     ]
 }
-VERSION = "a063e927715aa846a5885ab333e177965d63fcbdcd5f0320b6f7368163d6c8a5"
+VERSION = "d4a74c107e9dc539bf6391762cfc522cbb0c6dbfc16ccecf2c6aa724c1ce9f8a"
