@@ -4,8 +4,16 @@ from __future__ import annotations
 
 from decimal import Decimal
 from typing import Literal
+from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    TypeAdapter,
+    ValidationError,
+)
 
 from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench.collaboration_runtime import review_participant
@@ -15,6 +23,7 @@ from app.application.workbench.instruction_evidence import (
 )
 from app.application.workbench.review_route_evidence import isolated, review_route
 from app.application.workbench.script_budget import cost_proof
+from app.domain.billing_usage import UsageAck
 from app.domain.workbench.ai_roles import (
     INTERACTOR,
     NO_AI,
@@ -49,6 +58,32 @@ OperationStatus = Literal[
 _OPERATION_STATUS = TypeAdapter(OperationStatus)
 
 
+class BillingReceipt(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reference: UUID
+    currency: Literal["CNY", "USD"]
+    kind: Literal["conversation", "instruction", "script"]
+    occurred: AwareDatetime
+
+
+def _verified_receipt(row: dict) -> BillingReceipt | None:
+    try:
+        ack = UsageAck.model_validate(row["ack"])
+        fact = row["fact"]
+        if ack.reference != row["ref"] or ack.evidence != digest(
+            [fact["kind"], str(row["ref"]), fact["stream"]]
+        ):
+            return None
+        return BillingReceipt(
+            reference=ack.reference,
+            currency=fact["currency"],
+            kind=fact["kind"],
+            occurred=row["occurred"],
+        )
+    except (KeyError, ValidationError):
+        return None
+
+
 class ExecutionEvidence(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     source_id: str
@@ -70,6 +105,7 @@ class ExecutionEvidence(BaseModel):
     reported_tokens: int | None = None
     ledger_amount: str | None = None
     ledger_currency: str | None = None
+    receipts: list[BillingReceipt] = Field(default_factory=list)
 
 
 def _label(value: object) -> str | None:
@@ -577,6 +613,55 @@ async def execution_evidence(
             await _conversation(repo, owner, source, result)
         else:
             await _attempt(repo, owner, source, result)
+    if result.path != "unknown":
+        result.receipts = [
+            receipt
+            for row in await repo.usage_origins(owner, event=source_id)
+            if row["fact"]["session"] == session_id
+            and (receipt := _verified_receipt(row))
+        ]
     if stamp != await repo.browser_event_scope(session_id, owner_actor_id=owner):
         raise StaleStateVersion("Conversation access changed")
     return result
+
+
+class UsageOrigin(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    receipt: BillingReceipt
+    session_id: UUID
+    project_id: UUID | None
+    kind: Literal["chat", "work", "expert"]
+    archived: bool
+    task_id: UUID | None
+    attempt_id: UUID | None
+    step: str | None
+    execution: ExecutionEvidence | None
+
+
+async def usage_origin(repo: WorkbenchStore, owner: str, reference: str) -> UsageOrigin:
+    rows = await repo.usage_origins(owner, reference=reference)
+    if len(rows) != 1 or not (receipt := _verified_receipt(rows[0])):
+        raise NotFound("Usage receipt not found")
+    row = rows[0]
+    fact = row["fact"]
+    session = fact["session"]
+    stamp = await repo.browser_event_scope(session, owner_actor_id=owner)
+    original = await repo.get_session(session, owner_actor_id=owner, visible_only=True)
+    execution = None
+    if row["opening"]:
+        execution = await execution_evidence(repo, session, str(row["opening"]), owner)
+        if receipt not in execution.receipts:
+            execution = None
+    if stamp != await repo.browser_event_scope(session, owner_actor_id=owner):
+        raise StaleStateVersion("Conversation access changed")
+    return UsageOrigin(
+        receipt=receipt,
+        session_id=session,
+        project_id=fact["project"],
+        kind=original["kind"],
+        archived=row["archived"],
+        task_id=fact["task"],
+        attempt_id=fact["attempt"],
+        step=fact["step"],
+        execution=execution,
+    )

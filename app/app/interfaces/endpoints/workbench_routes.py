@@ -44,7 +44,9 @@ from app.application.workbench.commission_control import (
 )
 from app.application.workbench.execution_evidence import (
     ExecutionEvidence,
+    UsageOrigin,
     execution_evidence,
+    usage_origin,
 )
 from app.application.workbench.expert_data import ensure_data_session
 from app.application.workbench.file_versions import FileVersions, read_file_versions
@@ -950,6 +952,23 @@ async def interrupt(
     if result.pop("_wake", False):
         await publish_commands_wakeup()
     return result
+
+
+@router.get("/usage/{reference}", response_model=UsageOrigin)
+async def locate_usage(
+    reference: uuid.UUID,
+    response: Response,
+    principal: Principal = Depends(get_web_current_user),
+    session: AsyncSession = Depends(get_db_session),
+):
+    """本人从账户原用量查回工作台会话和步骤。只读，不能恢复或重发。"""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await usage_origin(
+            workbench_store(session), _actor(principal), str(reference)
+        )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
 
 
 @router.get("/sessions/{session_id}/usage")
