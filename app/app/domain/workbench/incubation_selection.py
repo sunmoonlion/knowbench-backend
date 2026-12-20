@@ -181,11 +181,9 @@ class Selection(Strict):
 
 
 class InstructionPin(Strict):
-    asset_id: str | None = Field(default=None, exclude_if=lambda v: v is None)
-    asset_revision: int | None = Field(
-        default=None, ge=1, exclude_if=lambda v: v is None
-    )
-    kind: Literal["registered_instruction", "skill_instruction"]
+    asset_id: UUID
+    asset_revision: int = Field(strict=True, ge=1)
+    kind: Literal["skill_instruction"]
     source: str
     entry: str
     digest: str

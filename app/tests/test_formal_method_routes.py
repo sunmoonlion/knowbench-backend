@@ -359,6 +359,11 @@ async def test_formal_endpoints_authenticate_before_repository(
             await http.get(
                 f"{BASE}/users/author/formal-method-sources", headers=headers
             ),
+            await http.get(
+                f"{BASE}/users/author/formal-method-sources/programs/{METHOD}/1",
+                params={"digest": "sha256:" + "a" * 64},
+                headers=headers,
+            ),
             await http.post(
                 f"{BASE}/formal-method-validations",
                 json=validation_body(),

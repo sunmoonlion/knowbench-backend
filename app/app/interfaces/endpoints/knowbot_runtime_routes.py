@@ -429,6 +429,25 @@ async def formal_sources(_: FormalCaller, subject: str, svc: FormalService):
         raise _http(exc) from exc
 
 
+@router.get("/users/{subject}/formal-method-sources/programs/{source_id}/{version}")
+async def formal_program_interface(
+    _: FormalCaller,
+    subject: str,
+    source_id: UUID,
+    version: Annotated[int, Path(ge=1, le=2147483647)],
+    digest: Annotated[str, Query(pattern=r"^sha256:[a-f0-9]{64}$")],
+    svc: FormalService,
+):
+    """KnowLab tool editor rechecks the author's exact version on select and save."""
+    try:
+        program = await svc.registry.program_interface(
+            subject, source_id, version, digest
+        )
+        return _out(program.model_dump(mode="json"))
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
 @router.post("/formal-method-validations")
 async def submit_formal_validation(
     caller: FormalCaller, body: FormalMethodValidationRequest, svc: FormalService

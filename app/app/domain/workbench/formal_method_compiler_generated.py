@@ -108,7 +108,8 @@ def compile_method(
                     raise ValueError("Missing or changed frozen method dependency")
                 if child.is_variant:
                     raise ValueError(
-                        "Derived invocation variants cannot be referenced as orchestration steps"
+                        "Derived invocation variants cannot be referenced "
+                        "as orchestration steps"
                     )
                 child_depth, child_expansions, child_steps = visit(
                     ref.method_id, child.definition, (*path, mid)
@@ -292,7 +293,8 @@ def _step_source_policies(
             exposed = binding.caller_slot or item.slot
             if not source_policy_covers(exposed.source_policy, policy):
                 raise ValueError(
-                    f"Caller binding for slot '{name}' cannot strip or weaken SlotSourcePolicy"
+                    f"Caller binding for slot '{name}' cannot strip or weaken "
+                    "SlotSourcePolicy"
                 )
             continue
         if isinstance(binding, StepValue):
@@ -303,7 +305,8 @@ def _step_source_policies(
             upstream_edges = [(binding.step, binding.output)]
         else:
             raise ValueError(
-                f"Step '{step.id}' input '{name}' requires {policy.mode} and cannot bind {binding.source}"
+                f"Step '{step.id}' input '{name}' requires {policy.mode} "
+                f"and cannot bind {binding.source}"
             )
         allowed = set(policy.allowed_method_ids)
         for pred_id, pred_out in upstream_edges:
@@ -311,7 +314,8 @@ def _step_source_policies(
             for cand_ref in pred_step.candidates:
                 if allowed and cand_ref.method_id not in allowed:
                     raise ValueError(
-                        f"Step '{step.id}' input '{name}' producer {cand_ref.method_id} is outside allowed_method_ids"
+                        f"Step '{step.id}' input '{name}' producer "
+                        f"{cand_ref.method_id} is outside allowed_method_ids"
                     )
                 if policy.mode == "pinned_material_lineage" and not (
                     _step_output_has_material_lineage(
@@ -319,7 +323,8 @@ def _step_source_policies(
                     )
                 ):
                     raise ValueError(
-                        f"Step '{step.id}' input '{name}' lacks pinned KnowBase material lineage"
+                        f"Step '{step.id}' input '{name}' lacks pinned "
+                        "KnowBase material lineage"
                     )
 
 
@@ -542,7 +547,7 @@ def synthesize_variant_draft(
     confirm_declaration: bool = False,
     variant_method_id: UUID | None = None,
 ) -> MethodDraftV2:
-    """Synthesize a C-L1 studio draft for a tool's direct or supply invocation variant."""
+    """Create a studio draft for a direct or supplied tool invocation."""
     from uuid import uuid4
 
     if not isinstance(parent_def.procedure, ToolProcedure):
@@ -566,7 +571,8 @@ def synthesize_variant_draft(
         for slot_name, slot in parent_def.procedure.inputs.items():
             if slot.source_policy and slot.source_policy.mode != "any":
                 raise ValueError(
-                    f"Tool input '{slot_name}' requires {slot.source_policy.mode}; cannot synthesize direct variant"
+                    f"Tool input '{slot_name}' requires {slot.source_policy.mode}; "
+                    "cannot synthesize direct variant"
                 )
         target_step = MethodStep(
             id="target_tool",
@@ -659,13 +665,10 @@ def synthesize_variant_draft(
         )
         for out_name, slot in parent_def.procedure.outputs.items()
     }
+    action = "执行" if variant_kind == "direct" else "按受控供数链取数后执行"
     orchestration = Orchestration(
         kind="orchestration",
-        instructions=(
-            f"执行 {parent_def.capability_declaration.title}（{label}）"
-            if variant_kind == "direct"
-            else f"按受控供数链取数后执行 {parent_def.capability_declaration.title}（{label}）"
-        ),
+        instructions=f"{action} {parent_def.capability_declaration.title}（{label}）",
         steps=tuple(steps),
         exports=exports,
         max_depth=16,
@@ -729,7 +732,7 @@ def synthesize_variant_draft(
         if _rule_references_internalized_slots(rule, internalized):
             unconfirmed.append(f"validation.rules/{promise_id}")
 
-    # Statically compile a probe definition immediately to catch schema/meaning/source_policy mismatches.
+    # Check schema, meaning and source policy together before returning the draft.
     probe_def = FormalMethodDefinition(
         contract="knowlab/formal-method/v1",
         capability_declaration=decl.model_copy(
@@ -783,7 +786,7 @@ def inject_shared_supply_steps(
     resolved_providers: Mapping[tuple[UUID, int], FrozenMethod],
     shared_prefix: str = "shared_supply",
 ) -> MethodDraftV2:
-    """Insert or reuse one shared upstream supply sequence in an expert orchestration."""
+    """Insert or reuse a shared supply sequence in an expert orchestration."""
     if draft.variant is not None:
         raise ValueError("Cannot inject shared supply into a method variant draft")
     if not isinstance(draft.procedure, Orchestration):
@@ -875,7 +878,8 @@ def inject_shared_supply_steps(
         )
     if bound_count == 0:
         raise ValueError(
-            "None of the selected target steps expose slots matching supply_recipe.slot_map"
+            "None of the selected target steps expose slots matching "
+            "supply_recipe.slot_map"
         )
 
     combined_steps = (*new_supply_steps, *rewired_existing)

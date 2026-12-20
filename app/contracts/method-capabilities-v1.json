@@ -649,5 +649,98 @@
     ],
     "title": "AuthorCapabilityCatalog",
     "type": "object"
+  },
+  "program_interface": {
+    "additionalProperties": false,
+    "description": "One private version for the authoring picker. No code or launch command.",
+    "properties": {
+      "source_id": {
+        "format": "uuid",
+        "title": "Source Id",
+        "type": "string"
+      },
+      "version": {
+        "maximum": 2147483647,
+        "minimum": 1,
+        "title": "Version",
+        "type": "integer"
+      },
+      "digest": {
+        "pattern": "^sha256:[a-f0-9]{64}$",
+        "title": "Digest",
+        "type": "string"
+      },
+      "contract_digest": {
+        "pattern": "^sha256:[a-f0-9]{64}$",
+        "title": "Contract Digest",
+        "type": "string"
+      },
+      "name": {
+        "maxLength": 200,
+        "minLength": 1,
+        "title": "Name",
+        "type": "string"
+      },
+      "purpose": {
+        "maxLength": 1000,
+        "minLength": 1,
+        "title": "Purpose",
+        "type": "string"
+      },
+      "entry": {
+        "maxLength": 200,
+        "minLength": 1,
+        "title": "Entry",
+        "type": "string"
+      },
+      "kind": {
+        "enum": [
+          "script_file",
+          "cli",
+          "function"
+        ],
+        "title": "Kind",
+        "type": "string"
+      },
+      "python": {
+        "maxLength": 32,
+        "minLength": 1,
+        "title": "Python",
+        "type": "string"
+      },
+      "dependencies": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Dependencies",
+        "type": "array"
+      },
+      "input_schema": {
+        "additionalProperties": true,
+        "title": "Input Schema",
+        "type": "object"
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "title": "Output Schema",
+        "type": "object"
+      }
+    },
+    "required": [
+      "source_id",
+      "version",
+      "digest",
+      "contract_digest",
+      "name",
+      "purpose",
+      "entry",
+      "kind",
+      "python",
+      "dependencies",
+      "input_schema",
+      "output_schema"
+    ],
+    "title": "ProgramInterface",
+    "type": "object"
   }
 }

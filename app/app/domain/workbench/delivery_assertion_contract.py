@@ -69,7 +69,7 @@ def selector(node: ast.Call) -> tuple[str, str, dict[str, str]]:
     return name, arg.value, filters
 
 
-def parse_assertion(expression: str) -> ast.expr:
+def parse_assertion(expression: object) -> ast.expr:
     if not isinstance(expression, str) or not 1 <= len(expression) <= 2048:
         raise ValueError("Invalid assertion length")
     return _parse(expression)

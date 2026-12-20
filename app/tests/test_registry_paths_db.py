@@ -16,7 +16,7 @@ from tool_invocation_support import request_call
 from app.application.workbench.resource_history import detail, history
 from app.bootstrap.workbench import build_runner
 from app.domain.workbench.capabilities import SelectionPut, tool_key
-from app.domain.workbench.errors import Forbidden
+from app.domain.workbench.errors import Forbidden, NotFound
 from app.domain.workbench.resource_history import UsageFilters
 from app.infrastructure.workbench.publisher import RedisPublisher
 from app.infrastructure.workbench.repository import WorkbenchRepository
@@ -398,6 +398,25 @@ async def test_registry_scenes_share_versions_but_not_grants(db):
         )
         assert item["asset_id"] is None
         assert item["entry"] == "reconcile.py"
+        assert (
+            sources["labels"][sources["items"].index(item)]["title"] == "核对业务流水"
+        )
+        get_interface = methods.registry.program_interface
+        program = await get_interface(
+            "author", direct["source_id"], 1, direct["digest"]
+        )
+        assert program.entry == item["entry"]
+        assert program.python == "3.13"
+        assert program.kind == "script_file"
+        assert program.input_schema == program_contract().input_schema
+        assert "print(1)" not in program.model_dump_json()
+        for subject, version, expected in (
+            ("other", 1, direct["digest"]),
+            ("author", 2, direct["digest"]),
+            ("author", 1, "sha256:" + "b" * 64),
+        ):
+            with pytest.raises(NotFound):
+                await get_interface(subject, direct["source_id"], version, expected)
 
         def refs(rows):
             return [methods.registry.reference(r) for r in rows]

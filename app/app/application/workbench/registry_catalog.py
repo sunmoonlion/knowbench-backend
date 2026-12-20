@@ -1,6 +1,10 @@
 """Resolve scene candidates from KnowBench registrations and intersect current grants."""
 
-from app.domain.workbench.capabilities import CapabilityError, require_open_protocol
+from app.domain.workbench.capabilities import (
+    CapabilityError,
+    digest,
+    require_open_protocol,
+)
 from app.domain.workbench.formal_method_admission_generated import (
     FormalMethodSource,
     FrozenFormalMethod,
@@ -9,6 +13,7 @@ from app.domain.workbench.formal_method_generated import (
     FormalMethodDefinition,
     MethodRef,
 )
+from app.domain.workbench.method_capabilities import ProgramInterface
 from app.domain.workbench.method_search import positive_fields, search_terms
 from app.domain.workbench.registry_sources import RegisteredSource, SourceRevision
 
@@ -109,6 +114,30 @@ class SceneRegistry:
             raise CapabilityError("This run has no selected installation")
         return await self.repo.capability_asset(owner, str(source.asset_id), lock=True)
 
+    async def program_interface(self, subject, source_id, version, source_digest):
+        async with self.repo.transaction():
+            owner = await self.methods._owner(subject)
+            row = await self.repo.source_metadata(
+                owner, source_id, version, source_digest
+            )
+            contract = row.program_contract
+            if row.kind != "script" or contract is None:
+                raise CapabilityError("This version cannot be selected as a program")
+            return ProgramInterface(
+                source_id=row.source_id,
+                version=row.version,
+                digest=row.digest,
+                contract_digest="sha256:" + digest(contract.model_dump(mode="json")),
+                name=row.name,
+                purpose=contract.purpose,
+                entry=contract.entrypoint.path,
+                kind=contract.entrypoint.kind,
+                python=contract.environment.version,
+                dependencies=tuple(contract.environment.dependencies),
+                input_schema=contract.input_schema,
+                output_schema=contract.output_schema,
+            )
+
     async def sources(self, subject):
         async with self.repo.transaction():
             owner = await self.methods._owner(subject)
@@ -141,10 +170,16 @@ class SceneRegistry:
                         ):
                             captions[len(candidates)] = caption.wording.model_dump()
                     candidates.append(src)
-            candidates.extend(
-                self.direct_source(RegisteredSource.model_validate(row))
-                for row in await self.repo.direct_registrations(owner)
-            )
+            for row in await self.repo.direct_registrations(owner):
+                revision = RegisteredSource.model_validate(row)
+                source = self.direct_source(revision)
+                if revision.program_contract:
+                    captions[len(candidates)] = {
+                        "title": revision.name[:100],
+                        "purpose": revision.program_contract.purpose[:280],
+                        "category": "",
+                    }
+                candidates.append(source)
             licenses = self.methods.source_licenses.incubation_functions(
                 subject, now=now
             )
