@@ -21,6 +21,7 @@ from app.infrastructure.workbench.link_actions import LINK_PROGRESS, LinkActions
 from app.infrastructure.workbench.mcp_refresh import RefreshRepository
 from app.infrastructure.workbench.operation_defaults import DefaultRepository
 from app.infrastructure.workbench.operation_labels import OperationLabels
+from app.infrastructure.workbench.program_controls import PROGRAM_STATE
 from app.infrastructure.workbench.skill_imports import SkillImports
 
 ACTION_EVIDENCE = (
@@ -150,7 +151,8 @@ class CapabilityRepositoryMixin(
         # One statement for the visible installations, their dependencies and the
         # current program per source. Exclude credentials, files and method graphs.
         rows = await self.session.execute(
-            text("""
+            text(
+                """
             SELECT a.id::text AS id, kind, name, a.revision, status, greatest(a.updated_at,i.updated_at) updated_at, detail - 'files' AS detail,
                coalesce(i.tracking AND status='active' AND i.check_issue IS NULL
                         AND i.observed_digest<>detail->>'digest',false) has_update
@@ -161,10 +163,11 @@ class CapabilityRepositoryMixin(
                     COALESCE(detail#>>'{oauth,protocol}','mcp')='mcp'))
             UNION ALL
             (SELECT DISTINCT ON (source_id) source_id::text, 'program', name, version,
-                    CASE WHEN withdrawn_at IS NOT NULL THEN 'withdrawn'
-                         WHEN disabled_at IS NOT NULL THEN 'disabled'
-                         WHEN program_contract IS NULL THEN 'missing_contract' ELSE 'active' END,
-                    greatest(registered_at,withdrawn_at,control_changed_at),
+                    CASE WHEN program_contract IS NULL AND withdrawn_at IS NULL AND disabled_at IS NULL
+                         THEN 'missing_contract' ELSE """
+                + PROGRAM_STATE
+                + """ END,
+                    greatest(registered_at,withdrawn_at,control_changed_at,erased_at),
                     jsonb_build_object('purpose', COALESCE(program_contract->>'purpose',''),
                       'program_notice', EXISTS (
                         SELECT FROM workbench_program_changes c
@@ -175,7 +178,8 @@ class CapabilityRepositoryMixin(
                FROM workbench_registry_sources s
               WHERE owner_actor_id=:owner AND kind='script'
               ORDER BY source_id, version DESC)
-        """),
+        """
+            ),
             {"owner": owner},
         )
         return await self._visible(owner, [dict(r) for r in rows.mappings()])

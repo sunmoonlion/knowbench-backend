@@ -7325,7 +7325,8 @@
         "enum": [
           "disable",
           "resume",
-          "withdraw"
+          "withdraw",
+          "delete"
         ],
         "title": "Action",
         "type": "string"
@@ -7423,7 +7424,8 @@
                 "enum": [
                   "disable",
                   "resume",
-                  "withdraw"
+                  "withdraw",
+                  "delete"
                 ],
                 "type": "string"
               },
@@ -7448,7 +7450,9 @@
             "enum": [
               "active",
               "disabled",
-              "withdrawn"
+              "withdrawn",
+              "deleting",
+              "deleted"
             ],
             "title": "State",
             "type": "string"
@@ -7495,7 +7499,9 @@
         "enum": [
           "active",
           "disabled",
-          "withdrawn"
+          "withdrawn",
+          "deleting",
+          "deleted"
         ],
         "title": "State",
         "type": "string"
@@ -7517,11 +7523,29 @@
           "enum": [
             "disable",
             "resume",
-            "withdraw"
+            "withdraw",
+            "delete"
           ],
           "type": "string"
         },
         "title": "Allowed",
+        "type": "array"
+      },
+      "deletion_blocks": {
+        "items": {
+          "enum": [
+            "frozen",
+            "trials",
+            "tasks",
+            "calls",
+            "unsettled",
+            "requests",
+            "retention",
+            "unverified"
+          ],
+          "type": "string"
+        },
+        "title": "Deletion Blocks",
         "type": "array"
       },
       "impact": {
@@ -7555,6 +7579,7 @@
       "environment_suspended",
       "revision",
       "allowed",
+      "deletion_blocks",
       "impact",
       "impact_digest",
       "latest",
@@ -7697,7 +7722,9 @@
         "enum": [
           "active",
           "disabled",
-          "withdrawn"
+          "withdrawn",
+          "deleting",
+          "deleted"
         ],
         "title": "State",
         "type": "string"
@@ -7753,7 +7780,8 @@
             "enum": [
               "disable",
               "resume",
-              "withdraw"
+              "withdraw",
+              "delete"
             ],
             "type": "string"
           },
@@ -7778,7 +7806,9 @@
         "enum": [
           "active",
           "disabled",
-          "withdrawn"
+          "withdrawn",
+          "deleting",
+          "deleted"
         ],
         "title": "State",
         "type": "string"

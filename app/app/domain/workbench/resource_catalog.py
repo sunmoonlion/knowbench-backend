@@ -42,6 +42,8 @@ class Resource(Strict):
         "active",
         "disabled",
         "withdrawn",
+        "deleting",
+        "deleted",
         "disconnected",
         "reauth_required",
         "task",

@@ -8,9 +8,22 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.domain.workbench.errors import NotFound, StaleStateVersion
 from app.domain.workbench.states import TASK_TERMINAL
 
+PROGRAM_STATE = """
+    CASE WHEN s.erased_at IS NOT NULL THEN 'deleted'
+         WHEN s.deletion_id IS NOT NULL THEN 'deleting'
+         WHEN s.withdrawn_at IS NOT NULL THEN 'withdrawn'
+         WHEN s.disabled_at IS NOT NULL THEN 'disabled' ELSE 'active' END
+"""
+
 # Report counts only. Bind the preview to the exact versions and affected
 # records, including private references that cannot be disclosed.
-_IMPACT = """
+_TARGET = """
+    SELECT owner_actor_id,source_id,version,digest,control_revision
+    FROM workbench_registry_sources
+    WHERE owner_actor_id=:owner AND source_id=:source_id AND version=:version AND digest=:digest
+"""
+
+_CALLS = """
 , pinned AS (
     SELECT t.*,jsonb_build_object('source',source_id::text,'version',version::text,
         'kind','registered_script','digest',digest) AS registered,
@@ -18,11 +31,27 @@ _IMPACT = """
         'kind','script','digest',digest) AS direct
     FROM targets t
 ), calls AS (
-    SELECT DISTINCT c.id,c.owner_actor_id=p.owner_actor_id AS personal,c.status,
+    SELECT DISTINCT c.id,c.task_id,c.attempt_id,c.owner_actor_id=p.owner_actor_id AS personal,c.status,
+      c.detail->'script_quote' AS tariff,
       c.status NOT IN ('succeeded','failed','not_dispatched','expired','declined','cancelled')
         OR c.detail->>'script_cleanup_pending'='true' AS running,
       c.status='unknown' OR f.state NOT IN ('released','spent') OR f.issue IS NOT NULL
-        OR (o.ref IS NOT NULL AND (o.ack IS NULL OR o.issue IS NOT NULL)) AS pending
+        OR (o.ref IS NOT NULL AND (o.issue IS NOT NULL OR o.owner<>c.owner_actor_id
+            OR o.ack->>'reference' IS DISTINCT FROM c.id::text
+            OR o.ack->>'nature' IS DISTINCT FROM 'runtime_estimate'))
+        OR EXISTS (
+            SELECT FROM workbench_budget_ledger h
+            WHERE h.script_call_id=c.id AND h.entry='reserve' AND NOT EXISTS (
+                SELECT FROM workbench_budget_ledger d
+                LEFT JOIN workbench_budget_ledger l ON l.script_call_id=d.script_call_id AND l.entry='release'
+                WHERE d.script_call_id=c.id AND d.entry='consume'
+                  AND h.task_id=c.task_id AND h.attempt_id=c.attempt_id
+                  AND d.task_id=c.task_id AND d.attempt_id=c.attempt_id
+                  AND h.amount=d.amount+coalesce(l.amount,0)
+                  AND (l.id IS NULL OR (l.task_id=c.task_id AND l.attempt_id=c.attempt_id
+                       AND l.script_evidence=d.script_evidence))
+            )
+        ) AS pending
     FROM workbench_calls c
     LEFT JOIN workbench_script_funding f ON f.reference=c.id
     LEFT JOIN workbench_usage_outbox o ON o.ref=c.id
@@ -32,6 +61,18 @@ _IMPACT = """
       c.detail->>'registered_source_owner'=CAST(p.owner_actor_id AS text)
           AND c.detail->'registered_source' @> p.registered
     )
+)
+"""
+
+_IMPACT = (
+    _CALLS
+    + """
+, open_issues AS (
+    SELECT DISTINCT i.id,i.revision,c.personal
+    FROM runtime_issue i JOIN calls c ON c.task_id=i.task_id
+    WHERE i.closed_at IS NULL AND (i.attempt_id=c.attempt_id
+       OR i.facts#>>'{program_scope,attempt}'=c.attempt_id::text
+       OR i.facts#>>'{execution,program,call_id}'=c.id::text)
 ), affected AS (
     SELECT 'versions' AS category, concat(owner_actor_id,':',source_id,':',version) AS id,
         concat(control_revision,':',digest) AS rev FROM targets
@@ -48,11 +89,20 @@ _IMPACT = """
           jsonb_build_object('draft',jsonb_build_object('source',p.registered)))
     )
     UNION ALL
+    SELECT DISTINCT 'trials',r.run_id::text,r.status::text
+    FROM workbench_test_runs r JOIN auth_user u ON u.subject=r.owner_subject
+    JOIN pinned p ON p.owner_actor_id=u.id
+    WHERE r.caller='knowlab' AND r.status IN ('accepted','running','waiting')
+      AND r.request#>'{draft,source}' @> p.registered
+    UNION ALL
+    SELECT 'retention',id::text,revision::text FROM open_issues WHERE personal
+    UNION ALL SELECT 'unverified',id::text,revision::text FROM open_issues WHERE NOT personal
+    UNION ALL
     SELECT 'requests',r.id::text,r.revision::text
     FROM workbench_program_environment_requests r CROSS JOIN pinned p
     WHERE r.owner_actor_id=p.owner_actor_id AND r.source_id=p.source_id
       AND r.source_version=p.version AND r.source_digest=p.digest
-      AND r.state IN ('pending','reviewing','preparing','verification','ready')
+      AND r.state IN ('pending','reviewing','preparing','verification')
     UNION ALL SELECT 'calls',id::text,status FROM calls WHERE personal AND running
     UNION ALL SELECT 'unsettled',id::text,status FROM calls WHERE personal AND pending
     UNION ALL SELECT 'unverified',id::text,status FROM calls WHERE NOT personal AND (running OR pending)
@@ -61,11 +111,13 @@ SELECT category,count(*) AS n,
     encode(sha256(convert_to(jsonb_agg(jsonb_build_array(id,rev) ORDER BY id,rev)::text,'UTF8')),'hex') AS signature
 FROM affected GROUP BY category ORDER BY category
 """
+)
 
 _RECEIPT = """
     SELECT c.operation_id,c.source_id,c.version,c.digest,c.revision,c.action,c.changed_at,
-           c.command_digest,c.remains_disabled,n.seen_at IS NULL AS unread
+           c.command_digest,c.remains_disabled,n.seen_at IS NULL AS unread,s.erased_at
     FROM workbench_program_changes c JOIN workbench_program_notices n USING (owner_actor_id,operation_id)
+    LEFT JOIN workbench_registry_sources s ON s.owner_actor_id=c.owner_actor_id AND s.deletion_id=c.operation_id
     WHERE c.owner_actor_id=:owner
 """
 
@@ -81,6 +133,18 @@ async def affected_records(session, targets, values):
 class ProgramControls:
     session: AsyncSession
 
+    async def lock_program_request(self, owner, target):
+        # Same order as the review desk. Wait for its decision before
+        # recomputing the impact of withdrawal under the source lock.
+        await self.session.execute(
+            text("""
+            SELECT id FROM workbench_program_environment_requests
+            WHERE owner_actor_id=:owner AND source_id=:source_id
+              AND source_version=:version AND source_digest=:digest FOR UPDATE
+            """),
+            dict(owner=owner, **target.model_dump()),
+        )
+
     async def program_control(self, owner, target, *, lock=False):
         row = (
             (
@@ -88,6 +152,9 @@ class ProgramControls:
                     text(
                         """
             SELECT s.control_revision,s.withdrawn_at,s.disabled_at,s.suspended_at,
+                   s.deletion_id,"""
+                        + PROGRAM_STATE
+                        + """ AS state,
                    s.owner_disabled_at,s.environment_suspended_at,s.program_contract,s.name,
                    s.digest='sha256:' || encode(sha256(convert_to(s.content,'UTF8')),'hex') AS verified
             FROM workbench_registry_sources s
@@ -114,13 +181,35 @@ class ProgramControls:
     async def program_impact(self, owner, target):
         return await affected_records(
             self.session,
-            """
-            SELECT owner_actor_id,source_id,version,digest,control_revision
-            FROM workbench_registry_sources
-            WHERE owner_actor_id=:owner AND source_id=:source_id AND version=:version AND digest=:digest
-        """,
+            _TARGET,
             dict(owner=owner, **target.model_dump()),
         )
+
+    async def deletion_meters(self, owner, target):
+        query = text(
+            "WITH targets AS ("
+            + _TARGET
+            + ")"
+            + _CALLS
+            + """
+            SELECT c.id,c.task_id,c.attempt_id,c.status,c.tariff,h.amount AS held,
+              o.ref,o.fact,o.ack,o.occurred,
+              h.script_evidence AS quote,d.script_evidence AS usage,d.amount
+            FROM calls c
+            LEFT JOIN workbench_budget_ledger h ON h.script_call_id=c.id AND h.entry='reserve'
+            LEFT JOIN workbench_budget_ledger d ON d.script_call_id=c.id AND d.entry='consume'
+            LEFT JOIN workbench_usage_outbox o ON o.ref=c.id
+            WHERE h.id IS NOT NULL OR d.id IS NOT NULL OR o.ref IS NOT NULL OR c.status='succeeded'
+        """
+        )
+        rows = await self.session.stream(
+            query, dict(owner=owner, **target.model_dump())
+        )
+        try:
+            async for row in rows.mappings():
+                yield dict(row)
+        finally:
+            await rows.close()
 
     async def program_receipt(self, owner, operation, *, lock=False):
         if lock:
@@ -172,12 +261,20 @@ class ProgramControls:
                     WHEN :action IN ('suspend','reopen') THEN s.owner_disabled_at END,
                   suspended_at=CASE WHEN :action='suspend' THEN stamp.at
                     WHEN :action<>'reopen' THEN s.suspended_at END,
-                  withdrawn_at=CASE WHEN :action='withdraw' THEN stamp.at END
+                  withdrawn_at=CASE WHEN :action IN ('withdraw','delete') THEN coalesce(s.withdrawn_at,stamp.at) END,
+                  deletion_id=CASE WHEN :action='delete' THEN CAST(:operation_id AS uuid) END,
+                  cleanup_after=CASE WHEN :action='delete' THEN stamp.at END
               FROM stamp
               WHERE s.owner_actor_id=:owner AND s.source_id=:source_id AND s.version=:version
                 AND s.kind='script' AND s.digest=:digest AND s.control_revision=:revision
-                AND s.withdrawn_at IS NULL
+                AND (s.withdrawn_at IS NULL OR :action='delete') AND s.deletion_id IS NULL
               RETURNING s.owner_actor_id,s.source_id,s.version,s.digest,s.control_revision,s.control_changed_at,s.disabled_at
+            ), stopped AS (
+              UPDATE workbench_program_environment_requests r
+              SET state='stopped',revision=r.revision+1,updated_at=c.control_changed_at
+              FROM changed c WHERE :action='withdraw' AND r.owner_actor_id=c.owner_actor_id
+                AND r.source_id=c.source_id AND r.source_version=c.version AND r.source_digest=c.digest
+                AND r.state IN ('pending','reviewing','preparing','verification')
             ), recorded AS (
               INSERT INTO workbench_program_changes(
                 owner_actor_id,operation_id,source_id,version,digest,command_digest,revision,
@@ -201,6 +298,50 @@ class ProgramControls:
         ).scalar_one_or_none()
         if updated is None:
             raise StaleStateVersion("Program status changed")
+
+    async def claim_program_deletions(self):
+        # A failed transaction or dead worker leaves the same deletion due again.
+        return (
+            (
+                await self.session.execute(
+                    text("""
+            WITH due AS (
+                SELECT owner_actor_id,source_id,version FROM workbench_registry_sources
+                WHERE cleanup_after<=now()
+                ORDER BY cleanup_after,owner_actor_id,source_id,version
+                LIMIT 20 FOR UPDATE SKIP LOCKED
+            )
+            UPDATE workbench_registry_sources s SET cleanup_after=now()+interval '30 seconds'
+            FROM due d WHERE s.owner_actor_id=d.owner_actor_id AND s.source_id=d.source_id
+              AND s.version=d.version
+            RETURNING s.owner_actor_id,s.source_id,s.version,s.digest,s.deletion_id
+        """)
+                )
+            )
+            .mappings()
+            .all()
+        )
+
+    async def erase_program(self, owner, deletion):
+        result = await self.session.execute(
+            text("""
+            UPDATE workbench_registry_sources SET content=NULL,erased_at=clock_timestamp(),cleanup_after=NULL
+            WHERE owner_actor_id=:owner AND source_id=:source AND version=:version
+              AND digest=:digest AND control_revision=:revision AND deletion_id=:operation
+              AND withdrawn_at IS NOT NULL AND erased_at IS NULL AND kind='script'
+            RETURNING deletion_id
+        """),
+            dict(
+                owner=owner,
+                source=deletion.source_id,
+                version=deletion.version,
+                digest=deletion.digest,
+                revision=deletion.revision,
+                operation=deletion.operation_id,
+            ),
+        )
+        if result.scalar_one_or_none() != deletion.operation_id:
+            raise StaleStateVersion("Deletion no longer matches the confirmed version")
 
     async def acknowledge_program(self, owner, receipt):
         # Acknowledging an older notice cannot dismiss a newer decision.

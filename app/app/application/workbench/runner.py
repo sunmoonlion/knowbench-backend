@@ -3530,11 +3530,16 @@ class Runner:
 
     async def _call_receipts(self) -> None:
         from app.application.workbench.call_recovery import reconcile_calls
+        from app.application.workbench.program_controls import clean_programs
 
         try:
             await reconcile_calls(self.stores)
         except Exception:
             log.exception("Could not check outstanding call receipts")
+        try:
+            await clean_programs(self.stores)
+        except Exception:
+            log.exception("Could not check pending program deletions")
 
     async def _approved_actions(self) -> None:
         try:

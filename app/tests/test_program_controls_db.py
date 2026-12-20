@@ -140,7 +140,11 @@ async def test_concurrent_decisions_serialize_and_receipts_survive_later_decisio
     assert await change(cmd) == a
     async with db() as s:
         view = await controls.preview(WorkbenchRepository(s), OWNER, pin)
-        assert view.state == "withdrawn" and not view.allowed and view.revision == 2
+        assert (
+            view.state == "withdrawn"
+            and view.allowed == ["delete"]
+            and view.revision == 2
+        )
         for table in ("workbench_program_notices", "workbench_program_changes"):
             assert await s.scalar(text("SELECT count(*) FROM " + table)) == 2
 

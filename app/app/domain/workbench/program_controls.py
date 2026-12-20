@@ -9,15 +9,26 @@ from pydantic import AwareDatetime, Field
 from app.domain.workbench.formal_method_generated import Digest, Strict
 from app.domain.workbench.registry_sources import RegisteredSource
 
-Action = Literal["disable", "resume", "withdraw"]
+Action = Literal["disable", "resume", "withdraw", "delete"]
+DeletionBlock = Literal[
+    "frozen",
+    "trials",
+    "tasks",
+    "calls",
+    "unsettled",
+    "requests",
+    "retention",
+    "unverified",
+]
 ProgramIntervention = Literal["suspend", "reopen"]
 EnvironmentIntervention = Literal["suspend_environment", "reopen_environment"]
 Intervention = ProgramIntervention | EnvironmentIntervention
-State = Literal["active", "disabled", "withdrawn"]
+State = Literal["active", "disabled", "withdrawn", "deleting", "deleted"]
 RESULT: dict[Action | Intervention, State] = {
     "disable": "disabled",
     "resume": "active",
     "withdraw": "withdrawn",
+    "delete": "deleting",
     "suspend": "disabled",
     "reopen": "active",
     "suspend_environment": "disabled",
@@ -96,6 +107,7 @@ class ProgramControl(ProgramTarget):
     environment_suspended: bool
     revision: int
     allowed: list[Action]
+    deletion_blocks: list[DeletionBlock]
     impact: ProgramImpact
     impact_digest: str
     latest: ProgramReceipt | None

@@ -347,6 +347,20 @@ async def _snapshot(
                     expected_status=record.operation_status,
                 )
                 if observation:
+                    if lock:
+                        # Serialize report submission with erasure of this version.
+                        # A later report can still share historical receipts.
+                        await db.execute(
+                            text("""
+                            SELECT 1 FROM workbench_registry_sources
+                            WHERE owner_actor_id=:owner AND source_id=:source_id
+                              AND version=:version AND digest=:digest FOR SHARE
+                            """),
+                            dict(
+                                owner=observation.owner,
+                                **observation.target.model_dump(),
+                            ),
+                        )
                     execution.program = observation.receipt
                     facts["program_scope"] = observation.scope
             approvals, approval_scope = await approval_statuses(

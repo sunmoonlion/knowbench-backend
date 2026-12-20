@@ -70,7 +70,7 @@ async def review(repo, grants, actor, issue, reported, *, environment, lock=Fals
         view, row = await review_version(
             repo, reported.owner, reported.target, lock=lock
         )
-        if view.state == "withdrawn":
+        if row.withdrawn_at is not None:
             return None
         action = "reopen" if view.suspended else "suspend"
         revision, impact, evidence, versions = (

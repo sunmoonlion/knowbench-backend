@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
+from program_control_fixture import withdraw
 from pydantic import ValidationError
 from sqlalchemy import text
 from test_environment_review_db import claim, decide, prepare, read, submit
@@ -32,6 +33,7 @@ from app.domain.workbench.script_contract_generated import (
 )
 from app.domain.workbench.script_io import arguments_file
 from app.infrastructure.workbench.environment_checks import EnvironmentChecks
+from app.infrastructure.workbench.repository import WorkbenchRepository
 
 
 async def arrange(db, monkeypatch):
@@ -138,6 +140,34 @@ def completed(executor, check_id, image, *, override=None):
         started_at=now,
         finished_at=now + timedelta(seconds=1),
     )
+
+
+async def test_withdrawal_stops_only_its_request_during_a_shared_check(
+    empty_db, monkeypatch
+):
+    db = empty_db
+    staff, ops, request, grant, cmd, executor = await arrange(db, monkeypatch)
+    other, *_ = await actors(db, monkeypatch)
+    second = await submit(db, other.actor_id, ["my.pkg==1"])
+    rid = second["request_id"]
+    await decide(db, staff, rid, claim())
+    await decide(db, staff, rid, prepare())
+    receipt = await run(db, ops, grant, executor, request, cmd)
+    pin = (other.actor_id, second["source_id"], 1, second["digest"])
+    async with db() as session:
+        await withdraw(WorkbenchRepository(session), *pin)
+    completed(executor, receipt.check_id, grant.image)
+    assert (await poll_check(db, executor, claim_due=True)).state == "passed"
+    executor.start.assert_awaited_once()
+    [item] = (await read(db, staff, "page", queue="verification")).items
+    assert item.request_id == request.request_id
+    assert item.result and item.result.check_id == receipt.check_id
+    async with db() as session:
+        _, stopped, active = await WorkbenchRepository(session).program_environment(
+            *pin
+        )
+        assert not active and stopped and stopped["state"] == "stopped"
+        assert stopped["request_id"] == rid and stopped["revision"] == 4
 
 
 async def test_shared_proof_review_late_arrival_and_replay(empty_db, monkeypatch):

@@ -14,7 +14,7 @@ from app.domain.workbench.registry_sources import (
 from app.infrastructure.workbench.environment_restrictions import (
     EnvironmentRestrictions,
 )
-from app.infrastructure.workbench.program_controls import ProgramControls
+from app.infrastructure.workbench.program_controls import PROGRAM_STATE, ProgramControls
 from app.infrastructure.workbench.program_selections import ProgramSelections
 
 _EXACT_REVISION = """
@@ -51,17 +51,20 @@ class ProgramRepositoryMixin(
         rows = (
             (
                 await self.session.execute(
-                    text("""
+                    text(
+                        """
             SELECT source_id,version,kind,name,digest,program_contract,
-                   CASE WHEN withdrawn_at IS NOT NULL THEN 'withdrawn'
-                        WHEN disabled_at IS NOT NULL THEN 'disabled' ELSE 'active' END AS state,
+                   """
+                        + PROGRAM_STATE
+                        + """ AS state,
                    EXISTS(SELECT FROM workbench_program_changes c
                          JOIN workbench_program_notices n USING(owner_actor_id,operation_id)
                          WHERE c.owner_actor_id=s.owner_actor_id AND c.source_id=s.source_id
                            AND c.version=s.version AND n.seen_at IS NULL) AS unread
             FROM workbench_registry_sources s
             WHERE owner_actor_id=:owner AND kind='script' AND source_id=:sid
-            ORDER BY version DESC"""),
+            ORDER BY version DESC"""
+                    ),
                     {"owner": owner, "sid": source_id},
                 )
             )
@@ -108,7 +111,8 @@ class ProgramRepositoryMixin(
                 await self.session.execute(
                     text("""
             SELECT source_id,version,kind,name,digest,content,program_contract FROM workbench_registry_sources
-            WHERE owner_actor_id=:owner AND source_id=:id AND version=:version AND digest=:digest AND (:management OR (withdrawn_at IS NULL AND disabled_at IS NULL)) FOR SHARE
+            WHERE owner_actor_id=:owner AND source_id=:id AND version=:version AND digest=:digest AND deletion_id IS NULL
+              AND (:management OR (withdrawn_at IS NULL AND disabled_at IS NULL)) FOR SHARE
         """),
                     {
                         "owner": owner,
@@ -222,7 +226,7 @@ class ProgramRepositoryMixin(
             LEFT JOIN workbench_program_environment_requests r
               ON r.owner_actor_id=s.owner_actor_id AND r.source_id=s.source_id
              AND r.source_version=s.version AND r.source_digest=s.digest
-            WHERE {_EXACT_REVISION} AND {_VALID_CONTENT}
+            WHERE {_EXACT_REVISION} AND (s.erased_at IS NOT NULL OR {_VALID_CONTENT})
               AND s.kind='script'
               AND s.program_contract IS NOT NULL
         """
