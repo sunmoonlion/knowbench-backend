@@ -177,11 +177,8 @@ async def check_script_call(svc, owner, call):
     )
     attempt = await repo.get_attempt(str(call["attempt_id"]), for_update=True)
     snap = await active_source(svc, owner, task)
-    approved = snap.script_intent(task["pack_digest"])
     if (
-        call["digest"] != digest([str(task["id"]), approved])
-        or digest({key: call["detail"].get(key) for key in approved})
-        != digest(approved)
+        not snap.matches_script_call(task, call)
         or str(attempt["task_id"]) != str(task["id"])
         or task["state"] != TaskState.RUNNING
         or str(task["active_attempt_id"]) != str(attempt["id"])

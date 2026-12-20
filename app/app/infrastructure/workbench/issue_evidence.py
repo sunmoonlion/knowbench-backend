@@ -35,6 +35,7 @@ from app.domain.security import Principal
 from app.domain.workbench.errors import NotFound, StaleStateVersion
 from app.infrastructure.workbench import runtime_issues as issues
 from app.infrastructure.workbench.issue_approvals import approval_statuses
+from app.infrastructure.workbench.issue_programs import observe_program
 from app.infrastructure.workbench.issue_step import step_facts, step_number
 from app.infrastructure.workbench.owner_visibility import hidden_session
 from app.infrastructure.workbench.repository import WorkbenchRepository
@@ -337,6 +338,17 @@ async def _snapshot(
         execution = _execution_summary(record, duty, selected)
         reported_attempt = selected.attempt_id if selected else facts.get("attempt_id")
         if execution and task and reported_attempt:
+            if record.operation_status:
+                observation = await observe_program(
+                    db,
+                    owner,
+                    task,
+                    reported_attempt,
+                    expected_status=record.operation_status,
+                )
+                if observation:
+                    execution.program = observation.receipt
+                    facts["program_scope"] = observation.scope
             approvals, approval_scope = await approval_statuses(
                 db, owner, task, reported_attempt
             )
@@ -447,6 +459,7 @@ async def original_report(
         summary = None
         if not body.include_execution:
             facts.pop("approval_scope", None)
+            facts.pop("program_scope", None)
         if body.include_execution:
             if snap.execution is None:
                 raise ConcurrencyConflictError(code="source_changed")
@@ -491,6 +504,7 @@ async def original_report(
             and (
                 row.facts.get("execution") != summary
                 or row.facts.get("approval_scope") != facts.get("approval_scope")
+                or row.facts.get("program_scope") != facts.get("program_scope")
             )
         ):
             # A duplicate report cannot expand an existing assignment's evidence.

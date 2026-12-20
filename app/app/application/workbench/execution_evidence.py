@@ -30,31 +30,14 @@ from app.domain.workbench.ai_roles import (
     RoleUnavailable,
     instruction_role,
 )
-from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import NotFound, StaleStateVersion, WorkbenchError
-from app.domain.workbench.formal_adapter import matches_retained_tool
-from app.domain.workbench.formal_host import validate_host_call
 from app.domain.workbench.instruction_requests import receipt_reused
+from app.domain.workbench.operation_evidence import OperationStatus, operation_evidence
 from app.domain.workbench.review_routes import Identifier, RouteKey
 from app.domain.workbench.source_tasks import PACK_SOURCE, SourceTask
 
 _ACTIONS = {"command", "file_change", "permissions", "web_search", "question", "tool"}
 _IDENTIFIER = TypeAdapter(Identifier)
-
-
-OperationStatus = Literal[
-    "awaiting_approval",
-    "pending_dispatch",
-    "not_dispatched",
-    "dispatching",
-    "succeeded",
-    "failed",
-    "declined",
-    "cancelled",
-    "expired",
-    "unknown",
-]
-_OPERATION_STATUS = TypeAdapter(OperationStatus)
 
 
 class ExecutionEvidence(BaseModel):
@@ -219,63 +202,6 @@ async def _conversation(
     if observations and source["model"] and source["thread_id"]:
         observations.append({**source, "type": "turn/started"})
     observe(result, observations, source["thread_id"])
-
-
-def _operation_status(
-    task: dict, attempt: dict, call: dict | None
-) -> OperationStatus | None:
-    """Keep the platform receipt separate from native items and task outcomes."""
-    refs = attempt["refs"]
-    tid = str(task["id"])
-    if not call or call["id"] != refs.get("capability_call_id"):
-        return None
-    try:
-        if task["pack_source"] == PACK_SOURCE:
-            snapshot = SourceTask.load(task)
-            expected = snapshot.script_intent(task["pack_digest"])
-            if (
-                snapshot.source.kind != "script"
-                or call["parent_call_id"] is not None
-                or task["original_input"]["input"]["approval_digest"]
-                != task["pack_digest"]
-                or attempt["step_id"] != "direct"
-                or attempt["step_version"]
-                != snapshot.source.digest.removeprefix("sha256:")
-                or call["registration_id"] != str(snapshot.source.source_id)
-                or call["registration_digest"] != snapshot.source.digest
-                or call["call_key"] != "registry-source:" + tid
-                or call["digest"] != digest([tid, expected])
-                or any(call["detail"].get(k) != v for k, v in expected.items())
-            ):
-                return None
-        else:
-            if (
-                call["parent_kind"] != "method"
-                or call["parent_origin"] != "method"
-                or not call["registration_digest"]
-                or not call["registration_id"]
-            ):
-                return None
-            if method := refs.get("method_call_id"):
-                if call["parent_call_id"] != method:
-                    return None
-            elif call["ancestor_id"] is not None or call["parent_key"] != "task:" + tid:
-                return None
-            source = validate_host_call(task, attempt, call)
-            if not matches_retained_tool(call, source):
-                return None
-        return _OPERATION_STATUS.validate_python(call["status"], strict=True)
-    except (
-        WorkbenchError,
-        ValueError,
-        KeyError,
-        TypeError,
-        IndexError,
-        AttributeError,
-        StopIteration,
-    ):
-        # Old or incomplete evidence is not a reason to re-run a call.
-        return None
 
 
 async def _attempt_debit(
@@ -486,7 +412,8 @@ async def _review_families(
         prev = await repo.attempt_operation(
             str(task["owner_actor_id"]), str(task["id"]), str(producer["id"])
         )
-        if _operation_status(task, producer, prev) != "succeeded":
+        proof = operation_evidence(task, producer, prev)
+        if not proof or proof.status != "succeeded":
             return
         if receipt_reused(
             attempts, producer, producer["refs"]["instruction_usage"]["response_id"]
@@ -535,7 +462,8 @@ async def _attempt(
     call = None
     if refs.get("capability_call_id"):
         call = await repo.attempt_operation(owner, task_id, attempt_id)
-        result.operation_status = _operation_status(task, attempt, call)
+        proof = operation_evidence(task, attempt, call)
+        result.operation_status = proof.status if proof else None
     total = await _attempt_debit(
         repo, task, attempt, call if result.operation_status else None, entries
     )

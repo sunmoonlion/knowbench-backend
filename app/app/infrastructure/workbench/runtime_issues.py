@@ -43,6 +43,7 @@ from app.domain.workbench.errors import StaleStateVersion
 from app.domain.workbench.states import TASK_TERMINAL
 from app.infrastructure.external.relationship import staff_conflict
 from app.infrastructure.workbench.issue_approvals import check_reported_approvals
+from app.infrastructure.workbench.issue_programs import check_reported_program
 from app.infrastructure.workbench.issue_step import step_number
 from app.infrastructure.workbench.owner_visibility import hidden_session, hidden_task
 from app.infrastructure.workbench.repository import WorkbenchRepository
@@ -616,20 +617,15 @@ async def inspect_issue(
             .scalars()
             .all()
         )
-        continuation = (
-            await _continuation(db, row, before_claim)
-            if action == "inspect" and assignment is None and row.location_id is None
-            else None
-        )
-        approval_check = (
-            await check_reported_approvals(db, row)
-            if action == "inspect" and assignment is None and row.location_id is None
-            else None
-        )
+        detail = action == "inspect" and assignment is None and row.location_id is None
+        continuation = await _continuation(db, row, before_claim) if detail else None
+        approval_check = await check_reported_approvals(db, row) if detail else None
+        program_check = await check_reported_program(db, row) if detail else None
         _runtime(staff)
         if row.assigned_until <= datetime.now(UTC):
             raise NotFoundError()
         return Inspection(
+            program_check=program_check,
             service=await service_origin(db, row),
             approval_check=approval_check,
             continuation=continuation,

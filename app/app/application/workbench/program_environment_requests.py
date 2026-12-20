@@ -12,16 +12,34 @@ from app.domain.workbench.registry_sources import (
 )
 
 
-def access(svc, actor, row, image):
+def environment_access(grants, actor, row, image):
     if row.state != "ready" or row.revision != row.verified_revision:
         return None
     fingerprint = image.fingerprint()
     if row.selected_version is not None and row.fingerprint != fingerprint:
         return None
     return next(
-        (grant for grant in svc.program_access if grant.active(actor, fingerprint)),
+        (grant for grant in grants if grant.active(actor, fingerprint)),
         None,
     )
+
+
+async def selected_image(
+    repo, grants, actor, owner, source, environment, *, lock: bool
+):
+    """Look up the exact approved image for the original actor and source version."""
+    row = await repo.accepted_environment(
+        owner, source.source_id, source.version, selected=True, lock=lock
+    )
+    image = verified_image(row)
+    if (
+        not image
+        or row.original_digest != source.digest
+        or row.environment != environment.model_dump(mode="json")
+        or not environment_access(grants, actor, row, image)
+    ):
+        return None
+    return image
 
 
 async def pinned_image(svc, actor, owner, source: RegisteredSource):
@@ -31,16 +49,16 @@ async def pinned_image(svc, actor, owner, source: RegisteredSource):
         raise CapabilityError("This archived program has no executable contract")
     if contract.environment.is_baseline():
         return None
-    row = await svc.repo.accepted_environment(
-        owner, source.source_id, source.version, selected=True, lock=True
+    image = await selected_image(
+        svc.repo,
+        svc.program_access,
+        actor,
+        owner,
+        source,
+        contract.environment,
+        lock=True,
     )
-    image = verified_image(row)
-    if (
-        not image
-        or row.original_digest != source.digest
-        or row.environment != contract.environment.model_dump(mode="json")
-        or not access(svc, actor, row, image)
-    ):
+    if not image:
         raise CapabilityError("The requested program environment is unavailable")
     return image
 
@@ -78,7 +96,7 @@ async def get_for_revision(svc, owner, source_id, version, source_digest):
         image = verified_image(row)
         if row and image:
             latest = await svc.repo.compare_program_versions(owner, source_id, version)
-            grant = access(svc, owner, row, image)
+            grant = environment_access(svc.program_access, owner, row, image)
             available = bool(
                 active
                 and grant
@@ -113,7 +131,7 @@ async def select(svc, owner, cmd: SelectEnvironment):
         if not row or row.request_id != cmd.request_id:
             raise NotFound("No accepted environment for this revision")
         image = verified_image(row)
-        if not image or not access(svc, owner, row, image):
+        if not image or not environment_access(svc.program_access, owner, row, image):
             raise Forbidden("This environment is not authorized")
     if not svc.script_executor or not await svc.script_executor.offers(image):
         raise StaleStateVersion("This environment is not currently offered")
@@ -141,7 +159,7 @@ async def select(svc, owner, cmd: SelectEnvironment):
             raise StaleStateVersion(
                 "Compare the latest program and environment before selecting"
             )
-        grant = access(svc, owner, current, image)
+        grant = environment_access(svc.program_access, owner, current, image)
         if not grant:
             raise Forbidden("This environment is not authorized")
         return await repo.save_selection(

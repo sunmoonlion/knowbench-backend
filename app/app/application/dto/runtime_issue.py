@@ -8,6 +8,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.application.dto.service_handoff import Category as Category
 from app.application.dto.service_handoff import Note
+from app.domain.workbench.operation_evidence import OperationStatus
+from app.domain.workbench.script_contract_generated import ExactPython
 
 
 class Strict(BaseModel):
@@ -97,21 +99,7 @@ class ReportedAttempt(Strict):
     member: Literal["original", "separate"] | None
     isolation: Literal["verified", "unverified"] | None
     comparison: Literal["different", "same", "unverified", "model_changed"] | None
-    operation: (
-        Literal[
-            "awaiting_approval",
-            "pending_dispatch",
-            "not_dispatched",
-            "dispatching",
-            "succeeded",
-            "failed",
-            "declined",
-            "cancelled",
-            "expired",
-            "unknown",
-        ]
-        | None
-    )
+    operation: OperationStatus | None
 
 
 class ReportedFile(Strict):
@@ -158,8 +146,31 @@ class ApprovalCheck(Strict):
     items: list[ApprovalStatus]
 
 
+class ReportedProgram(Strict):
+    """Only the call reference and fields explicitly previewed before sharing."""
+
+    call_id: UUID
+    version: int = Field(ge=1, le=2147483647)
+    origin: Literal["direct", "method"]
+    entry: Literal["script_file"]
+    result: Literal["not_sent", "unverified", "succeeded", "failed"]
+    python: ExactPython | None
+
+
+class ProgramCheck(Strict):
+    checked_at: datetime
+    receipt: ReportedProgram
+    access: Literal[
+        "eligible", "method", "disabled", "withdrawn", "environment", "unverified"
+    ]
+
+
 class ExecutionSummary(Strict):
-    """A fixed, non-identifying projection reviewed by the reporter."""
+    """A fixed projection reviewed by the reporter, with no private inputs."""
+
+    program: ReportedProgram | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     approvals: list[ApprovalStatus] = Field(
         default_factory=list, exclude_if=lambda value: not value
@@ -343,6 +354,9 @@ class ServiceOrigin(Strict):
 
 
 class Inspection(Strict):
+    program_check: ProgramCheck | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     service: ServiceOrigin | None = Field(
         default=None, exclude_if=lambda value: value is None
     )

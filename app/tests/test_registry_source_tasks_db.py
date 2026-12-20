@@ -794,7 +794,17 @@ async def test_withdraw_version_preserves_other_revisions_and_stops_old_tasks(db
 
 
 @pytest.mark.parametrize(
-    "change", ["digest", "registration", "step", "replaced", "meter", "duplicate"]
+    "change",
+    [
+        "digest",
+        "registration",
+        "step",
+        "replaced",
+        "meter",
+        "duplicate",
+        "image",
+        "version_type",
+    ],
 )
 async def test_script_history_requires_original_binding_and_metering(db, change):
     from sqlalchemy import text
@@ -823,6 +833,8 @@ async def test_script_history_requires_original_binding_and_metering(db, change)
             else:
                 statement = {
                     "digest": "update workbench_calls set digest='bad' where id=:id",
+                    "image": "update workbench_calls set detail=jsonb_set(detail,'{program_image}','{}') where id=:id",
+                    "version_type": "update workbench_calls set detail=jsonb_set(detail,'{source,version}','true') where id=:id",
                     "registration": "update workbench_calls set registration_digest='bad' where id=:id",
                     "step": "update workbench_attempts set step_version='2' where task_id=:tid",
                     "replaced": "update workbench_attempts set refs=jsonb_set(refs,'{capability_call_id}',to_jsonb(cast(:other as text))) where task_id=:tid",

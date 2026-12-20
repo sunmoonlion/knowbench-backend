@@ -5,6 +5,7 @@ import os
 from contextlib import AsyncExitStack
 from datetime import UTC, datetime
 from decimal import Decimal
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -27,6 +28,10 @@ from app.application.workbench.instruction_requests import InstructionRequests
 from app.application.workbench.usage_reporting import project
 from app.domain.billing_usage import UsageAck
 from app.domain.workbench.capabilities import CapabilityError
+from app.infrastructure.workbench.issue_programs import (
+    check_reported_program,
+    observe_program,
+)
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
 
@@ -217,6 +222,27 @@ async def test_confirmed_metered_leaf(
                     OWNER, attempt["refs"]["capability_call_id"]
                 )
             assert call["status"] == "awaiting_approval", call
+            if not instruction and registered and step["kind"].endswith("_script"):
+                async with db() as session:
+                    observed = await observe_program(
+                        session, OWNER, task, attempt["id"]
+                    )
+                    assert observed and observed.receipt.origin == "method"
+                    assert observed.receipt.result == "not_sent"
+                    assert observed.receipt.python is None
+                    report = SimpleNamespace(
+                        task_id=task,
+                        owner_id=OWNER,
+                        closed_at=None,
+                        facts={
+                            "program_scope": observed.scope,
+                            "execution": {
+                                "program": observed.receipt.model_dump(mode="json")
+                            },
+                        },
+                    )
+                    check = await check_reported_program(session, report)
+                    assert check and check.access == "method"
             if instruction:
                 assert len(stack.provider_requests) == already_sent + i
                 message = stack.wire["input"][0]["content"][0]
@@ -347,6 +373,25 @@ async def test_confirmed_metered_leaf(
             elif step["kind"].endswith("_script"):
                 await collect_script(db, scoped_factory)
                 assert executor.calls == [call["id"]]
+                if registered:
+                    async with db() as session:
+                        checked = await check_reported_program(session, report)
+                        assert checked and checked.receipt.result == "succeeded"
+                        assert checked.receipt.call_id == observed.receipt.call_id
+                        assert (
+                            report.facts["execution"]["program"]["result"] == "not_sent"
+                        )
+                        assert checked.access == "method"
+
+                        async def missing_pin(*args, **kwargs):
+                            return None
+
+                        with monkeypatch.context() as m:
+                            m.setattr(
+                                WorkbenchRepository, "formal_method_by_pin", missing_pin
+                            )
+                            changed = await check_reported_program(session, report)
+                            assert changed and changed.access == "unverified"
                 assert (await client.get(path)).json()["execution_state"] != "SUCCEEDED"
                 early = await account_before_delivery(
                     db, client, call["id"], session_url, prior

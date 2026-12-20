@@ -35,6 +35,7 @@ from app.domain.workbench.registry_sources import (
 )
 from app.domain.workbench.script_contract_generated import ProgramImage
 from app.domain.workbench.source_tasks import SourceTaskInput
+from app.infrastructure.workbench import issue_programs
 from app.infrastructure.workbench.environment_checks import EnvironmentChecks
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
@@ -226,4 +227,29 @@ async def test_real_container_selected_revision(db, monkeypatch):
             task_id=tid, name="registry-result", version=1
         )
         assert artifact and artifact["content"] == {"receipt": "example"}
+        [attempt] = await repo.list_attempts(tid)
+        observed = await issue_programs.observe_program(
+            session, OWNER, tid, attempt["id"]
+        )
+        assert observed and observed.image == image
+        assert (
+            observed.receipt.version == 2 and observed.receipt.python == image.version
+        )
+        report = SimpleNamespace(
+            task_id=tid,
+            owner_id=OWNER,
+            closed_at=None,
+            facts={
+                "program_scope": observed.scope,
+                "execution": {"program": observed.receipt.model_dump(mode="json")},
+            },
+        )
+        settings = SimpleNamespace(workbench_program_access=(access,))
+        monkeypatch.setattr(issue_programs, "get_settings", lambda: settings)
+        check = await issue_programs.check_reported_program(session, report)
+        assert check and check.access == "eligible"
+        settings.workbench_program_access = ()
+        revoked = await issue_programs.check_reported_program(session, report)
+        assert revoked and revoked.access == "environment"
+        assert revoked.receipt == observed.receipt
     assert len(set(executor.calls)) == len(executor.calls) == 3

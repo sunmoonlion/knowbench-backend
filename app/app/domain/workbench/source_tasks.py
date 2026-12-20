@@ -76,6 +76,21 @@ class SourceTask(Strict):
             "approval_digest": approval_digest,
         }
 
+    def matches_script_call(self, task: dict, call: dict) -> bool:
+        """Only the result and cleanup state may change after approval."""
+        detail = call.get("detail")
+        if not isinstance(detail, dict):
+            return False
+        approved = self.script_intent(task["pack_digest"])
+        actual = {
+            k: v
+            for k, v in detail.items()
+            if k not in {"result", "script_cleanup_pending"}
+        }
+        return call["digest"] == digest([str(task["id"]), approved]) and digest(
+            actual
+        ) == digest(approved)
+
     def task_columns(self):
         document = self.model_dump(mode="json")
         return {
