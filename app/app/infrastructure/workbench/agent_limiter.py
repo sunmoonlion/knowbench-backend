@@ -1,8 +1,9 @@
-"""Atomic fixed-window rate limits for onboarding requests."""
+"""Fixed windows for onboarding, rolling per-account limits for workbench tools."""
 
 import hashlib
+import random
 import time
-from uuid import uuid4
+from itertools import batched
 
 from redis.asyncio import Redis
 
@@ -43,17 +44,17 @@ async def allow_install_issue(redis: Redis, owner: str) -> bool:
     return await consume_window(redis, f"install-issue:{owner}", seconds=3600, limit=10)
 
 
-_RECORDS_WINDOW = """
-local now = redis.call('TIME')
-local stamp = tonumber(now[1]) * 1000000 + tonumber(now[2])
-redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', stamp - 60000000)
-if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[1]) then return 0 end
-redis.call('ZADD', KEYS[1], stamp, ARGV[2])
-redis.call('EXPIRE', KEYS[1], 60)
-return 1
-"""
-
-
 async def allow_records_call(redis: Redis, owner: str, limit: int) -> bool:
-    key = "knowbench:records:rate:" + hashlib.sha256(owner.encode()).hexdigest()
-    return bool(await redis.eval(_RECORDS_WINDOW, 1, key, limit, uuid4().hex))
+    """Every successful claim occupies one slot for 60 seconds on the server."""
+    account = hashlib.sha256(owner.encode()).hexdigest()
+    # MGET only skips occupied slots. SET NX is the decision across all workers.
+    # Use one hash slot per owner and bound reads even for a large configured limit.
+    for group in batched(range(limit), 64):
+        keys = [f"knowbench:records:rate:{{{account}}}:{i}" for i in group]
+        values = await redis.mget(keys)
+        free = [k for k, v in zip(keys, values, strict=True) if v is None]
+        random.shuffle(free)
+        for key in free:
+            if await redis.set(key, "1", nx=True, ex=60):
+                return True
+    return False

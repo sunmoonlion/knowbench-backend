@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import uuid
+from types import SimpleNamespace
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from records_rate_support import SlotStore, restricted_clients
 from sample_replies import PROFILE, SCOPE
 from test_service_function_sources_db import (
     input_listing_revision,
@@ -69,13 +71,8 @@ async def served(db, monkeypatch):  # noqa: F811
     app.dependency_overrides[token_issuer] = lambda: ISSUER
     app.dependency_overrides[records_enabled] = lambda: True
     app.dependency_overrides[records_rate] = lambda: 60
-    counts = {}
-
-    async def allow(owner, limit):
-        counts[owner] = counts.get(owner, 0) + 1
-        return counts[owner] <= limit
-
-    monkeypatch.setattr("app.interfaces.mcp.workbench_mcp.allow_tool_call", allow)
+    store = SimpleNamespace(client=SlotStore())
+    monkeypatch.setattr("app.infrastructure.storage.redis.get_redis", lambda: store)
     return app
 
 
@@ -278,7 +275,20 @@ async def test_calling_the_tools(served, db):  # noqa: F811
         await fake.close()
 
 
-async def test_too_many_calls_are_slowed_down(served, db):  # noqa: F811
+@pytest.fixture(params=["unit", "valkey"])
+async def rate_store(request, served, monkeypatch):
+    if request.param == "unit":
+        yield
+    else:
+        async with restricted_clients() as (client, _):
+            monkeypatch.setattr(
+                "app.infrastructure.storage.redis.get_redis",
+                lambda: SimpleNamespace(client=client),
+            )
+            yield
+
+
+async def test_too_many_calls_are_slowed_down(served, db, rate_store):  # noqa: F811
     fake, runner, ids = await world(db, [SCOPE, PROFILE, unbalanced()])
     served.dependency_overrides[records_rate] = lambda: 3
     try:
@@ -701,6 +711,7 @@ def test_request_data_preserves_documents_and_figures_as_independent_needs():
     from jsonschema import Draft202012Validator
 
     from app.application.workbench.expert_data import _asked_need
+    from app.domain.workbench.data_request import DataRequest, FactRequest
     from app.domain.workbench.errors import DataChoiceInvalid
     from app.domain.workbench.native_functions import BINDINGS
     from app.domain.workbench.platform_tools import TOOLS
@@ -715,8 +726,10 @@ def test_request_data_preserves_documents_and_figures_as_independent_needs():
     figures = common | {"metrics": ["IS.REVENUE"]}
     assert schema.is_valid({"task": "review", "needs": [document, figures]})
     assert not schema.is_valid({"task": "review", "needs": [document | figures]})
-    assert _asked_need(document, 1, 1).reading == "pages"
-    assert list(_asked_need(figures, 1, 2).codes) == ["IS.REVENUE"]
+    doc = _asked_need(document, 1, 1)
+    facts = _asked_need(figures, 1, 2)
+    assert isinstance(doc, DataRequest) and doc.reading == "pages"
+    assert isinstance(facts, FactRequest) and list(facts.codes) == ["IS.REVENUE"]
     with pytest.raises(DataChoiceInvalid, match="separate needs"):
         _asked_need(document | figures, 1, 1)
     for name in ("request_data", "find_subject"):
