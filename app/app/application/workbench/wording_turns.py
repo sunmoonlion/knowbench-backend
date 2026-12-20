@@ -35,6 +35,26 @@ def fingerprint(grant):
     return digest(grant.model_dump(mode="json")) if grant else None
 
 
+def approval_basis(owner, sandbox, scope, spec, route, grant_basis):
+    """Rebuild exactly what was approved, including the provisioned sandbox revision."""
+    definition = runtime.select()
+    return digest(
+        [
+            MCP_WORDING,
+            scope,
+            spec.fingerprint,
+            owner,
+            str(sandbox["id"]),
+            str(sandbox["provision_revision"]),
+            definition.definition_id,
+            definition.version,
+            EXECUTOR.id,
+            route,
+            grant_basis,
+        ]
+    )
+
+
 async def quote(svc, owner, scope, spec, grant=None):
     sandbox = await svc.repo.current_sandbox(owner, for_update=True)
     if not sandbox or not svc.instruction_service:
@@ -62,22 +82,7 @@ async def quote(svc, owner, scope, spec, grant=None):
         or grant.credential_revision != route["credential_revision"]
     ):
         raise CapabilityError("Check maintenance authority")
-    definition = runtime.select()
-    basis = digest(
-        [
-            MCP_WORDING,
-            scope,
-            spec.fingerprint,
-            owner,
-            str(sandbox["id"]),
-            str(sandbox.get("provision_revision")),
-            definition.definition_id,
-            definition.version,
-            EXECUTOR.id,
-            route,
-            fingerprint(grant),
-        ]
-    )
+    basis = approval_basis(owner, sandbox, scope, spec, route, fingerprint(grant))
     account = engine.credentials[route["credential_id"]]
     return route, basis, sandbox, account["connection_name"] or route["provider"]
 
@@ -238,6 +243,13 @@ async def current(repo, snap):
         != identity(spec.service_id, spec.environment, request, owner, snap.account)
     ):
         raise StaleStateVersion("Definition or explanation changed")
+    # Check both before releasing a model request and before publishing a late
+    # response. A reconfigured sandbox can keep the same ID.
+    sandbox = await repo.current_sandbox(owner, for_update=True)
+    if not sandbox or request.basis != approval_basis(
+        owner, sandbox, snap.scope, spec, snap.quote, snap.grant_basis
+    ):
+        raise CapabilityError("The approved explanation context changed")
     return spec, asset, description(tool)
 
 

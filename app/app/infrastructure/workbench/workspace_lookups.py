@@ -24,7 +24,7 @@ class WorkspaceLookups:
 
     async def _workspace_row(
         self,
-        kind: Literal["project", "session", "task"],
+        kind: Literal["project", "session", "task", "environment", "sandbox"],
         key: str,
         owner: str | None,
         for_update: bool,
@@ -52,10 +52,17 @@ class WorkspaceLookups:
             )
             trial = trial_task("t") if self.browser_view else None
             excluded = internal_or_retired_task("t") if self.browser_view else None
-        else:
+        elif kind == "project":
             table, projection = "workbench_projects p", "p.*"
             trial = "p.purpose = 'knowlab-test'" if self.browser_view else None
             excluded = None
+        else:
+            table = {
+                "environment": "workbench_environments",
+                "sandbox": "workbench_sandboxes",
+            }[kind]
+            projection = "*"
+            trial = excluded = None
 
         if trial:
             projection += f", {trial} AS managed_trial"
@@ -111,3 +118,25 @@ class WorkspaceLookups:
     ) -> dict[str, Any]:
         row = await self._workspace_row("task", task_id, owner_actor_id, for_update)
         return task_row(row)
+
+    async def get_environment(
+        self,
+        environment_id: str,
+        *,
+        owner_actor_id: str | None = None,
+        for_update: bool = False,
+    ) -> dict[str, Any]:
+        return await self._workspace_row(
+            "environment", environment_id, owner_actor_id, for_update
+        )
+
+    async def get_sandbox(
+        self,
+        sandbox_id: str,
+        *,
+        owner_actor_id: str | None = None,
+        for_update: bool = False,
+    ) -> dict[str, Any]:
+        return await self._workspace_row(
+            "sandbox", sandbox_id, owner_actor_id, for_update
+        )

@@ -227,26 +227,39 @@ async def test_other_user_cannot_touch_session_or_task(db):
             )
 
 
-@pytest.mark.parametrize("kind", ["project", "session", "task"])
+@pytest.mark.parametrize(
+    "kind", ["project", "session", "task", "environment", "sandbox"]
+)
 async def test_rejected_lookup_does_not_lock_another_owners_row(db, kind):
-    _, _, sid = await seed(db, kind="expert")
+    environment, sandbox, sid = await seed(db, kind="expert")
     async with db() as setup:
         repo = WorkbenchRepository(setup)
         task = await Ledger(repo).handover(handover(sid), owner_actor_id=OWNER)
         project = (await repo.get_session(sid))["project_id"]
-    ids = {"session": sid, "task": task["task_id"], "project": str(project)}
+    ids = {
+        "session": sid,
+        "task": task["task_id"],
+        "project": str(project),
+        "environment": environment,
+        "sandbox": sandbox,
+    }
     async with db() as outsider, db() as original:
         browser = WorkbenchRepository(outsider, browser_view=True)
         read = {
             "session": browser.get_session,
             "task": browser.get_task,
             "project": browser.get_project,
+            "environment": browser.get_environment,
+            "sandbox": browser.get_sandbox,
         }[kind]
         with pytest.raises(NotFound):
             await read(ids[kind], owner_actor_id=OTHER, for_update=True)
+        with pytest.raises(NotFound):
+            await read(ids[kind], owner_actor_id="", for_update=True)
         # Keep the denied transaction open while the actual owner obtains its lock.
+        table = "sandboxes" if kind == "sandbox" else kind + "s"
         lock = text(
-            f"SELECT id FROM workbench_{kind}s WHERE id=:id FOR UPDATE SKIP LOCKED"
+            f"SELECT id FROM workbench_{table} WHERE id=:id FOR UPDATE SKIP LOCKED"
         )
         assert await original.scalar(lock, {"id": ids[kind]}) is not None
         await original.rollback()

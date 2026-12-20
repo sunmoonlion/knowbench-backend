@@ -510,28 +510,6 @@ class WorkbenchRepository(
         )
         return [dict(m) for m in r.mappings().all()]
 
-    async def get_environment(
-        self,
-        environment_id: str,
-        *,
-        owner_actor_id: str | None = None,
-        for_update: bool = False,
-    ) -> dict[str, Any]:
-        r = await self.session.execute(
-            text(
-                "select * from workbench_environments where id = :id"
-                + (" and owner_actor_id = :actor" if owner_actor_id else "")
-                + (" for update" if for_update else "")
-            ),
-            {"id": environment_id, "actor": owner_actor_id},
-        )
-        row = r.mappings().first()
-        if row is None or (
-            owner_actor_id is not None and str(row["owner_actor_id"]) != owner_actor_id
-        ):
-            raise NotFound("environment not found", environment_id=environment_id)
-        return dict(row)
-
     async def remove_environment(
         self, environment_id: str, *, owner_actor_id: str
     ) -> None:
@@ -697,27 +675,6 @@ class WorkbenchRepository(
             },
         )
         return sb_id
-
-    async def get_sandbox(
-        self,
-        sandbox_id: str,
-        *,
-        owner_actor_id: str | None = None,
-        for_update: bool = False,
-    ) -> dict[str, Any]:
-        r = await self.session.execute(
-            text(
-                "select * from workbench_sandboxes where id = :id"
-                + (" for update" if for_update else "")
-            ),
-            {"id": sandbox_id},
-        )
-        row = r.mappings().first()
-        if row is None or (
-            owner_actor_id is not None and str(row["owner_actor_id"]) != owner_actor_id
-        ):
-            raise NotFound("sandbox not found", sandbox_id=sandbox_id)
-        return dict(row)
 
     async def list_sandboxes(self, *, owner_actor_id: str) -> list[dict[str, Any]]:
         r = await self.session.execute(

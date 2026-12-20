@@ -184,7 +184,17 @@ async def prepare(db, *, cipher, patch, case):
 
 
 @pytest.mark.parametrize(
-    "case", ["private", "public", "revoked", "changed", "empty", "before"]
+    "case",
+    [
+        "private",
+        "public",
+        "revoked",
+        "changed",
+        "empty",
+        "before",
+        "reprovisioned",
+        "reprovisioned_late",
+    ],
 )
 async def test_bounded_wording(db, monkeypatch, case):
     cipher = Fernet(Fernet.generate_key())
@@ -225,12 +235,27 @@ async def test_bounded_wording(db, monkeypatch, case):
         s.units.after_claim = withdraw
     if case == "before":
         await withdraw()
+
+    async def reprovision():
+        async with db.begin() as session:
+            await session.execute(
+                text("""
+              UPDATE workbench_sandboxes SET provision_revision=gen_random_uuid()
+              WHERE owner_actor_id=:owner AND id=:sandbox
+            """),
+                dict(owner=OWNER, sandbox=s.sandbox),
+            )
+
+    if case == "reprovisioned":
+        await reprovision()
+    elif case == "reprovisioned_late":
+        s.units.after_claim = reprovision
     await drive(s)
     async with s.host() as svc:
         task = await svc.repo.get_task(s.task)
         snap = WordingTurn.load(task)
         receipt = await result(svc.repo, task)
-        if case == "before":
+        if case in ("before", "reprovisioned"):
             assert not s.provider_requests and receipt.meter == "not_called"
             return
         assert receipt.meter == "measured" and receipt.estimated
@@ -246,7 +271,7 @@ async def test_bounded_wording(db, monkeypatch, case):
                 text("SELECT source,connection_id,title FROM workbench_mcp_labels")
             )
         ).all()
-        if case in ("revoked", "changed", "empty"):
+        if case in ("revoked", "changed", "empty", "reprovisioned_late"):
             assert receipt.state == "unchanged"
             assert [r.source for r in labels] == (
                 ["owner"] if case == "changed" else []

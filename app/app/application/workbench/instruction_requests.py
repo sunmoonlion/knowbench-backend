@@ -14,8 +14,8 @@ from app.application.workbench.instruction_models import resolve_models
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.tokens import InstructionGateway
 from app.application.workbench.trial_models import approved_trial, check_route
-from app.domain.workbench.ai_roles import EXECUTOR, INTERACTOR
-from app.domain.workbench.bounded_turn import BOUNDED_TURNS
+from app.domain.workbench.ai_roles import EXECUTOR, instruction_role
+from app.domain.workbench.bounded_turn import BOUNDED_TURNS, MCP_WORDING, SERVICE_ANSWER
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.errors import Forbidden, IdempotencyConflict
 from app.domain.workbench.formal_execution import (
@@ -155,13 +155,13 @@ class InstructionRequests:
         return options
 
     async def authority(self, owner, task, caller, *, grants=None):
-        if task.get("pack_source") == "mcp-wording":
+        if task.get("pack_source") == MCP_WORDING:
             from app.application.workbench.wording_turns import (
                 approved_job as wording_job,
             )
 
             return await wording_job(self, owner, task, caller)
-        if task.get("pack_source") == "service-answer":
+        if task.get("pack_source") == SERVICE_ANSWER:
             from app.application.workbench.service_answers import approved_job
 
             return await approved_job(self, owner, task, caller)
@@ -307,9 +307,7 @@ class InstructionRequests:
                 task_id,
                 step_id="direct",
                 human_role="not_required",
-                ai_role=INTERACTOR
-                if task.get("pack_source") == "service-answer"
-                else EXECUTOR,
+                ai_role=instruction_role(None, purpose=task.get("pack_source")),
                 step_version=task["pack_digest"],
                 reserve=Decimal(quote["maximum"]),
                 meta={

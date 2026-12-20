@@ -39,6 +39,16 @@ def test_registry_has_no_legacy_alias_or_unavailable_model():
     assert instruction_role(None).id == instruction_role("revision").id == "executor"
 
 
+@pytest.mark.parametrize(
+    ("purpose", "role"), [("mcp-wording", "executor"), ("service-answer", "interactor")]
+)
+def test_approved_turn_has_one_role_and_cannot_request_a_method_phase(purpose, role):
+    assert instruction_role(None, purpose=purpose).id == role
+    for phase in ("blind", "revision", "comparison", "review"):
+        with pytest.raises(RoleUnavailable):
+            instruction_role(phase, purpose=purpose)
+
+
 def test_role_phase_and_version_are_checked_together():
     quote = {
         "provider": "kimi",

@@ -21,7 +21,7 @@ from app.application.workbench.provisioning import (
     ProvisionerFailed,
     ProvisioningUnavailable,
 )
-from app.domain.workbench.bounded_turn import BOUNDED_TURNS
+from app.domain.workbench.bounded_turn import BOUNDED_TURNS, MCP_WORDING, SERVICE_ANSWER
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.errors import BudgetExhausted, IdempotencyConflict, NotFound
 from app.domain.workbench.formal_execution import (
@@ -342,12 +342,12 @@ class InstructionRunner:
                         raise CapabilityError(
                             "Instruction output lacks its authorized usage receipt"
                         )
-                    if task.get("pack_source") == "mcp-wording":
+                    if task.get("pack_source") == MCP_WORDING:
                         # Validate here, publish only after verifying the original usage below.
                         from app.domain.workbench.wording_turn import WordingTurn
 
                         WordingTurn.load(task).validate_output(outputs)
-                    elif task.get("pack_source") == "service-answer":
+                    elif task.get("pack_source") == SERVICE_ANSWER:
                         from app.domain.workbench.service_answer import ServiceAnswer
 
                         ServiceAnswer.load(task).suggestion(outputs)
@@ -413,7 +413,7 @@ class InstructionRunner:
                         )
                     return
                 if (
-                    task.get("pack_source") == "mcp-wording"
+                    task.get("pack_source") == MCP_WORDING
                     and outputs is not None
                     and code is None
                 ):
