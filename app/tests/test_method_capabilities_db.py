@@ -319,6 +319,9 @@ async def test_step_transition_rejects_old_scope(db):
 async def test_dynamic_plan_step_inherits_requirements_after_planning_finishes(db):
     from test_execution_plan_db import open_step
     from test_method_plans_db import accept, planned_attempt, task
+    from test_skill_package import archive
+
+    from app.domain.workbench.skill_installation import ArchiveInput
 
     tid, sid = await task(db)
     async with db() as s:
@@ -328,10 +331,26 @@ async def test_dynamic_plan_step_inherits_requirements_after_planning_finishes(d
             svc,
             OWNER,
             Example(
-                source=WrittenInput(kind="written", content="DYNAMIC_STEP_GUIDE"),
+                source=ArchiveInput(
+                    kind="zip",
+                    archive_base64=archive(
+                        {
+                            "SKILL.md": "DYNAMIC_STEP_GUIDE",
+                            "scripts/extra.py": "raise RuntimeError('unapproved package script')",
+                        }
+                    ),
+                ),
                 name="inspect",
                 version="1",
                 description="Inspection",
+                tool_requirements=[
+                    dict(url=URL, name="send", purpose="仅在本人确认后寄送周报"),
+                    dict(
+                        url="https://calendar.example.test/mcp",
+                        name="milestones",
+                        purpose="只在附加里程碑时查询",
+                    ),
+                ],
             ),
         )
         snapshot = (await repo.get_task(tid))["pack_snapshot"]
@@ -368,6 +387,14 @@ async def test_dynamic_plan_step_inherits_requirements_after_planning_finishes(d
         assert len(await repo.list_attempts(tid)) == 1
         selected = await svc.selection(OWNER, sid)
         assert not selected["editable"] and selected["method"]["step_id"] == "inspect_1"
+        from app.application.workbench.resource_permissions import resource_page
+
+        page = await resource_page(svc, OWNER, tid)
+        [option] = [o for g in page.requests for o in g.options if o.key == skill["id"]]
+        assert option.available and len(option.dependencies) == 2
+        assert all(
+            x.status == "outside_step" and not x.candidates for x in option.dependencies
+        )
         await decide_current(svc, OWNER, selected, "grant", skills=[skill["id"]])
         events = await repo.list_events(session_id=sid)
         assert any(e["type"] == "method/resourceDecided" for e in events)
@@ -378,6 +405,7 @@ async def test_dynamic_plan_step_inherits_requirements_after_planning_finishes(d
     opened = await open_step(db, tid)
     async with db() as s:
         svc = service(WorkbenchRepository(s))
+        svc.script_executor = object()
         prepared = await svc.prepare(OWNER, sid, scene=ExecutionScene.METHOD)
         token = prepared["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
             "Authorization"
@@ -385,10 +413,28 @@ async def test_dynamic_plan_step_inherits_requirements_after_planning_finishes(d
         assert (await svc.runtime(sid, token))["runtime"]["method"][
             "attempt_id"
         ] == opened["attempt_id"]
-        assert "DYNAMIC_STEP_GUIDE" in str(
-            await read_skill(
-                svc, sid, token, {"skill_id": skill["id"], "path": "SKILL.md"}
-            )
+        result = await read_skill(
+            svc, sid, token, {"skill_id": skill["id"], "path": "SKILL.md"}
+        )
+        assert "DYNAMIC_STEP_GUIDE" in str(result)
+        assert len(result["connection_dependencies"]) == 2
+        assert all(
+            d["status"] == "outside_step" and not d["selected_tools"]
+            for d in result["connection_dependencies"]
+        )
+        assert not (await svc.runtime(sid, token))["runtime"]["tools"]
+        for name in ("skill_run", "send", "milestones"):
+            with pytest.raises(Forbidden):
+                await request_call(
+                    svc,
+                    sid,
+                    token,
+                    tool_key(skill["id"], name),
+                    {},
+                    call_id="outside-" + name,
+                )
+        assert (
+            '"unresolved_connection_dependencies": 0' in prepared["inputs"][0]["text"]
         )
 
 

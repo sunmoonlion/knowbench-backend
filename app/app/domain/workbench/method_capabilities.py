@@ -144,13 +144,17 @@ class MethodCapabilities(Requirement):
     tools: tuple[MethodToolBinding, ...] = Field(default=(), max_length=30)
     skills: tuple[SkillRequirement, ...] = Field(default=(), max_length=10)
 
+    @property
+    def operations(self) -> frozenset[tuple[str, str]]:
+        return frozenset((t.url, t.name) for t in self.tools)
+
     @model_validator(mode="after")
     def unique(self):
-        if len({(t.url, t.name) for t in self.tools}) != len(self.tools):
+        if len(self.operations) != len(self.tools):
             raise ValueError("duplicate MCP requirement")
         if len({s.name for s in self.skills}) != len(self.skills):
             raise ValueError("duplicate Skill requirement")
-        declared = {(t.url, t.name) for t in self.tools}
+        declared = self.operations
         if any(
             (t.url, t.name) not in declared
             for s in self.skills
@@ -196,19 +200,21 @@ def matches_tool(requirements: MethodCapabilities, asset: dict, tool: dict) -> b
 
 
 def matches_skill(requirements: MethodCapabilities, asset: dict) -> bool:
-    """Compare portable declarations only. Account checks belong to binding."""
-    needed = {
-        (t["url"], t["name"]) for t in asset["detail"].get("tool_requirements", [])
-    }
-    declared = {(t.url, t.name) for t in requirements.tools}
+    """An optional use outside this step cannot supply a tool or block the Skill."""
+    needs = asset["detail"].get("tool_requirements", [])
+    declared = {(t["url"], t["name"]) for t in needs}
+    # Without a stated condition we cannot separate the need from the whole Skill.
+    unconditional = {(t["url"], t["name"]) for t in needs if not t.get("purpose")}
+    if not unconditional <= requirements.operations:
+        return False
     return any(
         r.name == asset["name"]
         and r.version == asset["detail"]["version"]
         and r.digest == asset["detail"]["digest"]
-        and needed <= declared
+        and {(t.url, t.name) for t in r.required_tools} <= declared
         and (
             not r.required_tools
-            or needed <= {(t.url, t.name) for t in r.required_tools}
+            or unconditional <= {(t.url, t.name) for t in r.required_tools}
         )
         for r in requirements.skills
     )

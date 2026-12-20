@@ -2,6 +2,7 @@
 
 from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.errors import Forbidden
+from app.domain.workbench.tool_registry import ToolRegistration
 
 FIELD = "sunmoon_skill_id"
 
@@ -48,7 +49,36 @@ def separate(spec, runtime, arguments):
     return native, skill
 
 
-async def basis(repo, owner, runtime, intent, skill_id):
+def step_operations(runtime):
+    """Only the active step's bound tools are visible when reading instructions."""
+    if not runtime.get("method"):
+        return None
+    return frozenset(
+        (spec["service_url"], spec["tool"]["name"])
+        for spec in runtime["tools"].values()
+        if spec.get("service_url") and spec.get("connection_id")
+    )
+
+
+def _check_dependency(detail, intent, registered: ToolRegistration):
+    # The model's read receipt is not evidence for the account or contract.
+    if registered.source != "mcp":
+        return
+    named = [
+        r for r in detail.get("tool_requirements", []) if r["name"] == registered.name
+    ]
+    if named and not any(r["url"] == registered.service for r in named):
+        raise Forbidden("The selected service differs from this Skill dependency")
+    for need in named:
+        if need["url"] != registered.service:
+            continue
+        if need.get("connection_id") not in (None, intent.get("connection_id")):
+            raise Forbidden("The selected account differs from this Skill dependency")
+        if need.get("descriptor_digest") not in (None, registered.descriptor_digest):
+            raise Forbidden("The selected operation differs from this Skill dependency")
+
+
+async def basis(repo, owner, runtime, intent, skill_id, registered: ToolRegistration):
     """Validate the original read at approval and before each actual send."""
     pin = runtime.get("packages", {}).get(skill_id)
     invocation = intent["invocation"]
@@ -67,6 +97,7 @@ async def basis(repo, owner, runtime, intent, skill_id):
         or detail["digest"] != pin["digest"]
     ):
         raise CapabilityError("Selected Skill changed or was disabled")
+    _check_dependency(detail, intent, registered)
     platform = detail.get("platform")
     if platform:
         op = intent.get("operation") or {}

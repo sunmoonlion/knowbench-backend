@@ -87,7 +87,7 @@ def authorize_operation(
         if method:
             check_access(access, policy, arguments)
         return CallDecision(operation, True)
-    if registration.source != "skill_script":
+    if registration.source != "skill_script" or method:
         raise CapabilityError("Unsupported operation adapter")
     return CallDecision(
         {

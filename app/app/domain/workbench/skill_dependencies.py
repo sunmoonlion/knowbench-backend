@@ -66,6 +66,7 @@ class SkillDependency(Strict):
         "available",
         "selected",
         "selection_required",
+        "outside_step",
         "connection_required",
         "connection_inactive",
     ]
@@ -115,14 +116,21 @@ class SkillOperations:
             )
         return list(options.values())
 
-    def dependencies(self, asset: dict, selected_tools=None) -> list[dict]:
+    def dependencies(
+        self,
+        asset: dict,
+        selected_tools=None,
+        *,
+        allowed: frozenset[tuple[str, str]] | None = None,
+    ) -> list[dict]:
         results = []
         for requirement in asset["detail"].get("tool_requirements", []):
             url, name = requirement["url"], requirement["name"]
             connection = requirement.get("connection_id")
             pin = requirement.get("descriptor_digest")
             candidates = []
-            for key in self._keys.get((url, name), []):
+            outside = allowed is not None and (url, name) not in allowed
+            for key in () if outside else self._keys.get((url, name), []):
                 account, _ = self.by_tool[key]
                 if connection is not None and account["id"] != connection:
                     continue
@@ -143,7 +151,9 @@ class SkillOperations:
                     }
                 )
             active = [c for c in candidates if c["status"] == "active"]
-            if not candidates:
+            if outside:
+                status = "outside_step"
+            elif not candidates:
                 status = "connection_required"
             elif not active:
                 status = "connection_inactive"
@@ -166,19 +176,24 @@ class SkillOperations:
             )
         return results
 
-    def missing(self, asset: dict, selected_tools) -> bool:
+    def missing_for_step(
+        self, asset: dict, selected_tools, allowed: frozenset[tuple[str, str]]
+    ) -> bool:
         return any(
-            d["status"] != "selected" for d in self.dependencies(asset, selected_tools)
+            d["status"] not in ("selected", "outside_step")
+            for d in self.dependencies(asset, selected_tools, allowed=allowed)
         )
 
     def public_asset(
-        self, asset: dict, *, programs: SkillPrograms, selected_tools=None
+        self, asset: dict, *, programs: SkillPrograms, selected_tools=None, allowed=None
     ) -> dict:
         result = public_asset(asset)
         if asset["kind"] == "skill":
             result["detail"] = {
                 **result["detail"],
-                "dependency_status": self.dependencies(asset, selected_tools),
+                "dependency_status": self.dependencies(
+                    asset, selected_tools, allowed=allowed
+                ),
             }
             if asset["detail"].get("program_requirements"):
                 result["detail"]["program_status"] = programs.matches(asset["detail"])

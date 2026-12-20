@@ -11,6 +11,7 @@ from app.domain.workbench.resource_delegation import (
     DelegationOption,
     ResourceAuthorityRef,
 )
+from app.domain.workbench.skill_dependencies import SkillDependency
 
 Key = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 Action = Literal["grant", "refuse", "reconsider", "withdraw"]
@@ -68,6 +69,9 @@ class ResourceOption(Strict):
     revision: int
     available: bool
     requirement_id: str | None
+    dependencies: list[SkillDependency] = Field(
+        default_factory=list, exclude_if=lambda v: not v
+    )
 
 
 class ResourcePath(Strict):

@@ -451,7 +451,9 @@ async def check_method_permissions(
             grants = {g.grant_id: g for g in current.grants}
             for key, spec in runtime.get("tools", {}).items():
                 if spec.get("execution_kind") == "skill_script":
-                    continue
+                    raise CapabilityError(
+                        "A Skill reference cannot authorize a package script"
+                    )
                 grant = grants.get(digest([scope["context"], key]))
                 if (
                     grant is None

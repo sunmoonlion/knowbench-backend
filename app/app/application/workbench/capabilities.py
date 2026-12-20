@@ -651,7 +651,9 @@ class Capabilities:
                 not scope and (snapshot or {}).get(key) != skill_snapshot(asset)
             ):
                 issues.append({"ref": key, "code": "revision_changed"})
-            elif scope and reviewed.missing(asset, bound_tools):
+            elif scope and reviewed.missing_for_step(
+                asset, bound_tools, scope["requirements"].operations
+            ):
                 issues.append({"ref": key, "code": "missing_dependencies"})
         if (
             detail.get("tools") or skill_ids or formal_methods
@@ -744,7 +746,12 @@ class Capabilities:
                 if not scope or matches_tool(scope["requirements"], a, t)
             ],
             "available_skills": [
-                reviewed.public_asset(a, programs=programs, selected_tools=bound_tools)
+                reviewed.public_asset(
+                    a,
+                    programs=programs,
+                    selected_tools=bound_tools,
+                    allowed=scope["requirements"].operations if scope else None,
+                )
                 for a in skills
             ],
         }
@@ -1247,7 +1254,8 @@ class Capabilities:
                     }
                     tool = (
                         script_tool(asset)
-                        if self.script_executor
+                        if not method_binding
+                        and self.script_executor
                         and not (
                             self.operations.script_tariff
                             and self.operations.script_tariff.per_container_second
@@ -1310,10 +1318,8 @@ class Capabilities:
                     "More than 100 enabled Skills; limit this conversation's Skill scope"
                 )
             if packages:
-                reviewed = SkillOperations(self.operations, assets)
-                program_status = {
-                    a["id"]: a["detail"].get("program_status", [])
-                    for a in fresh["available_skills"]
+                skill_details = {
+                    a["id"]: a["detail"] for a in fresh["available_skills"]
                 }
                 catalog = [
                     {
@@ -1324,16 +1330,19 @@ class Capabilities:
                         "script_tool": tool_key(a["id"], "skill_run")
                         if tool_key(a["id"], "skill_run") in tools
                         else None,
-                        "program_dependency_count": len(program_status[a["id"]]),
+                        "program_dependency_count": len(
+                            skill_details[a["id"]].get("program_status", [])
+                        ),
                         "unmatched_program_dependencies": sum(
-                            p["status"] != "matched" for p in program_status[a["id"]]
+                            p["status"] != "matched"
+                            for p in skill_details[a["id"]].get("program_status", [])
                         ),
                         "connection_dependency_count": len(
                             a["detail"].get("tool_requirements", [])
                         ),
                         "unresolved_connection_dependencies": sum(
-                            d["status"] != "selected"
-                            for d in reviewed.dependencies(a, fresh["tools"])
+                            d["status"] not in ("selected", "outside_step")
+                            for d in skill_details[a["id"]]["dependency_status"]
                         ),
                     }
                     for a in assets
@@ -1587,7 +1596,9 @@ class Capabilities:
                 available = self.runtime_tools(runtime)
                 dependencies = SkillOperations(
                     self.operations, await self.repo.capability_assets(owner)
-                ).dependencies(asset, available)
+                ).dependencies(
+                    asset, available, allowed=skill_use.step_operations(runtime)
+                )
                 programs = await programs_for(self.repo, owner, [asset])
                 result["program_dependencies"] = [
                     {
@@ -1840,7 +1851,7 @@ class Capabilities:
             )
             if skill_id:
                 intent["skill_basis"] = await skill_use.basis(
-                    self.repo, owner, locked["runtime"], intent, skill_id
+                    self.repo, owner, locked["runtime"], intent, skill_id, registered
                 )
             identity = digest(intent)
             existing = await self.repo.capability_call_by_invocation(
@@ -2258,9 +2269,15 @@ class Capabilities:
             raise CapabilityError(
                 "Method permission changed after approval was requested"
             )
+        registered = registered_call(connection, intent)
         if basis := intent.get("skill_basis"):
             if basis != await skill_use.basis(
-                self.repo, owner, selected["runtime"], intent, basis["skill_id"]
+                self.repo,
+                owner,
+                selected["runtime"],
+                intent,
+                basis["skill_id"],
+                registered,
             ):
                 raise CapabilityError("Skill read evidence changed")
         if intent.get("read_offer_key"):
@@ -2273,7 +2290,7 @@ class Capabilities:
                     "The method read authorization or its term changed"
                 )
         decision = authorize_operation(
-            registered_call(connection, intent),
+            registered,
             intent["arguments"],
             paired=connection["detail"].get("paired"),
             operations=self.operations,

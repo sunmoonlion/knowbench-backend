@@ -119,6 +119,103 @@ async def test_adoption_requires_the_same_version_full_read_intent_and_receipt(
             assert len(await records(status="read")) == 3
 
 
+@pytest.mark.parametrize("change", ["valid", "before", "after", "other_service"])
+async def test_dependency_contract_is_checked_before_approval_and_dispatch(db, change):
+    from skill_import_fixture import Example, install_example
+    from sqlalchemy import text
+    from test_capabilities_db import OPERATION, URL, Remote, body, service
+    from test_workbench_ledger_db import seed
+
+    from app.domain.workbench.skill_installation import WrittenInput
+    from app.infrastructure.workbench.repository import WorkbenchRepository
+
+    _, _, sid = await seed(db)
+    async with db() as session:
+        remote = Remote()
+        repo = WorkbenchRepository(session)
+        svc = service(repo, remote)
+        conn = await svc.create_connection(OWNER, body())
+        key = tool_key(conn["id"], "send")
+        skill = await install_example(
+            svc,
+            OWNER,
+            Example(
+                source=WrittenInput(
+                    kind="written", content="整理各仓交付，按要求发出周报。"
+                ),
+                name="weekly",
+                description="分仓周报",
+                version="1",
+                tool_requirements=[
+                    dict(
+                        url="https://other.example.test/mcp"
+                        if change == "other_service"
+                        else URL,
+                        name="send",
+                        purpose="按要求发送周报",
+                        descriptor_digest="0" * 64
+                        if change == "before"
+                        else OPERATION.descriptor_digest,
+                    )
+                ],
+            ),
+        )
+        selected = await svc.selection(OWNER, sid)
+        await svc.save_selection(
+            OWNER,
+            sid,
+            SelectionPut(
+                revision=selected["revision"],
+                tools=[key],
+                purpose="Weekly",
+                skill_revisions={UUID(skill["id"]): skill["revision"]},
+            ),
+        )
+        prepared = await svc.prepare(OWNER, sid)
+        token = prepared["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
+            "Authorization"
+        ].split()[1]
+        guide = await read_skill(
+            svc, sid, token, {"skill_id": skill["id"], "path": "SKILL.md"}
+        )
+        [need] = guide["connection_dependencies"]
+        args = {"to": "review@example.test", FIELD: skill["id"]}
+        if change in ("before", "other_service"):
+            assert not need["selected_tools"]
+            with pytest.raises(Forbidden, match="differs"):
+                await request_call(svc, sid, token, key, args)
+            assert not remote.calls
+            async with repo.transaction():
+                assert not await session.scalar(
+                    text(
+                        "SELECT count(*) FROM workbench_calls WHERE session_id=:sid AND kind='tool'"
+                    ),
+                    {"sid": sid},
+                )
+            return
+        assert need["selected_tools"] == [key]
+        result = await request_call(svc, sid, token, key, args)
+        call = await repo.capability_call(OWNER, result["call_id"])
+        assert not remote.calls and FIELD not in call["detail"]["arguments"]
+        if change == "valid":
+            saved = await svc.decide(OWNER, call["id"], approval(call))
+            assert saved["status"] == "succeeded"
+            [(_, _, operation, native)] = remote.calls
+            assert operation == "send" and native == {"to": args["to"]}
+            return
+        # Simulate a lost contract pin in storage without changing the package revision.
+        async with repo.transaction():
+            await session.execute(
+                text("""UPDATE workbench_capability_assets
+                SET detail=jsonb_set(detail,'{tool_requirements,0,descriptor_digest}',to_jsonb(repeat('1',64)))
+                WHERE id=:id"""),
+                {"id": skill["id"]},
+            )
+        with pytest.raises(Forbidden, match="differs"):
+            await svc.decide(OWNER, call["id"], approval(call))
+        assert not remote.calls
+
+
 def test_broker_never_repurposes_fields_or_open_provider_schemas():
     for schema in [
         {"type": "object", "properties": {}},

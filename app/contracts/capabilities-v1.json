@@ -7081,6 +7081,40 @@
         "title": "DelegationOption",
         "type": "object"
       },
+      "DependencyCandidate": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "connection_id": {
+            "title": "Connection Id",
+            "type": "string"
+          },
+          "connection_name": {
+            "title": "Connection Name",
+            "type": "string"
+          },
+          "account_label": {
+            "title": "Account Label",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "connection_id",
+          "connection_name",
+          "account_label",
+          "status"
+        ],
+        "title": "DependencyCandidate",
+        "type": "object"
+      },
       "FormalTreeDelegationBinding": {
         "additionalProperties": false,
         "description": "Explicit multi-hop call-tree binding for frozen formal orchestrations.",
@@ -7231,6 +7265,13 @@
               }
             ],
             "title": "Requirement Id"
+          },
+          "dependencies": {
+            "items": {
+              "$ref": "#/$defs/SkillDependency"
+            },
+            "title": "Dependencies",
+            "type": "array"
           }
         },
         "required": [
@@ -7615,6 +7656,80 @@
           "values"
         ],
         "title": "ResourceScope",
+        "type": "object"
+      },
+      "SkillDependency": {
+        "additionalProperties": false,
+        "properties": {
+          "service_url": {
+            "title": "Service Url",
+            "type": "string"
+          },
+          "tool_name": {
+            "title": "Tool Name",
+            "type": "string"
+          },
+          "origin": {
+            "enum": [
+              "declared",
+              "confirmed",
+              "unverified"
+            ],
+            "title": "Origin",
+            "type": "string"
+          },
+          "purpose": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Purpose"
+          },
+          "descriptor_digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Descriptor Digest"
+          },
+          "status": {
+            "enum": [
+              "available",
+              "selected",
+              "selection_required",
+              "outside_step",
+              "connection_required",
+              "connection_inactive"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "candidates": {
+            "items": {
+              "$ref": "#/$defs/DependencyCandidate"
+            },
+            "title": "Candidates",
+            "type": "array"
+          }
+        },
+        "required": [
+          "service_url",
+          "tool_name",
+          "origin",
+          "purpose",
+          "descriptor_digest",
+          "status",
+          "candidates"
+        ],
+        "title": "SkillDependency",
         "type": "object"
       }
     },
@@ -11103,6 +11218,7 @@
               "available",
               "selected",
               "selection_required",
+              "outside_step",
               "connection_required",
               "connection_inactive"
             ],
@@ -13079,6 +13195,7 @@
               "available",
               "selected",
               "selection_required",
+              "outside_step",
               "connection_required",
               "connection_inactive"
             ],
@@ -15630,6 +15747,7 @@
               "available",
               "selected",
               "selection_required",
+              "outside_step",
               "connection_required",
               "connection_inactive"
             ],

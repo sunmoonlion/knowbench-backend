@@ -33,7 +33,7 @@ from app.domain.workbench.resource_permissions import (
     ResourceReceipt,
     ResourceRequest,
 )
-from app.domain.workbench.skill_dependencies import SkillOperations
+from app.domain.workbench.skill_dependencies import SkillDependency, SkillOperations
 from app.domain.workbench.states import TASK_TERMINAL
 
 
@@ -56,6 +56,10 @@ def _available(service, scope, assets):
     options = []
     for asset in assets:
         if asset["kind"] == "skill" and matches_skill(requirements, asset):
+            dependencies = reviewed.dependencies(asset, allowed=requirements.operations)
+            ready = all(
+                d["status"] in ("available", "outside_step") for d in dependencies
+            )
             options.append(
                 ResourceOption(
                     key=asset["id"],
@@ -63,8 +67,11 @@ def _available(service, scope, assets):
                     name=asset["name"],
                     account="",
                     revision=asset["revision"],
-                    available=asset["status"] == "active",
+                    available=asset["status"] == "active" and ready,
                     requirement_id=None,
+                    dependencies=[
+                        SkillDependency.model_validate(d) for d in dependencies
+                    ],
                 )
             )
         if asset["kind"] != "connection" or external_account(asset):
@@ -111,7 +118,10 @@ def _bindings(service, scope, assets, choice):
         )
     tools = {key: by_tool[key][0] for key in choice.tools}
     skills = [a for a in assets if a["id"] in choice.skills]
-    if any(reviewed.missing(a, choice.tools) for a in skills):
+    if any(
+        reviewed.missing_for_step(a, choice.tools, scope["requirements"].operations)
+        for a in skills
+    ):
         raise CapabilityError("Skill prerequisites are unavailable")
     policies = {key: reviewed.policies[key] for key in choice.tools}
     access = {key: declared_access(scope, policy) for key, policy in policies.items()}

@@ -90,11 +90,13 @@ def test_only_reviewed_owned_operations_at_the_current_location_can_match():
         "paired",
     ]
     assert {c["status"] for c in need["candidates"]} == {"operation_unavailable"}
-    assert unavailable.missing(skill, stale)
+    assert unavailable.missing_for_step(skill, stale, frozenset({(URL, "send")}))
     index = SkillOperations(CATALOG, [*invalid, valid])
     assert [a["id"] for a, _ in index.active_tools()] == ["valid"]
     assert index.dependencies(skill, stale)[0]["status"] == "selection_required"
-    assert not index.missing(skill, [tool_key(valid["id"], "send")])
+    assert not index.missing_for_step(
+        skill, [tool_key(valid["id"], "send")], frozenset({(URL, "send")})
+    )
 
 
 def test_declared_contract_must_match_even_when_a_new_operation_is_reviewed():
@@ -114,7 +116,10 @@ def test_declared_contract_must_match_even_when_a_new_operation_is_reviewed():
     [need] = index.dependencies(skill, [key])
     assert need["status"] == "connection_inactive"
     assert need["candidates"][0]["status"] == "contract_changed"
-    assert index.missing(skill, [key])
+    assert index.missing_for_step(skill, [key], frozenset({(URL, "send")}))
+    assert not index.missing_for_step(skill, [key], frozenset())
+    [outside] = index.dependencies(skill, [key], allowed=frozenset())
+    assert outside["status"] == "outside_step" and not outside["candidates"]
     declaration["descriptor_digest"] = option["descriptor_digest"]
     assert index.dependencies(skill, [key])[0]["status"] == "selected"
 
@@ -152,3 +157,9 @@ def test_method_scope_covers_installation_dependencies_without_granting_permissi
     skill["detail"]["tool_requirements"].append({"url": URL, "name": "delete"})
     assert not matches_skill(scope, skill)
     assert not matches_skill(implicit, skill)
+    # A separately described, conditional operation is outside this step.
+    skill["detail"]["tool_requirements"][1]["purpose"] = "Only when asked to delete"
+    assert matches_skill(scope, skill) and matches_skill(implicit, skill)
+    skill["detail"]["tool_requirements"].pop(0)
+    assert not matches_skill(scope, skill)
+    assert matches_skill(implicit, skill)
