@@ -148,13 +148,16 @@ async def test_script_approval_receipt_and_artifact_redaction(db):
         assert executor.cancelled == [(OWNER, call["id"])]
 
 
-async def test_disabled_skill_stops_running_script(db):
+@pytest.mark.parametrize("reenable", [False, True])
+async def test_disabled_skill_stops_running_script(db, reenable):
     sid, executor, asset, key, token = await setup(db)
     async with db() as s:
         svc = service(WorkbenchRepository(s))
         svc.script_executor = executor
         call, _ = await approve(svc, sid, key, token)
         await decide_example(svc, OWNER, asset["id"], "disable")
+        if reenable:
+            await decide_example(svc, OWNER, asset["id"], "enable")
         await svc.reconcile_scripts()
         assert (await svc.repo.capability_call(OWNER, call["id"]))["status"] == "failed"
         assert executor.cancelled and len(executor.started) == 1

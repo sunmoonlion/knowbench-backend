@@ -20,7 +20,9 @@ from app.domain.workbench.skill_execution import public_call
 from app.infrastructure.workbench.platform_skills import platform_catalog
 
 
-@pytest.mark.parametrize("mode", ["verified", "unrelated", "lost", "revoked"])
+@pytest.mark.parametrize(
+    "mode", ["verified", "unrelated", "lost", "revoked", "reenabled"]
+)
 async def test_adoption_requires_the_same_version_full_read_intent_and_receipt(
     db, monkeypatch, mode
 ):
@@ -90,8 +92,14 @@ async def test_adoption_requires_the_same_version_full_read_intent_and_receipt(
         assert [str(r.call_id) for r in impact.uses] == (
             [] if mode == "unrelated" else [call["id"]]
         )
-        if mode == "revoked":
+        if mode in ("revoked", "reenabled"):
             await decide_example(svc, OWNER, web["id"], "disable")
+            if mode == "reenabled":
+                await decide_example(svc, OWNER, web["id"], "enable")
+                view = await svc.selection(OWNER, sid)
+                assert {"ref": web["id"], "code": "revision_changed"} in view["issues"]
+                assert view["tools"] == [key]
+                assert all(issue["ref"] == web["id"] for issue in view["issues"])
             with pytest.raises(CapabilityError):
                 await svc.decide(OWNER, call["id"], approval(call))
             assert not worker.docs and not await records(status="used")

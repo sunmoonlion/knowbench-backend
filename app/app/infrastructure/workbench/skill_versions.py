@@ -6,6 +6,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.workbench.errors import NotFound, StaleStateVersion
+from app.infrastructure.workbench.owner_visibility import hidden_session, hidden_task
 from app.infrastructure.workbench.skill_checks import SkillChecks
 
 
@@ -165,20 +166,40 @@ class SkillVersions(SkillChecks):
             ),
             params,
         )
-        pending = await self.session.execute(
+        # Narrow to live, owner-visible tasks before expanding decision history.
+        # Withdrawals keep their old Skill IDs for audit. Filter after choosing
+        # the latest decision per context so they cannot revive the prior grant.
+        selected = await self.session.execute(
             text(
                 editions
-                + """, choices AS (
-            SELECT DISTINCT ON (d.task_id,b.key) d.task_id,b.key,b.value,t.session_id,t.current_step
-            FROM workbench_task_resource_decisions d JOIN workbench_tasks t ON t.id=d.task_id
-                CROSS JOIN LATERAL jsonb_each(d.bindings) b
-            WHERE t.owner_actor_id=:owner AND d.actor_id=:owner AND t.state<>ALL(CAST(:terminal AS text[]))
-            ORDER BY d.task_id,b.key,d.revision DESC
-        )
-            SELECT DISTINCT c.task_id,c.session_id,NULL::uuid call_id,c.current_step::text step,
-                'selected' status,e.id asset_id,e.version
-            FROM choices c JOIN editions e ON jsonb_exists(c.value->'skills',e.id::text)
-            ORDER BY 1,2,4,6
+                + f"""
+            SELECT t.id,t.session_id,t.current_step,t.state,t.active_attempt_id,
+                   t.accepted_plan_version,t.profile_id,t.profile_version,
+                   t.pack_source,t.pack_digest,t.pack_snapshot,t.original_input,
+                   a.step_id AS attempt_step,a.status AS attempt_status,a.refs AS attempt_refs,
+                   selected.bindings
+            FROM workbench_tasks t
+            JOIN workbench_sessions s ON s.id=t.session_id AND s.owner_actor_id=t.owner_actor_id
+                AND s.project_id IS NOT DISTINCT FROM t.project_id AND s.active_task_id=t.id
+            LEFT JOIN workbench_attempts a ON a.id=t.active_attempt_id
+                AND a.task_id=t.id AND a.session_id=t.session_id
+            JOIN LATERAL (
+                SELECT jsonb_object_agg(c.key,c.value) AS bindings
+                FROM (
+                    SELECT DISTINCT ON (b.key) b.key,b.value
+                    FROM workbench_task_resource_decisions d
+                    CROSS JOIN LATERAL jsonb_each(d.bindings) b
+                    WHERE d.task_id=t.id AND d.actor_id=:owner
+                    ORDER BY b.key,d.revision DESC
+                ) c
+                WHERE c.value->>'action' IN ('grant','reconsider')
+                  AND EXISTS (SELECT FROM editions e
+                              WHERE jsonb_exists(c.value->'skills',e.id::text))
+            ) selected ON selected.bindings IS NOT NULL
+            WHERE t.owner_actor_id=:owner AND t.state<>ALL(CAST(:terminal AS text[]))
+              AND t.cancel_requested_at IS NULL AND s.archived_at IS NULL AND s.wheel<>'user'
+              AND NOT {hidden_task("t")} AND NOT {hidden_session("s")}
+            ORDER BY t.id
         """
             ),
             params,
@@ -216,7 +237,7 @@ class SkillVersions(SkillChecks):
             for name, result in (
                 ("sessions", sessions),
                 ("methods", methods),
-                ("uses", pending),
+                ("selected", selected),
                 ("formal", formal),
             )
         }

@@ -1,11 +1,56 @@
 """Review an installation before changing availability or returning to a retained edition."""
 
+from app.application.workbench.execution_plan import display_for_task
+from app.application.workbench.resource_permissions import managed_steps, path_status
 from app.application.workbench.skill_versions import current, edition, pin
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
 from app.domain.workbench.skill_changes import SkillImpact, SkillReceipt, SkillUse
-from app.domain.workbench.skill_impact import frozen_uses
+from app.domain.workbench.skill_impact import skill_uses
 from app.domain.workbench.skill_package import delivery_files
+
+
+async def _selected_uses(svc, owner, tasks, editions):
+    """Recheck only remaining confirmed choices. Never reissue a task permission."""
+    if not tasks:
+        return {}, []
+    assets = await svc.repo.capability_assets(owner)
+    versions = {row["id"]: row["detail"]["version"] for row in editions}
+    uses, decisions = {}, []
+    for task in tasks:
+        pack = await display_for_task(svc.repo, task)
+        cursor = int(task["current_step"])
+        if pack is None or not 0 <= cursor <= len(pack.workflow):
+            raise CapabilityError("Cannot verify the selected Skill steps")
+        attempt = None
+        if task["active_attempt_id"]:
+            if not task["attempt_status"]:
+                raise CapabilityError("Cannot verify the current step")
+            attempt = dict(
+                step_id=task["attempt_step"],
+                status=task["attempt_status"],
+                refs=task["attempt_refs"],
+            )
+        for i, step, scope in managed_steps(task, pack.workflow, attempt):
+            entry = task["bindings"].get(scope["context"])
+            if not entry or i < cursor:
+                continue
+            state = await path_status(svc, owner, scope, entry, assets)
+            if state in ("withdrawn", "refused"):
+                continue
+            decisions.append((scope["context"], entry["decision_id"], state))
+            for asset in entry["skills"]:
+                if asset in versions:
+                    uses[task["id"], step.step_id, asset] = dict(
+                        task_id=task["id"],
+                        session_id=task["session_id"],
+                        call_id=None,
+                        step=f"{step.title} · {step.step_id}",
+                        asset_id=asset,
+                        version=versions[asset],
+                        status="selected" if state == "active" else "review_required",
+                    )
+    return uses, decisions
 
 
 async def preview(svc, owner, asset_id, action, target=None, *, lock=False):
@@ -38,15 +83,19 @@ async def preview(svc, owner, asset_id, action, target=None, *, lock=False):
     installation = head["installation_id"]
     affected = await repo.skill_references(owner, installation)
     tasks = affected.pop("formal")
+    planned = affected.pop("selected")
+    selected, decisions = await _selected_uses(svc, owner, planned, rows)
     # A call can finish before its step advances. Keep the receipt in that interval.
     calls = await repo.skill_calls(
         owner,
         installation,
         active_attempts=tuple(
-            task["active_attempt_id"] for task in tasks if task["active_attempt_id"]
+            task["active_attempt_id"]
+            for task in tasks + planned
+            if task["active_attempt_id"]
         ),
     )
-    affected["uses"].extend(frozen_uses(tasks, rows, calls))
+    affected["uses"] = skill_uses(tasks, rows, calls, selected)
     result = SkillImpact.model_validate(
         dict(pin=pin(head), target=target, action=action, basis="", **affected)
     )
@@ -54,6 +103,7 @@ async def preview(svc, owner, asset_id, action, target=None, *, lock=False):
         [
             str(owner),
             result.model_dump(mode="json"),
+            decisions,
             [(edition(r), r["revision"], r["status"]) for r in rows],
         ]
     )

@@ -33,10 +33,10 @@ def _remaining(task):
         yield slot, " / ".join(node.path), source
 
 
-def frozen_uses(tasks, editions, calls):
+def skill_uses(tasks, editions, calls, selected):
     """Reconcile one planned step with any actual calls by task, execution slot and edition."""
     versions = {row["id"]: row["detail"]["version"] for row in editions}
-    pending = {}
+    pending = dict(selected)
     try:
         for task in tasks:
             for slot, path, source in _remaining(task):

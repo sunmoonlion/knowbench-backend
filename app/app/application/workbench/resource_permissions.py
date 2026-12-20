@@ -20,7 +20,6 @@ from app.domain.workbench.capabilities import (
 from app.domain.workbench.errors import IdempotencyConflict, StaleStateVersion
 from app.domain.workbench.method_authorization import METHOD_SCOPE_HOURS
 from app.domain.workbench.method_capabilities import (
-    MethodCapabilities,
     matches_skill,
     matches_tool,
 )
@@ -208,6 +207,20 @@ def _check_scope(options, requirements):
     )
 
 
+def managed_steps(task, workflow, attempt):
+    """Resolve the same accepted step contexts for grants and impact reviews."""
+    cursor = int(task["current_step"])
+    for i, step in enumerate(workflow):
+        need = step.managed_capabilities
+        if not need or not (need.tools or need.skills):
+            continue
+        scope = step_scope(
+            {**task, "current_step": i}, step, attempt if i == cursor else None
+        )
+        if not scope["special"]:
+            yield i, step, scope
+
+
 async def inspect_resources(service, owner, task, session, rows, assets):
     repo = service.repo
     task_id = str(task["id"])
@@ -244,15 +257,8 @@ async def inspect_resources(service, owner, task, session, rows, assets):
             )
             if invocation:
                 parents.setdefault(key, set()).add(invocation)
-    for i, step in enumerate(workflow):
-        need: MethodCapabilities | None = step.managed_capabilities
-        if not need or not (need.tools or need.skills):
-            continue
-        scope = step_scope(
-            {**task, "current_step": i}, step, attempt if i == cursor else None
-        )
-        if scope["special"]:
-            continue
+    for i, step, scope in managed_steps(task, workflow, attempt):
+        need = scope["requirements"]
         context = scope["context"]
         scopes[context] = scope
         entry = selected.get(context)
