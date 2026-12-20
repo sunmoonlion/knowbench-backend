@@ -16,6 +16,10 @@ def test_formal_method_schema_and_source_match_provider():
     supplied = json.loads(schema)
     for key in ("$defs", "properties", "required", "additionalProperties"):
         assert supplied[key] == own[key]
+    assert "delivery_assertion_contract.py" in lock["generated_sha256"]
+    for name, expected in lock["generated_sha256"].items():
+        generated = app / "app/domain/workbench" / name
+        assert hashlib.sha256(generated.read_bytes()).hexdigest() == expected
     provider = app.parents[2] / "knowlab-app/knowlab-backend/app/app/domain/knowbots"
     if not provider.exists():
         return  # The application image has the pinned schema and generated code only.

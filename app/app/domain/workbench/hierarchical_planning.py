@@ -593,7 +593,7 @@ class HierarchicalPlanner:
                 "source": binding.source,
                 **(
                     {"lens": binding.lens.model_dump(mode="json", exclude_none=True)}
-                    if getattr(binding, "lens", None) is not None
+                    if isinstance(binding, StepValue) and binding.lens is not None
                     else {}
                 ),
             }
@@ -683,11 +683,7 @@ class HierarchicalPlanner:
             guidance["table_axes"] = self.table_axes
         return {
             **edit,
-            **(
-                {"five_element_guidance": guidance}
-                if guidance
-                else {}
-            ),
+            **({"five_element_guidance": guidance} if guidance else {}),
             **(
                 {"tabu_methods": list(node.tabu_signatures)}
                 if node.tabu_signatures

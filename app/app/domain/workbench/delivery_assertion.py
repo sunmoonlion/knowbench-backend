@@ -7,6 +7,7 @@ from app.domain.workbench.delivery_assertion_contract import (
     _ARITH,
     _COMPARE,
     parse_assertion,
+    selector,
 )
 
 
@@ -89,11 +90,7 @@ def matches_assertion(expression, document):
 
     def visit(node):
         if isinstance(node, ast.Call):
-            return read(
-                node.func.id,
-                node.args[0].value,
-                {k.arg: k.value.value for k in node.keywords},
-            )
+            return read(*selector(node))
         if isinstance(node, ast.Constant):
             return (
                 _number(node.value) if type(node.value) in (int, float) else node.value

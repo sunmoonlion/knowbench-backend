@@ -5,6 +5,7 @@ from pydantic import ValidationError
 from sample_packs import FIN_FORECAST
 
 from app.application.workbench.acceptance import judge
+from app.domain.workbench.delivery_assertion import matches_assertion
 from app.domain.workbench.packs import AcceptanceRule
 
 
@@ -48,3 +49,32 @@ def test_invalid_assertion_at_admission():
     for expression in ("unknown()", 'num("items[0]")', 'num("x") ** 3'):
         with pytest.raises(ValidationError):
             AcceptanceRule(kind="assertion", expression=expression)
+
+
+def test_selectors_check_rows_and_coordinates_against_the_admitted_contract():
+    data = {"rows": [{"a": 1, "b": 2, "unit": "day"}, {"a": 2, "b": 4, "unit": "week"}]}
+    expression = (
+        'pairs("rows", first="a", second="b") == 2 and num("rows[].a", unit="day") == 1'
+    )
+    rule = AcceptanceRule(kind="assertion", expression=expression)
+    assert matches_assertion(rule.expression, data)
+    assert not matches_assertion(rule.expression, {"rows": data["rows"][:1]})
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        'pairs("rows", first="x") == 1',
+        'num("rows[].a", unit="day", unit="week") == 1',
+        'num("rows[].a", **filters) == 1',
+        'num("rows[].a", unit=1) == 1',
+        'num("rows[].a", a="1", b="2", c="3", d="4", e="5") == 1',
+        'num("a", unit="day") == 1',
+        "num(field) == 1",
+        'other.num("a") == 1',
+    ],
+)
+def test_malformed_selector_rejected_at_admission_and_execution(expression):
+    with pytest.raises(ValidationError):
+        AcceptanceRule(kind="assertion", expression=expression)
+    assert not matches_assertion(expression, {})

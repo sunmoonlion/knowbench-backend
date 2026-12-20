@@ -20,6 +20,7 @@ from app.domain.workbench.formal_method_compiler_generated import (
 from app.domain.workbench.formal_method_generated import (
     CallerValue,
     CapabilityDeclaration,
+    CollectPack,
     DomainId,
     FormalMethodDefinition,
     InputSource,
@@ -27,8 +28,10 @@ from app.domain.workbench.formal_method_generated import (
     MethodRef,
     Name,
     ObjectBatch,
+    ObjectRows,
     Orchestration,
     PromiseCondition,
+    StepValue,
     Strict,
     ValueSlot,
     VerifiedArtifactGuard,
@@ -53,6 +56,14 @@ class DeliveryCriteria(Protocol):
 
 Pattern = Literal["P1", "P2", "P3", "P4", "P5"]
 Short = Annotated[str, Field(min_length=1, max_length=1500, pattern=r"\S")]
+
+
+def _dependencies(binding: InputSource) -> tuple[str, ...]:
+    if isinstance(binding, (StepValue, ObjectRows)):
+        return (binding.step,)
+    if isinstance(binding, CollectPack):
+        return tuple(item.step for item in binding.items)
+    return ()
 
 
 class SketchStep(Strict):
@@ -130,10 +141,7 @@ class PlanningTree(Strict):
             bindings: set[str] = set()
             if n.step:
                 for b in n.step.inputs.values():
-                    if b.source in ("step", "object_rows"):
-                        bindings.add(b.step)
-                    elif b.source == "collect_pack":
-                        bindings.update(m.step for m in b.items)
+                    bindings.update(_dependencies(b))
             if bindings | n.delivery_goals.keys() != children:
                 raise ValueError("Every planned child must supply its parent's inputs")
         return self
@@ -243,7 +251,7 @@ def annotate_catalog_reachability(
     methods: Mapping[str, SelectionCandidate],
     target_domain_ids: tuple[str, ...],
 ) -> tuple[dict[str, SelectionCandidate], list[str]]:
-    """Deterministic reverse-hypergraph reachability over semantic domain_ids & supply edges."""
+    """Trace the methods that can supply the requested domains."""
     if not target_domain_ids:
         return dict(methods), list(methods.keys())[:12]
     targets = [{"domain_id": d} for d in target_domain_ids]
@@ -267,7 +275,7 @@ def annotate_catalog_reachability(
                     )
     upstream_priority: list[str] = []
     upstream: set[str] = set()
-    # Two-hop upstream closure supports 2-step supply chains (e.g. read -> standardize -> Q01).
+    # Trace up to two hops upstream, e.g. read -> standardize -> Q01.
     for _hop in range(2):
         newly_added: list[str] = []
         for alias, cand in methods.items():
@@ -493,10 +501,7 @@ def check_proposal(selection, methods, instructions, enabled):
             public_names.add(public)
         dependencies: set[str] = set()
         for binding in step.inputs.values():
-            if binding.source in ("step", "object_rows"):
-                dependencies.add(binding.step)
-            elif binding.source == "collect_pack":
-                dependencies.update(m.step for m in binding.items)
+            dependencies.update(_dependencies(binding))
         if step.artifact_guard is not None:
             dependencies.add(step.artifact_guard.step)
         if step.id in seen or not dependencies <= seen.keys():
@@ -657,10 +662,7 @@ def expand(
                 )
                 if cleaned != binding.name:
                     binding = binding.model_copy(update={"name": cleaned})
-            if binding.source in ("step", "object_rows"):
-                deps.add(binding.step)
-            elif binding.source == "collect_pack":
-                deps.update(m.step for m in binding.items)
+            deps.update(_dependencies(binding))
             inputs[name] = dict(
                 slot=item["slot"], binding=binding.model_dump(mode="json")
             )
