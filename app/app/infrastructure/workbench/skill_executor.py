@@ -40,6 +40,7 @@ class SkillExecutor:
             if suffix == "/prepare" and response.status_code == 409:
                 detail = response.json().get("detail")
                 messages = {
+                    "environment_unavailable_before_creation": "The requested script environment is unavailable",
                     "slot_occupied_before_creation": "Another script occupies the execution slot",
                     "isolation_unavailable_before_creation": "The required script isolation policy is unavailable",
                 }

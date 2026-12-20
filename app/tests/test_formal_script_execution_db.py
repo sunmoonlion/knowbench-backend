@@ -912,8 +912,9 @@ class RecordedExecutor(SkillExecutor):
     not os.environ.get("SCRIPT_TEST_PROVISIONER_URL"),
     reason="requires local isolated provisioner",
 )
-async def test_real_container_in_three_step_expert(db):
-    await mixed_expert(db, "success", RecordedExecutor())
+@pytest.mark.parametrize("registered", [False, True], ids=["skill", "program"])
+async def test_real_container_in_three_step_expert(db, registered):
+    await mixed_expert(db, "success", RecordedExecutor(), registered=registered)
 
 
 @pytest.mark.parametrize(

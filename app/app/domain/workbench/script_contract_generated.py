@@ -116,11 +116,30 @@ class ScriptEnvironment(Strict):
         ).hexdigest()
 
 
+def program_baseline() -> ScriptEnvironment:
+    """The base specification accepted by this generation of isolated workers."""
+    return ScriptEnvironment(runtime="python", version="3.13")
+
+
 class ResolvedScriptEnvironment(Strict):
     runtime: Literal["python"]
-    version: str
+    version: str = Field(pattern=r"^3\.[0-9]+\.(0|[1-9][0-9]*)$")
     dependencies: list[str]
     fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+    @model_validator(mode="after")
+    def consistent_resolution(self):
+        # The worker reports its exact patch. This contract pins the minor version.
+        requested = ScriptEnvironment.model_validate(
+            {
+                "runtime": self.runtime,
+                "version": self.version.rsplit(".", 1)[0],
+                "dependencies": self.dependencies,
+            }
+        )
+        if requested.fingerprint() != self.fingerprint:
+            raise ValueError("Resolved environment does not match its fingerprint")
+        return self
 
 
 class ScriptFrame(Strict):
@@ -193,8 +212,8 @@ class ScriptStatus(Strict):
 
     @model_validator(mode="after")
     def has_result(self):
-        if self.state == "finished" and self.result is None:
-            raise ValueError("Finished execution requires its result")
+        if (self.state == "finished") != (self.result is not None):
+            raise ValueError("Only a finished execution must carry its result")
         return self
 
 

@@ -5,11 +5,11 @@ from uuid import UUID
 
 from app.domain.security import Principal
 from app.domain.workbench.registry_sources import ProgramEnvironment, dependency_key
-from app.domain.workbench.script_contract_generated import ScriptEnvironment
+from app.domain.workbench.script_contract_generated import program_baseline
 
 REVIEWER = "knowbench.environment"
 MANAGER = "knowbench.manager"
-BASELINE = ScriptEnvironment(runtime="python", version="3.13")
+BASELINE = program_baseline()
 CLOUD_SCOPE = "cloud"
 
 

@@ -16,12 +16,13 @@ def test_script_contract_matches_provider_lock():
     lock = json.loads(consumer.with_suffix(".lock.json").read_text())
     source = consumer.read_bytes().split(b"\n", 1)[1]
     assert hashlib.sha256(source).hexdigest() == lock["sha256"]
+    assert lock["provider"] == "sandbox-platform/provisioner/script_contract.py"
     provider = (
         app.parents[2]
-        / "sunmoonun/infrastructure/applications/component-images/sandbox-platform/provisioner/script_contract.py"
+        / "sunmoonun/infrastructure/build/component-images"
+        / lock["provider"]
     )
-    if provider.exists():
-        assert source == provider.read_bytes()
+    assert source == provider.read_bytes()
 
 
 async def test_executor_authentication_strict_result_and_no_redirects():
@@ -147,6 +148,7 @@ async def test_input_connection_failure_is_definite_and_never_retried(failure):
 @pytest.mark.parametrize(
     "reason",
     [
+        "environment_unavailable_before_creation",
         "isolation_unavailable_before_creation",
         "slot_occupied_before_creation",
         "prepare_connection_not_established",
@@ -175,3 +177,57 @@ async def test_proven_preparation_failure_preserves_reason_for_zero_settlement(r
     with pytest.raises(ScriptNotProvisioned) as exc:
         await executor.prepare(str(uuid4()), run, body)
     assert exc.value.stage == reason
+
+
+async def test_other_calls_reservation_rejection_cannot_prove_no_usage():
+    from app.domain.workbench.capabilities import ScriptNotProvisioned
+
+    def unrelated(request):
+        return httpx.Response(
+            409,
+            json={
+                "detail": {
+                    "code": "environment_unavailable_before_creation",
+                    "run_id": str(uuid4()),
+                }
+            },
+        )
+
+    executor = SkillExecutor(
+        "http://test", "test-only", transport=httpx.MockTransport(unrelated)
+    )
+    with pytest.raises(CapabilityError) as exc:
+        await executor.prepare(
+            str(uuid4()),
+            str(uuid4()),
+            {
+                "path": "run.py",
+                "files": [
+                    {
+                        "path": "run.py",
+                        "sha256": hashlib.sha256(b"").hexdigest(),
+                        "data_base64": "",
+                    }
+                ],
+            },
+        )
+    assert not isinstance(exc.value, ScriptNotProvisioned)
+
+
+@pytest.mark.parametrize("state", ["running", "absent", "failed"])
+def test_unfinished_receipt_must_not_carry_output(state):
+    from app.domain.workbench.script_contract_generated import ScriptStatus
+
+    with pytest.raises(ValueError, match="finished execution"):
+        ScriptStatus.model_validate(
+            {
+                "state": state,
+                "result": {
+                    "exit_code": 0,
+                    "stdout": "unconfirmed",
+                    "stderr": "",
+                    "timed_out": False,
+                    "output_truncated": False,
+                },
+            }
+        )

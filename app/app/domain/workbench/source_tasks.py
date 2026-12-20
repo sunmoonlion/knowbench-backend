@@ -3,7 +3,6 @@
 import base64
 import hashlib
 import json
-import re
 from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID
@@ -18,6 +17,7 @@ from app.domain.workbench.formal_method_execution_generated import (
 from app.domain.workbench.formal_method_generated import Digest, Strict
 from app.domain.workbench.registry_sources import ProgramEnvironment, RegisteredSource
 from app.domain.workbench.script_contract_generated import (
+    ResolvedScriptEnvironment,
     ScriptEnvironment,
     ScriptExecution,
 )
@@ -155,18 +155,13 @@ def validate_program_environment(receipt, source):
     actual = (receipt or {}).get("environment")
     if not isinstance(actual, dict):
         raise ValueError("Execution receipt has no resolved program environment")
-    actual_version = actual.get("version")
-    if (
-        actual.get("runtime") != expected.runtime
-        or not isinstance(actual_version, str)
-        or not re.fullmatch(r"3\.[0-9]+\.[0-9]+", actual_version)
-        or actual_version.rsplit(".", 1)[0] != expected.version
-        or actual.get("dependencies") != expected.dependencies
-        or actual.get("fingerprint") != program_environment_fingerprint(expected)
-    ):
-        raise ValueError(
-            "Execution receipt does not match the pinned program environment"
-        )
+    mismatch = "Execution receipt does not match the pinned program environment"
+    try:
+        resolved = ResolvedScriptEnvironment.model_validate(actual)
+    except ValidationError as exc:
+        raise ValueError(mismatch) from exc
+    if resolved.fingerprint != program_environment_fingerprint(expected):
+        raise ValueError(mismatch)
 
 
 def program_outputs(receipt: dict, source: RegisteredSource) -> dict:
