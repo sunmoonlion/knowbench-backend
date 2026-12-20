@@ -15,7 +15,6 @@ from app.domain.workbench.link_operations import LocalEvent, Reason, Status
 from app.domain.workbench.mcp_refresh import AffectedSession, RefreshReceipt
 from app.domain.workbench.method_capabilities import (
     AccessRequirement,
-    McpRequirement,
     MethodCapabilities,
 )
 from app.domain.workbench.operation_labels import Label
@@ -25,7 +24,7 @@ from app.domain.workbench.resource_delegation import (
     DelegationOption,
     ResourceAuthorityRef,
 )
-from app.domain.workbench.skill_dependencies import SkillDependency
+from app.domain.workbench.skill_dependencies import EditionRequirement, SkillDependency
 from app.domain.workbench.skill_installation import SkillFile, SkillHistory, SkillSource
 
 
@@ -64,7 +63,7 @@ class ConnectionDetail(Strict):
     revocation: str | None = None
 
 
-class InstalledRequirement(McpRequirement):
+class InstalledRequirement(EditionRequirement):
     connection_id: UUID | None = None
 
 
@@ -195,6 +194,7 @@ class Service(Strict):
 
 
 class DependencyOption(Strict):
+    descriptor_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
     url: str
     name: str
     service: str

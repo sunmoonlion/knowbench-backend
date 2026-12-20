@@ -243,7 +243,7 @@ class Capabilities:
             raise CapabilityError("Invalid service filters")
         services = []
         next_service = None
-        options = {}
+        options = []
         asset = selected = None
         if kind == "connection" and not asset_id:
             directory = await self.repo.personal_mcp_services(owner)
@@ -342,12 +342,7 @@ class Capabilities:
                     else public_asset(selected)
                 )
             else:
-                for a, tool in SkillOperations(self.operations, assets).active_tools():
-                    url = a["detail"]["url"]
-                    options.setdefault(
-                        (url, tool["name"]),
-                        {"url": url, "name": tool["name"], "service": a["name"]},
-                    )
+                options = SkillOperations(self.operations, assets).options()
         history = None
         if selected and kind == "skill" and selected["status"] != "disconnected":
             from app.application.workbench.skill_versions import (
@@ -408,7 +403,7 @@ class Capabilities:
             else None,
             "services": services,
             "next_service": next_service,
-            "requirements": list(options.values()),
+            "requirements": options,
             "runtime_enabled": bool(self.runtime_url),
             "script_execution_enabled": self.script_executor is not None,
         }
@@ -1580,6 +1575,8 @@ class Capabilities:
                     {
                         "service_url": d["service_url"],
                         "tool_name": d["tool_name"],
+                        "purpose": d["purpose"],
+                        "origin": d["origin"],
                         "status": d["status"],
                         "selected_tools": [
                             c["key"]

@@ -16,8 +16,11 @@ import yaml
 from pydantic import UUID4, Field, TypeAdapter, ValidationError, model_validator
 
 from app.domain.workbench.capabilities import CapabilityError, Strict
-from app.domain.workbench.method_capabilities import McpRequirement
 from app.domain.workbench.platform_skills import PlatformInput, PlatformPin
+from app.domain.workbench.skill_dependencies import (
+    EditionRequirement,
+    SkillOperationRequirement,
+)
 from app.domain.workbench.skill_package import (
     MAX_FILE,
     MAX_FILES,
@@ -122,7 +125,7 @@ class SkillEdition(Strict):
     version: str
     digest: str
     files: list[SkillFile]
-    tools: list[McpRequirement]
+    tools: list[EditionRequirement]
     source: SkillSource | None
     imported_from: (
         Literal["written", "markdown", "zip", "repository", "platform"] | None
@@ -166,7 +169,7 @@ class SkillCandidate(Strict):
     scripts: list[str]
     nested: list[str]
     instructions: str
-    requirements: list[McpRequirement]
+    requirements: list[SkillOperationRequirement]
 
 
 class SkillPage(Strict):
@@ -189,7 +192,9 @@ class SkillConfirmation(Strict):
     name: str | None = Field(default=None, min_length=1, max_length=100)
     description: str | None = Field(default=None, min_length=1, max_length=1000)
     version: str | None = Field(default=None, min_length=1, max_length=50)
-    tool_requirements: list[McpRequirement] = Field(default_factory=list, max_length=30)
+    tool_requirements: list[SkillOperationRequirement] = Field(
+        default_factory=list, max_length=30
+    )
 
     @model_validator(mode="after")
     def check(self):
@@ -256,7 +261,7 @@ def metadata(content: str, *, repository: bool) -> dict:
     if repository and (not name or not TECHNICAL_NAME.fullmatch(name)):
         raise CapabilityError("Repository SKILL.md requires a valid technical name")
     try:
-        requirements = TypeAdapter(list[McpRequirement]).validate_python(
+        requirements = TypeAdapter(list[SkillOperationRequirement]).validate_python(
             values.get("tool_requirements", [])
         )
     except ValidationError as exc:

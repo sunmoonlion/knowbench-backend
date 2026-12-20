@@ -200,7 +200,9 @@ async def test_selection_conflicts_dependencies_disabled_revision_and_method_bou
                 name="notice",
                 description="Notice",
                 version="1",
-                tool_requirements=[dict(url=URL, name="send")],
+                tool_requirements=[
+                    dict(url=URL, name="send", purpose="Deliver a confirmed notice")
+                ],
             ),
         )
         selection = await svc.selection(OWNER, sid)

@@ -248,6 +248,102 @@ async def test_repository_scope_search_change_and_disabled_reimport(db):
         assert len(await svc.repo.capability_assets(OWNER)) == 1
 
 
+async def test_skill_purpose_and_contract_are_versioned_without_trusting_origin(db):
+    import runpy
+    from pathlib import Path
+
+    from alembic.operations import Operations
+    from alembic.runtime.migration import MigrationContext
+    from pydantic import ValidationError
+    from sqlalchemy.exc import DBAPIError
+
+    _, _, sid = await seed(db)
+    source = request(
+        "markdown",
+        content="""---
+name: order-audit
+description: Check delivery receipts
+version: "3"
+tool_requirements:
+  - url: https://orders.example.test/mcp
+    name: lookup_receipt
+    purpose: Only to verify a missing confirmation
+    descriptor_digest: "{}"
+---
+Compare orders and receipts.""".format("a" * 64),
+    )
+    extra = dict(url="https://calendar.example.test/mcp", name="cutoff")
+    async with db() as session:
+        svc = service(WorkbenchRepository(session))
+        page = await skill_imports.preview(svc, OWNER, source)
+        [item] = page["candidates"]
+        [declared] = item["requirements"]
+        assert declared["purpose"] == "Only to verify a missing confirmation"
+        assert "origin" not in declared
+        for change in (
+            dict(origin="declared"),
+            dict(connection_id=str(uuid4())),
+            dict(purpose=" "),
+            dict(descriptor_digest="invalid"),
+        ):
+            with pytest.raises(ValidationError):
+                decision(
+                    item, "markdown", tool_requirements=[declared, {**extra, **change}]
+                )
+        for change in (dict(purpose="Every order"), dict(descriptor_digest="b" * 64)):
+            with pytest.raises(StaleStateVersion):
+                await skill_imports.install(
+                    svc,
+                    OWNER,
+                    source.preview_id,
+                    decision(
+                        item, "markdown", tool_requirements=[{**declared, **change}]
+                    ),
+                )
+        with pytest.raises(CapabilityError, match="Describe when"):
+            await skill_imports.install(
+                svc,
+                OWNER,
+                source.preview_id,
+                decision(item, "markdown", tool_requirements=[declared, extra]),
+            )
+        assert not await svc.repo.capability_assets(OWNER)
+        confirmed = {**extra, "purpose": "When the cutoff falls on a public holiday"}
+        body = decision(item, "markdown", tool_requirements=[declared, confirmed])
+        asset = await skill_imports.install(svc, OWNER, source.preview_id, body)
+        assert await skill_imports.install(svc, OWNER, source.preview_id, body) == asset
+        assert asset["detail"]["tool_requirements"] == [
+            {**declared, "origin": "declared"},
+            {**confirmed, "origin": "confirmed"},
+        ]
+        selection = await svc.selection(OWNER, sid)
+        assert not selection["tools"] and not selection["skills"]
+        assert not await svc.calls(OWNER, sid)
+        detail = await svc.installation(OWNER, "skill", asset["id"], asset["revision"])
+        deps = detail["asset"]["detail"]["dependency_status"]
+        assert [d["origin"] for d in deps] == ["declared", "confirmed"]
+        assert all(not d["candidates"] for d in deps)
+        assert deps[0]["descriptor_digest"] == "a" * 64
+
+    def downgrade(session):
+        migration = runpy.run_path(
+            str(
+                Path(__file__).parents[1]
+                / "alembic/versions/20261221_0153_skill_dependency_origin.py"
+            )
+        )
+        with Operations.context(MigrationContext.configure(session.connection())):
+            migration["downgrade"]()
+
+    async with db() as session:
+        with pytest.raises(DBAPIError, match="Keep the Skill dependency evidence"):
+            await session.run_sync(downgrade)
+        await session.rollback()
+        assert (
+            await WorkbenchRepository(session).capability_asset(OWNER, asset["id"])
+        )["detail"]["tool_requirements"] == asset["detail"]["tool_requirements"]
+
+
 @pytest.mark.parametrize("committed", [True, False])
 async def test_migration_keeps_original_account_scope_and_fails_closed_on_missing_origin(
     db, committed
@@ -272,10 +368,22 @@ async def test_migration_keeps_original_account_scope_and_fails_closed_on_missin
         )
     )
 
+    origins = runpy.run_path(
+        str(
+            Path(__file__).parents[1]
+            / "alembic/versions/20261221_0153_skill_dependency_origin.py"
+        )
+    )
+
     def run(session, action):
         conn = session.connection()
         with Operations.context(MigrationContext.configure(conn)):
-            migration[action]()
+            if action == "downgrade":
+                origins[action]()
+                migration[action]()
+            else:
+                migration[action]()
+                origins[action]()
 
     first, second, skill = map(str, (uuid4(), uuid4(), uuid4()))
     async with db() as session:
@@ -318,7 +426,9 @@ async def test_migration_keeps_original_account_scope_and_fails_closed_on_missin
 
         detail = await read()
         assert detail == {
-            "tool_requirements": [dict(connection_id=first, url=url, name="send")]
+            "tool_requirements": [
+                dict(connection_id=first, url=url, name="send", origin="unverified")
+            ]
         }
         options = [
             dict(kind="connection", id=k, name=k, detail=link, status="active")
@@ -327,7 +437,7 @@ async def test_migration_keeps_original_account_scope_and_fails_closed_on_missin
         [need] = SkillOperations(OperationCatalog((OPERATION,)), options).dependencies(
             dict(detail=detail), [tool_key(second, "send")]
         )
-        assert need["status"] == "selection_required"
+        assert need["status"] == "selection_required" and need["origin"] == "unverified"
         assert [c["connection_id"] for c in need["candidates"]] == [first]
         await session.run_sync(run, "downgrade")
         assert (await read())["dependencies"] == original

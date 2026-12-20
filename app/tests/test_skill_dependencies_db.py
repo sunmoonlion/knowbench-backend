@@ -32,7 +32,13 @@ async def test_install_before_connecting_then_bind_current_account_and_revoke(db
                 name="notice",
                 description="Send a notice",
                 version="1",
-                tool_requirements=[{"url": URL, "name": "send"}],
+                tool_requirements=[
+                    {
+                        "url": URL,
+                        "name": "send",
+                        "purpose": "Deliver a confirmed notice",
+                    }
+                ],
             ),
         )
         assert (await svc.installation(OWNER, "skill", skill["id"], skill["revision"]))[
@@ -55,6 +61,11 @@ async def test_install_before_connecting_then_bind_current_account_and_revoke(db
         )
         assert resource["connection_dependencies"][0]["status"] == "connection_required"
         assert resource["connection_dependencies"][0]["selected_tools"] == []
+        assert (
+            resource["connection_dependencies"][0]["purpose"]
+            == "Deliver a confirmed notice"
+        )
+        assert resource["connection_dependencies"][0]["origin"] == "confirmed"
         selection = await svc.selection(OWNER, sid)
         selection = await svc.save_selection(
             OWNER,

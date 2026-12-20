@@ -24,7 +24,11 @@ def account(identity, status="active"):
 
 
 def test_portable_requirements_do_not_bind_accounts_or_select_tools():
-    skill = {"detail": {"tool_requirements": [{"url": URL, "name": "send"}]}}
+    skill = {
+        "detail": {
+            "tool_requirements": [{"url": URL, "name": "send", "origin": "declared"}]
+        }
+    }
     assert (
         SkillOperations(CATALOG, []).dependencies(skill)[0]["status"]
         == "connection_required"
@@ -45,7 +49,9 @@ def test_portable_requirements_do_not_bind_accounts_or_select_tools():
 def test_bound_dependency_never_switches_accounts_on_disconnect():
     skill = {
         "detail": {
-            "tool_requirements": [dict(url=URL, name="send", connection_id="work")]
+            "tool_requirements": [
+                dict(url=URL, name="send", connection_id="work", origin="unverified")
+            ]
         }
     }
     assets = [account("work", "disconnected"), account("personal")]
@@ -61,7 +67,11 @@ def test_bound_dependency_never_switches_accounts_on_disconnect():
 
 
 def test_only_reviewed_owned_operations_at_the_current_location_can_match():
-    skill = {"detail": {"tool_requirements": [{"url": URL, "name": "send"}]}}
+    skill = {
+        "detail": {
+            "tool_requirements": [{"url": URL, "name": "send", "origin": "declared"}]
+        }
+    }
     altered, held, paired, external, valid = [
         account(name) for name in ("altered", "held", "paired", "external", "valid")
     ]
@@ -85,6 +95,28 @@ def test_only_reviewed_owned_operations_at_the_current_location_can_match():
     assert [a["id"] for a, _ in index.active_tools()] == ["valid"]
     assert index.dependencies(skill, stale)[0]["status"] == "selection_required"
     assert not index.missing(skill, [tool_key(valid["id"], "send")])
+
+
+def test_declared_contract_must_match_even_when_a_new_operation_is_reviewed():
+    asset = account("work")
+    key = tool_key("work", "send")
+    index = SkillOperations(CATALOG, [asset])
+    [option] = index.options()
+    assert set(option) == {"url", "name", "descriptor_digest", "service"}
+    declaration = dict(
+        url=URL,
+        name="send",
+        purpose="Only deliver the final summary",
+        descriptor_digest="a" * 64,
+        origin="declared",
+    )
+    skill = {"detail": {"tool_requirements": [declaration]}}
+    [need] = index.dependencies(skill, [key])
+    assert need["status"] == "connection_inactive"
+    assert need["candidates"][0]["status"] == "contract_changed"
+    assert index.missing(skill, [key])
+    declaration["descriptor_digest"] = option["descriptor_digest"]
+    assert index.dependencies(skill, [key])[0]["status"] == "selected"
 
 
 def test_method_scope_covers_installation_dependencies_without_granting_permissions():

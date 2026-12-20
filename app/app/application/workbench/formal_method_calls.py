@@ -51,11 +51,11 @@ class FormalMethodCalls:
             await self._session(owner, session_id, active=True, lock=False)
             references = await self.repo.formal_method_references(owner)
         eligible = await self.capabilities.eligible_formal_refs(owner, references)
-        return {
-            "items": await self._catalog.list_owned(
-                owner, caller="model", eligible=eligible
-            )
-        }
+        items = await self._catalog.list_owned(owner, caller="model", eligible=eligible)
+        # Qualification and catalog lookup may outlive the caller's active session.
+        async with self.repo.transaction():
+            await self._session(owner, session_id, active=True, lock=False)
+        return {"items": items}
 
     async def _session(self, owner, session_id, *, active=False, lock=True):
         session = await self.repo.get_session(

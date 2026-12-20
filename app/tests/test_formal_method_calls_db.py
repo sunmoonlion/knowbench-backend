@@ -56,12 +56,12 @@ async def test_concurrent_replies_dispatch_only_one_observed_call(db, observed_m
             )
 
     decisions = await asyncio.gather(decide(), decide(), return_exceptions=True)
-    assert not [r for r in decisions if isinstance(r, BaseException)], decisions
-    assert all(
-        d["status"] in ("pending_dispatch", "dispatching", "succeeded")
-        for d in decisions
-    )
-    assert any(d["status"] == "succeeded" for d in decisions)
+    statuses = []
+    for decision in decisions:
+        assert not isinstance(decision, BaseException), decisions
+        statuses.append(decision["status"])
+    assert set(statuses) <= {"pending_dispatch", "dispatching", "succeeded"}
+    assert "succeeded" in statuses
     assert len(remote.calls) == 1
 
 
@@ -81,6 +81,7 @@ async def test_separate_observed_calls_with_identical_inputs_have_independent_ap
     try:
         await start_turn(db, runner, sid)
         first = await wait_call(db, sid)
+        assert first is not None
         async with db() as s:
             service = FormalMethodCalls(factory(WorkbenchRepository(s)))
             await service.decide(OWNER, first["id"], approval(first))
@@ -159,6 +160,7 @@ async def test_approval_rechecks_exact_current_authority(db, change, observed_me
                     root = await repo.call_by_key(
                         OWNER, sid, "formal-session:" + str(body.request_id)
                     )
+                    assert root is not None
                     root["detail"]["request"]["reference"]["version"] = 2
                     await repo.update_call(
                         OWNER, root["id"], root["status"], root["detail"]
@@ -226,6 +228,26 @@ async def test_typed_failure_retains_raw_external_success(
         FormalMethodInvocation.model_validate(result)
         assert result["status"] == "failed" and result["call"]["status"] == "succeeded"
         assert result["outputs"] is None and "not rolled back" in result["detail"]
+
+
+async def test_catalog_hides_a_session_archived_during_qualification(
+    db, monkeypatch, observed_method
+):
+    factory, remote, sid, *_ = observed_method
+    async with db() as session:
+        caps = factory(WorkbenchRepository(session))
+        qualified = caps.eligible_formal_refs
+
+        async def archive(owner, references):
+            async with db() as writer, writer.begin():
+                await writer.execute(text("SET LOCAL lock_timeout='2s'"))
+                await WorkbenchRepository(writer).archive_session(sid, archived=True)
+            return await qualified(owner, references)
+
+        monkeypatch.setattr(caps, "eligible_formal_refs", archive)
+        with pytest.raises(CapabilityError, match="active user-controlled"):
+            await FormalMethodCalls(caps).catalog(OWNER, sid)
+        assert not remote.calls
 
 
 async def test_owner_only_history_and_current_session_gate(db, observed_method):
@@ -369,11 +391,21 @@ async def test_remote_qualification_leaves_session_writable(
         qualified = caps.eligible_formal_refs
 
         async def checked(owner, references):
+            # The live runner can journal a turn on another connection. Check the
+            # caller's own locks, then prove a writer can finish before we return.
+            assert not await session.scalar(
+                text("""
+                SELECT EXISTS (
+                    SELECT FROM pg_locks
+                     WHERE pid=pg_backend_pid() AND granted AND locktype='relation'
+                       AND relation='workbench_sessions'::regclass AND mode<>'AccessShareLock'
+                )
+            """)
+            )
             async with db() as writer, writer.begin():
-                await writer.execute(
-                    text(
-                        "SELECT id FROM workbench_sessions WHERE id=:id FOR UPDATE NOWAIT"
-                    ),
+                await writer.execute(text("SET LOCAL lock_timeout='2s'"))
+                assert await writer.scalar(
+                    text("SELECT id FROM workbench_sessions WHERE id=:id FOR UPDATE"),
                     {"id": sid},
                 )
             return await qualified(owner, references)

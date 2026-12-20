@@ -62,7 +62,9 @@ async def setup_method(
                 name="notice",
                 version="1",
                 description="Create a notice",
-                tool_requirements=[dict(url=URL, name=entry)],
+                tool_requirements=[
+                    dict(url=URL, name=entry, purpose="Deliver a confirmed notice")
+                ],
             ),
         )
         unrelated = await install_example(

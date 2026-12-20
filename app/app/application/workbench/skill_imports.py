@@ -175,13 +175,19 @@ def selected_skill(data, body):
         if value and supplied is not None or not value and not supplied:
             raise StaleStateVersion("Fill only missing Skill metadata")
         fields[key] = value if supplied is None else supplied.strip()
-    declared = [r.model_dump() for r in body.tool_requirements]
-    if not all(r in declared for r in item["requirements"]):
+    confirmed = [r.model_dump() for r in body.tool_requirements]
+    declared = item["requirements"]
+    if not all(r in confirmed for r in declared):
         raise StaleStateVersion("Review the declared dependencies")
-    fields["tool_requirements"] = declared
+    additional = [r for r in confirmed if r not in declared]
+    if any(not r.get("purpose") for r in additional):
+        raise CapabilityError("Describe when each additional operation is needed")
+    fields["tool_requirements"] = [
+        {**r, "origin": "declared" if r in declared else "confirmed"} for r in confirmed
+    ]
     fields["imported_from"] = body.kind
     if body.kind == "platform":
-        if declared != item["requirements"]:
+        if confirmed != declared:
             raise StaleStateVersion("Review the published dependencies")
         fields["platform"] = PlatformInput.model_validate(data["source"]).identity()
     if body.kind == "repository":

@@ -25,7 +25,7 @@ def edition(row):
         imported_from=detail.get("imported_from"),
         platform=detail.get("platform"),
         tools=[
-            dict(url=t["url"], name=t["name"])
+            {k: v for k, v in t.items() if k != "connection_id"}
             for t in detail.get("tool_requirements", [])
         ],
     )

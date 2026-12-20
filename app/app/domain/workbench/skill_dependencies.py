@@ -2,6 +2,8 @@
 
 from typing import Literal
 
+from pydantic import Field, field_validator
+
 from app.domain.workbench.capabilities import (
     CapabilityError,
     Strict,
@@ -9,8 +11,36 @@ from app.domain.workbench.capabilities import (
     public_asset,
     tool_key,
 )
+from app.domain.workbench.method_capabilities import McpRequirement
 from app.domain.workbench.operation_defaults import reviewed_operation
 from app.domain.workbench.tool_operations import McpOperation, OperationCatalog
+
+
+class SkillOperationRequirement(McpRequirement):
+    """Portable package metadata. An account and the provenance cannot be supplied here."""
+
+    purpose: str | None = Field(
+        default=None, min_length=1, max_length=300, exclude_if=lambda v: v is None
+    )
+    descriptor_digest: str | None = Field(
+        default=None, pattern=r"^[a-f0-9]{64}$", exclude_if=lambda v: v is None
+    )
+
+    @field_validator("purpose", "name")
+    @classmethod
+    def valid_text(cls, value):
+        if value is not None and (
+            not value.strip() or "\x00" in value or value != value.strip()
+        ):
+            raise ValueError("Use nonempty, trimmed Skill requirement text")
+        return value
+
+
+Origin = Literal["declared", "confirmed", "unverified"]
+
+
+class EditionRequirement(SkillOperationRequirement):
+    origin: Origin
 
 
 class DependencyCandidate(Strict):
@@ -24,6 +54,9 @@ class DependencyCandidate(Strict):
 class SkillDependency(Strict):
     service_url: str
     tool_name: str
+    origin: Origin
+    purpose: str | None
+    descriptor_digest: str | None
     status: Literal[
         "available",
         "selected",
@@ -61,19 +94,40 @@ class SkillOperations:
         for key in self.policies:
             yield self.by_tool[key]
 
+    def options(self) -> list[dict]:
+        options = {}
+        for key, policy in self.policies.items():
+            asset, tool = self.by_tool[key]
+            url = asset["detail"]["url"]
+            options.setdefault(
+                (url, tool["name"]),
+                {
+                    "url": url,
+                    "name": tool["name"],
+                    "service": asset["name"],
+                    "descriptor_digest": policy.descriptor_digest,
+                },
+            )
+        return list(options.values())
+
     def dependencies(self, asset: dict, selected_tools=None) -> list[dict]:
         results = []
         for requirement in asset["detail"].get("tool_requirements", []):
             url, name = requirement["url"], requirement["name"]
             connection = requirement.get("connection_id")
+            pin = requirement.get("descriptor_digest")
             candidates = []
             for key in self._keys.get((url, name), []):
                 account, _ = self.by_tool[key]
                 if connection is not None and account["id"] != connection:
                     continue
                 state = account["status"]
-                if state == "active" and key not in self.policies:
-                    state = "operation_unavailable"
+                if state == "active":
+                    policy = self.policies.get(key)
+                    if policy is None:
+                        state = "operation_unavailable"
+                    elif pin and policy.descriptor_digest != pin:
+                        state = "contract_changed"
                 candidates.append(
                     {
                         "key": key,
@@ -97,6 +151,9 @@ class SkillOperations:
             results.append(
                 {
                     "service_url": url,
+                    "origin": requirement["origin"],
+                    "purpose": requirement.get("purpose"),
+                    "descriptor_digest": pin,
                     "tool_name": name,
                     "status": status,
                     "candidates": candidates,

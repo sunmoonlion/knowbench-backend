@@ -3759,7 +3759,7 @@
   },
   "SkillPage": {
     "$defs": {
-      "McpRequirement": {
+      "EditionRequirement": {
         "additionalProperties": false,
         "properties": {
           "url": {
@@ -3773,13 +3773,50 @@
             "minLength": 1,
             "title": "Name",
             "type": "string"
+          },
+          "purpose": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Purpose"
+          },
+          "descriptor_digest": {
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Descriptor Digest"
+          },
+          "origin": {
+            "enum": [
+              "declared",
+              "confirmed",
+              "unverified"
+            ],
+            "title": "Origin",
+            "type": "string"
           }
         },
         "required": [
           "url",
-          "name"
+          "name",
+          "origin"
         ],
-        "title": "McpRequirement",
+        "title": "EditionRequirement",
         "type": "object"
       },
       "PlatformPin": {
@@ -3891,7 +3928,7 @@
           },
           "requirements": {
             "items": {
-              "$ref": "#/$defs/McpRequirement"
+              "$ref": "#/$defs/SkillOperationRequirement"
             },
             "title": "Requirements",
             "type": "array"
@@ -3973,7 +4010,7 @@
           },
           "tools": {
             "items": {
-              "$ref": "#/$defs/McpRequirement"
+              "$ref": "#/$defs/EditionRequirement"
             },
             "title": "Tools",
             "type": "array"
@@ -4048,6 +4085,57 @@
           "media_type"
         ],
         "title": "SkillFile",
+        "type": "object"
+      },
+      "SkillOperationRequirement": {
+        "additionalProperties": false,
+        "description": "Portable package metadata. An account and the provenance cannot be supplied here.",
+        "properties": {
+          "url": {
+            "maxLength": 1000,
+            "minLength": 8,
+            "title": "Url",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "purpose": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Purpose"
+          },
+          "descriptor_digest": {
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Descriptor Digest"
+          }
+        },
+        "required": [
+          "url",
+          "name"
+        ],
+        "title": "SkillOperationRequirement",
         "type": "object"
       },
       "SkillPin": {
@@ -4198,8 +4286,9 @@
   },
   "SkillConfirmation": {
     "$defs": {
-      "McpRequirement": {
+      "SkillOperationRequirement": {
         "additionalProperties": false,
+        "description": "Portable package metadata. An account and the provenance cannot be supplied here.",
         "properties": {
           "url": {
             "maxLength": 1000,
@@ -4212,13 +4301,40 @@
             "minLength": 1,
             "title": "Name",
             "type": "string"
+          },
+          "purpose": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Purpose"
+          },
+          "descriptor_digest": {
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Descriptor Digest"
           }
         },
         "required": [
           "url",
           "name"
         ],
-        "title": "McpRequirement",
+        "title": "SkillOperationRequirement",
         "type": "object"
       },
       "SkillPin": {
@@ -4351,7 +4467,7 @@
       },
       "tool_requirements": {
         "items": {
-          "$ref": "#/$defs/McpRequirement"
+          "$ref": "#/$defs/SkillOperationRequirement"
         },
         "maxItems": 30,
         "title": "Tool Requirements",
@@ -10181,6 +10297,42 @@
             "title": "Name",
             "type": "string"
           },
+          "purpose": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Purpose"
+          },
+          "descriptor_digest": {
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Descriptor Digest"
+          },
+          "origin": {
+            "enum": [
+              "declared",
+              "confirmed",
+              "unverified"
+            ],
+            "title": "Origin",
+            "type": "string"
+          },
           "connection_id": {
             "anyOf": [
               {
@@ -10197,7 +10349,8 @@
         },
         "required": [
           "url",
-          "name"
+          "name",
+          "origin"
         ],
         "title": "InstalledRequirement",
         "type": "object"
@@ -10354,6 +10507,37 @@
             "title": "Tool Name",
             "type": "string"
           },
+          "origin": {
+            "enum": [
+              "declared",
+              "confirmed",
+              "unverified"
+            ],
+            "title": "Origin",
+            "type": "string"
+          },
+          "purpose": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Purpose"
+          },
+          "descriptor_digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Descriptor Digest"
+          },
           "status": {
             "enum": [
               "available",
@@ -10376,6 +10560,9 @@
         "required": [
           "service_url",
           "tool_name",
+          "origin",
+          "purpose",
+          "descriptor_digest",
           "status",
           "candidates"
         ],
@@ -11156,6 +11343,11 @@
       "DependencyOption": {
         "additionalProperties": false,
         "properties": {
+          "descriptor_digest": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Descriptor Digest",
+            "type": "string"
+          },
           "url": {
             "title": "Url",
             "type": "string"
@@ -11170,11 +11362,72 @@
           }
         },
         "required": [
+          "descriptor_digest",
           "url",
           "name",
           "service"
         ],
         "title": "DependencyOption",
+        "type": "object"
+      },
+      "EditionRequirement": {
+        "additionalProperties": false,
+        "properties": {
+          "url": {
+            "maxLength": 1000,
+            "minLength": 8,
+            "title": "Url",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "purpose": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Purpose"
+          },
+          "descriptor_digest": {
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Descriptor Digest"
+          },
+          "origin": {
+            "enum": [
+              "declared",
+              "confirmed",
+              "unverified"
+            ],
+            "title": "Origin",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "name",
+          "origin"
+        ],
+        "title": "EditionRequirement",
         "type": "object"
       },
       "Impact": {
@@ -11246,6 +11499,42 @@
             "title": "Name",
             "type": "string"
           },
+          "purpose": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Purpose"
+          },
+          "descriptor_digest": {
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Descriptor Digest"
+          },
+          "origin": {
+            "enum": [
+              "declared",
+              "confirmed",
+              "unverified"
+            ],
+            "title": "Origin",
+            "type": "string"
+          },
           "connection_id": {
             "anyOf": [
               {
@@ -11262,7 +11551,8 @@
         },
         "required": [
           "url",
-          "name"
+          "name",
+          "origin"
         ],
         "title": "InstalledRequirement",
         "type": "object"
@@ -11396,29 +11686,6 @@
           "version"
         ],
         "title": "LocalScope",
-        "type": "object"
-      },
-      "McpRequirement": {
-        "additionalProperties": false,
-        "properties": {
-          "url": {
-            "maxLength": 1000,
-            "minLength": 8,
-            "title": "Url",
-            "type": "string"
-          },
-          "name": {
-            "maxLength": 128,
-            "minLength": 1,
-            "title": "Name",
-            "type": "string"
-          }
-        },
-        "required": [
-          "url",
-          "name"
-        ],
-        "title": "McpRequirement",
         "type": "object"
       },
       "OAuthAccount": {
@@ -12018,6 +12285,37 @@
             "title": "Tool Name",
             "type": "string"
           },
+          "origin": {
+            "enum": [
+              "declared",
+              "confirmed",
+              "unverified"
+            ],
+            "title": "Origin",
+            "type": "string"
+          },
+          "purpose": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Purpose"
+          },
+          "descriptor_digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Descriptor Digest"
+          },
           "status": {
             "enum": [
               "available",
@@ -12040,6 +12338,9 @@
         "required": [
           "service_url",
           "tool_name",
+          "origin",
+          "purpose",
+          "descriptor_digest",
           "status",
           "candidates"
         ],
@@ -12197,7 +12498,7 @@
           },
           "tools": {
             "items": {
-              "$ref": "#/$defs/McpRequirement"
+              "$ref": "#/$defs/EditionRequirement"
             },
             "title": "Tools",
             "type": "array"
@@ -13721,6 +14022,42 @@
             "title": "Name",
             "type": "string"
           },
+          "purpose": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Purpose"
+          },
+          "descriptor_digest": {
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Descriptor Digest"
+          },
+          "origin": {
+            "enum": [
+              "declared",
+              "confirmed",
+              "unverified"
+            ],
+            "title": "Origin",
+            "type": "string"
+          },
           "connection_id": {
             "anyOf": [
               {
@@ -13737,7 +14074,8 @@
         },
         "required": [
           "url",
-          "name"
+          "name",
+          "origin"
         ],
         "title": "InstalledRequirement",
         "type": "object"
@@ -14304,6 +14642,37 @@
             "title": "Tool Name",
             "type": "string"
           },
+          "origin": {
+            "enum": [
+              "declared",
+              "confirmed",
+              "unverified"
+            ],
+            "title": "Origin",
+            "type": "string"
+          },
+          "purpose": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Purpose"
+          },
+          "descriptor_digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Descriptor Digest"
+          },
           "status": {
             "enum": [
               "available",
@@ -14326,6 +14695,9 @@
         "required": [
           "service_url",
           "tool_name",
+          "origin",
+          "purpose",
+          "descriptor_digest",
           "status",
           "candidates"
         ],

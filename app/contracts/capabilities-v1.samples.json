@@ -185,13 +185,19 @@
           "tool_requirements": [
             {
               "url": "https://tools.example.test/mcp",
-              "name": "send"
+              "name": "send",
+              "purpose": "Deliver a notice on request",
+              "descriptor_digest": "a4b4973975cd8f73a7bfc396672b6c3506fe5a69c2fcf15aca80cf9a131ea778",
+              "origin": "confirmed"
             }
           ],
           "dependency_status": [
             {
               "service_url": "https://tools.example.test/mcp",
               "tool_name": "send",
+              "origin": "confirmed",
+              "purpose": "Deliver a notice on request",
+              "descriptor_digest": "a4b4973975cd8f73a7bfc396672b6c3506fe5a69c2fcf15aca80cf9a131ea778",
               "status": "selected",
               "candidates": [
                 {
@@ -1315,6 +1321,9 @@
             {
               "url": "https://tools.example.test/mcp",
               "name": "send",
+              "purpose": "Deliver a notice on request",
+              "descriptor_digest": "a4b4973975cd8f73a7bfc396672b6c3506fe5a69c2fcf15aca80cf9a131ea778",
+              "origin": "confirmed",
               "connection_id": null
             }
           ],
@@ -1322,6 +1331,9 @@
             {
               "service_url": "https://tools.example.test/mcp",
               "tool_name": "send",
+              "origin": "confirmed",
+              "purpose": "Deliver a notice on request",
+              "descriptor_digest": "a4b4973975cd8f73a7bfc396672b6c3506fe5a69c2fcf15aca80cf9a131ea778",
               "status": "selected",
               "candidates": [
                 {
@@ -1682,6 +1694,9 @@
             {
               "url": "https://tools.example.test/mcp",
               "name": "send",
+              "purpose": "Deliver a notice on request",
+              "descriptor_digest": "a4b4973975cd8f73a7bfc396672b6c3506fe5a69c2fcf15aca80cf9a131ea778",
+              "origin": "confirmed",
               "connection_id": null
             }
           ],
@@ -1689,6 +1704,9 @@
             {
               "service_url": "https://tools.example.test/mcp",
               "tool_name": "send",
+              "origin": "confirmed",
+              "purpose": "Deliver a notice on request",
+              "descriptor_digest": "a4b4973975cd8f73a7bfc396672b6c3506fe5a69c2fcf15aca80cf9a131ea778",
               "status": "selected",
               "candidates": [
                 {

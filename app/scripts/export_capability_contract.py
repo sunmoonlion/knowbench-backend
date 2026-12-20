@@ -111,7 +111,15 @@ skill = {
             }
         ],
         "digest": "b" * 64,
-        "tool_requirements": [{"url": asset["detail"]["url"], "name": "send"}],
+        "tool_requirements": [
+            {
+                "url": asset["detail"]["url"],
+                "name": "send",
+                "purpose": "Deliver a notice on request",
+                "descriptor_digest": digest(tool),
+                "origin": "confirmed",
+            }
+        ],
         "imported_from": "written",
         "display_name": "notice",
         "format": "instruction-markdown",
