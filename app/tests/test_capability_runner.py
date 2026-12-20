@@ -3,11 +3,17 @@
 import asyncio
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from app.application.workbench.runner import SandboxLink
+from app.application.workbench.runner import Runner, SandboxLink
+from app.domain.workbench.projects import ExecutionScene
+
+
+def fixture_link(runner: SimpleNamespace, sandbox: dict):
+    return SandboxLink(cast(Runner, runner), sandbox)
 
 
 @pytest.mark.parametrize(
@@ -34,7 +40,7 @@ async def test_busy_or_unknown_thread_preserves_current_scope(
         )
 
     runner = SimpleNamespace(capabilities=factory, stores=stores)
-    link = SandboxLink(runner, {"id": "sandbox-fixture"})
+    link = fixture_link(runner, {"id": "sandbox-fixture"})
     client = SimpleNamespace(request=AsyncMock(return_value=state))
     monkeypatch.setattr(link, "ensure_connected", AsyncMock(return_value=client))
     link.capability_scopes["thread-fixture"] = "existing-scope"
@@ -43,7 +49,9 @@ async def test_busy_or_unknown_thread_preserves_current_scope(
         link.active_turns["thread-fixture"] = "in-progress-turn"
 
     with pytest.raises(RuntimeError, match="active or unknown"):
-        await link.prepare_capabilities("thread-fixture", scene="conversation")
+        await link.prepare_capabilities(
+            "thread-fixture", scene=ExecutionScene.CONVERSATION
+        )
 
     factory.assert_not_called()
     assert link.capability_scopes["thread-fixture"] == "existing-scope"
@@ -67,14 +75,17 @@ async def test_empty_conversation_does_not_read_thread_or_prepare_scope(monkeypa
             capability_context_exists=AsyncMock(return_value=False),
         )
 
-    link = SandboxLink(
+    link = fixture_link(
         SimpleNamespace(capabilities=factory, stores=stores), {"id": "sandbox"}
     )
     connect = AsyncMock(
         side_effect=AssertionError("No capability protocol work needed")
     )
     monkeypatch.setattr(link, "ensure_connected", connect)
-    assert await link.prepare_capabilities("thread", scene="conversation") == []
+    assert (
+        await link.prepare_capabilities("thread", scene=ExecutionScene.CONVERSATION)
+        == []
+    )
     connect.assert_not_called()
     factory.assert_not_called()
 
@@ -89,7 +100,7 @@ async def test_old_revocation_cannot_interrupt_a_replacement_attempt():
             get_attempt=attempt,
         )
 
-    link = SandboxLink(SimpleNamespace(stores=stores), {"id": "sandbox"})
+    link = fixture_link(SimpleNamespace(stores=stores), {"id": "sandbox"})
     assert await link.method_capability_state(("task", "revoked-attempt")) == (
         False,
         False,
@@ -99,7 +110,7 @@ async def test_old_revocation_cannot_interrupt_a_replacement_attempt():
 
 @pytest.mark.parametrize("status", ["active", "notLoaded", "unknown", None])
 async def test_paginated_or_unknown_thread_never_confirms_stop(status, monkeypatch):
-    link = SandboxLink(SimpleNamespace(), {"id": "sandbox"})
+    link = fixture_link(SimpleNamespace(), {"id": "sandbox"})
     thread = {"id": "thread", "turns": []}
     if status is not None:
         thread["status"] = {"type": status}
@@ -123,7 +134,7 @@ async def test_paginated_or_unknown_thread_never_confirms_stop(status, monkeypat
     ],
 )
 async def test_missing_turn_and_unknown_read_are_not_terminal(reply, monkeypatch):
-    link = SandboxLink(SimpleNamespace(), {"id": "sandbox"})
+    link = fixture_link(SimpleNamespace(), {"id": "sandbox"})
     client = SimpleNamespace(request=AsyncMock(return_value=reply))
     monkeypatch.setattr(link, "ensure_connected", AsyncMock(return_value=client))
     assert await link.turn_running("thread", "turn") is None
@@ -162,7 +173,7 @@ async def test_missing_turn_and_unknown_read_are_not_terminal(reply, monkeypatch
 async def test_only_explicit_exact_turn_zero_usage_is_known(
     last, turn_id, thread_id, known
 ):
-    link = SandboxLink(SimpleNamespace(), {"id": "sandbox"})
+    link = fixture_link(SimpleNamespace(), {"id": "sandbox"})
     waiter = {"thread_id": "thread", "reported": False}
     link.turn_waiters["thread", "turn"] = waiter
     await link.priced(
@@ -181,7 +192,7 @@ async def test_only_explicit_exact_turn_zero_usage_is_known(
 async def test_finished_turn_interrupt_error_still_requires_idle_metadata(
     idle_before, monkeypatch
 ):
-    link = SandboxLink(SimpleNamespace(), {"id": "sandbox"})
+    link = fixture_link(SimpleNamespace(), {"id": "sandbox"})
     reads = 0
 
     async def request(method, params, **kwargs):
@@ -213,7 +224,7 @@ async def test_finished_turn_interrupt_error_still_requires_idle_metadata(
 async def test_native_input_cannot_open_until_its_own_attempt_is_bound(
     outcome, monkeypatch
 ):
-    link = SandboxLink(SimpleNamespace(), {"id": "sandbox"})
+    link = fixture_link(SimpleNamespace(), {"id": "sandbox"})
     client = AsyncMock()
     link.client = client
     opened = AsyncMock()
@@ -247,7 +258,7 @@ async def test_native_input_cannot_open_until_its_own_attempt_is_bound(
 
 
 async def test_same_number_on_another_thread_does_not_release_native_input(monkeypatch):
-    link = SandboxLink(SimpleNamespace(), {"id": "sandbox"})
+    link = fixture_link(SimpleNamespace(), {"id": "sandbox"})
     link.client = AsyncMock()
     opened = AsyncMock()
     monkeypatch.setattr(link, "_on_user_input", opened)
@@ -290,7 +301,7 @@ async def test_early_completion_only_closes_the_original_capability_scope():
         "sandbox_id": "sandbox",
         "agent_target": "knowbench.default",
     }
-    link = SandboxLink(
+    link = fixture_link(
         SimpleNamespace(
             stores=stores,
             model_families={},
@@ -307,7 +318,7 @@ async def test_early_completion_only_closes_the_original_capability_scope():
     repo.capability_runtime_event.reset_mock()
     await link.record_capability_turn("b", "1", "scope-b")
     repo.capability_runtime_event.assert_awaited_once_with(
-        "b", "scope-b", "1", started=True
+        "b", "scope-b", "1", started=True, inventory={"thread_id": "b", "names": None}
     )
     await link.record_capability_turn("a", "1", "scope-a")
     assert repo.capability_runtime_event.await_count == 3

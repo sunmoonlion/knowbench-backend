@@ -45,7 +45,7 @@ async def test_adoption_requires_the_same_version_full_read_intent_and_receipt(
             sid,
             SelectionPut(
                 revision=selected["revision"],
-                tools=[key],
+                tool_revisions={key: installed["revision"]},
                 purpose="Delivery",
                 skill_revisions={UUID(a["id"]): a["revision"] for a in [web, desk]},
             ),
@@ -174,7 +174,7 @@ async def test_dependency_contract_is_checked_before_approval_and_dispatch(db, c
             sid,
             SelectionPut(
                 revision=selected["revision"],
-                tools=[key],
+                tool_revisions={key: conn["revision"]},
                 purpose="Weekly",
                 skill_revisions={UUID(skill["id"]): skill["revision"]},
             ),

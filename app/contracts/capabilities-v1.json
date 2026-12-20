@@ -5785,13 +5785,14 @@
         "title": "Revision",
         "type": "integer"
       },
-      "tools": {
-        "items": {
-          "type": "string"
+      "tool_revisions": {
+        "additionalProperties": {
+          "minimum": 1,
+          "type": "integer"
         },
-        "maxItems": 50,
-        "title": "Tools",
-        "type": "array"
+        "maxProperties": 50,
+        "title": "Tool Revisions",
+        "type": "object"
       },
       "skill_revisions": {
         "additionalProperties": {
@@ -16263,6 +16264,91 @@
         "title": "SuggestionEvidence",
         "type": "object"
       },
+      "TurnOperation": {
+        "additionalProperties": false,
+        "properties": {
+          "connection_id": {
+            "format": "uuid",
+            "title": "Connection Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "available",
+              "closed",
+              "blocked",
+              "missing",
+              "unverified"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "records": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Records"
+          },
+          "latest": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest"
+          }
+        },
+        "required": [
+          "connection_id",
+          "revision",
+          "name",
+          "state",
+          "records",
+          "latest"
+        ],
+        "title": "TurnOperation",
+        "type": "object"
+      },
+      "TurnOperations": {
+        "additionalProperties": false,
+        "properties": {
+          "turn_id": {
+            "title": "Turn Id",
+            "type": "string"
+          },
+          "operations": {
+            "items": {
+              "$ref": "#/$defs/TurnOperation"
+            },
+            "title": "Operations",
+            "type": "array"
+          }
+        },
+        "required": [
+          "turn_id",
+          "operations"
+        ],
+        "title": "TurnOperations",
+        "type": "object"
+      },
       "Wording": {
         "additionalProperties": false,
         "properties": {
@@ -16366,7 +16452,7 @@
         "title": "Editable",
         "type": "boolean"
       },
-      "applied_revision": {
+      "prepared_revision": {
         "anyOf": [
           {
             "type": "integer"
@@ -16375,7 +16461,17 @@
             "type": "null"
           }
         ],
-        "title": "Applied Revision"
+        "title": "Prepared Revision"
+      },
+      "turn": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/TurnOperations"
+          },
+          {
+            "type": "null"
+          }
+        ]
       },
       "preparation": {
         "title": "Preparation",
@@ -16418,7 +16514,8 @@
       "skill_revisions",
       "purpose",
       "editable",
-      "applied_revision",
+      "prepared_revision",
+      "turn",
       "preparation",
       "issues",
       "tool_limit",

@@ -454,7 +454,9 @@ async def test_actual_approved_operation_uses_bound_account(db, monkeypatch):
             OWNER,
             sid,
             SelectionPut(
-                revision=current["revision"], tools=[key], purpose="Get one result"
+                revision=current["revision"],
+                tool_revisions={key: asset["revision"]},
+                purpose="Get one result",
             ),
         )
         runtime = await svc.prepare(OWNER, sid)
@@ -861,7 +863,11 @@ async def test_provider_revocation_unconfirmed_still_disables_account_and_old_pr
         await svc.save_selection(
             OWNER,
             sid,
-            SelectionPut(revision=selected["revision"], tools=[key], purpose="Notify"),
+            SelectionPut(
+                revision=selected["revision"],
+                tool_revisions={key: asset["revision"]},
+                purpose="Notify",
+            ),
         )
         runtime = await svc.prepare(OWNER, sid)
         token = runtime["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
@@ -1124,7 +1130,9 @@ async def test_closed_a2a_rejects_new_and_queued_actions(db, monkeypatch):
                     OWNER,
                     sid,
                     SelectionPut(
-                        revision=selected["revision"], tools=[key], purpose="closed"
+                        revision=selected["revision"],
+                        tool_revisions={key: asset["revision"]},
+                        purpose="closed",
                     ),
                 )
             with pytest.raises(CapabilityError):

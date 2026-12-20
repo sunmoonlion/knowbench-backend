@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -135,7 +135,9 @@ SESSION_TOOL_LIMIT = 50
 
 class SelectionPut(Strict):
     revision: int = Field(ge=0)
-    tools: list[str] = Field(default_factory=list, max_length=SESSION_TOOL_LIMIT)
+    tool_revisions: dict[str, Annotated[int, Field(ge=1, strict=True)]] = Field(
+        default_factory=dict, max_length=SESSION_TOOL_LIMIT
+    )
     skill_revisions: dict[UUID, int] = Field(default_factory=dict, max_length=100)
     formal_methods: tuple[MethodRef, ...] = Field(default=(), max_length=20)
     purpose: str = Field(default="", max_length=1000)
@@ -146,8 +148,6 @@ class SelectionPut(Strict):
             self.formal_methods
         ):
             raise ValueError("Select one exact version per formal method")
-        if len(set(self.tools)) != len(self.tools):
-            raise ValueError("duplicate selection")
         if any(v < 1 for v in self.skill_revisions.values()):
             raise ValueError("Select exact Skill revisions")
         return self

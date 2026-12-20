@@ -119,7 +119,9 @@ async def test_manual_lookup_preserves_account_contracts_and_stops_at_discovery(
                 await svc.save_selection(
                     OWNER,
                     sid,
-                    SelectionPut(revision=view.revision, tools=[blocked.key]),
+                    SelectionPut(
+                        revision=view.revision, tool_revisions={blocked.key: 1}
+                    ),
                 )
         assert await svc.selection(OWNER, sid) == initial
         assert remote.scans == 1 and not remote.calls

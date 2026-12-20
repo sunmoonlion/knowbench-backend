@@ -49,7 +49,12 @@ async def test_unreviewed_tool_is_retained_but_cannot_be_exposed_or_selected(db)
         assert (await svc.repo.capability_assets(OWNER))[0]["id"] == asset["id"]
         with pytest.raises(CapabilityError, match="reviewed"):
             await svc.save_selection(
-                OWNER, sid, SelectionPut(revision=selection["revision"], tools=[key])
+                OWNER,
+                sid,
+                SelectionPut(
+                    revision=selection["revision"],
+                    tool_revisions={key: asset["revision"]},
+                ),
             )
         # Even a previously prepared scope cannot bypass a removed operator policy.
         with pytest.raises(CapabilityError, match="reviewed"):

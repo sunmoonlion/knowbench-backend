@@ -123,7 +123,7 @@ async def prepared(db, *, kind="work"):
             sid,
             SelectionPut(
                 revision=selection["revision"],
-                tools=[key],
+                tool_revisions={key: a["revision"]},
                 purpose="Notify one recipient",
             ),
         )
@@ -228,7 +228,7 @@ async def test_selection_conflicts_dependencies_disabled_revision_and_method_bou
             sid,
             SelectionPut(
                 revision=selection["revision"],
-                tools=[key],
+                tool_revisions={key: a["revision"]},
                 skill_revisions={skill["id"]: skill["revision"]},
             ),
         )
@@ -630,7 +630,7 @@ async def test_new_runner_closes_persisted_scope_without_in_memory_scope(
             sid,
             SelectionPut(
                 revision=selected["revision"],
-                tools=[key],
+                tool_revisions={key: selected["operation_accounts"][0]["revision"]},
                 skill_revisions={skill["id"]: skill["revision"]},
             ),
         )

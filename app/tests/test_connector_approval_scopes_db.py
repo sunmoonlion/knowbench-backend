@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import hashlib
+from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from uuid import uuid4
 
@@ -86,7 +87,7 @@ class Records(Remote):
     def __init__(self):
         super().__init__()
         self.tools = [READ, SEND]
-        self.before_dispatch = None
+        self.before_dispatch: Callable[[], Awaitable[None]] | None = None
         self.wrong_result = False
 
     async def call_checked(self, url, token, name, arguments, *, before_send):
@@ -146,7 +147,7 @@ async def setup(
             sid,
             SelectionPut(
                 revision=(await svc.selection(OWNER, sid))["revision"],
-                tools=[key],
+                tool_revisions={key: a["revision"]},
                 purpose=purpose,
             ),
         )
@@ -247,7 +248,9 @@ async def test_read_scope_cannot_outlive_or_expand_its_authority(db, change):
                 OWNER,
                 sid,
                 SelectionPut(
-                    revision=sel["revision"], tools=[key], purpose="Another purpose"
+                    revision=sel["revision"],
+                    tool_revisions={key: 1},
+                    purpose="Another purpose",
                 ),
             )
             run = await svc.prepare(OWNER, sid)
@@ -457,7 +460,9 @@ async def test_oauth_account_switch_cannot_inherit_another_accounts_read_approva
                 OWNER,
                 sid,
                 SelectionPut(
-                    revision=current["revision"], tools=[key], purpose="Read one task"
+                    revision=current["revision"],
+                    tool_revisions={key: asset["revision"]},
+                    purpose="Read one task",
                 ),
             )
             run = await svc.prepare(OWNER, sid)
@@ -908,6 +913,8 @@ async def test_approved_unsent_survives_restart_and_rechecks_original(
 
     from app.application.workbench.runner import Runner
     from app.bootstrap.workbench import workbench_stores
+    from app.infrastructure.workbench.app_server_client import WsAppServerConnector
+    from app.infrastructure.workbench.publisher import RedisPublisher
 
     def worker(repo):
         svc = service(repo, remote, operations=(SEND_POLICY,))
@@ -920,8 +927,8 @@ async def test_approved_unsent_survives_restart_and_rechecks_original(
     async def recover(name):
         runner = Runner(
             workbench_stores(db),
-            connector=None,
-            publisher=None,
+            connector=WsAppServerConnector(),
+            publisher=RedisPublisher(None, "test"),
             runner_id=name,
             capabilities=worker,
         )
@@ -1038,6 +1045,7 @@ async def test_independent_same_scope_grants_cannot_revoke_each_other(db):
                 approval(call).model_copy(update={"remember_read": True}),
             )
         before = await read_approval(svc.repo, OWNER, a["id"])
+        assert before.impact is not None
         assert before.impact.independent == 1 and before.impact.succeeded == 1
         cmd = ReadWithdrawal(operation_id=uuid4(), revision=before.revision)
         with pytest.raises(StaleStateVersion):

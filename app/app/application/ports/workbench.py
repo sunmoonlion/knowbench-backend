@@ -360,7 +360,11 @@ class WorkbenchStore(Protocol):
         *,
         started: bool,
         aborted: bool = False,
+        inventory: dict[str, Any] | None = None,
     ) -> None: ...
+    async def turn_operation_records(
+        self, owner: str, session_id: str, thread: str, turn: str, generation: str
+    ) -> list[dict[str, Any]]: ...
     async def capability_revoke_sandbox(self, sandbox_id: str) -> None: ...
     async def capability_calls(
         self, owner: str, session_id: str, call_id: str | None = None

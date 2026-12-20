@@ -39,7 +39,9 @@ async def account_pair(db, monkeypatch):
             OWNER,
             sid,
             SelectionPut(
-                revision=current["revision"], tools=[key], purpose="Project receipt"
+                revision=current["revision"],
+                tool_revisions={key: project["revision"]},
+                purpose="Project receipt",
             ),
         )
         scope = await svc.prepare(OWNER, sid)

@@ -123,8 +123,13 @@ def connector(monkeypatch, tmp_path):
         capability_mcp, "public_address", AsyncMock(return_value=("127.0.0.1", host))
     )
     monkeypatch.setattr(capability_mcp.httpx, "AsyncClient", local_client)
-    remote = capability_mcp.RemoteMcp((URL,))
-    remote.calls = calls
+
+    class ObservedMcp(capability_mcp.RemoteMcp):
+        def __init__(self):
+            super().__init__((URL,))
+            self.calls = calls
+
+    remote = ObservedMcp()
     try:
         yield remote, drop_after_send
     finally:
@@ -135,6 +140,7 @@ def connector(monkeypatch, tmp_path):
 
 async def test_same_connection_across_chat_work_and_expert(db, connector):
     remote, drop_after_send = connector
+    calls = remote.calls
     asset_id, policies, task_id = await mixed_expert(
         db, "success", shared_connector=remote
     )
@@ -160,12 +166,17 @@ async def test_same_connection_across_chat_work_and_expert(db, connector):
             assert (await repo.get_session(sid))["kind"] == scene
             keys = {name: tool_key(asset_id, name) for name in ("lookup", "send")}
             view = await svc.selection(OWNER, sid)
+            [revision] = [
+                a["revision"]
+                for a in view["operation_accounts"]
+                if a["connection_id"] == asset_id
+            ]
             await svc.save_selection(
                 OWNER,
                 sid,
                 SelectionPut(
                     revision=view["revision"],
-                    tools=list(keys.values()),
+                    tool_revisions={key: revision for key in keys.values()},
                     purpose="Read and deliver synthetic records",
                 ),
             )
@@ -183,18 +194,16 @@ async def test_same_connection_across_chat_work_and_expert(db, connector):
                 args = {"to": "shared-record" if name == "lookup" else recipient}
                 if outcome == "unknown":
                     drop_after_send.add(recipient)
-                before = len(remote.calls)
+                before = len(calls)
                 staged = await request_call(
                     svc, sid, token, keys[name], args, call_id=recipient
                 )
                 call = await repo.capability_call(OWNER, staged["call_id"])
-                assert (
-                    call["status"] == "awaiting_approval"
-                    and len(remote.calls) == before
-                )
+                assert call["status"] == "awaiting_approval" and len(calls) == before
                 assert (
                     call["task_id"] is None and str(call["connection_id"]) == asset_id
                 )
+                assert decision in ("accept", "decline")
                 answer = approval(call, decision).model_copy(
                     update={"remember_read": name == "lookup"}
                 )
@@ -212,9 +221,9 @@ async def test_same_connection_across_chat_work_and_expert(db, connector):
                         )
                         assert original["call_id"] == call["id"]
                         assert original["status"] == "unknown"
-                assert len(remote.calls) == before + (decision == "accept")
+                assert len(calls) == before + (decision == "accept")
                 if decision == "accept":
-                    assert remote.calls[-1][2:] == (name, args)
+                    assert calls[-1][2:] == (name, args)
 
     for scene, (sid, token, key, original_id) in approvals.items():
         async with db() as session:
@@ -237,10 +246,8 @@ async def test_same_connection_across_chat_work_and_expert(db, connector):
                         ),
                         {"id": original_id},
                     )
-            before = len(remote.calls)
+            before = len(calls)
             staged = await request_call(
                 svc, sid, token, key, args, call_id="after-scope"
             )
-            assert (
-                staged["status"] == "awaiting_approval" and len(remote.calls) == before
-            )
+            assert staged["status"] == "awaiting_approval" and len(calls) == before

@@ -87,7 +87,7 @@ async def test_installed_send_and_expert_leaf_share_source_and_require_separate_
             sid,
             SelectionPut(
                 revision=current["revision"],
-                tools=[key],
+                tool_revisions={key: ctx.asset["revision"]},
                 purpose="Notify the report recipient",
             ),
         )
@@ -221,7 +221,7 @@ async def test_installation_and_two_derived_methods_in_one_turn(db):
                 sid,
                 SelectionPut(
                     revision=current["revision"],
-                    tools=[raw],
+                    tool_revisions={raw: 1},
                     formal_methods=tuple(refs),
                     purpose="Two registered notices",
                 ),
@@ -328,7 +328,7 @@ async def test_link_writes_report_and_work_session_delivers_approved_content(
             sid,
             SelectionPut(
                 revision=selection["revision"],
-                tools=[key],
+                tool_revisions={key: asset["revision"]},
                 purpose="Send the approved report",
             ),
         )

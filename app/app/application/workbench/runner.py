@@ -48,6 +48,7 @@ from app.application.workbench.ledger import Ledger
 from app.application.workbench.method_tools import bind_turn, capture_attempt
 from app.application.workbench.runtime_tools import (
     declared_data_tools,
+    mounted_session_tools,
     unavailable_data_tools,
 )
 from app.application.workbench.session_service import SessionService
@@ -459,7 +460,7 @@ class SandboxLink:
 
     async def configure_formal_probe(self, thread_id: str) -> None:
         from app.application.workbench.runtime_tools import (
-            probe_inventory,
+            thread_inventory,
             verify_probe_inventory,
         )
         from app.domain.workbench.formal_model import (
@@ -495,7 +496,7 @@ class SandboxLink:
         ):
             raise RuntimeError("Cannot verify configured MCP servers")
         servers = set(config_data.get("mcp_servers", {}))
-        servers.update(row["name"] for row in await probe_inventory(client, thread_id))
+        servers.update(row["name"] for row in await thread_inventory(client, thread_id))
         config = {
             **THREAD_CONFIG,
             **PROBE_CONFIG,
@@ -524,7 +525,7 @@ class SandboxLink:
             raise RoleUnavailable()
         self.remember_model(thread_id, resumed)
         self.live_threads.add(thread_id)
-        inventory = await probe_inventory(client, thread_id)
+        inventory = await thread_inventory(client, thread_id)
         verify_probe_inventory(inventory)
         safe_inventory = [
             {
@@ -601,7 +602,12 @@ class SandboxLink:
             )
 
     async def record_capability_turn(
-        self, thread_id: str, turn_id: str | None, scope: str | None
+        self,
+        thread_id: str,
+        turn_id: str | None,
+        scope: str | None,
+        *,
+        mounted: list[str] | None = None,
     ) -> None:
         if not scope or not turn_id:
             return
@@ -610,7 +616,13 @@ class SandboxLink:
                 return
             sid = await self.session_for_thread(thread_id, repo, for_update=True)
             if sid:
-                await repo.capability_runtime_event(sid, scope, turn_id, started=True)
+                await repo.capability_runtime_event(
+                    sid,
+                    scope,
+                    turn_id,
+                    started=True,
+                    inventory={"thread_id": thread_id, "names": mounted},
+                )
                 if (thread_id, turn_id) in self.capability_finished:
                     await repo.capability_runtime_event(
                         sid,
@@ -3166,6 +3178,7 @@ class PreparedStart:
     settings: dict[str, Any]
     scope: str | None
     tools: list[str] | None
+    mounted: list[str] | None
 
 
 class Runner:
@@ -3914,7 +3927,7 @@ class Runner:
                     await SessionService(repo).bind_user_interrupt(current, row)
             await self.publisher.publish(self.publisher.session_channel(session_id), ev)
         await start.link.record_capability_turn(
-            start.thread_id, turn["id"], start.scope
+            start.thread_id, turn["id"], start.scope, mounted=start.mounted
         )
 
     async def _handle_until_turn_start(
@@ -4130,6 +4143,9 @@ class Runner:
             await link.configure_search_scope(
                 session["thread_id"], restricted=bool(continuation)
             )
+            mounted = await mounted_session_tools(
+                client, session["thread_id"], execution_tools
+            )
             link.models[session["thread_id"]] = plan.settings["model"]
             async with self.stores() as repo, repo.transaction():
                 current = await repo.get_session(session_id, for_update=True)
@@ -4205,6 +4221,7 @@ class Runner:
                 settings=plan.settings,
                 scope=prepared_scope,
                 tools=execution_tools,
+                mounted=mounted,
             )
         raise RuntimeError(f"unknown command kind {kind}")
 

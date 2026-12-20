@@ -78,7 +78,7 @@ async def receipt_scopes(db):
                     sid,
                     SelectionPut(
                         revision=view["revision"],
-                        tools=[key],
+                        tool_revisions={key: connection["revision"]},
                         purpose=PURPOSE,
                         skill_revisions={UUID(skill["id"]): skill["revision"]},
                     ),

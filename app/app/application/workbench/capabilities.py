@@ -43,6 +43,7 @@ from app.application.workbench.tool_registry import (
     operation_evidence,
     registered_call,
 )
+from app.application.workbench.turn_operations import turn_operations
 from app.domain.workbench.call_approval import action_digest, read_offer, scoped_result
 from app.domain.workbench.capabilities import (
     SESSION_TOOL_LIMIT,
@@ -727,7 +728,10 @@ class Capabilities:
             "purpose": detail.get("purpose", ""),
             "issues": issues,
             "editable": not scope and session["wheel"] == "user",
-            "applied_revision": runtime.get("selection_revision"),
+            "prepared_revision": runtime.get("selection_revision"),
+            "turn": await turn_operations(
+                self.repo, owner, session, selected, reviewed
+            ),
             "preparation": "method_managed"
             if scope
             and (runtime.get("method") or {}).get("context") != scope["context"]
@@ -794,6 +798,8 @@ class Capabilities:
         return options
 
     async def save_selection(self, owner, session_id, body):
+        from app.domain.workbench.errors import StaleStateVersion
+
         eligible = await self.eligible_formal_refs(
             owner, [r.model_dump(mode="json") for r in body.formal_methods]
         )
@@ -824,31 +830,28 @@ class Capabilities:
                         owner, reference, eligible=eligible
                     )
             by_tool = {
-                tool_key(a["id"], t["name"]): a
+                tool_key(a["id"], t["name"]): (a, t)
                 for a in assets
                 if a["kind"] == "connection"
                 for t in a["detail"].get("tools", [])
             }
             by_id = {a["id"]: a for a in assets if a["kind"] == "skill"}
             chosen = []
-            for key in body.tools:
+            for key, revision in body.tool_revisions.items():
                 if key not in by_tool:
                     raise CapabilityError("Unknown or inaccessible tool")
-                asset = by_tool[key]
-                tool = next(
-                    t
-                    for t in asset["detail"]["tools"]
-                    if tool_key(asset["id"], t["name"]) == key
-                )
+                asset, tool = by_tool[key]
+                if asset["revision"] != revision:
+                    raise StaleStateVersion(
+                        "Review the current account and operation before selecting"
+                    )
                 self.operation(asset, tool)
-                chosen.append(by_tool[key])
+                chosen.append(asset)
             skill_pins = {str(k): v for k, v in body.skill_revisions.items()}
             for key, revision in skill_pins.items():
                 if key not in by_id:
                     raise CapabilityError("Unknown or inaccessible skill")
                 if by_id[key]["revision"] != revision:
-                    from app.domain.workbench.errors import StaleStateVersion
-
                     raise StaleStateVersion(
                         "Review the current Skill and version before selecting"
                     )
@@ -858,9 +861,10 @@ class Capabilities:
             # Selecting a guide only pins its version. Connections are a separate
             # choice, even when the guide declares operations for optional steps.
             detail = body.model_dump(
-                mode="json", exclude={"revision", "skill_revisions"}
+                mode="json", exclude={"revision", "skill_revisions", "tool_revisions"}
             )
             detail.update(
+                tools=list(body.tool_revisions),
                 skill_mode="explicit",
                 skills=list(skill_pins),
                 skill_snapshot={k: skill_snapshot(by_id[k]) for k in skill_pins},

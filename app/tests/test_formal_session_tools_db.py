@@ -69,6 +69,7 @@ async def test_prepared_formal_method_is_removed_after_current_source_or_policy_
     db,
 ):
     frozen, _, factory, _ = await model_admitted(db)
+    assert frozen.draft.source is not None
     _, _, sid = await seed(db, root="/home/u/research/formal-tools")
     async with db() as session:
         repo = WorkbenchRepository(session)
@@ -128,6 +129,7 @@ async def test_two_entries_from_one_installation_survive_reload_and_revoke_indep
     from app.domain.workbench.capabilities import tool_key
 
     frozen, _, factory, _ = await model_admitted(db)
+    assert frozen.draft.source is not None
     _, _, sid = await seed(db, root="/home/u/research/both-paths")
     formal = formal_tool_key(frozen.reference)
     raw = tool_key(str(frozen.draft.source.asset_id), frozen.draft.source.entry)
@@ -140,7 +142,7 @@ async def test_two_entries_from_one_installation_survive_reload_and_revoke_indep
             sid,
             SelectionPut(
                 revision=current["revision"],
-                tools=[raw],
+                tool_revisions={raw: 1},
                 formal_methods=(frozen.reference,),
                 purpose="Send a synthetic notice",
             ),

@@ -51,7 +51,12 @@ LAPTOP = str(uuid.uuid4())
 
 
 async def machine(
-    factory, *, owner=OWNER, roots=(WORKSPACE,), sandbox=True, device_id=LAPTOP
+    factory,
+    *,
+    owner=OWNER,
+    roots=(WORKSPACE,),
+    sandbox=True,
+    device_id: str | None = LAPTOP,
 ):
     async with factory() as s:
         repo = WorkbenchRepository(s)
@@ -181,7 +186,7 @@ class FakeAgent:
     def __init__(self, answer):
         self.answer, self.calls = answer, []
 
-    async def call(self, relay_user, method, params=None):
+    async def call(self, relay_user, method, params=None, *, wait_seconds=None):
         self.calls.append((relay_user, method, params))
         if isinstance(self.answer, Exception):
             raise self.answer
@@ -226,8 +231,9 @@ async def test_project_directory_requires_the_selected_device(db, action, regist
     class CurrentLink:
         connected = str(uuid.uuid4())
 
-        async def call(self, user, method, params):
-            assert user == "u-1" and method == "fs/getMetadata"
+        async def call(self, relay_user, method, params=None, *, wait_seconds=None):
+            assert params is not None
+            assert relay_user == "u-1" and method == "fs/getMetadata"
             calls.append(dict(params))
             if "device_id" in params and params["device_id"] != self.connected:
                 raise AgentRefused(-32016, "machine_not_connected")
@@ -533,9 +539,8 @@ async def test_one_expert_per_project_at_a_time(db):
             and waiting_session["active_task_id"] is None
         )
         assert waiting_session["kind"] == "expert"
-        assert (await repo.active_task_of_project(made["id"]))["id"] == __import__(
-            "uuid"
-        ).UUID(task["task_id"])
+        active = await repo.active_task_of_project(made["id"])
+        assert active and active["id"] == uuid.UUID(task["task_id"])
         # 别的项目不受影响
         await led.handover(
             ask(elsewhere["session_id"], "k-0000-0003"), owner_actor_id=OWNER
@@ -692,6 +697,7 @@ def test_sessions_from_before_the_migration_are_kept_as_work_in_projects():
 
     def run(connection, path):
         spec = importlib.util.spec_from_file_location(path.stem, path)
+        assert spec and spec.loader
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         module.upgrade()
@@ -935,7 +941,7 @@ async def test_work_review_must_match_after_the_computer_responds(db):
         class ConcurrentChange:
             action = "offline"
 
-            async def call(self, *_):
+            async def call(self, relay_user, method, params=None, *, wait_seconds=None):
                 async with db() as tx:
                     competing = WorkbenchRepository(tx)
                     async with competing.transaction():
@@ -1035,6 +1041,7 @@ async def test_concurrent_work_confirmation_freezes_only_the_explicit_selection(
             "session/kind_changed",
         ]
         chosen = await repo.capability_runtime_by_session(sid)
+        assert chosen is not None
         assert chosen["revision"] == review.selection_revision + 1
         assert chosen["detail"]["skill_mode"] == "explicit"
         assert chosen["detail"]["skills"] == chosen["detail"]["tools"] == []
@@ -1095,7 +1102,9 @@ async def test_work_conversion_keeps_only_reviewed_tools_and_rechecks_withdrawal
                 OWNER,
                 sid,
                 SelectionPut(
-                    revision=selection["revision"], tools=[key], purpose="Review"
+                    revision=selection["revision"],
+                    tool_revisions={key: asset["revision"]},
+                    purpose="Review",
                 ),
             )
         from operation_defaults_fixture import choose_defaults
@@ -1146,9 +1155,8 @@ async def test_turn_waits_for_new_project_owner_before_dispatch(db, claimed):
                 with pytest.raises(StaleStateVersion):
                     await repo.require_dispatch(picked, begin=True)
                 await repo.defer_unsent_claim(picked)
-                assert (await repo.accepted_request(OWNER, "hold-turn"))[
-                    "command_status"
-                ] == "pending"
+                held = await repo.accepted_request(OWNER, "hold-turn")
+                assert held and held["command_status"] == "pending"
             else:
                 assert receipt["command_id"] not in [
                     c["id"] for c in await repo.claim_commands(claimed_by="first")
@@ -1179,12 +1187,12 @@ async def test_turn_waits_for_new_project_owner_before_dispatch(db, claimed):
             assert permitted["id"] == receipt["command_id"]
             if claimed:
                 await repo.defer_unsent_claim(picked)
-                assert (await repo.accepted_request(OWNER, "hold-turn"))[
-                    "command_status"
-                ] == "claimed"
+                held = await repo.accepted_request(OWNER, "hold-turn")
+                assert held and held["command_status"] == "claimed"
             await repo.require_dispatch(permitted, begin=True)
             await repo.defer_unsent_claim(permitted)
             original = await repo.accepted_request(OWNER, "hold-turn")
+            assert original is not None
             assert (
                 original["dispatch_state"] == "sent"
                 and original["command_status"] == "claimed"
@@ -1279,7 +1287,8 @@ async def test_queued_work_waits_for_its_device_and_directory(db, claimed, fault
             with pytest.raises(StaleStateVersion):
                 await repo.require_dispatch(ready)
             await repo.defer_unsent_claim(ready)
-            assert (await repo.accepted_request(OWNER, key))["dispatch_state"] == "sent"
+            original = await repo.accepted_request(OWNER, key)
+            assert original and original["dispatch_state"] == "sent"
             assert not await repo.claim_commands(claimed_by="worker")
 
 

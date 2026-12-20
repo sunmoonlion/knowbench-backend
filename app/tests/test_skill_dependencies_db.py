@@ -119,7 +119,7 @@ async def test_install_before_connecting_then_bind_current_account_and_revoke(db
             SelectionPut(
                 revision=selection["revision"],
                 skill_revisions={skill["id"]: skill["revision"]},
-                tools=[second_key],
+                tool_revisions={second_key: second["revision"]},
             ),
         )
         dependency = selected["available_skills"][0]["detail"]["dependency_status"][0]

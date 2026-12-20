@@ -17,7 +17,7 @@ from app.domain.workbench.method_plan import PLAN_STEP
 from app.domain.workbench.states import TaskState, Wheel
 
 
-async def probe_inventory(client, thread_id):
+async def thread_inventory(client, thread_id):
     """Read a complete inventory; truncated/error responses never mean empty."""
     rows, cursor, seen = [], None, set()
     for _ in range(8):
@@ -26,7 +26,7 @@ async def probe_inventory(client, thread_id):
             params["cursor"] = cursor
         reply = await client.request("mcpServerStatus/list", params, timeout=10)
         if not isinstance(reply, dict) or not isinstance(reply.get("data"), list):
-            raise RuntimeError("Candidate tool inventory is unavailable")
+            raise RuntimeError("Thread tool inventory is unavailable")
         rows.extend(reply["data"])
         cursor = reply.get("nextCursor")
         if cursor is None:
@@ -34,7 +34,44 @@ async def probe_inventory(client, thread_id):
         if not isinstance(cursor, str) or not cursor or cursor in seen:
             break
         seen.add(cursor)
-    raise RuntimeError("Candidate tool inventory is incomplete")
+    raise RuntimeError("Thread tool inventory is incomplete")
+
+
+async def mounted_session_tools(
+    client: AppServerConnection, thread_id: str, configured: list[str] | None
+) -> list[str] | None:
+    """Observe only this thread's managed names. Discovery is never authorization."""
+    if not configured or not any(key.startswith("c_") for key in configured):
+        return None
+    try:
+        rows = await thread_inventory(client, thread_id)
+    except Exception:
+        # The user may still have a conversation. Never infer a successful mount.
+        return None
+    if any(
+        not isinstance(row, dict) or not isinstance(row.get("name"), str)
+        for row in rows
+    ):
+        return None
+    servers = [row for row in rows if row["name"] == "sunmoon_capabilities"]
+    if len(servers) != 1:
+        return None
+    server = servers[0]
+    tools = server.get("tools")
+    if (
+        server.get("toolsError")
+        or server.get("runtimeStatus") not in (None, "connected")
+        or not isinstance(tools, dict)
+    ):
+        return None
+    seen = set()
+    allowed = set(configured)
+    for entry in tools.values():
+        name = entry.get("name") if isinstance(entry, dict) else None
+        if not isinstance(name, str) or name not in allowed or name in seen:
+            return None
+        seen.add(name)
+    return sorted(seen)
 
 
 def verify_probe_inventory(rows):

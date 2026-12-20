@@ -350,7 +350,9 @@ async def test_owner_approval_and_no_replay_after_dispatch(db, monkeypatch, mode
             OWNER,
             sid,
             SelectionPut(
-                revision=selected["revision"], tools=[key], purpose="Check delivery"
+                revision=selected["revision"],
+                tool_revisions={key: installed["revision"]},
+                purpose="Check delivery",
             ),
         )
         runtime = await svc.prepare(OWNER, sid)

@@ -578,7 +578,7 @@ class CapabilityRepositoryMixin(
         return row(r) if r else None
 
     async def capability_runtime_event(
-        self, session_id, scope, turn_id, *, started, aborted=False
+        self, session_id, scope, turn_id, *, started, aborted=False, inventory=None
     ):
         # Late events must never overwrite a newer preparation's token or scope.
         patch = (
@@ -586,6 +586,8 @@ class CapabilityRepositoryMixin(
             if started
             else {"status": "completed", "aborted": aborted}
         )
+        if started and inventory is not None:
+            patch["mounted"] = inventory
         condition = (
             "runtime->>'status'='prepared' AND runtime->>'scope_id'=:scope"
             if started
@@ -760,6 +762,30 @@ class CapabilityRepositoryMixin(
             ),
         )
         return saved is not None
+
+    async def turn_operation_records(self, owner, session_id, thread, turn, generation):
+        """Counts include pending decisions. Only the actual receipt proves the result."""
+        rows = await self.session.execute(
+            text("""SELECT c.connection_id, c.detail#>>'{tool,name}' AS name,
+                    c.detail->>'revision' AS revision, count(*) AS records,
+                    (array_agg(c.id ORDER BY c.created_at DESC,c.id DESC))[1] AS latest
+                FROM workbench_calls c
+                WHERE c.origin='managed' AND c.kind='tool' AND c.owner_actor_id=:owner
+                  AND c.session_id=:sid AND c.connection_id IS NOT NULL
+                  AND c.detail->>'runtime'=:generation
+                  AND c.detail#>>'{invocation,thread_id}'=:thread
+                  AND c.detail#>>'{invocation,turn_id}'=:turn
+                  AND c.detail#>>'{invocation,server}'='sunmoon_capabilities'
+                GROUP BY 1,2,3"""),
+            {
+                "owner": owner,
+                "sid": session_id,
+                "thread": thread,
+                "turn": turn,
+                "generation": generation,
+            },
+        )
+        return [dict(r) for r in rows.mappings()]
 
     async def capability_calls(self, owner, session_id, call_id=None):
         await self.get_session(session_id, owner_actor_id=owner)

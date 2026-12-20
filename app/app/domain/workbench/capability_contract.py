@@ -286,6 +286,20 @@ class MethodContext(Strict):
     delegation_options: list[DelegationOption] = Field(default_factory=list)
 
 
+class TurnOperation(Strict):
+    connection_id: UUID
+    revision: int
+    name: str
+    state: Literal["available", "closed", "blocked", "missing", "unverified"]
+    records: int | None = Field(ge=0)
+    latest: UUID | None
+
+
+class TurnOperations(Strict):
+    turn_id: str
+    operations: list[TurnOperation]
+
+
 class Selection(Strict):
     session_id: UUID
     method: MethodContext | None
@@ -298,7 +312,8 @@ class Selection(Strict):
     skill_revisions: dict[str, int]
     purpose: str
     editable: bool
-    applied_revision: int | None
+    prepared_revision: int | None
+    turn: TurnOperations | None
     preparation: str
     issues: list[Issue]
     tool_limit: int = Field(gt=0)

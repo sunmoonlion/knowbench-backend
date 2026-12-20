@@ -43,7 +43,9 @@ async def original(
                     sid,
                     SelectionPut(
                         revision=current["revision"],
-                        tools=[tool_key(asset["id"], "send")],
+                        tool_revisions={
+                            tool_key(asset["id"], "send"): asset["revision"]
+                        },
                         purpose="Office only",
                     ),
                 )
@@ -282,7 +284,9 @@ async def test_operation_confirmation_never_substitutes_another_account(db, case
                     SelectionPut(
                         revision=item["revision"],
                         purpose="other tab",
-                        tools=[item["options"][1]["key"]],
+                        tool_revisions={
+                            item["options"][1]["key"]: item["options"][1]["revision"]
+                        },
                     ),
                 )
             assert (await http.post(url, json=pick)).status_code == 409
@@ -371,6 +375,14 @@ async def test_runner_loads_only_the_new_operation_without_restarting_the_thread
 
     class Host(FakeAppServer):
         async def handle(self, ws, msg):
+            if msg["method"] == "mcpServerStatus/list":
+                assert msg["params"]["threadId"] == "thread"
+                tool = {"name": item["options"][0]["key"]}
+                server = {"name": "sunmoon_capabilities", "tools": {"slot": tool}}
+                await ws.send(
+                    json.dumps({"id": msg["id"], "result": {"data": [server]}})
+                )
+                return
             if case == "preparation_failed" and msg["method"] == "thread/read":
                 await ws.send(
                     json.dumps(
@@ -451,6 +463,11 @@ async def test_runner_loads_only_the_new_operation_without_restarting_the_thread
                     assert view and list(view["runtime"]["tools"]) == [
                         item["options"][0]["key"]
                     ]
+                    if case == "delivered":
+                        assert view["runtime"]["mounted"] == {
+                            "thread_id": "thread",
+                            "names": [item["options"][0]["key"]],
+                        }
                     assert view["runtime"]["purpose"] == "Notify one customer"
                     assert list(view["runtime"]["helper_digests"]) == ["action_result"]
                     assert [

@@ -135,7 +135,8 @@
     },
     "purpose": "Notify reader",
     "editable": true,
-    "applied_revision": null,
+    "prepared_revision": null,
+    "turn": null,
     "preparation": "not_prepared",
     "issues": [],
     "tool_limit": 50,
@@ -1284,7 +1285,8 @@
     },
     "purpose": "Notify reader",
     "editable": true,
-    "applied_revision": null,
+    "prepared_revision": null,
+    "turn": null,
     "preparation": "not_prepared",
     "issues": [],
     "tool_limit": 50,
@@ -1401,7 +1403,7 @@
   },
   "FormalModelSelectionPut": {
     "revision": 1,
-    "tools": [],
+    "tool_revisions": {},
     "skill_revisions": {},
     "formal_methods": [
       {
@@ -1676,7 +1678,8 @@
     },
     "purpose": "Notify reader",
     "editable": true,
-    "applied_revision": null,
+    "prepared_revision": null,
+    "turn": null,
     "preparation": "not_prepared",
     "issues": [],
     "tool_limit": 50,

@@ -295,7 +295,9 @@ async def test_device_approval_controls_and_recovery(db, monkeypatch, mode):
             OWNER,
             sid,
             SelectionPut(
-                revision=selected["revision"], tools=[key], purpose="Check delivery"
+                revision=selected["revision"],
+                tool_revisions={key: installed["revision"]},
+                purpose="Check delivery",
             ),
         )
         runtime = await svc.prepare(OWNER, sid)
