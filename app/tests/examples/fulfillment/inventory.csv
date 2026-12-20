@@ -1,0 +1,8 @@
+inventory,DEMO-12,2026-12-20,6
+sku,warehouse,available
+P,EAST,1
+P,WEST,2
+Q,EAST,2
+Q,WEST,5
+R,WEST,3
+T,EAST,0

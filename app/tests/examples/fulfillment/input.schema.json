@@ -1,0 +1,51 @@
+{
+  "type": "object",
+  "properties": {
+    "batch": {
+      "type": "string",
+      "pattern": "^[A-Z0-9-]{1,32}$"
+    },
+    "as_of": {
+      "type": "string",
+      "format": "date"
+    },
+    "tables": {
+      "type": "object",
+      "properties": {
+        "orders": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24000
+        },
+        "inventory": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24000
+        },
+        "shipments": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24000
+        },
+        "returns": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24000
+        }
+      },
+      "required": [
+        "orders",
+        "inventory",
+        "shipments",
+        "returns"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "batch",
+    "as_of",
+    "tables"
+  ],
+  "additionalProperties": false
+}

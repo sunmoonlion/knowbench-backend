@@ -1,0 +1,118 @@
+{
+  "batch": "DEMO-12",
+  "as_of": "2026-12-20",
+  "summary": {
+    "orders": 8,
+    "verified": 4,
+    "review": 4,
+    "net_signed": 10,
+    "in_transit": 2,
+    "unshipped": 6,
+    "shortage": 3,
+    "overdue": 3
+  },
+  "verified": [
+    {
+      "order": "A100",
+      "net_signed": 6,
+      "in_transit": 0,
+      "unshipped": 2,
+      "late_days": 2,
+      "allocation": {
+        "EAST": 1,
+        "WEST": 1
+      },
+      "shortage": 0,
+      "evidence": [
+        "orders/1",
+        "shipments/1",
+        "shipments/2",
+        "shipments/3",
+        "returns/1",
+        "inventory/1",
+        "inventory/2"
+      ]
+    },
+    {
+      "order": "A101",
+      "net_signed": 0,
+      "in_transit": 2,
+      "unshipped": 4,
+      "late_days": 1,
+      "allocation": {
+        "WEST": 1
+      },
+      "shortage": 3,
+      "evidence": [
+        "orders/2",
+        "shipments/4",
+        "inventory/1",
+        "inventory/2"
+      ]
+    },
+    {
+      "order": "A102",
+      "net_signed": 1,
+      "in_transit": 0,
+      "unshipped": 0,
+      "late_days": 0,
+      "allocation": {},
+      "shortage": 0,
+      "evidence": [
+        "orders/3",
+        "shipments/5"
+      ]
+    },
+    {
+      "order": "A107",
+      "net_signed": 3,
+      "in_transit": 0,
+      "unshipped": 0,
+      "late_days": 2,
+      "allocation": {},
+      "shortage": 0,
+      "evidence": [
+        "orders/8",
+        "shipments/10"
+      ]
+    }
+  ],
+  "review": [
+    {
+      "order": "A103",
+      "reason": "签收状态待核",
+      "evidence": [
+        "orders/4",
+        "shipments/6"
+      ]
+    },
+    {
+      "order": "A104",
+      "reason": "同号发货记录冲突",
+      "evidence": [
+        "orders/5",
+        "shipments/7",
+        "shipments/8"
+      ]
+    },
+    {
+      "order": "A105",
+      "reason": "累计退货超过签收量",
+      "evidence": [
+        "orders/6",
+        "shipments/9",
+        "returns/2"
+      ]
+    },
+    {
+      "order": "A106",
+      "reason": "缺少该商品的库存快照",
+      "evidence": [
+        "orders/7"
+      ]
+    }
+  ],
+  "duplicates": [
+    "shipments/3"
+  ]
+}

@@ -1,0 +1,169 @@
+{
+  "type": "object",
+  "properties": {
+    "batch": {
+      "type": "string",
+      "pattern": "^[A-Z0-9-]{1,32}$"
+    },
+    "as_of": {
+      "type": "string",
+      "format": "date"
+    },
+    "summary": {
+      "type": "object",
+      "properties": {
+        "orders": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "verified": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "review": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "net_signed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "in_transit": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unshipped": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "shortage": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "overdue": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "orders",
+        "verified",
+        "review",
+        "net_signed",
+        "in_transit",
+        "unshipped",
+        "shortage",
+        "overdue"
+      ],
+      "additionalProperties": false
+    },
+    "verified": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "order": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "net_signed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "in_transit": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "unshipped": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "late_days": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "allocation": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "shortage": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^(orders|shipments|returns|inventory)/[1-9][0-9]*$"
+            },
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "order",
+          "net_signed",
+          "in_transit",
+          "unshipped",
+          "late_days",
+          "allocation",
+          "shortage",
+          "evidence"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "review": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "order": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^(orders|shipments|returns|inventory)/[1-9][0-9]*$"
+            },
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "order",
+          "reason",
+          "evidence"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "duplicates": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^(orders|shipments|returns|inventory)/[1-9][0-9]*$"
+      },
+      "uniqueItems": true
+    }
+  },
+  "required": [
+    "batch",
+    "as_of",
+    "summary",
+    "verified",
+    "review",
+    "duplicates"
+  ],
+  "additionalProperties": false
+}
