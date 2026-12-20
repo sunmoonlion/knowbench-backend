@@ -10,7 +10,11 @@ import pytest
 from program_control_fixture import command_for
 from sqlalchemy import text
 from test_formal_execution_db import approve, status
-from test_formal_script_execution_db import TARIFF, collect_script, script_setup
+from test_formal_script_execution_db import (
+    RecordedExecutor,
+    collect_script,
+    script_setup,
+)
 from test_registry_source_tasks_db import confirm, script_evidence, setup
 from test_workbench_ledger_db import OWNER
 from test_workbench_ledger_db import db as db
@@ -21,7 +25,6 @@ from app.domain.workbench.capabilities import ScriptNotProvisioned
 from app.domain.workbench.program_controls import ProgramTarget
 from app.domain.workbench.script_contract_generated import ScriptNotStarted
 from app.infrastructure.workbench.repository import WorkbenchRepository
-from app.infrastructure.workbench.skill_executor import SkillExecutor
 
 
 @pytest.mark.parametrize("formal", [False, True], ids=["direct", "formal"])
@@ -152,19 +155,9 @@ async def test_stop_receipts_are_scoped_to_the_attempt(db, outcome):
     not os.environ.get("SCRIPT_TEST_PROVISIONER_URL"), reason="requires isolated worker"
 )
 async def test_real_container_control_during_direct_execution(db):
-    executor = SkillExecutor(
-        os.environ["SCRIPT_TEST_PROVISIONER_URL"],
-        os.environ["SCRIPT_TEST_PROVISIONER_TOKEN"],
+    sid, req, factory, executor = await setup(
+        db, "script", "import time\ntime.sleep(25)", executor=RecordedExecutor()
     )
-    sid, req, service, _ = await setup(db, "script", "import time\ntime.sleep(25)")
-
-    def factory(repo):
-        svc = service(repo)
-        svc.operations.script_tariff = TARIFF.model_copy(
-            update={"provisioner_url": executor.url}
-        )
-        svc.script_executor = executor
-        return svc
 
     async with db() as session:
         repo = WorkbenchRepository(session)
@@ -199,6 +192,7 @@ async def test_real_container_control_during_direct_execution(db):
         )
         assert (await executor.status(OWNER, cid))["state"] == "absent"
         assert len(await repo.list_task_calls(OWNER, tid)) == 1
+        assert [str(run) for run in executor.calls] == [str(cid)]
         print(
             f"disable while running: {seconds} container seconds, {record.ledger_amount} on the root budget"
         )

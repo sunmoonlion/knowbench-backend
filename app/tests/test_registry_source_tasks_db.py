@@ -26,7 +26,16 @@ from app.domain.workbench.source_tasks import SourceTaskConfirmation, SourceTask
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
 
-async def setup(db, kind, script="print(1)", *, contract=None, arguments=None):
+async def setup(
+    db,
+    kind,
+    script="print(1)",
+    *,
+    contract=None,
+    arguments=None,
+    executor=None,
+    tariff=TARIFF,
+):
     _, sandbox, sid = await seed(db, kind="expert")
     async with db() as session:
         repo = WorkbenchRepository(session)
@@ -65,12 +74,13 @@ async def setup(db, kind, script="print(1)", *, contract=None, arguments=None):
         arguments=arguments if arguments is not None else {"to": "office"},
         budget_limit=Decimal(1),
     )
-    executor = Executor()
+    executor = executor or Executor()
+    quoted = tariff.model_copy(update={"provisioner_url": executor.url})
 
     def service(repo):
         svc = capability_service(repo)
         svc.script_executor = executor
-        svc.operations.script_tariff = TARIFF
+        svc.operations.script_tariff = quoted
         svc.instruction_service = partial(
             InstructionRequests.for_account,
             routes=(ROUTE,),
@@ -556,18 +566,13 @@ async def test_web_approval_and_changed_authority_between_prepare_and_input(db):
         assert again.json()["task_id"] == tid and not again.json()["created"]
 
 
-@pytest.mark.skipif(
-    not os.environ.get("SCRIPT_TEST_IMAGE_BASELINE"),
-    reason="set SCRIPT_TEST_IMAGE_BASELINE to the isolated Python 3.13 image ID",
-)
-@pytest.mark.parametrize(
-    "date_difference", [None, "file_script", "options", "file", "function", "stdin"]
-)
-async def test_registered_source_executes_in_real_worker(db, date_difference):
-    from script_worker_support import run_script_image
+DATE_ENTRYPOINTS = ("file_script", "options", "file", "function", "stdin")
+
+
+async def worker_sample(db, date_difference, *, executor=None, tariff=TARIFF):
     from test_formal_script_execution_db import SOURCE
     from test_program_contracts import DATE_DIFFERENCE_PROGRAM, date_difference_contract
-    from test_program_entrypoints import DATE_ENTRIES, mapped_contract
+    from test_program_entrypoints import DATE_ENTRIES, DATES, mapped_contract
 
     if date_difference:
         code, contract = DATE_DIFFERENCE_PROGRAM, date_difference_contract()
@@ -579,12 +584,29 @@ async def test_registered_source_executes_in_real_worker(db, date_difference):
             "script",
             code,
             contract=contract,
-            arguments={"start_date": "2026-12-01", "end_date": "2026-12-20"},
+            arguments=DATES.copy(),
+            executor=executor,
+            tariff=tariff,
         )
         expected = {"days": 19}
     else:
-        sid, req, service, executor = await setup(db, "script", SOURCE)
+        sid, req, service, executor = await setup(
+            db, "script", SOURCE, executor=executor, tariff=tariff
+        )
         expected = {"receipt": "office"}
+    return sid, req, service, executor, expected
+
+
+@pytest.mark.skipif(
+    not os.environ.get("SCRIPT_TEST_IMAGE_BASELINE"),
+    reason="set SCRIPT_TEST_IMAGE_BASELINE to the isolated Python 3.13 image ID",
+)
+@pytest.mark.parametrize("date_difference", [None, *DATE_ENTRYPOINTS])
+async def test_registered_source_executes_in_real_worker(db, date_difference):
+    from script_worker_support import run_script_image
+    from test_program_contracts import date_difference_contract
+
+    sid, req, service, executor, expected = await worker_sample(db, date_difference)
     # The worker returns the actual artifact. Only provisioning and the four
     # seconds of test metering come from the adapter.
 
@@ -639,6 +661,68 @@ async def test_registered_source_executes_in_real_worker(db, date_difference):
         assert len(executor.calls) == 1
         assert (
             sum(row["entry"] == "consume" for row in await repo.ledger_list(tid)) == 1
+        )
+
+
+@pytest.mark.skipif(
+    not os.environ.get("SCRIPT_TEST_PROVISIONER_URL"),
+    reason="requires an isolated script provisioner",
+)
+@pytest.mark.parametrize("entry", DATE_ENTRYPOINTS)
+async def test_date_program_with_provisioner(db, entry):
+    from test_formal_script_execution_db import (
+        RecordedExecutor,
+        check_script_charge,
+        collect_script,
+    )
+
+    sid, req, factory, executor, expected = await worker_sample(
+        db, entry, executor=RecordedExecutor()
+    )
+
+    async with db() as session:
+        svc = factory(WorkbenchRepository(session))
+        tid = await confirm(svc, sid, req)
+        await drive_script(svc, tid)
+
+    await collect_script(db, factory)
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        svc = factory(repo)
+        await drive_script(svc, tid)
+        await svc.reconcile_scripts()
+        await drive_script(svc, tid)
+        assert (await repo.get_task(tid))["state"] == "SUCCEEDED"
+        artifact = await repo.get_artifact(
+            task_id=tid, name="registry-result", version=1
+        )
+        assert artifact is not None and artifact["content"] == expected
+        [cid] = executor.calls
+        entries = await repo.script_budget_entries(cid)
+        charge = entries["consume"]
+        check_script_charge(charge)
+        usage = charge["script_evidence"]
+        assert usage["meter"]["run_id"] == str(cid)
+        assert str(charge["task_id"]) == str(tid)
+        assert (
+            entries["reserve"]["amount"]
+            == charge["amount"] + entries["release"]["amount"]
+        )
+        assert (
+            sum(row["entry"] == "consume" for row in await repo.ledger_list(tid)) == 1
+        )
+        record = await script_evidence(repo, tid)
+        assert record.operation_status == "succeeded"
+        assert record.ledger_currency == "CNY"
+        assert record.ledger_amount is not None
+        assert Decimal(record.ledger_amount) == charge["amount"]
+        assert not any(
+            value in record.model_dump_json()
+            for value in ("result.json", "2026-12-01", "start_date")
+        )
+        assert (await executor.status(OWNER, cid))["state"] == "absent"
+        print(
+            f"{entry} {str(cid)[:8]} {usage['meter']['job_uid'][:8]} {usage['seconds']}s {charge['amount']} CNY"
         )
 
 

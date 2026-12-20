@@ -1,6 +1,8 @@
 """Exercise the real approval, durable funding gate and original script receipt."""
 
+import os
 from datetime import UTC, datetime
+from decimal import Decimal
 from uuid import uuid4
 
 import pytest
@@ -67,6 +69,55 @@ async def test_before_dispatch_and_restart(db, monkeypatch):
             dict(owner=scripts.OWNER),
         )
     await scripts.approve(db, req, factory, pending)
+    await verify_lost_hold(db, factory, executor, cid)
+
+
+@pytest.mark.skipif(
+    not os.environ.get("SCRIPT_TEST_PROVISIONER_URL"),
+    reason="requires an isolated script provisioner",
+)
+async def test_program_reconciles_original_hold_before_real_delivery(db):
+    from test_registry_source_tasks_db import confirm, worker_sample
+
+    from app.application.workbench.source_tasks import drive_script
+
+    sid, req, factory, executor, expected = await worker_sample(
+        db,
+        "function",
+        executor=scripts.RecordedExecutor(),
+        tariff=scripts.TARIFF.model_copy(update={"payment": "simulation"}),
+    )
+    async with db() as session, session.begin():
+        await session.execute(
+            text("""
+            INSERT INTO auth_user(id,issuer,subject,surface,organization,active)
+            VALUES (:owner,'test','author','web','test',true)
+        """),
+            dict(owner=scripts.OWNER),
+        )
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        svc = factory(repo)
+        tid = await confirm(svc, sid, req)
+        await drive_script(svc, tid)
+        task = await repo.get_task(tid)
+        attempt = await repo.get_attempt(str(task["active_attempt_id"]))
+        cid = str(attempt["refs"]["capability_call_id"])
+        assert set(await repo.script_budget_entries(cid)) == {"reserve"}
+
+    await verify_lost_hold(db, factory, executor, cid)
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        await drive_script(factory(repo), tid)
+        assert (await repo.get_task(tid))["state"] == "SUCCEEDED"
+        artifact = await repo.get_artifact(
+            task_id=tid, name="registry-result", version=1
+        )
+        assert artifact is not None and artifact["content"] == expected
+        assert (await executor.status(scripts.OWNER, cid))["state"] == "absent"
+
+
+async def verify_lost_hold(db, factory, executor, cid):
     assert not executor.calls
     client = Receiver()
     assert await reconcile(HoldQueue(db), client)
@@ -81,7 +132,7 @@ async def test_before_dispatch_and_restart(db, monkeypatch):
     for _ in range(2):
         async with db() as s:
             await factory(WorkbenchRepository(s)).dispatch_approved(scripts.OWNER, cid)
-    assert executor.calls == [cid]
+    assert [str(run) for run in executor.calls] == [str(cid)]
     await scripts.collect_script(db, factory)
     assert not await reconcile(HoldQueue(db), client)
     assert await deliver(UsageQueue(db), client)
@@ -92,11 +143,16 @@ async def test_before_dispatch_and_restart(db, monkeypatch):
         assert row.state == "spent" and row.next_check is None
         assert row.reservation == client.hold
         assert str(row.amount) == client.amount
+        assert str(row.reference) == str(cid)
+        charge = (await WorkbenchRepository(s).script_budget_entries(cid))["consume"]
+        scripts.check_script_charge(charge)
+        assert Decimal(row.amount) == charge["amount"]
+    assert not await deliver(UsageQueue(db), client)
+    assert not await reconcile(HoldQueue(db), client)
 
 
 async def test_original_quote_can_be_read_and_rated_but_cannot_make_another_hold(db):
     from datetime import timedelta
-    from decimal import Decimal
 
     from app.application.workbench.script_budget import reserve
     from app.domain.workbench.errors import IdempotencyConflict
