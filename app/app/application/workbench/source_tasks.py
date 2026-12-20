@@ -19,7 +19,11 @@ from app.domain.workbench.errors import IdempotencyConflict, WorkbenchError
 from app.domain.workbench.models import HandoverRequest
 from app.domain.workbench.registry_sources import RegisteredSource, SourceRevision
 from app.domain.workbench.skill_execution import method_script_outputs
-from app.domain.workbench.source_tasks import SourceTask, script_input
+from app.domain.workbench.source_tasks import (
+    SourceTask,
+    script_input,
+    validate_program_environment,
+)
 from app.domain.workbench.states import (
     ATTEMPT_TERMINAL,
     TASK_TERMINAL,
@@ -196,6 +200,7 @@ async def finish_script(repo, task, attempt, call):
     outputs = None
     if call["status"] == "succeeded":
         try:
+            validate_program_environment(result, SourceTask.load(task).source)
             outputs = method_script_outputs(result)
             contract = SourceTask.load(task).source.program_contract
             if contract is None:

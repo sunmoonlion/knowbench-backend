@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 from datetime import datetime
 from pathlib import PurePosixPath
 from typing import Annotated, Literal
@@ -95,12 +96,35 @@ class InputFile(ScriptFile):
     path: InputName
 
 
+class ScriptEnvironment(Strict):
+    """A runtime request must name the interpreter image baked into this executor."""
+
+    runtime: Literal["python"]
+    version: Literal["3.13", "3.13.0"]
+    dependencies: list[str] = Field(default_factory=list, max_length=64)
+
+    @model_validator(mode="after")
+    def supported_runtime(self):
+        if self.dependencies:
+            raise ValueError("The isolated executor has no approved Python dependencies")
+        return self
+
+
+class ResolvedScriptEnvironment(Strict):
+    runtime: Literal["python"]
+    version: str
+    dependencies: list[str]
+    fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
 class ScriptFrame(Strict):
     sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     size: int = Field(ge=1, le=MAX_FRAME_BYTES, strict=True)
+    environment_fingerprint: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
 
 class ScriptExecution(ScriptCommand):
+    environment: ScriptEnvironment | None = None
     inputs: list[InputFile] = Field(default_factory=list, max_length=8)
     files: list[ScriptFile] = Field(min_length=1, max_length=256)
 
@@ -119,6 +143,8 @@ class ScriptExecution(ScriptCommand):
             or ("SKILL.md" not in paths and paths != {self.path})
         ):
             raise ValueError("Duplicate paths or incomplete Skill package")
+        if self.environment is not None and PurePosixPath(self.path).suffix != ".py":
+            raise ValueError("A declared Python environment requires a Python entrypoint")
         if (
             sum(len(base64.b64decode(f.data_base64)) for f in self.files)
             > 4 * 1024 * 1024
@@ -132,7 +158,21 @@ class ScriptExecution(ScriptCommand):
 
 def execution_frame(body: ScriptExecution) -> tuple[ScriptFrame, bytes]:
     raw = body.model_dump_json().encode()
-    return ScriptFrame(sha256=hashlib.sha256(raw).hexdigest(), size=len(raw)), raw
+    environment_fingerprint = None
+    if body.environment is not None:
+        descriptor = {
+            "runtime": body.environment.runtime,
+            "version": body.environment.version.removesuffix(".0"),
+            "dependencies": body.environment.dependencies,
+        }
+        environment_fingerprint = hashlib.sha256(
+            json.dumps(descriptor, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+    return ScriptFrame(
+        sha256=hashlib.sha256(raw).hexdigest(),
+        size=len(raw),
+        environment_fingerprint=environment_fingerprint,
+    ), raw
 
 
 class ScriptArtifact(ScriptFile):
@@ -147,6 +187,7 @@ class ScriptResult(Strict):
     output_truncated: bool
     artifacts: list[ScriptArtifact] = Field(default_factory=list, max_length=32)
     artifact_error: str | None = None
+    environment: ResolvedScriptEnvironment | None = None
 
 
 class ScriptStatus(Strict):

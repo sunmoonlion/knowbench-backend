@@ -208,6 +208,9 @@ async def _collect(svc, call):
             outputs = method_script_outputs(receipt["result"])
             if revision.program_contract is None:
                 raise CapabilityError("Registered program contract is unavailable")
+            from app.domain.workbench.source_tasks import validate_program_environment
+
+            validate_program_environment(receipt["result"], revision)
             Draft202012Validator(
                 revision.program_contract.output_schema,
                 format_checker=FormatChecker(),

@@ -14,7 +14,11 @@ from pydantic import ValidationError
 from app.domain.workbench.registry_sources import RegisteredSource, SourceDraft
 from app.domain.workbench.script_contract_generated import ScriptExecution
 from app.domain.workbench.skill_execution import method_script_outputs
-from app.domain.workbench.source_tasks import script_input
+from app.domain.workbench.source_tasks import (
+    program_environment_fingerprint,
+    script_input,
+    validate_program_environment,
+)
 
 DATE_DIFFERENCE_PROGRAM = '''import json, os
 from datetime import date
@@ -62,6 +66,7 @@ def test_date_difference_request_frame_pins_typed_inputs_and_entrypoint():
     arguments = {"start_date": "2026-12-01", "end_date": "2026-12-20"}
     request = script_input(source, DATE_DIFFERENCE_PROGRAM, arguments)
     assert request["path"] == "date_difference.py"
+    assert request["environment"] == date_difference_contract()["environment"]
     assert request["inputs"][0]["path"] == "arguments.json"
     assert __import__("base64").b64decode(request["inputs"][0]["data_base64"]) == (
         b'{"end_date": "2026-12-20", "start_date": "2026-12-01"}'
@@ -84,7 +89,27 @@ def test_date_difference_request_frame_pins_typed_inputs_and_entrypoint():
     assert formal_request == request
 
 
-def test_date_difference_program_runs_and_returns_the_declared_output():
+def test_program_receipt_must_match_the_pinned_runtime_fingerprint():
+    source = RegisteredSource(
+        source_id=uuid4(), version=1, kind="script", name="Date difference",
+        digest="sha256:" + "c" * 64, program_contract=date_difference_contract(),
+    )
+    environment = source.program_contract.environment
+    receipt = {
+        "environment": {
+            "runtime": "python",
+            "version": "3.13.14",
+            "dependencies": [],
+            "fingerprint": program_environment_fingerprint(environment),
+        }
+    }
+    validate_program_environment(receipt, source)
+    receipt["environment"]["fingerprint"] = "f" * 64
+    with pytest.raises(ValueError, match="pinned program environment"):
+        validate_program_environment(receipt, source)
+
+
+def test_date_difference_program_reports_only_the_runtime_it_actually_gets():
     import importlib.util
 
     provider = Path(__file__).parents[4] / "sunmoonun/infrastructure/build/component-images/sandbox-platform/image/skill_execute.py"
@@ -102,8 +127,20 @@ def test_date_difference_program_runs_and_returns_the_declared_output():
             {"start_date": "2026-12-01", "end_date": "2026-12-20"},
         )
     )
+    if __import__("sys").version_info[:2] != (3, 13):
+        with tempfile.TemporaryDirectory() as directory:
+            with pytest.raises(ValueError, match="declared program environment"):
+                module.execute(
+                    request.model_dump(mode="json"), Path(directory) / "package"
+                )
+        return
     with tempfile.TemporaryDirectory() as directory:
         result = module.execute(request.model_dump(mode="json"), Path(directory) / "package")
+    environment = result["environment"]
+    assert environment["runtime"] == "python"
+    assert environment["version"].startswith("3.13.")
+    assert environment["dependencies"] == []
+    assert len(environment["fingerprint"]) == 64
     outputs = method_script_outputs(result)
     Draft202012Validator(source.program_contract.output_schema).validate(outputs)
     assert json.loads(base64.b64decode(result["artifacts"][0]["data_base64"])) == {"days": 19}

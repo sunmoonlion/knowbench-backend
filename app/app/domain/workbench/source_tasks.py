@@ -115,10 +115,41 @@ def script_input(source, content, arguments):
     return ScriptExecution.model_validate(
         {
             "path": entry,
+            "environment": environment.model_dump(mode="json"),
             "files": [file(entry, content.encode())],
             "inputs": [file("arguments.json", values)],
         }
     ).model_dump(mode="json")
+
+
+def program_environment_fingerprint(environment):
+    descriptor = {
+        "runtime": environment.runtime,
+        "version": environment.version.removesuffix(".0"),
+        "dependencies": environment.dependencies,
+    }
+    return hashlib.sha256(
+        json.dumps(descriptor, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def validate_program_environment(receipt, source):
+    if source.program_contract is None:
+        raise ValueError("Program contract is unavailable")
+    expected = source.program_contract.environment
+    actual = (receipt or {}).get("environment")
+    if not isinstance(actual, dict):
+        raise ValueError("Execution receipt has no resolved program environment")
+    actual_version = actual.get("version")
+    if (
+        actual.get("runtime") != expected.runtime
+        or not isinstance(actual_version, str)
+        or ".".join(actual_version.split(".")[:2])
+        != expected.version.removesuffix(".0")
+        or actual.get("dependencies") != expected.dependencies
+        or actual.get("fingerprint") != program_environment_fingerprint(expected)
+    ):
+        raise ValueError("Execution receipt does not match the pinned program environment")
 
 
 def instruction_input(content, arguments):
