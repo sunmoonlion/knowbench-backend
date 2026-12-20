@@ -21,7 +21,11 @@ from app.application.workbench.instruction_evidence import (
     settled_instruction_model,
 )
 from app.application.workbench.review_route_evidence import isolated, review_route
-from app.application.workbench.script_budget import cost_proof
+from app.application.workbench.script_usage import (
+    MeterReading,
+    ScriptUsage,
+    script_reading,
+)
 from app.application.workbench.usage_reporting import BillingReceipt, verified_receipt
 from app.domain.workbench.ai_roles import (
     INTERACTOR,
@@ -34,7 +38,6 @@ from app.domain.workbench.errors import NotFound, StaleStateVersion, WorkbenchEr
 from app.domain.workbench.instruction_requests import receipt_reused
 from app.domain.workbench.operation_evidence import OperationStatus, operation_evidence
 from app.domain.workbench.review_routes import Identifier, RouteKey
-from app.domain.workbench.source_tasks import PACK_SOURCE, SourceTask
 
 _ACTIONS = {"command", "file_change", "permissions", "web_search", "question", "tool"}
 _IDENTIFIER = TypeAdapter(Identifier)
@@ -58,6 +61,9 @@ class ExecutionEvidence(BaseModel):
     model_source: Literal["executor", "provider", "conflict"] | None = None
     calls: dict[str, int] | None = None
     operation_status: OperationStatus | None = None
+    script_usage: ScriptUsage | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     reported_tokens: int | None = None
     ledger_amount: str | None = None
     ledger_currency: str | None = None
@@ -204,9 +210,8 @@ async def _conversation(
     observe(result, observations, source["thread_id"])
 
 
-async def _attempt_debit(
-    repo: WorkbenchStore,
-    task: dict,
+def _attempt_debit(
+    meter: MeterReading | None,
     attempt: dict,
     call: dict | None,
     entries: list[dict],
@@ -236,34 +241,10 @@ async def _attempt_debit(
                 not in (["consume", "reserve"], ["consume", "release", "reserve"])
             ):
                 return None
-            if task["pack_source"] == PACK_SOURCE:
-                subject = {"script_quote": SourceTask.load(task).quote}
-            elif (
-                call.get("interaction_id")
-                and call["detail"]["execution_kind"] == "formal_script"
-            ):
-                interaction = await repo.get_interaction(
-                    str(call["interaction_id"]),
-                    owner_actor_id=str(task["owner_actor_id"]),
-                )
-                if (
-                    str(interaction["session_id"]) != str(task["session_id"])
-                    or str(interaction["task_id"]) != str(task["id"])
-                    or str(interaction["attempt_id"]) != str(attempt["id"])
-                    or interaction["kind"] != "tool_approval"
-                    or interaction["subject_digest"] != call["digest"]
-                ):
-                    return None
-                subject = interaction["prompt"]["subject"]
-            else:
-                return None
-            proof = await cost_proof(repo, call, subject)
             charge = next(e for e in metered if e["entry"] == "consume")
-            if proof["quote"]["currency"] != task["budget"]["currency"] or charge[
-                "amount"
-            ] != Decimal(proof["amount"]):
+            if not meter or meter.debit is None or charge["amount"] != meter.debit:
                 return None
-            total += charge["amount"]
+            total += meter.debit
         return total if total.is_finite() and total >= 0 else None
     except (
         WorkbenchError,
@@ -464,9 +445,11 @@ async def _attempt(
         call = await repo.attempt_operation(owner, task_id, attempt_id)
         proof = operation_evidence(task, attempt, call)
         result.operation_status = proof.status if proof else None
-    total = await _attempt_debit(
-        repo, task, attempt, call if result.operation_status else None, entries
-    )
+    checked = call if result.operation_status else None
+    meter = await script_reading(repo, task, attempt, checked)
+    if meter:
+        result.script_usage = meter.usage
+    total = _attempt_debit(meter, attempt, checked, entries)
     if total is not None:
         result.ledger_amount = format(total, "f")
         result.ledger_currency = task["budget"]["currency"]

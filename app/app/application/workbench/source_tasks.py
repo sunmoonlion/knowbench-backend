@@ -8,7 +8,7 @@ from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 from app.application.workbench.formal_orchestration_execution import save_step_output
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.program_environment_requests import pinned_image
-from app.application.workbench.script_budget import reserve, settle
+from app.application.workbench.script_budget import reserve
 from app.domain.workbench.ai_roles import NO_AI
 from app.domain.workbench.capabilities import (
     CapabilityError,
@@ -352,28 +352,17 @@ async def dispatch_script(svc, owner, peek):
             await check_script_call(svc, owner, current)
         await svc.script_executor.start(owner, cid, payload)
     except Exception as exc:
-        if not prepared or isinstance(exc, ScriptNotProvisioned):
-            async with repo.transaction():
-                await settle(
-                    repo,
-                    owner,
-                    cid,
-                    amount=Decimal(0),
-                    evidence={
-                        "run_id": cid,
-                        "stage": getattr(exc, "stage", "before_provisioning"),
-                    },
-                )
-                await repo.update_call(
-                    owner,
-                    cid,
-                    "failed",
-                    {
-                        **intent,
-                        "result": {"isError": True, "message": "Script did not start"},
-                    },
-                )
-        else:
-            from app.application.workbench.formal_script_execution import request_stop
+        from app.application.workbench.formal_script_execution import (
+            fail_unstarted,
+            request_stop,
+        )
 
+        if not prepared or isinstance(exc, ScriptNotProvisioned):
+            stage = (
+                exc.stage
+                if isinstance(exc, ScriptNotProvisioned)
+                else "before_provisioning"
+            )
+            await fail_unstarted(svc, owner, call, stage)
+        else:
             await request_stop(svc, owner, call)

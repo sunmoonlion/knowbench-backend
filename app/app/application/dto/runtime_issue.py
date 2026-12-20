@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.application.dto.service_handoff import Category as Category
 from app.application.dto.service_handoff import Note
+from app.application.workbench.script_usage import ScriptUsage
 from app.domain.workbench.operation_evidence import OperationStatus
 from app.domain.workbench.program_controls import Intervention, ProgramImpact
 from app.domain.workbench.script_contract_generated import ExactPython
@@ -156,6 +157,7 @@ class ReportedProgram(Strict):
     entry: Literal["script_file"]
     result: Literal["not_sent", "unverified", "succeeded", "failed"]
     python: ExactPython | None
+    usage: ScriptUsage | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class InterventionPreview(Strict):

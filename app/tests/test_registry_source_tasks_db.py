@@ -505,9 +505,16 @@ async def test_web_approval_and_changed_authority_between_prepare_and_input(db):
             calls = await service(repo).calls(OWNER, sid)
             from app.domain.workbench.capability_contract import Call
 
-            assert (
-                Call.model_validate(calls[0]).detail.execution_kind == "registry_script"
-            )
+            detail = Call.model_validate(calls[0]).detail
+            assert detail.execution_kind == "registry_script"
+            assert detail.source.version == 1
+            assert not {
+                "approval_token",
+                "tool",
+                "arguments",
+                "account_label",
+                "purpose",
+            }.intersection(detail.model_dump())
         events = await web.post(
             "/api/workbench/method-skill-center/usage/search", json={"task_id": tid}
         )

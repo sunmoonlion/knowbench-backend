@@ -1087,10 +1087,13 @@ async def test_stop_waits_for_usage_and_recovers_job_cleanup(db, missing):
     await approve(db, req, factory, action)
     final = executor.receipts[cid]
     executor.receipts[cid] = {"state": "running"}
+    executor.stop_metered = AsyncMock()
     async with db() as session:
         repo = WorkbenchRepository(session)
         svc = factory(repo)
         await svc.cancel_script(OWNER, cid)
+        await svc.cancel_script(OWNER, cid)
+        executor.stop_metered.assert_awaited_once_with(OWNER, cid)
         await svc.reconcile_scripts()
         assert (await repo.capability_call(OWNER, cid))["status"] == "dispatching"
         if missing:
@@ -1104,6 +1107,7 @@ async def test_stop_waits_for_usage_and_recovers_job_cleanup(db, missing):
         await factory(repo).reconcile_scripts()
         retained = await repo.capability_call(OWNER, cid)
         assert retained["status"] == ("unknown" if missing else "failed")
+        assert retained["detail"]["result"]["stop_requested"] is True
         assert retained["detail"]["script_cleanup_pending"]
         assert host_intent_digest(retained["detail"]) == retained["digest"]
         assert (

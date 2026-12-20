@@ -101,13 +101,39 @@ async def settle(repo, owner, call_id, *, amount, evidence):
         )
 
 
-def verify_proof(proof, call_id, quote):
-    from app.domain.workbench.script_contract_generated import ScriptContainerMeter
+def verify_proof(proof, call_id, quote, *, allow_unstarted=False):
+    from app.domain.workbench.script_contract_generated import (
+        ScriptContainerMeter,
+        ScriptNotStarted,
+    )
     from app.domain.workbench.script_pricing import rated_usage
 
     if not proof or proof["quote"] != quote:
         raise ValueError("Approved tariff and metering proof differ")
-    meter = ScriptContainerMeter.model_validate(proof["usage"]["meter"])
+    usage = proof["usage"]
+    if allow_unstarted and "stage" in usage:
+        if (
+            set(usage) != {"run_id", "stage"}
+            or str(usage["run_id"]) != str(call_id)
+            or usage["stage"]
+            not in {
+                "before_provisioning",
+                "environment_unavailable_before_creation",
+                "slot_occupied_before_creation",
+                "isolation_unavailable_before_creation",
+                "invalid_execution_before_creation",
+                "prepare_connection_not_established",
+            }
+            or Decimal(proof["amount"]) != 0
+        ):
+            raise ValueError("Invalid receipt for a script that never started")
+        return Decimal(0)
+    payload = usage["meter"]
+    meter = (
+        ScriptNotStarted.model_validate(payload)
+        if allow_unstarted and "reason" in payload
+        else ScriptContainerMeter.model_validate(payload)
+    )
     amount, usage = rated_usage(quote, call_id, meter)
     if proof["usage"] != usage or amount != Decimal(proof["amount"]):
         raise ValueError(
@@ -116,7 +142,7 @@ def verify_proof(proof, call_id, quote):
     return amount
 
 
-async def cost_proof(repo, call, subject):
+async def cost_proof(repo, call, subject, *, allow_unstarted=False):
     quote = call["detail"]["script_quote"]
     if subject.get("script_quote") != quote:
         raise ValueError("Approved price was not shown for this call")
@@ -132,6 +158,11 @@ async def cost_proof(repo, call, subject):
         raise ValueError("Script was charged to another task or attempt")
     release = rows.get("release", {}).get("amount", Decimal(0))
     if (
+        "release" in rows
+        and rows["release"]["script_evidence"] != charged["script_evidence"]
+    ):
+        raise ValueError("Release and debit have different metering evidence")
+    if (
         hold["amount"] != Decimal(quote["maximum"])
         or hold["amount"] != charged["amount"] + release
     ):
@@ -141,7 +172,7 @@ async def cost_proof(repo, call, subject):
         "amount": str(charged["amount"]),
         "usage": charged["script_evidence"],
     }
-    verify_proof(proof, call["id"], quote)
+    verify_proof(proof, call["id"], quote, allow_unstarted=allow_unstarted)
     return proof
 
 

@@ -14833,49 +14833,6 @@
       "RegistryScriptDetail": {
         "additionalProperties": false,
         "properties": {
-          "approval": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/ConnectorApproval"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
-          },
-          "connection_id": {
-            "title": "Connection Id",
-            "type": "null"
-          },
-          "revision": {
-            "title": "Revision",
-            "type": "integer"
-          },
-          "connection_name": {
-            "title": "Connection Name",
-            "type": "string"
-          },
-          "account_label": {
-            "title": "Account Label",
-            "type": "string"
-          },
-          "purpose": {
-            "title": "Purpose",
-            "type": "string"
-          },
-          "tool": {
-            "$ref": "#/$defs/Tool"
-          },
-          "arguments": {
-            "additionalProperties": true,
-            "title": "Arguments",
-            "type": "object"
-          },
-          "approval_token": {
-            "title": "Approval Token",
-            "type": "string"
-          },
           "result": {
             "default": null,
             "title": "Result"
@@ -14887,6 +14844,10 @@
           },
           "source_asset_id": {
             "title": "Source Asset Id",
+            "type": "null"
+          },
+          "connection_id": {
+            "title": "Connection Id",
             "type": "null"
           },
           "script_quote": {
@@ -14903,16 +14864,9 @@
           }
         },
         "required": [
-          "connection_id",
-          "revision",
-          "connection_name",
-          "account_label",
-          "purpose",
-          "tool",
-          "arguments",
-          "approval_token",
           "execution_kind",
           "source_asset_id",
+          "connection_id",
           "script_quote",
           "source",
           "approval_digest"
@@ -17672,49 +17626,6 @@
       "RegistryScriptDetail": {
         "additionalProperties": false,
         "properties": {
-          "approval": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/ConnectorApproval"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
-          },
-          "connection_id": {
-            "title": "Connection Id",
-            "type": "null"
-          },
-          "revision": {
-            "title": "Revision",
-            "type": "integer"
-          },
-          "connection_name": {
-            "title": "Connection Name",
-            "type": "string"
-          },
-          "account_label": {
-            "title": "Account Label",
-            "type": "string"
-          },
-          "purpose": {
-            "title": "Purpose",
-            "type": "string"
-          },
-          "tool": {
-            "$ref": "#/$defs/Tool"
-          },
-          "arguments": {
-            "additionalProperties": true,
-            "title": "Arguments",
-            "type": "object"
-          },
-          "approval_token": {
-            "title": "Approval Token",
-            "type": "string"
-          },
           "result": {
             "default": null,
             "title": "Result"
@@ -17726,6 +17637,10 @@
           },
           "source_asset_id": {
             "title": "Source Asset Id",
+            "type": "null"
+          },
+          "connection_id": {
+            "title": "Connection Id",
             "type": "null"
           },
           "script_quote": {
@@ -17742,16 +17657,9 @@
           }
         },
         "required": [
-          "connection_id",
-          "revision",
-          "connection_name",
-          "account_label",
-          "purpose",
-          "tool",
-          "arguments",
-          "approval_token",
           "execution_kind",
           "source_asset_id",
+          "connection_id",
           "script_quote",
           "source",
           "approval_digest"
@@ -20763,49 +20671,6 @@
       "RegistryScriptDetail": {
         "additionalProperties": false,
         "properties": {
-          "approval": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/ConnectorApproval"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
-          },
-          "connection_id": {
-            "title": "Connection Id",
-            "type": "null"
-          },
-          "revision": {
-            "title": "Revision",
-            "type": "integer"
-          },
-          "connection_name": {
-            "title": "Connection Name",
-            "type": "string"
-          },
-          "account_label": {
-            "title": "Account Label",
-            "type": "string"
-          },
-          "purpose": {
-            "title": "Purpose",
-            "type": "string"
-          },
-          "tool": {
-            "$ref": "#/$defs/Tool"
-          },
-          "arguments": {
-            "additionalProperties": true,
-            "title": "Arguments",
-            "type": "object"
-          },
-          "approval_token": {
-            "title": "Approval Token",
-            "type": "string"
-          },
           "result": {
             "default": null,
             "title": "Result"
@@ -20817,6 +20682,10 @@
           },
           "source_asset_id": {
             "title": "Source Asset Id",
+            "type": "null"
+          },
+          "connection_id": {
+            "title": "Connection Id",
             "type": "null"
           },
           "script_quote": {
@@ -20833,16 +20702,9 @@
           }
         },
         "required": [
-          "connection_id",
-          "revision",
-          "connection_name",
-          "account_label",
-          "purpose",
-          "tool",
-          "arguments",
-          "approval_token",
           "execution_kind",
           "source_asset_id",
+          "connection_id",
           "script_quote",
           "source",
           "approval_digest"
@@ -23520,49 +23382,6 @@
       "RegistryScriptDetail": {
         "additionalProperties": false,
         "properties": {
-          "approval": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/ConnectorApproval"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
-          },
-          "connection_id": {
-            "title": "Connection Id",
-            "type": "null"
-          },
-          "revision": {
-            "title": "Revision",
-            "type": "integer"
-          },
-          "connection_name": {
-            "title": "Connection Name",
-            "type": "string"
-          },
-          "account_label": {
-            "title": "Account Label",
-            "type": "string"
-          },
-          "purpose": {
-            "title": "Purpose",
-            "type": "string"
-          },
-          "tool": {
-            "$ref": "#/$defs/Tool"
-          },
-          "arguments": {
-            "additionalProperties": true,
-            "title": "Arguments",
-            "type": "object"
-          },
-          "approval_token": {
-            "title": "Approval Token",
-            "type": "string"
-          },
           "result": {
             "default": null,
             "title": "Result"
@@ -23574,6 +23393,10 @@
           },
           "source_asset_id": {
             "title": "Source Asset Id",
+            "type": "null"
+          },
+          "connection_id": {
+            "title": "Connection Id",
             "type": "null"
           },
           "script_quote": {
@@ -23590,16 +23413,9 @@
           }
         },
         "required": [
-          "connection_id",
-          "revision",
-          "connection_name",
-          "account_label",
-          "purpose",
-          "tool",
-          "arguments",
-          "approval_token",
           "execution_kind",
           "source_asset_id",
+          "connection_id",
           "script_quote",
           "source",
           "approval_digest"

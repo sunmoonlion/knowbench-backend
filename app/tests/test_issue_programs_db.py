@@ -98,6 +98,21 @@ async def test_lookup_stays_on_shared_v2_without_reading_contents(db, monkeypatc
             assert private not in data.model_dump_json()
         assert data.execution.program.version == 2
         assert data.execution.program.result == "succeeded"
+        usage = data.execution.program.usage
+        assert (
+            usage
+            and usage.seconds == "4"
+            and usage.container == "ended"
+            and not usage.stop_requested
+        )
+        for private in (
+            "job_uid",
+            "pod_uid",
+            "container_id",
+            "0.040000",
+            "tariff_digest",
+        ):
+            assert private not in data.model_dump_json()
         assert data.program_check.receipt == data.execution.program
         return data.program_check.access
 
@@ -135,6 +150,12 @@ async def test_recheck_rejects_incomplete_scope_and_conflicting_result(db, monke
         )
         assert await check_reported_program(session, report) is None
         report.closed_at = None
+        # A historical report with a narrower preview cannot gain new shares.
+        shared = facts["execution"]["program"]
+        usage = shared.pop("usage")
+        limited = await check_reported_program(session, report)
+        assert limited and "usage" not in limited.receipt.model_dump()
+        shared["usage"] = usage
         original = facts["program_scope"]
         for invalid in (
             None,

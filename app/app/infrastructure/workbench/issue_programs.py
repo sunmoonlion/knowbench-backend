@@ -8,6 +8,7 @@ from app.application.dto.runtime_issue import ProgramCheck, ReportedProgram
 from app.application.workbench import program_interventions
 from app.application.workbench.formal_methods import FormalMethods
 from app.application.workbench.program_environment_requests import selected_image
+from app.application.workbench.script_usage import script_reading
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import WorkbenchError
 from app.domain.workbench.formal_execution import host_snapshot
@@ -134,6 +135,7 @@ async def observe_program(db, actor, task_id, attempt_id, *, expected_status=Non
             details.get("result"),
             (image or program_baseline()).fingerprint(),
         )
+        reading = await script_reading(repo, task, attempt, call)
         receipt = ReportedProgram(
             call_id=UUID(str(call["id"])),
             version=target.version,
@@ -141,6 +143,7 @@ async def observe_program(db, actor, task_id, attempt_id, *, expected_status=Non
             entry="script_file",
             result=result,
             python=python,
+            usage=reading.usage if reading else None,
         )
         # A late receipt may change the outcome, never the original binding.
         binding = digest(
@@ -189,6 +192,10 @@ async def reported_program(db, issue):
             for field in ("call_id", "origin", "version", "entry")
         ):
             return None
+        # Consent for a previous report covers exactly the fields shared in
+        # its preview, even when the current service can prove more.
+        if original.usage is None:
+            observed.receipt.usage = None
         return observed
     except (TypeError, ValueError, KeyError, WorkbenchError):
         return None

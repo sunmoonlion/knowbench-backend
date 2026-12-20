@@ -374,7 +374,8 @@ class DirectInstructionDetail(FormalInstructionDetail):
     registered_source: FormalMethodSource
 
 
-class RegistryScriptDetail(CommonCallDetail):
+class RegistryScriptDetail(Strict):
+    result: Any = None
     execution_kind: Literal["registry_script"]
     source_asset_id: None
     connection_id: None

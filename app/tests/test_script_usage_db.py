@@ -1,0 +1,204 @@
+"""Stop requests, meter receipts and business results have independent lifetimes."""
+
+import asyncio
+import os
+from decimal import Decimal
+from unittest.mock import AsyncMock
+from uuid import uuid4
+
+import pytest
+from program_control_fixture import command_for
+from sqlalchemy import text
+from test_formal_execution_db import approve, status
+from test_formal_script_execution_db import TARIFF, collect_script, script_setup
+from test_registry_source_tasks_db import confirm, script_evidence, setup
+from test_workbench_ledger_db import OWNER
+from test_workbench_ledger_db import db as db
+
+from app.application.workbench import program_controls as controls
+from app.application.workbench.source_tasks import drive_script
+from app.domain.workbench.capabilities import ScriptNotProvisioned
+from app.domain.workbench.program_controls import ProgramTarget
+from app.domain.workbench.script_contract_generated import ScriptNotStarted
+from app.infrastructure.workbench.repository import WorkbenchRepository
+from app.infrastructure.workbench.skill_executor import SkillExecutor
+
+
+@pytest.mark.parametrize("formal", [False, True], ids=["direct", "formal"])
+@pytest.mark.parametrize("failure", ["unstarted", "lost_prepare", "prepared"])
+async def test_stop_during_prepare(db, formal, failure):
+    if formal:
+        req, factory, conductor, executor = await script_setup(db)
+        await conductor.advance(str(req.run_id))
+        action = await status(db, req, factory)
+    else:
+        sid, req, factory, executor = await setup(db, "script")
+
+    async def interrupt(owner, run, body):
+        async with db() as other:
+            await factory(WorkbenchRepository(other)).cancel_script(owner, run)
+        if failure == "unstarted":
+            raise ScriptNotProvisioned("slot_occupied_before_creation", "Slot occupied")
+        if failure == "lost_prepare":
+            raise TimeoutError()
+
+    executor.prepare = interrupt
+    executor.stop_metered = AsyncMock()
+    if formal:
+        await approve(db, req, factory, action)
+    else:
+        async with db() as session:
+            svc = factory(WorkbenchRepository(session))
+            tid = await confirm(svc, sid, req)
+            await drive_script(svc, tid)
+    executor.stop_metered.assert_awaited_once()
+    assert executor.stop_metered.await_args is not None
+    owner, cid = executor.stop_metered.await_args.args
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        await factory(repo).reconcile_scripts()
+        call = await repo.capability_call(owner, cid)
+        assert call["detail"]["result"]["stop_requested"] is True
+        entries = await repo.script_budget_entries(cid)
+        if failure == "unstarted":
+            assert call["status"] == "failed"
+            assert entries["consume"]["amount"] == 0
+            assert entries["release"]["amount"] == entries["reserve"]["amount"]
+        else:
+            assert call["status"] == "unknown"
+            assert set(entries) == {"reserve"}
+    assert not executor.calls
+    executor.stop_metered.assert_awaited_once()
+
+
+@pytest.mark.parametrize("outcome", ["lost", "stopped", "unstarted", "wrong_meter"])
+async def test_stop_receipts_are_scoped_to_the_attempt(db, outcome):
+    sid, req, factory, executor = await setup(db, "script")
+    executor.stop_metered = AsyncMock(side_effect=TimeoutError())
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        svc = factory(repo)
+        tid = await confirm(svc, sid, req)
+        await drive_script(svc, tid)
+        [cid] = executor.calls
+        executor.receipts[cid] = {"state": "absent" if outcome == "lost" else "running"}
+        await svc.cancel_script(OWNER, cid)
+        await svc.cancel_script(OWNER, cid)
+        executor.stop_metered.assert_awaited_once_with(OWNER, cid)
+        pending = await script_evidence(repo, tid)
+        assert pending.script_usage and pending.script_usage.stop_requested
+        assert (
+            pending.script_usage.container == "pending"
+            and pending.script_usage.seconds is None
+        )
+        assert pending.ledger_amount is None
+        if outcome == "lost":
+            await svc.reconcile_scripts()
+            unknown = await script_evidence(repo, tid)
+            assert (
+                unknown.operation_status == "unknown"
+                and unknown.script_usage == pending.script_usage
+            )
+        executor.receipts[cid] = {"state": "failed", "error": "test exit"}
+        if outcome == "unstarted":
+            executor.meters[cid] = ScriptNotStarted(
+                run_id=cid, job_uid=uuid4(), pod_uid=uuid4(), reason="unscheduled"
+            )
+        await svc.reconcile_scripts()
+        await svc.reconcile_scripts()
+        if outcome == "wrong_meter":
+            async with repo.transaction():
+                await session.execute(
+                    text("""
+                    UPDATE workbench_budget_ledger SET script_evidence=jsonb_set(
+                        script_evidence,'{meter,run_id}',to_jsonb(CAST(:other AS text)))
+                    WHERE script_call_id=:id AND entry IN ('consume','release')
+                """),
+                    dict(other=str(uuid4()), id=cid),
+                )
+        record = await script_evidence(repo, tid)
+        assert record.operation_status == ("unknown" if outcome == "lost" else "failed")
+        usage = record.script_usage
+        assert usage and usage.stop_requested
+        if outcome == "wrong_meter":
+            assert (
+                usage.container == "pending"
+                and usage.seconds is None
+                and record.ledger_amount is None
+            )
+        else:
+            assert usage.container == (
+                "not_started" if outcome == "unstarted" else "ended"
+            )
+            assert usage.seconds == ("0" if outcome == "unstarted" else "4")
+            assert usage.seconds is not None and record.ledger_amount is not None
+            assert Decimal(record.ledger_amount) == Decimal(usage.seconds) * Decimal(
+                ".01"
+            )
+        assert executor.calls == [cid]
+        assert not set(usage.model_dump()) - {"container", "seconds", "stop_requested"}
+        assert all(
+            k not in record.model_dump_json()
+            for k in ("pod_uid", "job_uid", "container_id")
+        )
+        assert set(await repo.script_budget_entries(cid)) == {
+            "reserve",
+            "consume",
+            "release",
+        }
+
+
+@pytest.mark.skipif(
+    not os.environ.get("SCRIPT_TEST_PROVISIONER_URL"), reason="requires isolated worker"
+)
+async def test_real_container_control_during_direct_execution(db):
+    executor = SkillExecutor(
+        os.environ["SCRIPT_TEST_PROVISIONER_URL"],
+        os.environ["SCRIPT_TEST_PROVISIONER_TOKEN"],
+    )
+    sid, req, service, _ = await setup(db, "script", "import time\ntime.sleep(25)")
+
+    def factory(repo):
+        svc = service(repo)
+        svc.operations.script_tariff = TARIFF.model_copy(
+            update={"provisioner_url": executor.url}
+        )
+        svc.script_executor = executor
+        return svc
+
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        svc = factory(repo)
+        tid = await confirm(svc, sid, req)
+        await drive_script(svc, tid)
+        [call] = await repo.list_task_calls(OWNER, tid)
+        cid = call["id"]
+        assert (await executor.status(OWNER, cid))["state"] == "running"
+        await asyncio.sleep(1)
+        pin = ProgramTarget(**{k: getattr(req, k) for k in ProgramTarget.model_fields})
+        await controls.change(
+            svc, OWNER, await command_for(repo, OWNER, pin, "disable")
+        )
+        await svc.reconcile_scripts()
+        first = await script_evidence(repo, tid)
+        assert first.script_usage and first.script_usage.stop_requested
+    await collect_script(db, factory)
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        record = await script_evidence(repo, tid)
+        assert record.operation_status == "failed"
+        assert record.script_usage and record.script_usage.stop_requested
+        assert record.script_usage.container == "ended"
+        assert (
+            record.script_usage.seconds is not None and record.ledger_amount is not None
+        )
+        seconds = Decimal(record.script_usage.seconds)
+        assert Decimal(0) < seconds < 25
+        assert Decimal(record.ledger_amount) == (seconds * Decimal(".01")).quantize(
+            Decimal(".000001"), rounding="ROUND_HALF_UP"
+        )
+        assert (await executor.status(OWNER, cid))["state"] == "absent"
+        assert len(await repo.list_task_calls(OWNER, tid)) == 1
+        print(
+            f"disable while running: {seconds} container seconds, {record.ledger_amount} on the root budget"
+        )

@@ -142,22 +142,6 @@ def public_call(call: dict) -> dict:
             **{key: quote[key] for key in ("provider", "model", "currency", "maximum")},
             "destination": quote["base_url"] + "/responses",
         }
-    if copy["detail"].get("execution_kind") == "registry_script":
-        detail = copy["detail"]
-        source = detail["source"]
-        detail.update(
-            revision=source["version"],
-            connection_name=source["name"],
-            account_label="",
-            purpose="registry-source",
-            arguments={"approval_digest": detail["approval_digest"]},
-            tool={
-                "name": source["name"],
-                "description": "",
-                "inputSchema": {"type": "object"},
-            },
-            approval_token="",  # Confirmation was bound to the task, not a pending tool interaction.
-        )
     return copy
 
 
