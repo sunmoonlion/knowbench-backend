@@ -766,6 +766,9 @@ async def test_registered_script_in_private_fixed_expert(db):
                 file["path"] == "calculate.py"
                 and base64.b64decode(file["data_base64"]) == SOURCE.encode()
             )
+            assert body["path"] == "calculate.py"
+            arguments = json.loads(base64.b64decode(body["inputs"][0]["data_base64"]))
+            assert isinstance(arguments.get("to"), str)
             await super().start(owner, run, body)
 
     from formal_recursive_support import parent_request
@@ -780,7 +783,18 @@ async def test_registered_script_in_private_fixed_expert(db):
         source = leaves[1].draft.source
         assert source.asset_id is None and source.authorization_revision == 1
         assert source.kind == "registered_script"
-        assert await repo.direct_revision(OWNER, source.source, 1, source.digest)
+        row = await repo.direct_revision(OWNER, source.source, 1, source.digest)
+        from app.domain.workbench.registry_sources import SourceRevision
+
+        revision = SourceRevision.from_row(row)
+        assert revision.version == 1 and revision.program_contract is not None
+        assert revision.program_contract.entrypoint.path == "calculate.py"
+        assert revision.program_contract.input_schema["properties"] == {
+            "to": {"type": "string"}
+        }
+        assert revision.program_contract.output_schema["properties"] == {
+            "receipt": {"type": "string"}
+        }
         with pytest.raises(Forbidden, match="delivery rights"):
             await factory(repo).formal_sources.delivery(
                 "author", leaves[1].reference, market=False
