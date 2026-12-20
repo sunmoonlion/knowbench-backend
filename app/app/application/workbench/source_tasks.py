@@ -3,7 +3,7 @@
 from decimal import Decimal
 from uuid import uuid4
 
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, FormatChecker
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 
 from app.application.workbench.formal_orchestration_execution import save_step_output
@@ -61,9 +61,9 @@ async def preview(svc, owner, session_id, body):
         raise CapabilityError("This archived program has no executable contract")
     quote = script_quote(svc)
     try:
-        Draft202012Validator(source.program_contract.input_schema).validate(
-            body.arguments
-        )
+        Draft202012Validator(
+            source.program_contract.input_schema, format_checker=FormatChecker()
+        ).validate(body.arguments)
         script_input(source, content, body.arguments)
     except (ValueError, JsonSchemaValidationError) as exc:
         raise CapabilityError(
@@ -200,7 +200,9 @@ async def finish_script(repo, task, attempt, call):
             contract = SourceTask.load(task).source.program_contract
             if contract is None:
                 raise ValueError("Program contract is unavailable")
-            Draft202012Validator(contract.output_schema).validate(outputs)
+            Draft202012Validator(
+                contract.output_schema, format_checker=FormatChecker()
+            ).validate(outputs)
         except (ValueError, JsonSchemaValidationError):
             outputs = None
     artifacts = []

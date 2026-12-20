@@ -3,7 +3,7 @@
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, FormatChecker
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 
 from app.application.workbench.script_budget import settle
@@ -208,9 +208,10 @@ async def _collect(svc, call):
             outputs = method_script_outputs(receipt["result"])
             if revision.program_contract is None:
                 raise CapabilityError("Registered program contract is unavailable")
-            Draft202012Validator(revision.program_contract.output_schema).validate(
-                outputs
-            )
+            Draft202012Validator(
+                revision.program_contract.output_schema,
+                format_checker=FormatChecker(),
+            ).validate(outputs)
         except (WorkbenchError, ValueError, JsonSchemaValidationError):
             contract_error = True
             authorized = False

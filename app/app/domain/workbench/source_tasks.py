@@ -7,7 +7,7 @@ from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID
 
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, FormatChecker
 from pydantic import Field, ValidationError, field_validator
 
 from app.domain.workbench.capabilities import CapabilityError, digest
@@ -98,7 +98,9 @@ def script_input(source, content, arguments):
     if environment.version not in {"3.13", "3.13.0"} or environment.dependencies:
         raise ValueError("The isolated executor cannot provide this program environment")
     entry = source.program_contract.entrypoint.path
-    Draft202012Validator(source.program_contract.input_schema).validate(arguments)
+    Draft202012Validator(
+        source.program_contract.input_schema, format_checker=FormatChecker()
+    ).validate(arguments)
 
     def file(path, raw):
         return {

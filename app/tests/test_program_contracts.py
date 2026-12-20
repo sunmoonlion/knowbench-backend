@@ -8,6 +8,7 @@ from uuid import uuid4
 
 import pytest
 from jsonschema import Draft202012Validator
+from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 from pydantic import ValidationError
 
 from app.domain.workbench.registry_sources import RegisteredSource, SourceDraft
@@ -66,6 +67,12 @@ def test_date_difference_request_frame_pins_typed_inputs_and_entrypoint():
         b'{"end_date": "2026-12-20", "start_date": "2026-12-01"}'
     )
     assert request["files"][0]["path"] == "date_difference.py"
+    with pytest.raises(JsonSchemaValidationError):
+        script_input(
+            source,
+            DATE_DIFFERENCE_PROGRAM,
+            {"start_date": "2026-13-40", "end_date": "2026-12-20"},
+        )
 
     # The formal method adapter resolves the same registered version and calls
     # script_input, so the serialized execution request must be byte-identical.
