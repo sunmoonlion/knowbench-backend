@@ -6,6 +6,7 @@ from decimal import Decimal
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 from pydantic import TypeAdapter
 
+from app.application.workbench import script_stops
 from app.application.workbench.script_budget import settle
 from app.domain.workbench.capabilities import (
     CapabilityError,
@@ -105,9 +106,9 @@ async def dispatch(svc, owner, call, intent, asset):
         # The reservation itself may start a billable container. Do not
         # release its budget or lose the stop request if delivery is unclear.
         if isinstance(exc, WorkbenchError):
-            await request_stop(svc, owner, call)
+            await script_stops.request_stop(svc, owner, call)
         elif await _missing_receipt(svc, call, stopping=True):
-            await _signal_stop(svc, owner, call["id"])
+            await script_stops.signal_stop(svc, owner, call["id"])
 
 
 async def fail_unstarted(svc, owner, call, stage):
@@ -127,56 +128,13 @@ async def fail_unstarted(svc, owner, call, stage):
             return
         detail = current["detail"]
         result = {
-            **_stop_marker(detail),
+            **script_stops.stop_marker(detail),
             "isError": True,
             "message": "Script did not start",
         }
         await svc.finish_dispatch(
             owner, current, digest(detail), {**detail, "result": result}, "failed"
         )
-
-
-def _stop_marker(detail):
-    return (
-        {"stop_requested": True}
-        if (detail.get("result") or {}).get("stop_requested") is True
-        else {}
-    )
-
-
-async def request_stop(svc, owner, call, *, observed=False):
-    """Persist before signalling. Only the collector may retry a missing acknowledgement."""
-    async with svc.repo.transaction():
-        await svc._locked_call_session(owner, call)
-        current = await svc.repo.capability_call(owner, call["id"], lock=True)
-        status = current["status"]
-        if status != "dispatching" and not (
-            observed and status in ("unknown", "failed")
-        ):
-            return
-        detail = current["detail"]
-        if observed and "consume" in await svc.repo.script_budget_entries(call["id"]):
-            return
-        if not _stop_marker(detail):
-            result = detail.get("result") or {"message": "Stop requested"}
-            await svc.repo.update_call(
-                owner,
-                call["id"],
-                status,
-                {**detail, "result": {**result, "stop_requested": True}},
-            )
-        elif not observed:
-            return
-    await _signal_stop(svc, owner, call["id"], observed=observed)
-
-
-async def _signal_stop(svc, owner, cid, *, observed=False):
-    if svc.script_executor:
-        try:
-            await svc.script_executor.stop_metered(owner, cid)
-        except Exception:
-            if observed:
-                raise
 
 
 async def reconcile(svc):
@@ -256,7 +214,7 @@ async def _collect(svc, call):
         if delayed or (receipt["state"] == "absent" and not authorized):
             await _missing_receipt(svc, call, stopping=receipt["state"] == "running")
         if receipt["state"] == "running" and (not authorized or delayed):
-            await request_stop(svc, owner, call, observed=True)
+            await script_stops.request_stop(svc, owner, call, observed=True)
         return
     try:
         meter = await executor.container_meter(owner, cid)
@@ -299,13 +257,13 @@ async def _collect(svc, call):
             result = (
                 receipt.get("result")
                 if authorized
-                and not _stop_marker(intent)
+                and not script_stops.stop_marker(intent)
                 and receipt["state"] == "finished"
                 else None
             )
             if result is None:
                 result = {
-                    **_stop_marker(intent),
+                    **script_stops.stop_marker(intent),
                     "isError": True,
                     "failure_kind": "execution"
                     if authorized and receipt.get("error")
@@ -368,7 +326,7 @@ async def _missing_receipt(svc, call, *, stopping=False) -> bool:
                     **(
                         {"stop_requested": True}
                         if stopping
-                        else _stop_marker(current["detail"])
+                        else script_stops.stop_marker(current["detail"])
                     ),
                     "isError": True,
                     "message": "Script receipt pending reconciliation",
@@ -383,7 +341,7 @@ async def _missing_receipt(svc, call, *, stopping=False) -> bool:
             event_type="capability/action_completed",
             payload={"call_id": cid, "status": "unknown"},
         )
-        return stopping and not _stop_marker(current["detail"])
+        return stopping and not script_stops.stop_marker(current["detail"])
 
 
 async def _release_job(svc, owner, cid):

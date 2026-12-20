@@ -26,7 +26,7 @@ from app.infrastructure.workbench.repository import WorkbenchRepository
 
 class Executor:
     def __init__(self):
-        self.started, self.cancelled = [], []
+        self.started, self.cancelled, self.signals = [], [], []
         self.receipt = {"state": "running"}
 
     async def prepare(self, owner, run, body):
@@ -38,6 +38,9 @@ class Executor:
 
     async def status(self, owner, run):
         return self.receipt
+
+    async def stop_metered(self, owner, run):
+        self.signals.append((owner, run))
 
     async def cancel(self, owner, run):
         self.cancelled.append((owner, run))
@@ -93,6 +96,26 @@ async def approve(svc, sid, key, token):
     return await svc.decide(OWNER, call["id"], decision), decision
 
 
+def finished_receipt():
+    return {
+        "state": "finished",
+        "result": {
+            "exit_code": 0,
+            "stdout": "42",
+            "stderr": "",
+            "timed_out": False,
+            "capture": {"stdout": "complete", "stderr": "complete"},
+            "artifacts": [
+                {
+                    "path": "answer.txt",
+                    "data_base64": "NDI=",
+                    "sha256": hashlib.sha256(b"42").hexdigest(),
+                }
+            ],
+        },
+    }
+
+
 async def test_script_approval_receipt_and_artifact_redaction(db):
     sid, executor, asset, key, token = await setup(db)
     async with db() as s:
@@ -106,23 +129,7 @@ async def test_script_approval_receipt_and_artifact_redaction(db):
         assert len(executor.started) == 1
         supplied = executor.started[0][2]
         assert supplied["stdin"] == "21" and len(supplied["files"]) == 3
-        executor.receipt = {
-            "state": "finished",
-            "result": {
-                "exit_code": 0,
-                "stdout": "42",
-                "stderr": "",
-                "timed_out": False,
-                "capture": {"stdout": "complete", "stderr": "complete"},
-                "artifacts": [
-                    {
-                        "path": "answer.txt",
-                        "data_base64": "NDI=",
-                        "sha256": hashlib.sha256(b"42").hexdigest(),
-                    }
-                ],
-            },
-        }
+        executor.receipt = finished_receipt()
         # Opening the call ledger may precede the first runner tick after downtime.
         async with svc.repo.transaction():
             await s.execute(
@@ -159,8 +166,16 @@ async def test_disabled_skill_stops_running_script(db, reenable):
         if reenable:
             await decide_example(svc, OWNER, asset["id"], "enable")
         await svc.reconcile_scripts()
+        pending = await svc.repo.capability_call(OWNER, call["id"])
+        assert pending["status"] == "dispatching"
+        assert pending["detail"]["result"]["stop_requested"]
+        assert executor.signals == [(OWNER, call["id"])] and not executor.cancelled
+        executor.receipt = {"state": "failed", "error": "Terminated"}
+        await svc.reconcile_scripts()
         assert (await svc.repo.capability_call(OWNER, call["id"]))["status"] == "failed"
-        assert executor.cancelled and len(executor.started) == 1
+        assert (
+            executor.cancelled == [(OWNER, call["id"])] and len(executor.started) == 1
+        )
 
 
 async def test_http_script_waits_for_real_result_and_protects_download(db):
@@ -283,18 +298,160 @@ async def test_http_script_waits_for_real_result_and_protects_download(db):
             await asyncio.gather(pending, return_exceptions=True)
 
 
-async def test_user_can_stop_script_without_relaunch(db):
+@pytest.mark.parametrize("action", ["stop", "disable", "remove"])
+async def test_completed_receipt_precedes_stop_and_cleanup(db, action):
+    sid, executor, asset, key, token = await setup(db)
+    async with db() as session:
+        svc = service(WorkbenchRepository(session))
+        svc.script_executor = executor
+        call, _ = await approve(svc, sid, key, token)
+        executor.receipt = finished_receipt()
+        if action == "stop":
+            await svc.cancel_script(OWNER, call["id"])
+        else:
+            await decide_example(svc, OWNER, asset["id"], action)
+        assert not executor.cancelled
+        await svc.reconcile_scripts()
+        saved = await svc.repo.capability_call(OWNER, call["id"])
+        assert saved["status"] == "succeeded"
+        assert saved["detail"]["result"]["stdout"] == "42"
+        assert saved["detail"]["result"]["artifacts"][0]["data_base64"] == "NDI="
+        assert bool(saved["detail"]["result"].get("stop_requested")) == (
+            action == "stop"
+        )
+        assert (await svc.cancel_script(OWNER, call["id"]))["status"] == "succeeded"
+        assert len(executor.started) == 1 and executor.cancelled == [
+            (OWNER, call["id"])
+        ]
+        assert "data_base64" not in json.dumps(await svc.calls(OWNER, sid), default=str)
+
+
+async def test_revocation_reaches_worker_while_status_is_unavailable(db):
     sid, executor, asset, key, token = await setup(db)
     async with db() as s:
         svc = service(WorkbenchRepository(s))
         svc.script_executor = executor
         call, _ = await approve(svc, sid, key, token)
-        stopped = await svc.cancel_script(OWNER, call["id"])
-        assert stopped["status"] == "failed"
+        await decide_example(svc, OWNER, asset["id"], "remove")
+
+        async def unavailable(owner, run):
+            raise TimeoutError
+
+        executor.status = unavailable
         await svc.reconcile_scripts()
+        saved = await svc.repo.capability_call(OWNER, call["id"])
+        assert (
+            saved["status"] == "dispatching"
+            and saved["detail"]["result"]["stop_requested"]
+        )
+        assert executor.signals == [(OWNER, call["id"])]
+        # The first signal advanced the call revision. Persist backoff against that revision.
+        await svc.reconcile_scripts()
+        saved = await svc.repo.capability_call(OWNER, call["id"])
+        assert saved["receipt_problem"] == "collector_unavailable:TimeoutError"
+        assert saved["receipt_retry_at"] is not None
+        await svc.reconcile_scripts()
+        assert executor.signals == [(OWNER, call["id"])] * 2
+        assert len(executor.started) == 1 and not executor.cancelled
+
+
+def test_merge_stop_preserves_all_other_claim_fields():
+    from app.application.workbench.script_stops import merge_skill_stop
+    from app.domain.workbench.capabilities import digest
+
+    original = {"execution_kind": "skill_script", "revision": 2}
+    pending = {"message": "Stop requested", "stop_requested": True}
+    receipt = {**original, "result": {"exit_code": 0}}
+    for change in ({"revision": 3}, {"result": {**pending, "extra": True}}):
+        claim, _ = merge_skill_stop(
+            {**original, "result": pending, **change}, digest(original), receipt
+        )
+        assert digest(claim) != digest(original)
+
+
+async def test_user_can_stop_script_without_relaunch(db):
+    sid, executor, _, key, token = await setup(db)
+    async with db() as s:
+        svc = service(WorkbenchRepository(s))
+        svc.script_executor = executor
+        call, _ = await approve(svc, sid, key, token)
+
+        async def delayed(owner, run):
+            executor.signals.append((owner, run))
+            raise TimeoutError
+
+        executor.stop_metered = delayed
+        for _ in range(2):
+            stopped = await svc.cancel_script(OWNER, call["id"])
+            assert stopped["status"] == "dispatching"
+            assert stopped["detail"]["result"]["stop_requested"] is True
+        assert executor.signals == [(OWNER, call["id"])]
+        assert not executor.cancelled
+        executor.receipt = {"state": "failed", "error": "Execution terminated"}
+        await svc.reconcile_scripts()
+        saved = await svc.repo.capability_call(OWNER, call["id"])
+        assert saved["status"] == "failed"
+        assert saved["detail"]["result"] == dict(
+            stop_requested=True, isError=True, message="Execution terminated"
+        )
         assert (
             executor.cancelled == [(OWNER, call["id"])] and len(executor.started) == 1
         )
+
+
+async def test_stop_during_status_lookup_preserves_completion_and_does_not_submit_twice(
+    db,
+):
+    sid, executor, _, key, token = await setup(db)
+    async with db() as s:
+        svc = service(WorkbenchRepository(s))
+        svc.script_executor = executor
+        call, _ = await approve(svc, sid, key, token)
+
+        async def race(owner, run):
+            async with db() as other:
+                second = service(WorkbenchRepository(other))
+                second.script_executor = executor
+                await second.cancel_script(owner, run)
+            return finished_receipt()
+
+        executor.status = race
+        await svc.reconcile_scripts()
+        await svc.reconcile_scripts()
+        stored = await svc.repo.capability_call(OWNER, call["id"])
+        assert (
+            stored["status"] == "succeeded"
+            and stored["detail"]["result"]["stop_requested"]
+        )
+        assert (
+            len(executor.started)
+            == len(executor.signals)
+            == len(executor.cancelled)
+            == 1
+        )
+        events = await svc.repo.list_events(session_id=sid, after_cursor=0, limit=500)
+        assert sum(row["type"] == "capability/action_completed" for row in events) == 1
+
+
+async def test_input_ack_lost_check_only_the_original_job(db):
+    sid, executor, _, key, token = await setup(db)
+
+    async def lost(owner, run, body):
+        executor.started.append((owner, run, body))
+        raise TimeoutError
+
+    executor.start = lost
+    async with db() as session:
+        svc = service(WorkbenchRepository(session))
+        svc.script_executor = executor
+        call, _ = await approve(svc, sid, key, token)
+        assert call["status"] == "dispatching"
+        executor.receipt = finished_receipt()
+        await svc.reconcile_scripts()
+        assert (await svc.repo.capability_call(OWNER, call["id"]))[
+            "status"
+        ] == "succeeded"
+        assert len(executor.started) == 1 and executor.started[0][1] == call["id"]
 
 
 async def test_input_connect_failure_closes_prepared_job_without_a_second_delivery(db):

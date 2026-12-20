@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
-from app.application.workbench import skill_use
+from app.application.workbench import script_stops, skill_script_receipts, skill_use
 from app.application.workbench.call_policy import authorize_operation, send_mcp
 from app.application.workbench.calls import call_context
 from app.application.workbench.gateway_helpers import check_output, registered_helpers
@@ -2368,8 +2368,8 @@ class Capabilities:
                 "Metered script execution requires an approved root budget"
             )
         if current["detail"] != intent or (
-            intent.get("execution_kind") == "formal_script"
-            and (intent.get("result") or {}).get("stop_requested")
+            intent.get("execution_kind") in ("formal_script", "skill_script")
+            and script_stops.stop_marker(intent)
         ):
             raise CapabilityError("The dispatch receipt changed")
         if current.get("read_scope_key") and (
@@ -2474,6 +2474,11 @@ class Capabilities:
             except Exception:
                 pass  # The Job's deadline still closes the empty receiver.
             raise
+        except Exception as exc:
+            # The worker may already have the bytes. Collect this Job by call ID only.
+            await self.repo.record_call_poll(
+                call, "input_unconfirmed:" + type(exc).__name__[:80]
+            )
 
     async def _dispatch_call(
         self, owner, call, connection, intent, knowbase_read=None, *, script_input=None
@@ -2635,6 +2640,14 @@ class Capabilities:
         async with self.repo.transaction():
             await self._locked_call_session(owner, call)
             current = await self.repo.capability_call(owner, call_id, lock=True)
+            claim = current["detail"]
+            if (
+                intent.get("execution_kind") == "skill_script"
+                and current["status"] == "dispatching"
+            ):
+                claim, intent = script_stops.merge_skill_stop(
+                    claim, original_intent, intent
+                )
             # The timeout sweep can race a real response. It never submits a new
             # request. Accept only this adapter's original, still unanswered claim.
             if (
@@ -2656,7 +2669,7 @@ class Capabilities:
                         "interaction_id",
                     )
                 )
-                or digest(current["detail"]) != original_intent
+                or digest(claim) != original_intent
             ):
                 return public_call(current)
             if call.get("task_id") and call.get("attempt_id"):
@@ -2696,155 +2709,20 @@ class Capabilities:
 
     async def cancel_script(self, owner, call_id):
         call = await self.repo.capability_call(owner, call_id)
-        if call["detail"].get("execution_kind") in ("formal_script", "registry_script"):
-            from app.application.workbench.formal_script_execution import request_stop
-
-            await request_stop(self, owner, call)
-            return public_call(await self.repo.capability_call(owner, call_id))
-        if call["detail"].get("execution_kind") != "skill_script":
+        if call["detail"].get("execution_kind") not in (
+            "formal_script",
+            "registry_script",
+            "skill_script",
+        ):
             raise CapabilityError("Only script executions can be stopped here")
-        if call["status"] != "dispatching":
-            return public_call(call)
-        if self.script_executor is None:
-            raise CapabilityError(
-                "Script executor is unavailable; its execution deadline remains in force"
-            )
-        await self.script_executor.cancel(owner, call_id)
-        async with self.repo.transaction():
-            await self._locked_call_session(owner, call)
-            current = await self.repo.capability_call(owner, call_id, lock=True)
-            if current["status"] == "dispatching":
-                await self.repo.update_call(
-                    owner,
-                    call_id,
-                    "failed",
-                    {
-                        **current["detail"],
-                        "result": {
-                            "isError": True,
-                            "message": "Stopped at the user's request",
-                        },
-                    },
-                )
-                await self.repo.append_event(
-                    session_id=call["session_id"],
-                    task_id=call.get("task_id"),
-                    attempt_id=call.get("attempt_id"),
-                    kind="tool",
-                    event_type="capability/action_completed",
-                    payload={"call_id": call_id, "status": "failed"},
-                )
+        await script_stops.request_stop(self, owner, call)
         return public_call(await self.repo.capability_call(owner, call_id))
 
     async def reconcile_scripts(self):
         """Runner-owned receipt collection, cancellation and recovery; never retry execution."""
         if self.script_executor is None:
             return
-        from app.application.workbench.formal_script_execution import reconcile
+        from app.application.workbench import formal_script_execution
 
-        await reconcile(self)
-        for call in await self.repo.capability_pending_scripts():
-            try:
-                await self._collect_skill_receipt(call)
-            except Exception as exc:
-                await self.repo.record_call_poll(
-                    call, "collector_unavailable:" + type(exc).__name__[:80], 15
-                )
-
-    async def _collect_skill_receipt(self, call):
-        owner, call_id, intent = call["owner_actor_id"], call["id"], call["detail"]
-        status, result = None, None
-        async with self.repo.transaction():
-            selected = await self.repo.capability_selection(owner, call["session_id"])
-            asset = await self.repo.capability_asset(owner, call["source_asset_id"])
-            runtime = selected["runtime"]
-            valid = (
-                asset["status"] == "active"
-                and asset["revision"] == intent["revision"]
-                and runtime.get("token_hash") == intent["runtime"]
-                and selected["revision"] == intent["selection_revision"]
-                and not runtime.get("aborted")
-                and datetime.fromisoformat(
-                    runtime.get("expires_at", "1970-01-01T00:00:00+00:00")
-                )
-                > datetime.now(UTC)
-            )
-            if valid and intent.get("method"):
-                session = await self.repo.get_session(
-                    call["session_id"], owner_actor_id=owner
-                )
-                try:
-                    await check_runtime_method(
-                        self.repo,
-                        owner,
-                        session,
-                        runtime,
-                        resource_delegations=self.resource_delegations,
-                    )
-                except CapabilityError:
-                    valid = False
-        if not valid:
-            await self.script_executor.cancel(owner, call_id)
-            status, result = (
-                "failed",
-                {
-                    "isError": True,
-                    "message": "Script stopped: execution authorization was revoked or the task ended",
-                },
-            )
-        else:
-            receipt = await self.script_executor.status(owner, call_id)
-            if receipt["state"] == "finished":
-                result = receipt["result"]
-                result["isError"] = result["exit_code"] != 0 or result["timed_out"]
-                status = "failed" if result["isError"] else "succeeded"
-            elif receipt["state"] == "failed":
-                status, result = (
-                    "failed",
-                    {"isError": True, "message": receipt.get("error")},
-                )
-            elif receipt["state"] == "absent" and datetime.now(UTC) - call[
-                "updated_at"
-            ] > timedelta(seconds=30):
-                status, result = (
-                    "unknown",
-                    {
-                        "isError": True,
-                        "message": "Script receipt is unavailable; execution was not retried",
-                    },
-                )
-            if not status and datetime.now(UTC) - call["updated_at"] > timedelta(
-                minutes=2
-            ):
-                await self.script_executor.cancel(owner, call_id)
-                status, result = (
-                    "unknown",
-                    {
-                        "isError": True,
-                        "message": "Script execution deadline exceeded; execution was not retried",
-                    },
-                )
-        if not status:
-            await self.repo.record_call_poll(call)
-            return
-        async with self.repo.transaction():
-            await self._locked_call_session(owner, call)
-            current = await self.repo.capability_call(owner, call_id, lock=True)
-            if current["status"] != "dispatching":
-                return
-            await self.repo.update_call(
-                owner, call_id, status, {**intent, "result": result}
-            )
-            await self.repo.append_event(
-                session_id=call["session_id"],
-                task_id=call.get("task_id"),
-                attempt_id=call.get("attempt_id"),
-                kind="tool",
-                event_type="capability/action_completed",
-                payload={"call_id": call_id, "status": status},
-            )
-        # The immutable result is durable before removal of temporary input/output.
-        try:
-            await self.script_executor.cancel(owner, call_id)
-        except Exception:
-            pass  # Job TTL removes leftovers; no user data outside this run is touched.
+        await formal_script_execution.reconcile(self)
+        await skill_script_receipts.reconcile(self)

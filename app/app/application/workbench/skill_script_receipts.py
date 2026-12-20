@@ -1,0 +1,91 @@
+"""Collect one unmetered Skill Job. Only terminal evidence permits destructive cleanup."""
+
+from datetime import UTC, datetime, timedelta
+
+from app.application.workbench.method_capabilities import check_runtime_method
+from app.application.workbench.script_stops import request_stop, stop_marker
+from app.domain.workbench.capabilities import CapabilityError, digest
+
+
+async def _authorized(svc, call):
+    owner, intent = call["owner_actor_id"], call["detail"]
+    async with svc.repo.transaction():
+        selected = await svc.repo.capability_selection(owner, call["session_id"])
+        asset = await svc.repo.capability_asset(owner, call["source_asset_id"])
+        runtime = selected["runtime"]
+        valid = (
+            asset["status"] == "active"
+            and asset["revision"] == intent["revision"]
+            and runtime.get("token_hash") == intent["runtime"]
+            and selected["revision"] == intent["selection_revision"]
+            and not runtime.get("aborted")
+            and datetime.fromisoformat(
+                runtime.get("expires_at", "1970-01-01T00:00:00+00:00")
+            )
+            > datetime.now(UTC)
+        )
+        if valid and intent.get("method"):
+            session = await svc.repo.get_session(
+                call["session_id"], owner_actor_id=owner
+            )
+            try:
+                await check_runtime_method(
+                    svc.repo,
+                    owner,
+                    session,
+                    runtime,
+                    resource_delegations=svc.resource_delegations,
+                )
+            except CapabilityError:
+                valid = False
+    return valid
+
+
+async def _collect(svc, call):
+    owner, cid, intent = call["owner_actor_id"], call["id"], call["detail"]
+    elapsed = datetime.now(UTC) - call["updated_at"]
+    stopping = bool(stop_marker(intent)) or elapsed > timedelta(minutes=2)
+    try:
+        receipt = await svc.script_executor.status(owner, cid)
+    except Exception:
+        # Lost observation must not prevent revocation from reaching the worker.
+        if stopping or not await _authorized(svc, call):
+            await request_stop(svc, owner, call, observed=True)
+        raise
+    state = receipt["state"]
+    if state == "finished":
+        result = dict(receipt["result"])
+        result["isError"] = result["exit_code"] != 0 or result["timed_out"]
+        status = "failed" if result["isError"] else "succeeded"
+    elif state == "failed":
+        status, result = "failed", {"isError": True, "message": receipt.get("error")}
+    elif state == "absent" and elapsed > timedelta(seconds=30):
+        status, result = (
+            "unknown",
+            {
+                "isError": True,
+                "message": "Script receipt is unavailable; execution was not retried",
+            },
+        )
+    else:
+        if state == "running" and (stopping or not await _authorized(svc, call)):
+            await request_stop(svc, owner, call, observed=True)
+        await svc.repo.record_call_poll(call)
+        return
+
+    saved = await svc.finish_dispatch(
+        owner, call, digest(intent), {**intent, "result": result}, status
+    )
+    if state in ("finished", "failed") and saved["status"] in ("succeeded", "failed"):
+        # A terminal receipt is durable. Job TTL handles an unavailable cleanup service.
+        await svc.script_executor.cancel(owner, cid)
+
+
+async def reconcile(svc):
+    for call in await svc.repo.capability_pending_scripts():
+        try:
+            await _collect(svc, call)
+        except Exception as exc:
+            await svc.repo.record_call_poll(
+                call, "collector_unavailable:" + type(exc).__name__[:80], 15
+            )

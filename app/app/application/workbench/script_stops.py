@@ -1,0 +1,65 @@
+"""Persist one stop intent. A stop signal preserves the Job for receipt collection."""
+
+from app.domain.workbench.capabilities import digest
+
+
+def _pending(result=None):
+    return {**(result or {"message": "Stop requested"}), "stop_requested": True}
+
+
+def stop_marker(detail):
+    return (
+        {"stop_requested": True}
+        if (detail.get("result") or {}).get("stop_requested") is True
+        else {}
+    )
+
+
+def merge_skill_stop(claim, original_digest, receipt):
+    """Accept only a pending stop added during handoff or receipt polling."""
+    marker = stop_marker(claim)
+    if not marker:
+        return claim, receipt
+    if claim["result"] == _pending() and digest(claim) != original_digest:
+        # The caller still compares every other field against the original digest.
+        claim = {k: v for k, v in claim.items() if k != "result"}
+    return claim, {**receipt, "result": {**receipt["result"], **marker}}
+
+
+async def request_stop(svc, owner, call, *, observed=False):
+    """Persist before signalling. Only the collector may retry a missing acknowledgement."""
+    async with svc.repo.transaction():
+        await svc._locked_call_session(owner, call)
+        current = await svc.repo.capability_call(owner, call["id"], lock=True)
+        status = current["status"]
+        detail = current["detail"]
+        metered = detail.get("execution_kind") in ("formal_script", "registry_script")
+        if status != "dispatching" and not (
+            metered and observed and status in ("unknown", "failed")
+        ):
+            return
+        if (
+            metered
+            and observed
+            and "consume" in await svc.repo.script_budget_entries(call["id"])
+        ):
+            return
+        if not stop_marker(detail):
+            await svc.repo.update_call(
+                owner,
+                call["id"],
+                status,
+                {**detail, "result": _pending(detail.get("result"))},
+            )
+        elif not observed:
+            return
+    await signal_stop(svc, owner, call["id"], observed=observed)
+
+
+async def signal_stop(svc, owner, cid, *, observed=False):
+    if svc.script_executor:
+        try:
+            await svc.script_executor.stop_metered(owner, cid)
+        except Exception:
+            if observed:
+                raise

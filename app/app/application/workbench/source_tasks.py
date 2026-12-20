@@ -487,10 +487,8 @@ async def dispatch_script(svc, owner, peek):
             await check_script_call(svc, owner, current)
         await svc.script_executor.start(owner, cid, payload)
     except Exception as exc:
-        from app.application.workbench.formal_script_execution import (
-            fail_unstarted,
-            request_stop,
-        )
+        from app.application.workbench.formal_script_execution import fail_unstarted
+        from app.application.workbench.script_stops import request_stop
 
         if not prepared or isinstance(exc, ScriptNotProvisioned):
             stage = (
