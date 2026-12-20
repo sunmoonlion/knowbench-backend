@@ -19,6 +19,7 @@ from app.domain.workbench.formal_method_admission_generated import (
 )
 from app.domain.workbench.formal_method_execution_generated import (
     ModelProbeLimits,
+    ProgramExcerpt,
     TrialModels,
     bounded_json,
 )
@@ -83,6 +84,9 @@ class FormalTaskSnapshot(Strict):
     caller: Literal["host", "model"] = Field(
         default="host", exclude_if=lambda value: value == "host"
     )
+    program_excerpt: ProgramExcerpt | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     model_prompt: str | None = Field(
         default=None,
         min_length=1,
@@ -122,7 +126,17 @@ class FormalTaskSnapshot(Strict):
             raise ValueError("Formal definition digest changed")
         if self.caller not in self.draft.allowed_callers:
             raise ValueError("The candidate does not allow this caller")
-        if self.caller == "model":
+        procedure = self.draft.definition.procedure
+        extraction = (
+            isinstance(procedure, ToolProcedure) and procedure.program_extraction
+        )
+        if bool(extraction) != bool(self.program_excerpt):
+            raise ValueError("The program receipt must match the approved procedure")
+        if self.program_excerpt:
+            if self.model_prompt is not None or self.model_probe is None:
+                raise ValueError("Only the approved program may direct extraction")
+            probe_procedure(self)
+        elif self.caller == "model":
             if self.model_prompt is None or self.model_probe is None:
                 raise ValueError("Model cases require a bounded caller probe")
         elif self.model_prompt is not None or self.model_probe is not None:
@@ -132,6 +146,14 @@ class FormalTaskSnapshot(Strict):
         elif self.dependencies:
             raise ValueError("Direct methods cannot contain dependency snapshots")
         return self
+
+    @property
+    def uses_probe(self) -> bool:
+        return self.caller == "model" or self.program_excerpt is not None
+
+    @property
+    def driver(self):
+        return "model" if self.uses_probe else "host"
 
     def execution_source(self, frozen):
         return next(
@@ -151,8 +173,9 @@ def is_formal(task: dict) -> bool:
 
 
 def is_formal_model(task: dict) -> bool:
-    return (
-        is_formal(task) and (task.get("pack_snapshot") or {}).get("caller") == "model"
+    raw = task.get("pack_snapshot") or {}
+    return is_formal(task) and (
+        raw.get("caller") == "model" or raw.get("program_excerpt") is not None
     )
 
 
@@ -402,6 +425,25 @@ def direct_procedure(
     return procedure
 
 
+def probe_procedure(snapshot: FormalTaskSnapshot) -> ToolProcedure:
+    if snapshot.program_excerpt is None:
+        if snapshot.caller != "model":
+            raise ValueError("A model probe requires a model case")
+        return direct_procedure(snapshot.draft, caller="model")
+    procedure = snapshot.draft.definition.procedure
+    if (
+        snapshot.draft.allowed_callers != ("host",)
+        or snapshot.caller != "host"
+        or not isinstance(procedure, ToolProcedure)
+        or not procedure.program_extraction
+    ):
+        raise ValueError("The host did not approve program extraction")
+    validate_values(
+        procedure.program_extraction.locked(procedure.inputs), snapshot.arguments
+    )
+    return procedure
+
+
 def validate_values(slots: dict, values: Any) -> dict:
     if not isinstance(values, dict) or set(values) - set(slots):
         raise ValueError("Values must name only declared method slots")
@@ -415,7 +457,9 @@ def validate_values(slots: dict, values: Any) -> dict:
 
 
 def structured_outputs(draft: FormalMethodDraft, result: dict) -> dict:
-    procedure = direct_tool_procedure(draft)
+    procedure = draft.definition.procedure
+    if not isinstance(procedure, ToolProcedure) or not procedure.program_extraction:
+        procedure = direct_tool_procedure(draft)
     if result.get("isError"):
         raise ValueError("The method implementation reported an execution error")
     if procedure.implementation.kind in ("skill_script", "registered_script"):

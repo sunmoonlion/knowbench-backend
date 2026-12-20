@@ -144,6 +144,11 @@ def verify_proof(proof, call_id, quote, *, allow_unstarted=False):
 
 async def cost_proof(repo, call, subject, *, allow_unstarted=False):
     quote = call["detail"]["script_quote"]
+    if call["detail"].get("execution_kind") == "formal_script":
+        from app.domain.workbench.script_pricing import script_preview_matches
+
+        if not script_preview_matches(subject, call["detail"]):
+            raise ValueError("The approved script preview differs from the call")
     if subject.get("script_quote") != quote:
         raise ValueError("Approved price was not shown for this call")
     rows = await repo.script_budget_entries(call["id"])

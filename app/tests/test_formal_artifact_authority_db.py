@@ -43,18 +43,18 @@ async def test_owner_consent_and_intermediate_withdrawal_survive_reconnect(
     ctx, pending = await artifact_action(db)
     action = pending["actions"][0]
     from app.domain.workbench.errors import TestManagedInKnowlab
-    from app.interfaces.endpoints import capability_routes as routes
+    from app.interfaces.endpoints import capability_dependencies as dependencies
 
     app = application(db, ctx.factory)
-    del app.dependency_overrides[routes.method_read_service]
-    del app.dependency_overrides[routes.service]
+    del app.dependency_overrides[dependencies.method_read_service]
+    del app.dependency_overrides[dependencies.service]
 
     async def db_session():
         async with db() as session:
             yield session
 
-    app.dependency_overrides[routes.get_db_session] = db_session
-    monkeypatch.setattr(routes, "capability_service", ctx.factory)
+    app.dependency_overrides[dependencies.get_db_session] = db_session
+    monkeypatch.setattr(dependencies, "capability_service", ctx.factory)
     async with db() as session:
         browser = WorkbenchRepository(session, browser_view=True)
         assert pending["cases"][0]["task_id"] not in {

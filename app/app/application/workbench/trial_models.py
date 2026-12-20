@@ -32,9 +32,7 @@ def activity(request, dependencies):
             "skill_instruction",
             "registered_instruction",
         )
-        return [
-            (int(instruction or c.caller == "model"), 0, c.repetitions) for c in cases
-        ]
+        return [(int(instruction or c.uses_probe), 0, c.repetitions) for c in cases]
     definitions = {
         (f.reference.method_id, f.reference.version): FrozenMethod(
             f.reference, f.draft.definition
@@ -265,7 +263,7 @@ async def probe_assignment(repo, task, assignment):
     snapshot = snapshot_for_task(task)
     models = snapshot.models
     if (
-        snapshot.caller != "model"
+        not snapshot.uses_probe
         or not models
         or set(models.roles) != {EXECUTOR.id}
         or assignment.ai_role != EXECUTOR.id

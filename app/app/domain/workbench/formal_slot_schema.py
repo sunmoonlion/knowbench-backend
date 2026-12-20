@@ -3,7 +3,7 @@
 from copy import deepcopy
 
 
-def slot_object_schema(slots):
+def slot_schema(slot, path):
     def relocate(value, prefix):
         if not isinstance(value, dict):
             return deepcopy(value)
@@ -49,11 +49,15 @@ def slot_object_schema(slots):
                 }
         return result
 
+    return relocate(slot.schema_, path)
+
+
+def slot_object_schema(slots):
     return {
         "type": "object",
         "properties": {
-            name: relocate(
-                slot.schema_,
+            name: slot_schema(
+                slot,
                 "#/properties/" + name.replace("~", "~0").replace("/", "~1"),
             )
             for name, slot in slots.items()

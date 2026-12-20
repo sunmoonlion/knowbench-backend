@@ -11,33 +11,6 @@ class Requirement(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
-class ProgramInterface(Requirement):
-    """One private version for the authoring picker. No code or launch command."""
-
-    source_id: UUID
-    version: int = Field(strict=True, ge=1, le=2147483647)
-    digest: str = Field(pattern=r"^sha256:[a-f0-9]{64}$")
-    contract_digest: str = Field(pattern=r"^sha256:[a-f0-9]{64}$")
-    name: str = Field(min_length=1, max_length=200)
-    purpose: str = Field(min_length=1, max_length=1000)
-    entry: str = Field(min_length=1, max_length=200)
-    kind: Literal["script_file", "cli", "function"]
-    python: str = Field(min_length=1, max_length=32)
-    dependencies: tuple[str, ...]
-    input_schema: dict[str, Any]
-    output_schema: dict[str, Any]
-
-    @model_validator(mode="after")
-    def closed_interfaces(self):
-        for schema in (self.input_schema, self.output_schema):
-            if (
-                schema.get("type") != "object"
-                or schema.get("additionalProperties") is not False
-            ):
-                raise ValueError("Expected a closed program interface")
-        return self
-
-
 class McpRequirement(Requirement):
     url: str = Field(min_length=8, max_length=1000)
     name: str = Field(min_length=1, max_length=128)
@@ -127,6 +100,34 @@ class AccessRequirement(Requirement):
         roles = [(r.resource_kind, r.resource_role) for r in self.resources]
         if len(set(roles)) != len(roles):
             raise ValueError("Duplicate resource scope")
+        return self
+
+
+class ProgramInterface(Requirement):
+    """One private version for the authoring picker. No code or launch command."""
+
+    source_id: UUID
+    version: int = Field(strict=True, ge=1, le=2147483647)
+    digest: str = Field(pattern=r"^sha256:[a-f0-9]{64}$")
+    contract_digest: str = Field(pattern=r"^sha256:[a-f0-9]{64}$")
+    name: str = Field(min_length=1, max_length=200)
+    purpose: str = Field(min_length=1, max_length=1000)
+    entry: str = Field(min_length=1, max_length=200)
+    kind: Literal["script_file", "cli", "function"]
+    python: str = Field(min_length=1, max_length=32)
+    dependencies: tuple[str, ...]
+    input_schema: dict[str, Any]
+    output_schema: dict[str, Any]
+    program_access: AccessRequirement | None
+
+    @model_validator(mode="after")
+    def closed_interfaces(self):
+        for schema in (self.input_schema, self.output_schema):
+            if (
+                schema.get("type") != "object"
+                or schema.get("additionalProperties") is not False
+            ):
+                raise ValueError("Expected a closed program interface")
         return self
 
 

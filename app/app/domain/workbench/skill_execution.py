@@ -106,6 +106,9 @@ def public_call(call: dict) -> dict:
         "read_approval_until",
     ):
         copy["detail"].pop(key, None)
+    if copy["detail"].get("execution_kind") == "formal_script":
+        for key in ("extraction_event", "runtime", "selection_revision"):
+            copy["detail"].pop(key, None)
     copy["detail"].pop("function_arguments", None)
     copy["detail"].pop("registered_source_owner", None)
     copy["detail"].pop("invocation", None)  # Host identity is internal evidence.

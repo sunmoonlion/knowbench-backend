@@ -179,6 +179,7 @@ async def script_setup(
     public_review=False,
     registered=False,
     prepare_program=None,
+    accept=True,
 ):
     await admission_setup(db)
     env, _, _ = await seed(db)
@@ -321,15 +322,14 @@ async def script_setup(
         )
 
     conductor = KnowbotTestConductor(workbench_stores(db), formal_capabilities=factory)
-    async with db() as session:
-        repo = WorkbenchRepository(session)
-        await FormalExecutions(repo, factory(repo)).accept(req, caller="knowlab")
+    if accept:
+        async with db() as session:
+            repo = WorkbenchRepository(session)
+            await FormalExecutions(repo, factory(repo)).accept(req, caller="knowlab")
     return req, factory, conductor, executor
 
 
-async def test_formal_script_charges_root_and_freezes_after_a_real_approval(
-    db, monkeypatch
-):
+async def test_formal_script_charges_root_and_freezes_after_a_real_approval(db):
     req, factory, conductor, executor = await script_setup(db)
     await conductor.advance(str(req.run_id))
     action = await status(db, req, factory)
@@ -341,11 +341,6 @@ async def test_formal_script_charges_root_and_freezes_after_a_real_approval(
     from app.interfaces.endpoints import capability_routes
 
     pending = action["actions"][0]
-    monkeypatch.setattr(
-        capability_routes,
-        "method_read_service",
-        lambda s: factory(WorkbenchRepository(s)),
-    )
     async with db() as session:
         await capability_routes.decide_call(
             UUID(pending["call_id"]),
@@ -356,6 +351,7 @@ async def test_formal_script_charges_root_and_freezes_after_a_real_approval(
             ),
             principal(OWNER),
             factory(WorkbenchRepository(session, browser_view=True)),
+            factory(WorkbenchRepository(session)),
         )
     async with db() as session:
         svc = factory(WorkbenchRepository(session))

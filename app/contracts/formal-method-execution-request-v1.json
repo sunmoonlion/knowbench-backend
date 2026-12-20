@@ -867,6 +867,17 @@
           "title": "Values",
           "type": "object"
         },
+        "program_excerpt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProgramExcerpt"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "model_prompt": {
           "anyOf": [
             {
@@ -1580,7 +1591,7 @@
     },
     "ModelProbeLimits": {
       "additionalProperties": false,
-      "description": "Outer caller limits, independent of the method's zero internal model turns.\n\nA Codex turn can contain several inference requests; every usage report counts.",
+      "description": "One bounded invocation by an outer caller or the program's own executor.\n\nA Codex turn can contain several inference requests; every usage report counts.",
       "properties": {
         "max_turns": {
           "maximum": 1,
@@ -1939,6 +1950,57 @@
         "site"
       ],
       "title": "PageLookup",
+      "type": "object"
+    },
+    "ProgramExcerpt": {
+      "additionalProperties": false,
+      "description": "A trial author's approved excerpt. Its reference grants no file or URL access.",
+      "properties": {
+        "reference": {
+          "maxLength": 160,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Reference",
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 16000,
+          "minLength": 1,
+          "pattern": "^[^\\x00]*$",
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "reference",
+        "text"
+      ],
+      "title": "ProgramExcerpt",
+      "type": "object"
+    },
+    "ProgramExtraction": {
+      "additionalProperties": false,
+      "description": "The author names the fields to infer. Other arguments stay with Runtime.",
+      "properties": {
+        "anchors": {
+          "maxProperties": 100,
+          "minProperties": 1,
+          "patternProperties": {
+            "^[A-Za-z][A-Za-z0-9_-]{0,63}$": {
+              "maxLength": 100,
+              "minLength": 1,
+              "pattern": "^[^\\x00-\\x1f\\x7f:：=]+$",
+              "type": "string"
+            }
+          },
+          "title": "Anchors",
+          "type": "object"
+        }
+      },
+      "required": [
+        "anchors"
+      ],
+      "title": "ProgramExtraction",
       "type": "object"
     },
     "ProhibitedTermsCheck": {
@@ -2572,6 +2634,17 @@
           "minimum": 0,
           "title": "Max Model Turns",
           "type": "integer"
+        },
+        "program_extraction": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProgramExtraction"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [

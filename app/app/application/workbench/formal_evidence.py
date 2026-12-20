@@ -108,7 +108,7 @@ async def collect_case_evidence(repo, request, case, repetition, result) -> dict
             and task.get("active_attempt_id") is None,
             "execution_not_terminal",
         )
-        model = case.caller == "model"
+        model = case.uses_probe
         instruction = bool(request.draft.source and request.draft.source.is_instruction)
         if not model and not instruction:
             require(attempt.get("turn_ids") == [], "unexpected_model_turns")
@@ -126,6 +126,7 @@ async def collect_case_evidence(repo, request, case, repetition, result) -> dict
             and snapshot.request_digest == request.fingerprint()
             and snapshot.method_id == request.method_id
             and snapshot.draft == request.draft
+            and snapshot.program_excerpt == case.input.program_excerpt
             and snapshot.caller == case.caller == result.get("caller", "host")
             and fingerprint(snapshot.arguments) == fingerprint(case.input.values),
             "case_snapshot_mismatch",
@@ -253,16 +254,12 @@ async def collect_case_evidence(repo, request, case, repetition, result) -> dict
             return evidence
 
         call = await repo.capability_call(owner, call_id)
-        context_key = "formal_probe" if model else "formal_host"
+        context_key = "formal_probe" if case.caller == "model" else "formal_host"
         intent, host = call["detail"], call["detail"].get(context_key) or {}
         if model:
-            approved_digest = digest(
-                {
-                    k: v
-                    for k, v in intent.items()
-                    if k not in {"approval_token", "authorization", "result"}
-                }
-            )
+            from app.domain.workbench.formal_model import model_intent_digest
+
+            approved_digest = model_intent_digest(intent)
         else:
             approved_digest = host_intent_digest(intent)
         require(call["digest"] == approved_digest, "call_digest_mismatch")
@@ -279,7 +276,7 @@ async def collect_case_evidence(repo, request, case, repetition, result) -> dict
             and call.get("origin") == "managed"
             and (model or call.get("call_key") == host_call_key(result["task_id"]))
             and intent.get("execution_kind")
-            == ("formal_probe" if model else host_kind(source)),
+            == ("formal_probe" if case.caller == "model" else host_kind(source)),
             "call_identity_mismatch",
         )
         require(
@@ -297,10 +294,22 @@ async def collect_case_evidence(repo, request, case, repetition, result) -> dict
             },
             "host_identity_mismatch",
         )
-        require(
-            fingerprint(intent.get("arguments")) == fingerprint(snapshot.arguments),
-            "call_input_mismatch",
-        )
+        arguments = snapshot.arguments
+        if source.kind == "registered_script":
+            from app.domain.workbench.program_extraction import program_trace
+
+            trace = program_trace(snapshot, intent)
+            require(
+                result.get("program_trace") == trace.model_dump(mode="json"),
+                "program_trace_mismatch",
+            )
+            arguments = intent["arguments"]
+        else:
+            require(
+                fingerprint(intent.get("arguments")) == fingerprint(arguments)
+                and not result.get("program_trace"),
+                "call_input_mismatch",
+            )
         require(
             call_matches_source(call, source)
             and intent.get("revision") == source.authorization_revision,
@@ -358,8 +367,7 @@ async def collect_case_evidence(repo, request, case, repetition, result) -> dict
             )
         require(
             subject.get("capability_call_id") == call_id
-            and fingerprint(subject.get("arguments"))
-            == fingerprint(snapshot.arguments),
+            and fingerprint(subject.get("arguments")) == fingerprint(arguments),
             "approval_preview_mismatch",
         )
         consumed_at = interaction.get("consumed_at")
@@ -373,7 +381,7 @@ async def collect_case_evidence(repo, request, case, repetition, result) -> dict
         governance = dict(
             call_id=call_id,
             status=call["status"],
-            input_digest=digest(snapshot.arguments),
+            input_digest=digest(arguments),
             registration_id=call["registration_id"],
             registration_digest=call["registration_digest"],
             operation=intent.get("operation"),
@@ -394,7 +402,7 @@ async def collect_case_evidence(repo, request, case, repetition, result) -> dict
                 "expires_at": interaction["expires_at"].isoformat(),
             },
         )
-        if model:
+        if case.caller == "model":
             governance["formal_probe"] = governance.pop("formal_host")
         if (
             approved
@@ -485,7 +493,7 @@ async def collect_case_evidence(repo, request, case, repetition, result) -> dict
                 "resources": operation["resources"],
                 "data_transfer": {
                     **declared["data_transfer"],
-                    "argument_fields": sorted(snapshot.arguments),
+                    "argument_fields": sorted(arguments),
                 },
             }
             direct = (

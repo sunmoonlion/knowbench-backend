@@ -20,6 +20,7 @@ from app.domain.workbench.formal_execution import (
     FORMAL_RUNTIME,
     FormalTaskSnapshot,
     direct_procedure,
+    probe_procedure,
     validate_values,
 )
 from app.domain.workbench.formal_method_admission_generated import (
@@ -44,6 +45,10 @@ from app.domain.workbench.formal_slot_schema import slot_object_schema
 from app.domain.workbench.instruction_requests import instruction_usage_cost
 from app.domain.workbench.method_authorization import MethodAuthorization
 from app.domain.workbench.pricing import Usage
+from app.domain.workbench.program_extraction import (
+    extraction_schema,
+    retained_arguments,
+)
 from app.domain.workbench.script_pricing import ScriptOperation
 from app.domain.workbench.tool_operations import McpOperation, OperationCatalog
 from app.domain.workbench.tool_registry import ToolRegistration
@@ -300,8 +305,12 @@ def _verify_model_case(request, snapshot, item, result, identities):
         ),
         "Model execution isolation is not the reviewed probe scope",
     )
-    procedure = direct_procedure(snapshot.draft, caller="model")
-    schema = slot_object_schema(procedure.inputs)
+    procedure = probe_procedure(snapshot)
+    schema = (
+        extraction_schema(procedure)
+        if snapshot.program_excerpt
+        else slot_object_schema(procedure.inputs)
+    )
     inventory = isolation["inventory"]
     _require(
         isinstance(inventory, list) and bool(inventory),
@@ -682,6 +691,8 @@ class FormalMethodCatalog:
                         for s in c["steps"]
                     )
                 )
+                else "metered_scripts_and_model"
+                if request.execution.model_probe and "script_cost" in evidence
                 else "metered_scripts"
                 if "script_cost" in evidence
                 else "reviewed_no_incremental_fee"
@@ -732,7 +743,14 @@ class FormalMethodCatalog:
         frozen, request, evidence = await self._admission(
             owner, reference, row, public=public
         )
-        direct_procedure(frozen.draft, caller=caller)
+        procedure = frozen.draft.definition.procedure
+        if not isinstance(procedure, Orchestration) and procedure.program_extraction:
+            _require(
+                caller == "host" and frozen.draft.allowed_callers == ("host",),
+                "Only the host may initiate the bounded program method",
+            )
+        else:
+            direct_procedure(frozen.draft, caller=caller)
         _require(
             len(frozen.draft.definition.access_requirements) == 1
             and not frozen.validation.dependencies,
@@ -813,13 +831,12 @@ class FormalMethodCatalog:
                 arguments=case.input.values,
                 definition_digest=request.draft.definition.digest(),
                 caller=case.caller,
+                program_excerpt=case.input.program_excerpt,
                 model_prompt=case.input.model_prompt,
                 models=request.execution.models
-                if case.caller == "model" or request.execution.model_probe is None
+                if case.uses_probe or request.execution.model_probe is None
                 else None,
-                model_probe=request.execution.model_probe
-                if case.caller == "model"
-                else None,
+                model_probe=request.execution.model_probe if case.uses_probe else None,
             )
             _require(
                 item["snapshot_digest"] == digest(snapshot.document()),
@@ -866,7 +883,7 @@ class FormalMethodCatalog:
             if source.is_instruction:
                 model_cost += _instruction_case_cost(request, item, result, identities)
                 continue
-            if case.caller == "model":
+            if case.uses_probe:
                 model_cost += _verify_model_case(
                     request, snapshot, item, result, identities
                 )
@@ -909,14 +926,25 @@ class FormalMethodCatalog:
                 "repetition": result.repetition,
                 "source_digest": source.fingerprint(),
             }
-            operation = policy.resolve(case.input.values)
+            arguments = case.input.values
+            if source.kind == "registered_script":
+                _require(
+                    result.program_trace is not None, "Missing program execution trace"
+                )
+                assert result.program_trace is not None
+                arguments = retained_arguments(snapshot, result.program_trace)
+            else:
+                _require(
+                    result.program_trace is None, "Unexpected program execution trace"
+                )
+            operation = policy.resolve(arguments)
             _require(
                 governance["call_id"] == str(result.call_id)
                 and governance[
                     "formal_probe" if case.caller == "model" else "formal_host"
                 ]
                 == expected_host
-                and governance["input_digest"] == digest(case.input.values)
+                and governance["input_digest"] == digest(arguments)
                 and governance["registration_id"] == registration.tool_id
                 and governance["registration_digest"] == registration.descriptor_digest
                 and governance["operation"] == operation,
@@ -973,7 +1001,7 @@ class FormalMethodCatalog:
                 and auth.parent_call_id is None
                 and auth.method_id == str(frozen.reference.method_id)
                 and (
-                    case.caller != "model"
+                    not case.uses_probe
                     or (
                         result.model_trace is not None
                         and result.model_trace.method_call_id == auth.call_id
@@ -992,7 +1020,7 @@ class FormalMethodCatalog:
                 "resources": operation["resources"],
                 "data_transfer": {
                     **declared["data_transfer"],
-                    "argument_fields": sorted(case.input.values),
+                    "argument_fields": sorted(arguments),
                 },
             }
             approved_at = datetime.fromisoformat(approval["consumed_at"])
@@ -1027,7 +1055,7 @@ class FormalMethodCatalog:
             model_cost == _money(evidence["model_cost"])
             and (
                 model_cost > 0
-                if "model" in request.draft.allowed_callers
+                if request.execution.model_probe
                 else source.is_instruction or model_cost == 0
             )
             and sum((case_script_cost(case) for case in retained), Decimal(0))

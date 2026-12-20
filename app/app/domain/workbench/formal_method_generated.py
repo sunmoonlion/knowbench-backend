@@ -547,6 +547,50 @@ class ImplementationRef(ImplementationIdentity):
     requirement_ids: tuple[Name, ...] = Field(max_length=30)
 
 
+class ProgramExtraction(Strict):
+    """The author names the fields to infer. Other arguments stay with Runtime."""
+
+    anchors: dict[
+        Name,
+        Annotated[
+            str, Field(min_length=1, max_length=100, pattern=r"^[^\x00-\x1f\x7f:：=]+$")
+        ],
+    ] = Field(min_length=1, max_length=100)
+
+    @model_validator(mode="after")
+    def distinct(self):
+        labels = set()
+        for anchor in self.anchors.values():
+            if (
+                not anchor.strip()
+                or anchor.strip() != anchor
+                or anchor.casefold() in labels
+            ):
+                raise ValueError("Each extracted field needs a distinct receipt label")
+            labels.add(anchor.casefold())
+        return self
+
+    def check(self, inputs: dict[str, ValueSlot]):
+        for name in self.anchors:
+            slot = inputs.get(name)
+            if (
+                slot is None
+                or slot.schema_.get("type")
+                not in ("string", "integer", "number", "boolean")
+                or (
+                    slot.source_policy
+                    and (
+                        slot.source_policy.mode != "any"
+                        or slot.source_policy.allowed_method_ids
+                    )
+                )
+            ):
+                raise ValueError(f"Input cannot be supplied from receipt text: {name}")
+
+    def locked(self, inputs: dict[str, ValueSlot]):
+        return {key: slot for key, slot in inputs.items() if key not in self.anchors}
+
+
 class ToolProcedure(Strict):
     kind: Literal["direct"]
     implementation: ImplementationRef
@@ -557,16 +601,29 @@ class ToolProcedure(Strict):
     human_role: Literal["not_required"]
     ai_role: Literal["executor", "not_required"]
     max_model_turns: int = Field(strict=True, ge=0, le=100)
+    program_extraction: ProgramExtraction | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def bounded_inference(self):
         if self.ai_role != ("executor" if self.max_model_turns else "not_required"):
             raise ValueError("The procedure duty must match the implementation")
+        if self.program_extraction:
+            if (
+                self.implementation.kind != "registered_script"
+                or self.max_model_turns != 1
+            ):
+                raise ValueError(
+                    "Program extraction needs one bounded turn and a pinned program"
+                )
+            self.program_extraction.check(self.inputs)
+            return self
         if (
             self.implementation.kind in ("skill_instruction", "registered_instruction")
         ) != (self.max_model_turns > 0):
             raise ValueError(
-                "Only instruction implementations may allocate bounded model turns"
+                "Only instructions and extraction allow bounded model turns"
             )
         return self
 

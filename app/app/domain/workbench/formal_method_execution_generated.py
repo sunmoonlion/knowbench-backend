@@ -107,8 +107,24 @@ Assertion = Annotated[
 ]
 
 
+class ProgramExcerpt(Strict):
+    """A trial author's approved excerpt. Its reference grants no file or URL access."""
+
+    reference: str = Field(min_length=1, max_length=160, pattern=r"^[^\x00-\x1f\x7f]+$")
+    text: str = Field(min_length=1, max_length=16000, pattern=r"^[^\x00]*$")
+
+    @model_validator(mode="after")
+    def meaningful(self):
+        if not self.reference.strip() or not self.text.strip():
+            raise ValueError("Name the approved receipt and supply its text")
+        return self
+
+
 class FormalCaseInput(Strict):
     values: dict[str, JsonValue] = Field(max_length=100)
+    program_excerpt: ProgramExcerpt | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     model_prompt: str | None = Field(
         default=None,
         min_length=1,
@@ -119,6 +135,8 @@ class FormalCaseInput(Strict):
     @model_validator(mode="after")
     def finite(self):
         bounded_json(self.values)
+        if self.program_excerpt and self.model_prompt is not None:
+            raise ValueError("The tool procedure owns the extraction instructions")
         return self
 
 
@@ -150,6 +168,10 @@ class FormalExecutionCase(Strict):
     minimum_passes: int = Field(strict=True, ge=1, le=10)
     expected: FormalCaseExpectation
 
+    @property
+    def uses_probe(self):
+        return self.caller == "model" or self.input.program_excerpt is not None
+
     @model_validator(mode="after")
     def threshold(self):
         if self.covers_promises and (
@@ -164,7 +186,7 @@ class FormalExecutionCase(Strict):
         if self.input.model_prompt is not None and not self.input.model_prompt.strip():
             raise ValueError("Model prompt must be nonblank")
         if (
-            self.caller == "model"
+            self.uses_probe
             and self.expected.outcome == "rejected"
             and self.expected.rejection_code != "approval_denied"
         ):
@@ -329,7 +351,7 @@ class TrialModelPreview(Strict):
 
 
 class ModelProbeLimits(Strict):
-    """Outer caller limits, independent of the method's zero internal model turns.
+    """One bounded invocation by an outer caller or the program's own executor.
 
     A Codex turn can contain several inference requests; every usage report counts.
     """
@@ -353,7 +375,7 @@ class FormalExecutionSpec(Strict):
 
     @model_validator(mode="after")
     def probe_scope(self):
-        if any(c.caller == "model" for c in self.suite.cases) != (
+        if any(c.uses_probe for c in self.suite.cases) != (
             self.model_probe is not None
         ):
             raise ValueError("Model limits are required exactly when model cases exist")
@@ -372,7 +394,7 @@ class FormalExecutionInput(Strict):
 
     @model_validator(mode="after")
     def probe_scope(self):
-        if any(c.caller == "model" for c in self.suite.cases) != (
+        if any(c.uses_probe for c in self.suite.cases) != (
             self.model_probe is not None
         ):
             raise ValueError("Model limits are required exactly when model cases exist")
@@ -450,7 +472,13 @@ class FormalMethodExecutionRequest(Strict):
                 if promise not in declaration.promises:
                     raise ValueError("Case refers to an unknown delivery promise")
                 condition = declaration.conditions.get(promise)
-                if condition and set(condition.input_slots) - case.input.values.keys():
+                available = set(case.input.values)
+                if (
+                    isinstance(definition.procedure, ToolProcedure)
+                    and definition.procedure.program_extraction
+                ):
+                    available.update(definition.procedure.program_extraction.anchors)
+                if condition and set(condition.input_slots) - available:
                     raise ValueError("Case lacks the inputs for this delivery promise")
                 if required_outputs[promise] - checked:
                     raise ValueError("Case needs assertions for every promised output")
@@ -466,10 +494,28 @@ class FormalMethodExecutionRequest(Strict):
             )
 
         p = self.draft.definition.procedure
+        extraction = p.program_extraction if isinstance(p, ToolProcedure) else None
+        for case in self.execution.suite.cases:
+            if (case.input.program_excerpt is not None) != (extraction is not None):
+                raise ValueError("Only extraction cases need an approved receipt")
+            if extraction and isinstance(p, ToolProcedure):
+                locked = extraction.locked(p.inputs)
+                if case.input.values.keys() - locked.keys() or any(
+                    not slot.accepts(case.input.values[key])
+                    if key in case.input.values
+                    else slot.required or slot.on_missing != "omit"
+                    for key, slot in locked.items()
+                ):
+                    raise ValueError(
+                        "Supply only the confirmed arguments required by this program"
+                    )
         if isinstance(p, ToolProcedure):
             if self.dependencies:
                 raise ValueError("Direct trials cannot dispatch other methods")
-            if p.implementation.kind in ("skill_instruction", "registered_instruction"):
+            if p.implementation.kind in (
+                "skill_instruction",
+                "registered_instruction",
+            ):
                 if (
                     self.draft.allowed_callers != ("host",)
                     or p.max_model_turns != 1
@@ -504,11 +550,10 @@ class FormalMethodExecutionRequest(Strict):
                     )
                     and self.draft.allowed_callers != ("host",)
                 )
-                or p.max_model_turns != 0
+                or (p.max_model_turns != 0 and not extraction)
             ):
                 raise ValueError(
-                    "Use a zero-turn implementation with a permitted caller; "
-                    "scripts and ordinary service functions are host-only"
+                    "Check the turn count. Scripts and ordinary functions are host-only"
                 )
         else:
             # Transport the pinned draft to the runner for a capability decision.
@@ -797,6 +842,48 @@ class BranchDelivery(ReceiveBranch):
         )
 
 
+class ProgramTrace(Strict):
+    """No private receipt text, source code or raw argument values in a summary."""
+
+    executor: Literal["runtime", "codex"]
+    arguments_digest: Digest
+    locked: tuple[Name, ...] = Field(max_length=100)
+    excerpt_digest: Digest | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    lines: dict[Name, Annotated[int, Field(strict=True, ge=1, le=16000)]] = Field(
+        max_length=100
+    )
+
+    @model_validator(mode="after")
+    def origins(self):
+        if (
+            len(set(self.locked)) != len(self.locked)
+            or set(self.locked) & self.lines.keys()
+        ):
+            raise ValueError("Each argument must have one origin")
+        if (self.executor == "codex") != bool(self.lines) or bool(self.lines) != bool(
+            self.excerpt_digest
+        ):
+            raise ValueError("Only extracted parameters have receipt citations")
+        return self
+
+    def matches(self, source: FormalCaseInput) -> bool:
+        if set(self.locked) != set(source.values):
+            return False
+        excerpt = source.program_excerpt
+        if not excerpt:
+            return self.executor == "runtime" and self.arguments_digest == fingerprint(
+                source.values
+            )
+        return (
+            self.executor == "codex"
+            and self.excerpt_digest == fingerprint(excerpt.model_dump(mode="json"))
+            and max(self.lines.values()) <= len(excerpt.text.splitlines())
+            and len(set(self.lines.values())) == len(self.lines)
+        )
+
+
 class FormalExecutionCaseResult(Strict):
     verified_steps: PartialReport | None = Field(
         default=None, exclude_if=lambda value: value is None
@@ -808,6 +895,9 @@ class FormalExecutionCaseResult(Strict):
     case_id: CaseId
     caller: Caller = Field(default="host", exclude_if=lambda value: value == "host")
     model_trace: FormalModelTrace | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    program_trace: ProgramTrace | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
     repetition: int = Field(strict=True, ge=1, le=10)
@@ -824,10 +914,15 @@ class FormalExecutionCaseResult(Strict):
 
     @model_validator(mode="after")
     def caller_trace(self):
-        if self.caller == "host" and self.model_trace is not None:
-            raise ValueError("Host cases cannot claim a model trace")
+        extraction = (
+            self.program_trace is not None and self.program_trace.executor == "codex"
+        )
+        if self.program_trace and self.caller != "host":
+            raise ValueError("Program invocation cannot broaden the outer caller scope")
+        if self.caller == "host" and self.model_trace is not None and not extraction:
+            raise ValueError("Direct host cases cannot claim a model trace")
         if (
-            self.caller == "model"
+            (self.caller == "model" or extraction)
             and self.status == "passed"
             and (
                 self.model_trace is None
@@ -840,7 +935,15 @@ class FormalExecutionCaseResult(Strict):
         return self
 
 
+class ProgramCharges(Strict):
+    program: str = Field(pattern=r"^[0-9]+(?:\.[0-9]+)?$", max_length=64)
+    model: str = Field(pattern=r"^[0-9]+(?:\.[0-9]+)?$", max_length=64)
+
+
 class FormalMethodExecutionResult(Strict):
+    program_charges: ProgramCharges | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     models: TrialModels | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -859,6 +962,24 @@ class FormalMethodExecutionResult(Strict):
 
     @model_validator(mode="after")
     def identity(self):
+        traces = [c.program_trace for c in self.cases if c.program_trace]
+        if self.program_charges:
+            charges = self.program_charges
+            if (
+                self.status != "passed"
+                or not traces
+                or Fraction(charges.program) + Fraction(charges.model)
+                != Fraction(self.spent)
+                or (
+                    not any(t.executor == "codex" for t in traces)
+                    and Fraction(charges.model)
+                )
+            ):
+                raise ValueError(
+                    "Program and model charges must match the execution receipt"
+                )
+        elif self.status == "passed" and traces:
+            raise ValueError("Missing program charges")
         if self.admission.run_id != self.run_id:
             raise ValueError("Admission belongs to another execution")
         if len({(c.case_id, c.repetition) for c in self.cases}) != len(self.cases):

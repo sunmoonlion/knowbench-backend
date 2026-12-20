@@ -405,6 +405,7 @@ async def test_registry_scenes_share_versions_but_not_grants(db):
         program = await get_interface(
             "author", direct["source_id"], 1, direct["digest"]
         )
+        assert program.program_access is None
         assert program.entry == item["entry"]
         assert program.python == "3.13"
         assert program.kind == "script_file"

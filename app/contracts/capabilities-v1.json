@@ -15721,6 +15721,67 @@
         "title": "DirectScriptDetail",
         "type": "object"
       },
+      "DraftSource": {
+        "additionalProperties": false,
+        "description": "Private trial metadata, never a registration or an execution payload.",
+        "properties": {
+          "draft_id": {
+            "format": "uuid",
+            "title": "Draft Id",
+            "type": "string"
+          },
+          "revision": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "stamp": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Stamp",
+            "type": "string"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Digest",
+            "type": "string"
+          },
+          "kind": {
+            "const": "script",
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "program_contract": {
+            "$ref": "#/$defs/ProgramContract"
+          },
+          "origin": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ProgramTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "draft_id",
+          "revision",
+          "stamp",
+          "digest",
+          "kind",
+          "name",
+          "program_contract",
+          "origin"
+        ],
+        "title": "DraftSource",
+        "type": "object"
+      },
       "FormalFunctionDetail": {
         "additionalProperties": false,
         "properties": {
@@ -16895,6 +16956,34 @@
         "title": "ProgramEnvironment",
         "type": "object"
       },
+      "ProgramTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "source_id": {
+            "format": "uuid",
+            "title": "Source Id",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "title": "Version",
+            "type": "integer"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Digest",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_id",
+          "version",
+          "digest"
+        ],
+        "title": "ProgramTarget",
+        "type": "object"
+      },
       "RegisteredFunctionProbeDetail": {
         "additionalProperties": false,
         "properties": {
@@ -17061,7 +17150,15 @@
             "type": "object"
           },
           "source": {
-            "$ref": "#/$defs/RegisteredSource"
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RegisteredSource"
+              },
+              {
+                "$ref": "#/$defs/DraftSource"
+              }
+            ],
+            "title": "Source"
           },
           "approval_digest": {
             "title": "Approval Digest",
@@ -18657,6 +18754,67 @@
         "title": "DirectScriptDetail",
         "type": "object"
       },
+      "DraftSource": {
+        "additionalProperties": false,
+        "description": "Private trial metadata, never a registration or an execution payload.",
+        "properties": {
+          "draft_id": {
+            "format": "uuid",
+            "title": "Draft Id",
+            "type": "string"
+          },
+          "revision": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "stamp": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Stamp",
+            "type": "string"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Digest",
+            "type": "string"
+          },
+          "kind": {
+            "const": "script",
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "program_contract": {
+            "$ref": "#/$defs/ProgramContract"
+          },
+          "origin": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ProgramTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "draft_id",
+          "revision",
+          "stamp",
+          "digest",
+          "kind",
+          "name",
+          "program_contract",
+          "origin"
+        ],
+        "title": "DraftSource",
+        "type": "object"
+      },
       "FormalFunctionDetail": {
         "additionalProperties": false,
         "properties": {
@@ -19831,6 +19989,34 @@
         "title": "ProgramEnvironment",
         "type": "object"
       },
+      "ProgramTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "source_id": {
+            "format": "uuid",
+            "title": "Source Id",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "title": "Version",
+            "type": "integer"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Digest",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_id",
+          "version",
+          "digest"
+        ],
+        "title": "ProgramTarget",
+        "type": "object"
+      },
       "RegisteredFunctionProbeDetail": {
         "additionalProperties": false,
         "properties": {
@@ -19997,7 +20183,15 @@
             "type": "object"
           },
           "source": {
-            "$ref": "#/$defs/RegisteredSource"
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RegisteredSource"
+              },
+              {
+                "$ref": "#/$defs/DraftSource"
+              }
+            ],
+            "title": "Source"
           },
           "approval_digest": {
             "title": "Approval Digest",
@@ -21844,6 +22038,67 @@
         "title": "DirectScriptDetail",
         "type": "object"
       },
+      "DraftSource": {
+        "additionalProperties": false,
+        "description": "Private trial metadata, never a registration or an execution payload.",
+        "properties": {
+          "draft_id": {
+            "format": "uuid",
+            "title": "Draft Id",
+            "type": "string"
+          },
+          "revision": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "stamp": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Stamp",
+            "type": "string"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Digest",
+            "type": "string"
+          },
+          "kind": {
+            "const": "script",
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "program_contract": {
+            "$ref": "#/$defs/ProgramContract"
+          },
+          "origin": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ProgramTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "draft_id",
+          "revision",
+          "stamp",
+          "digest",
+          "kind",
+          "name",
+          "program_contract",
+          "origin"
+        ],
+        "title": "DraftSource",
+        "type": "object"
+      },
       "FormalFunctionDetail": {
         "additionalProperties": false,
         "properties": {
@@ -23019,6 +23274,34 @@
         "title": "ProgramEnvironment",
         "type": "object"
       },
+      "ProgramTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "source_id": {
+            "format": "uuid",
+            "title": "Source Id",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "title": "Version",
+            "type": "integer"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Digest",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_id",
+          "version",
+          "digest"
+        ],
+        "title": "ProgramTarget",
+        "type": "object"
+      },
       "RegisteredFunctionProbeDetail": {
         "additionalProperties": false,
         "properties": {
@@ -23185,7 +23468,15 @@
             "type": "object"
           },
           "source": {
-            "$ref": "#/$defs/RegisteredSource"
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RegisteredSource"
+              },
+              {
+                "$ref": "#/$defs/DraftSource"
+              }
+            ],
+            "title": "Source"
           },
           "approval_digest": {
             "title": "Approval Digest",
@@ -24625,6 +24916,67 @@
         "title": "DirectScriptDetail",
         "type": "object"
       },
+      "DraftSource": {
+        "additionalProperties": false,
+        "description": "Private trial metadata, never a registration or an execution payload.",
+        "properties": {
+          "draft_id": {
+            "format": "uuid",
+            "title": "Draft Id",
+            "type": "string"
+          },
+          "revision": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "stamp": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Stamp",
+            "type": "string"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Digest",
+            "type": "string"
+          },
+          "kind": {
+            "const": "script",
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "program_contract": {
+            "$ref": "#/$defs/ProgramContract"
+          },
+          "origin": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ProgramTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "draft_id",
+          "revision",
+          "stamp",
+          "digest",
+          "kind",
+          "name",
+          "program_contract",
+          "origin"
+        ],
+        "title": "DraftSource",
+        "type": "object"
+      },
       "FormalFunctionDetail": {
         "additionalProperties": false,
         "properties": {
@@ -25873,6 +26225,34 @@
         "title": "ProgramEnvironment",
         "type": "object"
       },
+      "ProgramTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "source_id": {
+            "format": "uuid",
+            "title": "Source Id",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "title": "Version",
+            "type": "integer"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Digest",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_id",
+          "version",
+          "digest"
+        ],
+        "title": "ProgramTarget",
+        "type": "object"
+      },
       "RegisteredFunctionProbeDetail": {
         "additionalProperties": false,
         "properties": {
@@ -26039,7 +26419,15 @@
             "type": "object"
           },
           "source": {
-            "$ref": "#/$defs/RegisteredSource"
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RegisteredSource"
+              },
+              {
+                "$ref": "#/$defs/DraftSource"
+              }
+            ],
+            "title": "Source"
           },
           "approval_digest": {
             "title": "Approval Digest",

@@ -40,7 +40,7 @@ class ModelServer(ScriptedAppServer):
         super().__init__()
         self.app = None
         self.config = {}
-        self.arguments = {"to": "test@example.test"}
+        self.arguments: dict = {"to": "test@example.test"}
         self.tool_name = PROBE_TOOL
         self.repeat_identity = False
         self.thread_configs = {}
@@ -125,6 +125,7 @@ class ModelServer(ScriptedAppServer):
             if "mcp_servers." + PROBE_SERVER not in config:
                 await answer({"data": [], "nextCursor": None})
                 return
+            assert self.app is not None
             connection = config["mcp_servers." + PROBE_SERVER]
             async with AsyncClient(
                 transport=ASGITransport(self.app), base_url="http://testserver"
@@ -158,6 +159,7 @@ class ModelServer(ScriptedAppServer):
                 "turn/started",
                 {"threadId": thread, "turn": {"id": turn, "status": "inProgress"}},
             )
+            assert self.app is not None
             connection = self.thread_configs[thread]["mcp_servers." + PROBE_SERVER]
             for index in range(2 if self.twice else 1):
                 item = {
@@ -287,6 +289,7 @@ async def setup(db, fake):
             },
         }
     )
+    assert request.draft.source
     record = license_record(request.draft.source.model_dump())
     remote = StructuredRemote()
 
@@ -337,6 +340,14 @@ async def model_runner(db, fake, request, factory, sandbox):
     runner.capabilities = factory
     conductor = KnowbotTestConductor(workbench_stores(db), formal_capabilities=factory)
     fake.app = application(db, factory)
+    # A browser repository hides author trials. Only the session-token path may see them.
+    from app.interfaces.endpoints import capability_routes
+
+    async def browser():
+        async with db() as session:
+            yield factory(WorkbenchRepository(session, browser_view=True))
+
+    fake.app.dependency_overrides[capability_routes.service] = browser
     return conductor, runner
 
 

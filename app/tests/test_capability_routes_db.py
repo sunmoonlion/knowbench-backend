@@ -30,6 +30,7 @@ def application(db, remote):
             yield service(WorkbenchRepository(s), remote)
 
     app.dependency_overrides[routes.service] = capability_service
+    app.dependency_overrides[routes.method_read_service] = capability_service
     app.dependency_overrides[routes.require_workbench_enabled] = lambda: None
     app.dependency_overrides[get_web_current_user] = lambda: principal(OWNER)
     return app

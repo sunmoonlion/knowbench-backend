@@ -16,6 +16,7 @@ from tool_invocation_support import (
 )
 
 from app.domain.workbench.capabilities import CapabilityError, SelectionPut
+from app.domain.workbench.projects import ExecutionScene
 from app.domain.workbench.tool_operations import McpOperation
 from app.infrastructure.workbench.repository import WorkbenchRepository
 from app.interfaces.endpoints import capability_routes as routes
@@ -68,7 +69,7 @@ async def test_policy_removal_is_honored_by_live_mcp_listing_and_skill_dependenc
         async with db() as session:
             yield service(WorkbenchRepository(session), remote, operations=())
 
-    app.dependency_overrides[routes.service] = dependency
+    app.dependency_overrides[routes.method_read_service] = dependency
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://testserver"
     ) as client:
@@ -89,7 +90,7 @@ async def test_policy_removal_is_honored_by_live_mcp_listing_and_skill_dependenc
         assert read["connection_dependencies"][0]["selected_tools"] == []
         # Required method capabilities are not silently omitted as in ordinary chat.
         with pytest.raises(CapabilityError, match="need attention"):
-            await svc.prepare(OWNER, sid, scene="method")
+            await svc.prepare(OWNER, sid, scene=ExecutionScene.METHOD)
         assert not remote.calls
 
 
@@ -104,6 +105,7 @@ async def test_http_resource_ceiling_is_checked_before_approval_and_dispatch(db)
             yield service(WorkbenchRepository(session), remote, operations=(policy,))
 
     app.dependency_overrides[routes.service] = dependency
+    app.dependency_overrides[routes.method_read_service] = dependency
     async with AsyncClient(
         transport=ObservedCapabilityTransport(app, db), base_url="http://testserver"
     ) as client:

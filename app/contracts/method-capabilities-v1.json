@@ -651,6 +651,162 @@
     "type": "object"
   },
   "program_interface": {
+    "$defs": {
+      "AccessRequirement": {
+        "additionalProperties": false,
+        "description": "Business permission, independent of installation IDs and tool names.\n\nFirst supported scope: connector operations with exact resource sets and\ntop-level outbound argument fields. Unsupported expressions are rejected.\nThis declaration is a ceiling, not authorization by the account owner.",
+        "properties": {
+          "requirement_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Requirement Id",
+            "type": "string"
+          },
+          "capability_ref": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Capability Ref",
+            "type": "string"
+          },
+          "version": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Version",
+            "type": "string"
+          },
+          "operations": {
+            "items": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 30,
+            "minItems": 1,
+            "title": "Operations",
+            "type": "array"
+          },
+          "resources": {
+            "items": {
+              "$ref": "#/$defs/ResourceScope"
+            },
+            "maxItems": 30,
+            "title": "Resources",
+            "type": "array"
+          },
+          "data_transfer": {
+            "$ref": "#/$defs/DataTransfer"
+          },
+          "required_when": {
+            "default": "always",
+            "enum": [
+              "always",
+              "when_selected"
+            ],
+            "title": "Required When",
+            "type": "string"
+          },
+          "on_unavailable": {
+            "default": "pause",
+            "enum": [
+              "pause",
+              "fail",
+              "skip_optional"
+            ],
+            "title": "On Unavailable",
+            "type": "string"
+          },
+          "origin_steps": {
+            "default": [],
+            "items": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Origin Steps",
+            "type": "array"
+          }
+        },
+        "required": [
+          "requirement_id",
+          "capability_ref",
+          "version",
+          "operations",
+          "resources",
+          "data_transfer"
+        ],
+        "title": "AccessRequirement",
+        "type": "object"
+      },
+      "DataTransfer": {
+        "additionalProperties": false,
+        "properties": {
+          "destination": {
+            "maxLength": 1000,
+            "minLength": 8,
+            "title": "Destination",
+            "type": "string"
+          },
+          "argument_fields": {
+            "items": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Argument Fields",
+            "type": "array"
+          },
+          "purpose": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Purpose",
+            "type": "string"
+          }
+        },
+        "required": [
+          "destination",
+          "argument_fields",
+          "purpose"
+        ],
+        "title": "DataTransfer",
+        "type": "object"
+      },
+      "ResourceScope": {
+        "additionalProperties": false,
+        "properties": {
+          "resource_kind": {
+            "const": "connector",
+            "default": "connector",
+            "title": "Resource Kind",
+            "type": "string"
+          },
+          "resource_role": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Resource Role",
+            "type": "string"
+          },
+          "values": {
+            "items": {
+              "maxLength": 2048,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Values",
+            "type": "array"
+          }
+        },
+        "required": [
+          "resource_role",
+          "values"
+        ],
+        "title": "ResourceScope",
+        "type": "object"
+      }
+    },
     "additionalProperties": false,
     "description": "One private version for the authoring picker. No code or launch command.",
     "properties": {
@@ -724,6 +880,16 @@
         "additionalProperties": true,
         "title": "Output Schema",
         "type": "object"
+      },
+      "program_access": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/AccessRequirement"
+          },
+          {
+            "type": "null"
+          }
+        ]
       }
     },
     "required": [
@@ -738,7 +904,8 @@
       "python",
       "dependencies",
       "input_schema",
-      "output_schema"
+      "output_schema",
+      "program_access"
     ],
     "title": "ProgramInterface",
     "type": "object"

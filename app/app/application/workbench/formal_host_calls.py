@@ -22,11 +22,13 @@ from app.domain.workbench.capabilities import (
 from app.domain.workbench.errors import Forbidden
 from app.domain.workbench.formal_adapter import host_kind, live_registration
 from app.domain.workbench.formal_execution import (
+    FormalTaskSnapshot,
     case_key,
     direct_procedure,
     execution_slot,
     expanded_plan,
     host_snapshot,
+    probe_procedure,
     recursive_plan,
     validate_values,
 )
@@ -42,7 +44,12 @@ from app.domain.workbench.formal_method_execution_generated import (
     FormalMethodExecutionRequest,
     bounded_json,
 )
-from app.domain.workbench.formal_model import model_call_key, model_intent_digest
+from app.domain.workbench.formal_model import (
+    is_probe_call,
+    model_call_key,
+    model_intent_digest,
+    probe_context,
+)
 from app.domain.workbench.method_authorization import (
     MethodAuthorization,
     PermissionGrant,
@@ -53,8 +60,25 @@ from app.domain.workbench.method_capabilities import AccessRequirement
 from app.domain.workbench.models import InteractionPrompt
 from app.domain.workbench.ordinary_expert import ConsumerPlan
 from app.domain.workbench.program_execution import admit_program_input
+from app.domain.workbench.program_extraction import program_arguments
 from app.domain.workbench.skill_execution import public_call
 from app.domain.workbench.states import AttemptState, TaskState, WaitingReason
+
+
+def _driver(snapshot):
+    return (
+        snapshot.driver if isinstance(snapshot, FormalTaskSnapshot) else snapshot.caller
+    )
+
+
+@dataclass(frozen=True)
+class ProbeTarget:
+    """Describes an eligible tool. It cannot be dispatched without approved inputs."""
+
+    asset: dict
+    registration: Any
+    access: dict
+    registered_source: dict | None
 
 
 @dataclass
@@ -77,7 +101,7 @@ class HostContext:
         # an excuse to duplicate it after a worker restart or a new Attempt.
         return (
             model_intent_digest(self.intent)
-            if self.intent.get("execution_kind") == "formal_probe"
+            if is_probe_call(self.intent)
             else host_intent_digest(self.intent)
         )
 
@@ -88,15 +112,57 @@ class FormalHostCalls:
         self.repo = capabilities.repo
 
     async def context(
-        self, owner, task_id, attempt_id, *, caller="host", grants=None
+        self,
+        owner,
+        task_id,
+        attempt_id,
+        *,
+        caller="host",
+        grants=None,
+        extraction_event=None,
     ) -> HostContext:
+        current = await self._resolve(
+            owner,
+            task_id,
+            attempt_id,
+            caller=caller,
+            grants=grants,
+            extraction_event=extraction_event,
+            discovery=False,
+        )
+        if not isinstance(current, HostContext):
+            raise CapabilityError("A discovery cannot authorize execution")
+        return current
+
+    async def probe_target(self, owner, task_id, attempt_id) -> ProbeTarget:
+        current = await self._resolve(
+            owner,
+            task_id,
+            attempt_id,
+            caller="model",
+            grants=None,
+            extraction_event=None,
+            discovery=True,
+        )
+        if isinstance(current, ProbeTarget):
+            return current
+        return ProbeTarget(
+            current.asset,
+            current.registration,
+            current.access,
+            current.intent.get("registered_source"),
+        )
+
+    async def _resolve(
+        self, owner, task_id, attempt_id, *, caller, grants, extraction_event, discovery
+    ) -> HostContext | ProbeTarget:
         """Caller owns a transaction; lock the authoritative Task before its work."""
         task = await self.repo.get_task(task_id, owner_actor_id=owner, for_update=True)
         try:
             snapshot = host_snapshot(task)
         except ValueError as exc:
             raise CapabilityError("Formal execution snapshot is invalid") from exc
-        if snapshot.caller != caller:
+        if _driver(snapshot) != caller:
             raise CapabilityError(
                 "Formal execution caller differs from its admitted test"
             )
@@ -319,10 +385,15 @@ class FormalHostCalls:
             check_host_inputs(snapshot)
         else:
             bounded_json(snapshot.arguments)
-            validate_values(
-                direct_procedure(snapshot.draft, caller="model").inputs,
-                snapshot.arguments,
-            )
+            procedure = probe_procedure(snapshot)
+            if snapshot.program_excerpt:
+                if not discovery:
+                    try:
+                        arguments = program_arguments(snapshot, extraction_event)
+                    except ValueError as exc:
+                        raise Forbidden(str(exc)) from exc
+            else:
+                validate_values(procedure.inputs, snapshot.arguments)
             if (
                 len(snapshot.draft.definition.access_requirements) != 1
                 or probe != snapshot.model_probe
@@ -374,6 +445,24 @@ class FormalHostCalls:
             ),
             "operation_digest": policy.policy_digest,
         }
+        if isinstance(snapshot, FormalTaskSnapshot) and snapshot.program_excerpt:
+            from app.application.workbench.method_access import check_access
+
+            check_access(access, policy)
+            if source.kind != "registered_script" or policy.tariff.quote() != (
+                refs.get("formal_model_probe") or {}
+            ).get("script_quote"):
+                raise CapabilityError("Program or reviewed execution price changed")
+            if discovery:
+                await self.repo.program_epoch(
+                    source_owner, asset["program"], task_id=task["id"]
+                )
+                await pinned_image(
+                    self.capabilities, owner, source_owner, asset["program"]
+                )
+                return ProbeTarget(
+                    asset, registration, access, source.model_dump(mode="json")
+                )
         decision = authorize_operation(
             registration,
             arguments,
@@ -592,6 +681,7 @@ class FormalHostCalls:
             or case is None
             or case.caller != snapshot.caller
             or case.input.model_prompt != snapshot.model_prompt
+            or case.input.program_excerpt != snapshot.program_excerpt
             or not 1 <= snapshot.repetition <= case.repetitions
             or digest(case.input.values) != digest(snapshot.arguments)
         ):
@@ -613,7 +703,7 @@ class FormalHostCalls:
             attempt = await self.repo.get_attempt(attempt_id, for_update=True)
             snapshot = host_snapshot(task)
             caller = "model" if model is not None else "host"
-            if snapshot.caller != caller:
+            if _driver(snapshot) != caller:
                 raise CapabilityError("This test requires its own caller entry")
             slot = (
                 execution_slot(snapshot, int(task["current_step"]))
@@ -651,17 +741,17 @@ class FormalHostCalls:
                     host_snapshot(task)
                 except ValueError as exc:
                     raise CapabilityError("Formal execution snapshot changed") from exc
-                host = (
-                    existing["detail"].get(
-                        "formal_probe" if model is not None else "formal_host"
-                    )
-                    or {}
-                )
+                host = probe_context(existing["detail"])
                 if (
                     existing["origin"] != "managed"
                     or existing["detail"].get("execution_kind")
                     not in (
-                        ("formal_probe",)
+                        (
+                            ("formal_script",)
+                            if isinstance(snapshot, FormalTaskSnapshot)
+                            and snapshot.program_excerpt
+                            else ("formal_probe",)
+                        )
                         if model is not None
                         else (
                             "formal_function",
@@ -673,8 +763,12 @@ class FormalHostCalls:
                     )
                     or (
                         model is not None
-                        and existing["detail"].get("invocation")
-                        != model["invocation"].snapshot()
+                        and (
+                            existing["detail"].get("invocation")
+                            != model["invocation"].snapshot()
+                            or digest(existing["detail"].get("extraction_event"))
+                            != digest(model.get("extraction_event"))
+                        )
                     )
                     or str(existing.get("task_id")) != task_id
                     or host.get("task_id") != task_id
@@ -697,7 +791,12 @@ class FormalHostCalls:
                     raise ScheduleChanged()
                 raise CapabilityError("The owner paused this execution")
             context = await self.context(
-                owner, task_id, attempt_id, caller=caller, grants=grants
+                owner,
+                task_id,
+                attempt_id,
+                caller=caller,
+                grants=grants,
+                extraction_event=model.get("extraction_event") if model else None,
             )
             if model is not None:
                 from app.application.workbench.formal_model_calls import (
@@ -865,8 +964,13 @@ class FormalHostCalls:
                                 else {}
                             ),
                             **(
-                                {"script_quote": context.intent["script_quote"]}
-                                if "script_quote" in context.intent
+                                {
+                                    "script_quote": quote,
+                                    "data_transfer": context.access["requirement"][
+                                        "data_transfer"
+                                    ],
+                                }
+                                if quote
                                 else {}
                             ),
                             "operation": {
@@ -937,8 +1041,8 @@ class FormalHostCalls:
     @staticmethod
     def pending_invocation(task, call):
         intent = call["detail"]
-        is_model = intent.get("execution_kind") == "formal_probe"
-        host = intent.get("formal_probe" if is_model else "formal_host") or {}
+        is_model = is_probe_call(intent)
+        host = probe_context(intent)
         if (
             intent.get("execution_kind")
             not in (
@@ -970,12 +1074,13 @@ class FormalHostCalls:
         return host
 
     async def approval_context(self, owner, call, host, *, grants=None):
-        is_model = call["detail"]["execution_kind"] == "formal_probe"
+        is_model = is_probe_call(call["detail"])
         context = await self.context(
             owner,
             host["task_id"],
             host["attempt_id"],
             caller="model" if is_model else "host",
+            extraction_event=call["detail"].get("extraction_event"),
             grants=grants,
         )
         if is_model:
@@ -994,7 +1099,7 @@ class FormalHostCalls:
             != digest(
                 {k: v for k, v in call["detail"].items() if k != "approval_token"}
             )
-            or context.intent["formal_probe" if is_model else "formal_host"] != host
+            or probe_context(context.intent) != host
             or call["source_asset_id"] != context.intent["source_asset_id"]
             or call["connection_id"] != context.intent["connection_id"]
             or call["registration_id"] != context.registration.tool_id
@@ -1142,11 +1247,7 @@ class FormalHostCalls:
                 },
             }
         )
-        host = context.intent[
-            "formal_probe"
-            if context.intent.get("execution_kind") == "formal_probe"
-            else "formal_host"
-        ]
+        host = probe_context(context.intent)
         grant = PermissionGrant(
             grant_id=digest([call["id"], call["digest"], approval_ref])
             if approval_ref

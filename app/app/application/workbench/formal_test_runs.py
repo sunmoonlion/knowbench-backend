@@ -61,6 +61,7 @@ from app.domain.workbench.formal_method_execution_generated import (
 from app.domain.workbench.formal_method_generated import Orchestration
 from app.domain.workbench.models import HandoverRequest
 from app.domain.workbench.native_approval import approval_options
+from app.domain.workbench.program_extraction import program_trace
 from app.domain.workbench.states import TASK_TERMINAL, TaskState
 
 ACTIVE = ("accepted", "running", "waiting")
@@ -326,6 +327,13 @@ class FormalExecutions:
                         if call["status"] == "awaiting_approval" and call.get(
                             "interaction_id"
                         ):
+                            if (
+                                request.draft.source
+                                and request.draft.source.kind == "registered_script"
+                            ):
+                                result["program_trace"] = program_trace(
+                                    snapshot_for_task(task), call["detail"]
+                                ).model_dump(mode="json")
                             interaction = await self.repo.get_interaction(
                                 str(call["interaction_id"]), owner_actor_id=owner
                             )
@@ -382,6 +390,23 @@ class FormalExecutions:
             actions or run.get("blocked_reason")
         ):
             state = "waiting"
+        charges = None
+        if (
+            state == "passed"
+            and request.draft.source
+            and request.draft.source.kind == "registered_script"
+        ):
+            record = await self.repo.formal_validation(owner, run_id)
+            evidence = (record or {}).get("execution_evidence")
+            receipt = (admission.get("receipt") or {}).get("execution") or {}
+            if not evidence or fingerprint(evidence) != receipt.get("evidence_digest"):
+                raise CapabilityError(
+                    "Program charges have no matching sealed execution"
+                )
+            charges = {
+                "program": evidence["script_cost"],
+                "model": evidence["model_cost"],
+            }
         return FormalMethodExecutionResult.model_validate(
             dict(
                 contract=FORMAL_RUNTIME,
@@ -394,6 +419,7 @@ class FormalExecutions:
                 status=state,
                 admission=admission,
                 cases=cases,
+                program_charges=charges,
                 spent=str(await self.repo.test_run_spent(run_id)),
                 currency=request.execution.budget.currency,
                 actions=actions,
@@ -628,14 +654,30 @@ class FormalExecutions:
             or (task.get("rejection") or {}).get("message")
             or "",
         }
-        if case.caller == "model" and refs.get("capability_call_id"):
+        program = (
+            request.draft.source and request.draft.source.kind == "registered_script"
+        )
+        if (case.uses_probe or program) and refs.get("capability_call_id"):
             call = await self.repo.capability_call(
                 str(task["owner_actor_id"]), refs["capability_call_id"]
             )
+            if program:
+                try:
+                    trace = program_trace(snapshot_for_task(task), call["detail"])
+                    result["program_trace"] = trace.model_dump(mode="json")
+                except ValueError:
+                    result.update(
+                        status="failed",
+                        outcome="failed",
+                        detail="程序参数或取值依据与批准的试跑不符",
+                    )
             invocation = call["detail"].get("invocation") or {}
-            if all(
-                invocation.get(k) for k in ("thread_id", "turn_id", "call_id")
-            ) and call.get("parent_call_id"):
+            if (
+                case.uses_probe
+                and (not program or result.get("program_trace"))
+                and all(invocation.get(k) for k in ("thread_id", "turn_id", "call_id"))
+                and call.get("parent_call_id")
+            ):
                 result["model_trace"] = {
                     "thread_id": invocation["thread_id"],
                     "turn_id": invocation["turn_id"],
@@ -865,6 +907,8 @@ class FormalExecutions:
                     leaf.draft.source and leaf.draft.source.is_instruction
                     for leaf in leaves
                 )
+                else "metered_scripts_and_model"
+                if request.execution.model_probe and script_cases
                 else "metered_scripts"
                 if script_cases
                 else "reviewed_no_incremental_fee"
@@ -1227,13 +1271,12 @@ async def advance_formal(conductor, run_id):
                 bindings=tuple(bindings),
                 definition_digest=request.draft.definition.digest(),
                 caller=case.caller,
+                program_excerpt=case.input.program_excerpt,
                 model_prompt=case.input.model_prompt,
                 models=request.execution.models
-                if case.caller == "model" or request.execution.model_probe is None
+                if case.uses_probe or request.execution.model_probe is None
                 else None,
-                model_probe=request.execution.model_probe
-                if case.caller == "model"
-                else None,
+                model_probe=request.execution.model_probe if case.uses_probe else None,
             )
             per_case = (Decimal(request.execution.budget.limit) / len(rows)).quantize(
                 Decimal("0.000001"), rounding=ROUND_DOWN
@@ -1267,7 +1310,7 @@ async def advance_formal(conductor, run_id):
                 project_id=account.project_id,
             )
             if (
-                case.caller == "model"
+                case.uses_probe
                 or (request.draft.source and request.draft.source.is_instruction)
             ) and not made.get("queued_behind"):
                 talk = await repo.get_session(session["session_id"])
@@ -1277,5 +1320,5 @@ async def advance_formal(conductor, run_id):
                     kind="task.drive",
                     payload={"task_id": task_id},
                 )
-    if task_id and case.caller == "host":
+    if task_id and not case.uses_probe:
         await FormalExecution(conductor.stores, factory).drive(task_id)

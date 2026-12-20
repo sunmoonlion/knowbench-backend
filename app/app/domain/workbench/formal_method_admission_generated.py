@@ -171,6 +171,11 @@ class FormalMethodDraft(Strict):
                 )
             if self.source is None:
                 raise ValueError("A direct method must pin its implementation source")
+            if (
+                self.definition.procedure.program_extraction
+                and self.allowed_callers != ("host",)
+            ):
+                raise ValueError("Only the host may initiate a program extraction")
             impl = self.definition.procedure.implementation
             if not impl.matches(self.source):
                 raise ValueError("Implementation differs from the pinned source")

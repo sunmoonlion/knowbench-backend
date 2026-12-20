@@ -10,16 +10,18 @@ from decimal import Decimal, InvalidOperation
 
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import WorkbenchError
-from app.domain.workbench.formal_execution import direct_procedure, snapshot_for_task
+from app.domain.workbench.formal_execution import probe_procedure, snapshot_for_task
 from app.domain.workbench.formal_model import (
     PROBE_PASSIVE_ITEMS,
     PROBE_SERVER,
     PROBE_TOOL,
+    probe_event,
     validate_model_call,
     verified_probe_profile,
 )
 from app.domain.workbench.formal_slot_schema import slot_object_schema
 from app.domain.workbench.pricing import cumulative_of, fresh_usage
+from app.domain.workbench.program_extraction import extraction_schema
 from app.domain.workbench.skill_execution import public_result
 
 EVENTS = (
@@ -90,8 +92,12 @@ def _event_ref(event):
 
 
 def _isolation(value, task, attempt, call, snapshot):
-    procedure = direct_procedure(snapshot.draft, caller="model")
-    schema = slot_object_schema(procedure.inputs)
+    procedure = probe_procedure(snapshot)
+    schema = (
+        extraction_schema(procedure)
+        if snapshot.program_excerpt
+        else slot_object_schema(procedure.inputs)
+    )
     if (
         not isinstance(value, dict)
         or not verified_probe_profile(value)
@@ -174,7 +180,9 @@ async def collect_model_provenance(
             invocation[k] for k in ("thread_id", "turn_id", "call_id")
         )
         require(
-            case.caller == snapshot.caller == result.get("caller") == "model"
+            case.uses_probe
+            and case.caller == snapshot.caller == result.get("caller", "host")
+            and snapshot.program_excerpt == case.input.program_excerpt
             and snapshot.model_prompt == case.input.model_prompt
             and snapshot.model_probe == request.execution.model_probe
             and attempt.get("turn_ids") == [turn]
@@ -282,7 +290,8 @@ async def collect_model_provenance(
                     item.get("id") == tool_call
                     and item.get("server") == PROBE_SERVER
                     and item.get("tool") == PROBE_TOOL
-                    and digest(item.get("arguments")) == digest(snapshot.arguments),
+                    and digest(item.get("arguments"))
+                    == digest(probe_event(call["detail"])),
                     "model_tool_event_mismatch",
                 )
                 calls[kind].append(event)
@@ -411,9 +420,20 @@ async def collect_model_provenance(
         )
         consumed = attempt.get("budget_consumed") or {}
         budget = task["budget"]
+        script_cost = Decimal(0)
+        if snapshot.program_excerpt:
+            entries = await repo.script_budget_entries(call["id"])
+            if entries:
+                script_cost = _amount(entries["consume"]["amount"])
+            require(
+                probe["script_quote"] == call["detail"]["script_quote"],
+                "program_price_changed",
+            )
         require(
-            cost == _amount(consumed.get("amount", "0")) == _amount(budget.get("used"))
-            and cost < _amount(budget.get("limit"))
+            cost == _amount(consumed.get("amount", "0"))
+            and cost < _amount(attempt["budget_allocated"]["amount"])
+            and cost + script_cost == _amount(budget.get("used"))
+            and cost + script_cost < _amount(budget.get("limit"))
             and _amount(budget.get("reserved")) == 0
             and (not cost or _tokens(consumed.get("tokens")) == totals),
             "model_budget_unsettled",
@@ -423,6 +443,7 @@ async def collect_model_provenance(
             r
             for r in ledger
             if r["entry"] == "consume"
+            and not r.get("script_call_id")
             and str(r.get("attempt_id")) == str(attempt["id"])
         ]
         require(

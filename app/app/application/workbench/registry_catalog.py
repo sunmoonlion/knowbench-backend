@@ -16,6 +16,7 @@ from app.domain.workbench.formal_method_generated import (
 from app.domain.workbench.method_capabilities import ProgramInterface
 from app.domain.workbench.method_search import positive_fields, search_terms
 from app.domain.workbench.registry_sources import RegisteredSource, SourceRevision
+from app.domain.workbench.script_pricing import ScriptOperation
 
 
 class SceneRegistry:
@@ -124,6 +125,9 @@ class SceneRegistry:
             if row.kind != "script" or contract is None:
                 raise CapabilityError("This version cannot be selected as a program")
             return ProgramInterface(
+                program_access=ScriptOperation.author_access(
+                    self.methods.operations.script_tariff, contract
+                ),
                 source_id=row.source_id,
                 version=row.version,
                 digest=row.digest,

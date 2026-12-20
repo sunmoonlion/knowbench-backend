@@ -276,6 +276,17 @@
           ],
           "default": null
         },
+        "program_trace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProgramTrace"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "repetition": {
           "maximum": 10,
           "minimum": 1,
@@ -813,6 +824,90 @@
       "title": "PartialReport",
       "type": "object"
     },
+    "ProgramCharges": {
+      "additionalProperties": false,
+      "properties": {
+        "program": {
+          "maxLength": 64,
+          "pattern": "^[0-9]+(?:\\.[0-9]+)?$",
+          "title": "Program",
+          "type": "string"
+        },
+        "model": {
+          "maxLength": 64,
+          "pattern": "^[0-9]+(?:\\.[0-9]+)?$",
+          "title": "Model",
+          "type": "string"
+        }
+      },
+      "required": [
+        "program",
+        "model"
+      ],
+      "title": "ProgramCharges",
+      "type": "object"
+    },
+    "ProgramTrace": {
+      "additionalProperties": false,
+      "description": "No private receipt text, source code or raw argument values in a summary.",
+      "properties": {
+        "executor": {
+          "enum": [
+            "runtime",
+            "codex"
+          ],
+          "title": "Executor",
+          "type": "string"
+        },
+        "arguments_digest": {
+          "pattern": "^sha256:[a-f0-9]{64}$",
+          "title": "Arguments Digest",
+          "type": "string"
+        },
+        "locked": {
+          "items": {
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 100,
+          "title": "Locked",
+          "type": "array"
+        },
+        "excerpt_digest": {
+          "anyOf": [
+            {
+              "pattern": "^sha256:[a-f0-9]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Excerpt Digest"
+        },
+        "lines": {
+          "maxProperties": 100,
+          "patternProperties": {
+            "^[A-Za-z][A-Za-z0-9_-]{0,63}$": {
+              "maximum": 16000,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "title": "Lines",
+          "type": "object"
+        }
+      },
+      "required": [
+        "executor",
+        "arguments_digest",
+        "locked",
+        "lines"
+      ],
+      "title": "ProgramTrace",
+      "type": "object"
+    },
     "TrialModels": {
       "additionalProperties": false,
       "description": "Execution evidence only, outside the test suite and the method definition.",
@@ -1032,6 +1127,17 @@
   },
   "additionalProperties": false,
   "properties": {
+    "program_charges": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProgramCharges"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
     "models": {
       "anyOf": [
         {

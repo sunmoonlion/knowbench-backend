@@ -1556,6 +1556,31 @@
       "title": "PageLookup",
       "type": "object"
     },
+    "ProgramExtraction": {
+      "additionalProperties": false,
+      "description": "The author names the fields to infer. Other arguments stay with Runtime.",
+      "properties": {
+        "anchors": {
+          "maxProperties": 100,
+          "minProperties": 1,
+          "patternProperties": {
+            "^[A-Za-z][A-Za-z0-9_-]{0,63}$": {
+              "maxLength": 100,
+              "minLength": 1,
+              "pattern": "^[^\\x00-\\x1f\\x7f:：=]+$",
+              "type": "string"
+            }
+          },
+          "title": "Anchors",
+          "type": "object"
+        }
+      },
+      "required": [
+        "anchors"
+      ],
+      "title": "ProgramExtraction",
+      "type": "object"
+    },
     "ProhibitedTermsCheck": {
       "additionalProperties": false,
       "properties": {
@@ -2158,6 +2183,17 @@
           "minimum": 0,
           "title": "Max Model Turns",
           "type": "integer"
+        },
+        "program_extraction": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProgramExtraction"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [

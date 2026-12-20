@@ -12,8 +12,9 @@ from app.application.workbench import (
 from app.domain.workbench import workshop_editor as commands
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import IdempotencyConflict, NotFound
-from app.domain.workbench.program_drafts import CandidateReview, DraftDecision
+from app.domain.workbench.program_drafts import DraftDecision
 from app.domain.workbench.program_inspection import inspect_candidate
+from app.domain.workbench.script_pricing import ScriptOperation
 
 
 async def _adoption_status(repo, owner, workdraft, draft, cmd: commands.CheckAdoption):
@@ -50,8 +51,12 @@ async def edit(svc, owner, workdraft, draft, cmd: commands.EditorCommand):
             source, _, _ = await program_drafts.candidate(
                 repo, owner, draft, cmd.revision, cmd.stamp, workdraft=workdraft
             )
-        return CandidateReview(
-            source=source, baseline=source.program_contract.environment.is_baseline()
+        return commands.WorkshopCandidate(
+            program_access=ScriptOperation.author_access(
+                svc.operations.script_tariff, source.program_contract
+            ),
+            source=source,
+            baseline=source.program_contract.environment.is_baseline(),
         )
     if isinstance(cmd, commands.CheckAdoption):
         return await _adoption_status(repo, owner, workdraft, draft, cmd)

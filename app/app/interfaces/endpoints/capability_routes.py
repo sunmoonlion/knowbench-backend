@@ -1537,6 +1537,7 @@ async def decide_call(
     body: ActionDecision,
     user: Principal = Depends(get_web_current_user),
     svc=Depends(service),
+    trial_svc=Depends(method_read_service),
 ):
     try:
         owner = _actor(user)
@@ -1545,7 +1546,6 @@ async def decide_call(
         except TestManagedInKnowlab:
             # Keep the existing owner/token-bound decision usable for trial
             # calls without exposing the parent Task through browser listings.
-            trial_svc = method_read_service(svc.repo.session)
             call = await trial_svc.repo.capability_call(owner, str(call_id))
             if call["detail"].get("execution_kind") not in (
                 "formal_mcp",
@@ -1683,8 +1683,9 @@ async def capability_rpc(
     session_id: UUID,
     request: Request,
     authorization: str | None = Header(default=None),
-    svc=Depends(service),
+    svc=Depends(method_read_service),
 ):
+    """Authenticate the session token before resolving its tools, including author trials."""
     scheme, _, token = (authorization or "").partition(" ")
     if scheme.lower() != "bearer":
         return Response(status_code=401)

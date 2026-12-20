@@ -10,6 +10,7 @@ from app.domain.workbench.explanation_permissions import (
     PermissionCommand,
 )
 from app.domain.workbench.formal_method_generated import Strict
+from app.domain.workbench.method_capabilities import AccessRequirement
 from app.domain.workbench.program_assistance import (
     AssistanceApproval,
     AssistanceChoice,
@@ -154,9 +155,14 @@ EditorCommand = Annotated[
     Field(discriminator="action"),
 ]
 
+
+class WorkshopCandidate(CandidateReview):
+    program_access: AccessRequirement | None
+
+
 EditorResult = (
     ProgramDraft
-    | CandidateReview
+    | WorkshopCandidate
     | ProgramInspection
     | TrialOffer
     | TrialReceipt

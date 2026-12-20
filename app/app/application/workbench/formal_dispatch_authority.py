@@ -15,6 +15,8 @@ from app.domain.workbench.states import TaskState
 
 async def check_formal_dispatch(svc, owner, call, intent, *, grants=None):
     repo = svc.repo
+    from app.domain.workbench.formal_model import is_probe_call
+
     host = intent.get("formal_host") or intent.get("formal_probe")
     if intent.get("execution_kind") == "formal_method_model":
         if (grants or {}).get("qualified_reference") != intent["formal_method"][
@@ -26,7 +28,7 @@ async def check_formal_dispatch(svc, owner, call, intent, *, grants=None):
 
         identity = (
             host_intent_digest(intent)
-            if intent.get("formal_host")
+            if intent.get("formal_host") and not is_probe_call(intent)
             else model_intent_digest(intent)
         )
         if identity != call["digest"]:
@@ -68,8 +70,22 @@ async def check_formal_dispatch(svc, owner, call, intent, *, grants=None):
         from app.application.workbench.formal_host_calls import FormalHostCalls
 
         context = await FormalHostCalls(svc).context(
-            owner, host["task_id"], host["attempt_id"], grants=grants
+            owner,
+            host["task_id"],
+            host["attempt_id"],
+            grants=grants,
+            caller="model" if is_probe_call(intent) else "host",
+            extraction_event=intent.get("extraction_event"),
         )
+        if is_probe_call(intent):
+            from app.application.workbench.formal_model_calls import (
+                FormalModelCalls,
+                bind_model_intent,
+            )
+
+            bind_model_intent(
+                context, await FormalModelCalls(svc).existing_model(owner, call)
+            )
         reservations = await repo.script_budget_entries(call["id"])
         asset = context.asset
         if (
@@ -137,7 +153,7 @@ async def check_formal_dispatch(svc, owner, call, intent, *, grants=None):
     if decision.operation != intent.get("operation"):
         raise CapabilityError("Formal action contents changed before dispatch")
     session = await repo.get_session(call["session_id"], owner_actor_id=owner)
-    if intent.get("execution_kind") in ("formal_method_model", "formal_probe"):
+    if intent.get("execution_kind") == "formal_method_model" or is_probe_call(intent):
         selected = await repo.capability_selection(owner, call["session_id"])
         runtime = selected["runtime"]
         invocation = intent["invocation"]

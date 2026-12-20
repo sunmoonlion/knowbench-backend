@@ -7,22 +7,27 @@ from app.application.workbench.formal_host_calls import FormalHostCalls
 from app.application.workbench.tool_invocation import verify_tool_invocation
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.errors import Forbidden
-from app.domain.workbench.formal_execution import direct_procedure, snapshot_for_task
+from app.domain.workbench.formal_execution import probe_procedure, snapshot_for_task
 from app.domain.workbench.formal_model import (
     PROBE_SERVER,
     PROBE_TOOL,
+    probe_event,
     validate_model_call,
 )
 from app.domain.workbench.formal_slot_schema import slot_object_schema
+from app.domain.workbench.program_extraction import extraction_schema
 from app.domain.workbench.states import ATTEMPT_TERMINAL, TaskState
 
 
 def bind_model_intent(context, model):
     intent = context.intent
-    candidate = intent.pop("formal_host")
+    if intent["execution_kind"] == "formal_script":
+        intent["extraction_event"] = model["extraction_event"]
+    else:
+        intent.update(
+            execution_kind="formal_probe", formal_probe=intent.pop("formal_host")
+        )
     intent.update(
-        execution_kind="formal_probe",
-        formal_probe=candidate,
         invocation=model["invocation"].snapshot(),
         runtime=model["selected"]["runtime"]["token_hash"],
         selection_revision=model["selected"]["revision"],
@@ -47,7 +52,7 @@ class FormalModelCalls:
         attempt = await self.repo.get_attempt(bound["attempt_id"], for_update=lock)
         snapshot = snapshot_for_task(task)
         if (
-            snapshot.caller != "model"
+            not snapshot.uses_probe
             or task["pack_digest"] != bound.get("snapshot_digest")
             or str(task["session_id"]) != str(session["id"])
             or str(task.get("active_attempt_id")) != bound["attempt_id"]
@@ -91,14 +96,18 @@ class FormalModelCalls:
             )
             if (attempt.get("refs") or {}).get("runtime_turn_id"):
                 raise CapabilityError("This model probe already started its only turn")
-            context = await FormalHostCalls(self.capabilities).context(
-                owner, str(task["id"]), attempt_id, caller="model"
+            target = await FormalHostCalls(self.capabilities).probe_target(
+                owner, str(task["id"]), attempt_id
             )
-            procedure = direct_procedure(snapshot.draft, caller="model")
+            procedure = probe_procedure(snapshot)
             tool = {
                 "name": PROBE_TOOL,
-                "description": "Call this exact candidate method once using the supplied test inputs. User approval is required. Its result, not model prose, is the method output.",
-                "inputSchema": slot_object_schema(procedure.inputs),
+                "description": "提交获准字段及原文行号，经批准后运行指定版本。"
+                if snapshot.program_excerpt
+                else "Call this exact candidate method once using the supplied test inputs. User approval is required. Its result, not model prose, is the method output.",
+                "inputSchema": extraction_schema(procedure)
+                if snapshot.program_excerpt
+                else slot_object_schema(procedure.inputs),
             }
             selected = await self.repo.capability_selection(
                 owner, session_id, lock=True
@@ -115,17 +124,19 @@ class FormalModelCalls:
                     PROBE_TOOL: {
                         "execution_kind": "formal_probe",
                         "tool": tool,
-                        "implementation_tool": context.intent["tool"],
-                        "service_url": context.registration.service,
-                        "operation_digest": context.access["operation_digest"],
-                        "access": context.access,
-                        "source_asset_id": context.intent["source_asset_id"],
+                        "implementation_tool": target.registration.descriptor(),
+                        "service_url": target.registration.service,
+                        "operation_digest": target.access["operation_digest"],
+                        "access": target.access,
+                        "source_asset_id": str(snapshot.draft.source.asset_id)
+                        if snapshot.draft.source and snapshot.draft.source.asset_id
+                        else None,
                         **(
-                            {"registered_source": context.intent["registered_source"]}
-                            if "registered_source" in context.intent
+                            {"registered_source": target.registered_source}
+                            if target.registered_source
                             else {}
                         ),
-                        "revision": context.asset["revision"],
+                        "revision": target.asset["revision"],
                     }
                 },
                 "packages": {},
@@ -168,7 +179,9 @@ class FormalModelCalls:
             await self.capabilities.verify_invocation(
                 session_id, token, key, arguments, meta, observe_seconds=0
             )
-            if digest(arguments) != digest(snapshot.arguments):
+            if not snapshot.program_excerpt and digest(arguments) != digest(
+                snapshot.arguments
+            ):
                 raise Forbidden("Model probe arguments differ from its case input")
             probe = (attempt.get("refs") or {}).get("formal_model_probe") or {}
             if probe.get("invocation_key") not in (None, invocation.key):
@@ -177,7 +190,11 @@ class FormalModelCalls:
                 owner,
                 str(task["id"]),
                 str(attempt["id"]),
-                model={"invocation": invocation, "selected": selected},
+                model={
+                    "invocation": invocation,
+                    "selected": selected,
+                    "extraction_event": arguments if snapshot.program_excerpt else None,
+                },
             )
         return {
             "call_id": call["id"],
@@ -210,7 +227,7 @@ class FormalModelCalls:
             sandbox=str(session["sandbox_id"]),
             server=PROBE_SERVER,
             name=PROBE_TOOL,
-            arguments=call["detail"]["arguments"],
+            arguments=probe_event(call["detail"]),
             meta={
                 "threadId": raw["thread_id"],
                 "callId": raw["call_id"],
@@ -224,4 +241,8 @@ class FormalModelCalls:
         )
         if runtime.get("turn_id") != invocation.turn_id:
             raise CapabilityError("The model probe turn changed before approval")
-        return {"invocation": invocation, "selected": selected}
+        return {
+            "invocation": invocation,
+            "selected": selected,
+            "extraction_event": call["detail"].get("extraction_event"),
+        }

@@ -120,7 +120,9 @@ def facts():
         "output": 5,
         "total": 15,
     }
+    attempt["budget_allocated"] = {"amount": "1"}
     attempt["budget_consumed"] = {"amount": "0.1", "tokens": tokens}
+    assert request.draft.source is not None
     context = {
         "task_id": task["id"],
         "attempt_id": attempt["id"],
@@ -426,6 +428,7 @@ async def test_completed_provenance_reconciles_events_budget_and_isolation_witho
         "tokens",
         "unsettled",
         "budget_limit",
+        "model_allocation",
         "ledger",
         "feature",
         "version",
@@ -489,6 +492,8 @@ async def test_missing_or_changed_model_facts_never_qualify(mutation):
         }
     elif mutation == "unsettled":
         w.task["budget"]["reserved"] = "0.1"
+    elif mutation == "model_allocation":
+        w.attempt["budget_allocated"]["amount"] = "0.1"
     elif mutation == "budget_limit":
         w.task["budget"]["limit"] = "0.1"
     elif mutation == "ledger":

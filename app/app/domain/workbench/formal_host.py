@@ -59,6 +59,15 @@ def validate_host_call(task: dict, attempt: dict, call: dict) -> FormalMethodSou
     from app.domain.workbench.formal_execution import host_snapshot
 
     snapshot = host_snapshot(task)
+    from app.domain.workbench.formal_execution import FormalTaskSnapshot
+
+    if isinstance(snapshot, FormalTaskSnapshot) and snapshot.program_excerpt:
+        from app.domain.workbench.formal_model import validate_model_call
+
+        validate_model_call(task, attempt, call)
+        if not snapshot.draft.source:
+            raise CapabilityError("Missing pinned program")
+        return snapshot.draft.source
     host = call["detail"].get("formal_host") or {}
     source = snapshot.draft.source
     refs = attempt.get("refs") or {}

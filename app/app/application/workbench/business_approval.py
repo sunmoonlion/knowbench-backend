@@ -4,6 +4,7 @@ from app.application.ports.workbench import WorkbenchStore
 from app.domain.workbench.capabilities import ActionDecision, CapabilityError
 from app.domain.workbench.errors import Forbidden, InteractionRejected
 from app.domain.workbench.native_approval import approval_options, business_subject
+from app.domain.workbench.script_pricing import script_preview_matches
 from app.domain.workbench.tokens import token_hash
 
 
@@ -71,6 +72,12 @@ async def business_response(
                     "An answer identifier cannot change its decision"
                 )
         return None
+    if (
+        accepted
+        and call["detail"].get("execution_kind") == "formal_script"
+        and not script_preview_matches(it["prompt"]["subject"], call["detail"])
+    ):
+        raise Forbidden("Review the current program, arguments, transfer and price")
     if it["status"] != "pending":
         raise CapabilityError("This approval is no longer awaiting a decision")
     return {

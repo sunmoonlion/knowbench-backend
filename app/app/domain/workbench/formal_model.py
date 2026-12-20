@@ -43,28 +43,67 @@ def model_call_key(task_id: str) -> str:
     return "formal-model:" + task_id + ":direct"
 
 
+def is_probe_call(intent: dict) -> bool:
+    return intent.get("execution_kind") == "formal_probe" or (
+        intent.get("execution_kind") == "formal_script" and "extraction_event" in intent
+    )
+
+
+def probe_context(intent: dict) -> dict:
+    return intent.get("formal_host") or intent.get("formal_probe") or {}
+
+
+def probe_event(intent: dict):
+    event = intent.get("extraction_event", intent.get("arguments"))
+    if not isinstance(event, dict):
+        raise CapabilityError("Tool event has no arguments")
+    return event
+
+
 def model_intent_digest(intent: dict) -> str:
     return digest(
         {
             k: v
             for k, v in intent.items()
             if k not in ("approval_token", "authorization", "result")
+            and not (
+                k == "script_cleanup_pending"
+                and intent.get("execution_kind") == "formal_script"
+            )
         }
     )
 
 
 def validate_model_call(task: dict, attempt: dict, call: dict) -> None:
     snapshot = snapshot_for_task(task)
-    context = call["detail"].get("formal_probe") or {}
+    intent = call["detail"]
+    context = probe_context(intent)
+    if snapshot.program_excerpt:
+        from app.domain.workbench.program_extraction import program_trace
+
+        try:
+            program_trace(snapshot, intent)
+        except ValueError as exc:
+            raise CapabilityError(
+                "Program arguments or receipt citations changed"
+            ) from exc
+        if intent.get("execution_kind") != "formal_script" or "formal_probe" in intent:
+            raise CapabilityError("Extraction requires an isolated program")
+    elif (
+        "extraction_event" in intent
+        or "formal_host" in intent
+        or digest(intent.get("arguments")) != digest(snapshot.arguments)
+    ):
+        raise CapabilityError("Model invocation differs from the authorized case")
     invocation = call["detail"].get("invocation") or {}
     source = snapshot.draft.source
     refs = attempt.get("refs") or {}
     if (
-        snapshot.caller != "model"
+        not snapshot.uses_probe
         or source is None
         or call.get("kind") != "tool"
         or call.get("origin") != "managed"
-        or call["detail"].get("execution_kind") != "formal_probe"
+        or not is_probe_call(intent)
         or str(call.get("owner_actor_id")) != str(task["owner_actor_id"])
         or str(call.get("session_id")) != str(task["session_id"])
         or str(call.get("task_id")) != str(task["id"])
@@ -98,7 +137,6 @@ def validate_model_call(task: dict, attempt: dict, call: dict) -> None:
         )
         or (refs.get("formal_model_probe") or {}).get("invocation_key")
         != invocation.get("key")
-        or digest(call["detail"].get("arguments")) != digest(snapshot.arguments)
         or call.get("call_key") != model_call_key(str(task["id"]))
         or not call.get("parent_call_id")
         or call["digest"] != model_intent_digest(call["detail"])

@@ -8,7 +8,7 @@ from app.application.workbench.turn import TurnResult
 from app.domain.workbench.ai_roles import EXECUTOR
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.formal_execution import (
-    direct_procedure,
+    probe_procedure,
     snapshot_for_task,
     structured_outputs,
 )
@@ -16,6 +16,7 @@ from app.domain.workbench.formal_method_execution_generated import (
     FormalMethodExecutionRequest,
 )
 from app.domain.workbench.formal_model import PROBE_TOOL, validate_model_call
+from app.domain.workbench.program_extraction import extraction_prompt
 from app.domain.workbench.states import (
     ATTEMPT_TERMINAL,
     TASK_TERMINAL,
@@ -54,9 +55,9 @@ class FormalModelExecution:
             ):
                 return task["state"]
             snapshot = snapshot_for_task(task)
-            if snapshot.caller != "model":
+            if not snapshot.uses_probe:
                 raise CapabilityError("A model probe requires an explicit model test")
-            direct_procedure(snapshot.draft, caller="model")
+            probe_procedure(snapshot)
             run = await repo.test_run_for_task(task_id)
             if not run:
                 raise CapabilityError("Model probe has no execution request")
@@ -86,6 +87,15 @@ class FormalModelExecution:
                 - Decimal(str(budget["used"]))
                 - Decimal(str(budget["reserved"]))
             )
+            script_quote = None
+            if snapshot.program_excerpt:
+                tariff = self.capabilities(repo).operations.script_tariff
+                if tariff is None or tariff.currency != budget["currency"]:
+                    raise CapabilityError("An approved program tariff is required")
+                script_quote = tariff.quote()
+                # The program has its own reservation at approval. Never spend
+                # that part of the case budget on the extraction turn.
+                remaining -= Decimal(script_quote["maximum"])
             if remaining <= 0:
                 return (
                     await led.transition(
@@ -105,6 +115,7 @@ class FormalModelExecution:
                     "slot": "direct",
                     "formal_model_probe": {
                         "state": "claimed",
+                        **({"script_quote": script_quote} if script_quote else {}),
                         "snapshot_digest": task["pack_digest"],
                         "tool_name": PROBE_TOOL,
                     },
@@ -114,14 +125,18 @@ class FormalModelExecution:
             await led.attempt_transition(attempt_id, AttemptState.RUNNING)
             thread_id = task["thread_id"]
         text = (
-            "Call the candidate method exactly once with the supplied arguments. Await the owner's approval and report its observed result.\n"
-            + json.dumps(
-                {
-                    "instruction": snapshot.model_prompt,
-                    "tool": PROBE_TOOL,
-                    "arguments": snapshot.arguments,
-                },
-                ensure_ascii=False,
+            extraction_prompt(snapshot, PROBE_TOOL)
+            if snapshot.program_excerpt
+            else (
+                "Call the candidate method exactly once with the supplied arguments. Await the owner's approval and report its observed result.\n"
+                + json.dumps(
+                    {
+                        "instruction": snapshot.model_prompt,
+                        "tool": PROBE_TOOL,
+                        "arguments": snapshot.arguments,
+                    },
+                    ensure_ascii=False,
+                )
             )
         )
         try:

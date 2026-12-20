@@ -11,6 +11,7 @@ from program_draft_fixture import decision, fields
 from sqlalchemy import text
 from test_draft_trials_db import DRAFTS, example, query
 from test_formal_method_use_routes_db import application
+from test_formal_script_execution_db import TARIFF
 from test_program_trials_db import PATH
 from test_registry_source_tasks_db import setup
 from test_workbench_ledger_db import OTHER, OWNER
@@ -168,7 +169,13 @@ async def test_adoption_matches_only_original_successful_trial_and_binding(db):
         assert report["status"] == "parsed"
         row = await send("save", body=dict(revision=0, fields=form, origin=None))
         assert await send("open") == row
-        source = (await send("candidate", **query(row)))["source"]
+        candidate = await send("candidate", **query(row))
+        source = candidate["source"]
+        assert candidate["program_access"]["data_transfer"] == dict(
+            destination=TARIFF.destination,
+            argument_fields=["to"],
+            purpose=source["program_contract"]["purpose"],
+        )
         pin = dict(query(row), draft_id=key, digest=source["digest"])
         trial = str(uuid4())
         sample = dict(

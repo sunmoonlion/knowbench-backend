@@ -193,18 +193,22 @@ class Capabilities:
                 continue
             if spec.get("execution_kind") != "skill_script":
                 try:
-                    policy = self.operations.require(
-                        ToolRegistration.discover(
-                            "service_function"
-                            if runtime.get("formal_probe")
-                            and (spec.get("registered_source") or {}).get("kind")
-                            == "service_function"
-                            else self.oauth.protocols.get(
-                                spec.get("service_url"), "mcp"
-                            ),
-                            spec.get("service_url", ""),
-                            spec.get("implementation_tool", spec["tool"]),
-                        )
+                    kind = (
+                        (spec.get("registered_source") or {}).get("kind")
+                        if runtime.get("formal_probe")
+                        else None
+                    )
+                    registration = ToolRegistration.discover(
+                        kind
+                        if kind in ("service_function", "registered_script")
+                        else self.oauth.protocols.get(spec.get("service_url"), "mcp"),
+                        spec.get("service_url", ""),
+                        spec.get("implementation_tool", spec["tool"]),
+                    )
+                    policy = (
+                        self.operations.formal_policy(registration)
+                        if kind == "registered_script"
+                        else self.operations.require(registration)
                     )
                     if (
                         runtime.get("method")
@@ -2073,11 +2077,16 @@ class Capabilities:
             owner = selected["owner_actor_id"]
             call = await self.repo.capability_call(owner, call_id)
             if selected["runtime"].get("formal_probe"):
+                from app.domain.workbench.formal_model import (
+                    is_probe_call,
+                    probe_context,
+                )
+
                 bound = selected["runtime"]["formal_probe"]
                 if (
                     call["session_id"] != session_id
-                    or call["detail"].get("execution_kind") != "formal_probe"
-                    or call["detail"].get("formal_probe", {}).get("attempt_id")
+                    or not is_probe_call(call["detail"])
+                    or probe_context(call["detail"]).get("attempt_id")
                     != bound["attempt_id"]
                     or call["detail"].get("runtime")
                     != selected["runtime"]["token_hash"]

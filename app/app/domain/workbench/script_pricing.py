@@ -7,7 +7,12 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.domain.workbench.capabilities import CapabilityError, digest
-from app.domain.workbench.method_capabilities import McpRequirement
+from app.domain.workbench.method_capabilities import (
+    AccessRequirement,
+    DataTransfer,
+    McpRequirement,
+)
+from app.domain.workbench.registry_sources import ProgramContract
 from app.domain.workbench.script_contract_generated import (
     ScriptContainerMeter,
     ScriptNotStarted,
@@ -51,6 +56,24 @@ class ScriptTariff(BaseModel):
         }
 
 
+def script_preview_matches(subject: dict, intent: dict) -> bool:
+    """Check the exact inputs, source, scope and price displayed for a formal script."""
+    transfer = ((intent.get("access") or {}).get("requirement") or {}).get(
+        "data_transfer"
+    )
+    return (
+        isinstance(transfer, dict)
+        and transfer.get("destination")
+        == intent["operation"]["data_transfer"]["destination"]
+        and transfer.get("purpose") == intent.get("purpose")
+        and subject.get("data_transfer") == transfer
+        and subject.get("purpose") == intent.get("purpose")
+        and subject.get("registered_source") == intent.get("registered_source")
+        and subject.get("script_quote") == intent.get("script_quote")
+        and digest(subject.get("arguments")) == digest(intent["arguments"])
+    )
+
+
 def rated_usage(quote, run_id, meter: ScriptContainerMeter | ScriptNotStarted):
     if isinstance(meter, ScriptNotStarted) and meter.run_id == UUID(str(run_id)):
         return Decimal("0"), {
@@ -91,6 +114,33 @@ class ScriptOperation:
     operation = "execute"
     effect = "execute"
     resources = ()
+
+    @classmethod
+    def author_access(
+        cls, tariff: ScriptTariff | None, contract: ProgramContract
+    ) -> AccessRequirement | None:
+        """Describe the ceiling the author must review. Grants are per execution."""
+        if tariff is None:
+            return None
+        fields = contract.input_schema.get("properties", {})
+        if not isinstance(fields, dict):
+            return None
+        try:
+            return AccessRequirement(
+                requirement_id="program-execute",
+                capability_ref=cls.capability_ref,
+                version=cls.version,
+                operations=(cls.operation,),
+                resources=(),
+                data_transfer=DataTransfer(
+                    destination=tariff.destination,
+                    argument_fields=tuple(sorted(fields)),
+                    purpose=contract.purpose,
+                ),
+            )
+        except ValueError:
+            # A version may be readable but unrepresentable as a tool permission.
+            return None
 
     def __init__(self, tariff, registration):
         self.tariff = tariff

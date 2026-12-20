@@ -226,6 +226,7 @@ async def test_http_script_waits_for_real_result_and_protects_download(db):
             yield svc
 
     app.dependency_overrides[routes.service] = configured
+    app.dependency_overrides[routes.method_read_service] = configured
     async with AsyncClient(
         transport=ObservedCapabilityTransport(app, db), base_url="http://testserver"
     ) as http:
