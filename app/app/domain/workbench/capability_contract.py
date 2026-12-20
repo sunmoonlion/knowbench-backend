@@ -20,7 +20,7 @@ from app.domain.workbench.method_capabilities import (
 )
 from app.domain.workbench.operation_labels import Label
 from app.domain.workbench.platform_skills import PlatformOffer, PlatformPin
-from app.domain.workbench.registry_sources import RegisteredSource
+from app.domain.workbench.program_drafts import ProgramSource
 from app.domain.workbench.resource_delegation import (
     DelegationOption,
     ResourceAuthorityRef,
@@ -380,7 +380,7 @@ class RegistryScriptDetail(Strict):
     source_asset_id: None
     connection_id: None
     script_quote: dict[str, Any]
-    source: RegisteredSource
+    source: ProgramSource
     approval_digest: str
 
 

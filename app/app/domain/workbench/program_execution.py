@@ -8,9 +8,10 @@ from pydantic import ValidationError
 
 from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.environment_checks import satisfies
+from app.domain.workbench.program_drafts import ProgramSource
 from app.domain.workbench.registry_sources import (
     ProgramEnvironment,
-    RegisteredSource,
+    SourceDraft,
     SourceRevision,
 )
 from app.domain.workbench.script_contract_generated import (
@@ -35,7 +36,9 @@ def program_environment(environment: ProgramEnvironment, image: ProgramImage | N
     raise ValueError("The isolated executor cannot provide this program environment")
 
 
-def validate_program_input(source: RegisteredSource, arguments: dict, image=None):
+def validate_program_input(
+    source: ProgramSource | SourceDraft, arguments: dict, image=None
+):
     contract = source.program_contract
     if source.kind != "script" or contract is None:
         raise ValueError("Program contract is unavailable")
@@ -57,7 +60,9 @@ def validate_program_input(source: RegisteredSource, arguments: dict, image=None
     return contract, environment
 
 
-def admit_program_input(source: RegisteredSource, arguments: dict, image=None):
+def admit_program_input(
+    source: ProgramSource | SourceDraft, arguments: dict, image=None
+):
     """Use the same admission check for trial and method before reserving a job."""
     try:
         validate_program_input(source, arguments, image)
@@ -67,11 +72,18 @@ def admit_program_input(source: RegisteredSource, arguments: dict, image=None):
         ) from exc
 
 
-def program_input(revision: SourceRevision, arguments: dict, image=None) -> dict:
+def program_input(
+    revision: SourceRevision | SourceDraft, arguments: dict, image=None
+) -> dict:
     contract, environment = validate_program_input(revision, arguments, image)
     entry = contract.entrypoint.path
     # The provider contract verifies the attached bytes against the original
-    # registration digest, never against a digest supplied by the caller.
+    # content digest, never against a digest supplied by the caller.
+    checksum = (
+        revision.content_digest()
+        if isinstance(revision, SourceDraft)
+        else revision.digest
+    )
     return ScriptExecution.model_validate(
         {
             "path": entry,
@@ -85,7 +97,7 @@ def program_input(revision: SourceRevision, arguments: dict, image=None) -> dict
                     "data_base64": base64.b64encode(revision.content.encode()).decode(
                         "ascii"
                     ),
-                    "sha256": revision.digest.removeprefix("sha256:"),
+                    "sha256": checksum.removeprefix("sha256:"),
                 }
             ],
             "inputs": [arguments_file(arguments)],
@@ -113,7 +125,9 @@ def validate_program_environment(receipt, source, image=None):
         raise ValueError(mismatch)
 
 
-def program_outputs(receipt: dict, source: RegisteredSource, image=None) -> dict:
+def program_outputs(
+    receipt: dict, source: ProgramSource | SourceDraft, image=None
+) -> dict:
     """Validate the same evidence before publishing a call and delivering its output."""
     if source.program_contract is None:
         raise ValueError("Program contract is unavailable")

@@ -2298,7 +2298,9 @@ class Capabilities:
                 raise DeferredBeforeSend() from exc
             raise
 
-    async def _check_before_send(self, owner, call, intent, *, grants=None):
+    async def _check_before_send(
+        self, owner, call, intent, *, grants=None, collecting=False
+    ):
         if grants is None:
             grants = await self._dispatch_grants(owner, intent)
         async with self.repo.transaction():
@@ -2307,7 +2309,7 @@ class Capabilities:
             if current["detail"].get("execution_kind") == "registry_script":
                 from app.application.workbench.source_tasks import check_script_call
 
-                await check_script_call(self, owner, current)
+                await check_script_call(self, owner, current, collecting=collecting)
                 return
             if current["status"] != "dispatching":
                 raise CapabilityError("The dispatch receipt changed")

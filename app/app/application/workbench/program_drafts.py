@@ -5,7 +5,11 @@ from uuid import uuid4
 
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
-from app.domain.workbench.program_drafts import DraftEdit, IncompleteProgram
+from app.domain.workbench.program_drafts import (
+    DraftEdit,
+    DraftSource,
+    IncompleteProgram,
+)
 from app.domain.workbench.program_inspection import InspectionRequest, inspect_candidate
 
 
@@ -45,6 +49,53 @@ async def write(repo, owner, draft, edit):
         return await read(repo, owner, draft)
 
 
+async def checked_program(owner, row):
+    draft = row.draft_id
+    if row.operation_id or not row.fields:
+        raise StaleStateVersion("This draft is closed")
+    edit = DraftEdit(revision=row.revision - 1, origin=row.origin, fields=row.fields)
+    if _stamp(owner, draft, edit) != row.stamp:
+        raise StaleStateVersion("Draft no longer matches the checked content")
+    program = row.fields.program()
+    # Inspect the locked bytes, never a report supplied by the editor.
+    report = await asyncio.to_thread(
+        inspect_candidate,
+        InspectionRequest(
+            candidate_id=draft,
+            revision=row.revision,
+            content=row.fields.content,
+            filename=row.fields.filename,
+        ),
+    )
+    if report.status != "parsed":
+        raise IncompleteProgram("Check the Python source before running or registering")
+    return program
+
+
+async def candidate(repo, owner, draft, revision, stamp):
+    """Rebuild the exact saved candidate. There is no provisional registration."""
+    await repo.lock_draft(owner, draft)
+    row = await read(repo, owner, draft)
+    if row.revision != revision or row.stamp != stamp:
+        raise StaleStateVersion("Review the current program draft")
+    program = await checked_program(owner, row)
+    epoch = 0
+    if row.origin:
+        await repo.check_draft_origin(owner, row.origin)
+        epoch = await repo.program_epoch(owner, row.origin)
+    source = DraftSource(
+        draft_id=draft,
+        revision=revision,
+        stamp=stamp,
+        digest=program.content_digest(),
+        name=program.name,
+        kind=program.kind,
+        program_contract=program.program_contract,
+        origin=row.origin,
+    )
+    return source, program, epoch
+
+
 async def decide(repo, owner, draft, command):
     async with repo.transaction():
         await repo.lock_draft(owner, draft, command.operation_id)
@@ -58,24 +109,7 @@ async def decide(repo, owner, draft, command):
             raise StaleStateVersion("The program draft changed")
         saved = None
         if command.action == "register":
-            edit = DraftEdit(
-                revision=row.revision - 1, origin=row.origin, fields=row.fields
-            )
-            if _stamp(owner, draft, edit) != row.stamp:
-                raise StaleStateVersion("Draft no longer matches the checked content")
-            program = row.fields.program()
-            # Inspect the locked bytes, never a report supplied by the editor.
-            report = await asyncio.to_thread(
-                inspect_candidate,
-                InspectionRequest(
-                    candidate_id=draft,
-                    revision=row.revision,
-                    content=row.fields.content,
-                    filename=row.fields.filename,
-                ),
-            )
-            if report.status != "parsed":
-                raise IncompleteProgram("Check the Python source before registration")
+            program = await checked_program(owner, row)
             if row.origin:
                 await repo.lock_direct_source(owner, row.origin.source_id)
                 await repo.check_draft_origin(owner, row.origin)

@@ -12,7 +12,7 @@ from app.domain.workbench.formal_method_execution_generated import (
 )
 from app.domain.workbench.formal_method_generated import Strict
 from app.domain.workbench.program_controls import ProgramTarget
-from app.domain.workbench.registry_sources import RegisteredSource
+from app.domain.workbench.program_drafts import DraftSource, DraftTarget, ProgramSource
 from app.domain.workbench.script_contract_generated import ProgramImage
 from app.domain.workbench.tool_schema import check_contract_document
 
@@ -33,7 +33,7 @@ class InvalidTrialInput(CapabilityError):
     code = "program_trial_input_invalid"
 
 
-class TrialSample(ProgramTarget):
+class _Sample(Strict):
     trial_id: UUID
     arguments: dict[str, Any]
     expected: dict[str, Any] | None = None
@@ -47,8 +47,28 @@ class TrialSample(ProgramTarget):
         return value
 
 
+class TrialSample(ProgramTarget, _Sample):
+    pass
+
+
+class DraftSample(DraftTarget, _Sample):
+    pass
+
+
+class DraftApproval(DraftSample):
+    basis: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
 class TrialApproval(TrialSample):
     basis: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+def trial_target(ref) -> ProgramTarget | DraftTarget:
+    if isinstance(ref, DraftTarget):
+        return ref.pin()
+    return ProgramTarget(
+        source_id=ref.source_id, version=ref.version, digest=ref.digest
+    )
 
 
 class TrialScope(Strict):
@@ -85,7 +105,7 @@ class TrialReceipt(Strict):
     state: Literal[
         "queued", "running", "stopping", "stopped", "succeeded", "failed", "unknown"
     ]
-    source: ProgramTarget
+    source: ProgramTarget | DraftTarget
     entry: Literal["script_file", "cli", "function"]
     environment: str
     arguments: dict[str, Any]
@@ -109,7 +129,7 @@ class SourceTask(Strict):
     runtime_contract: Literal["knowbench/registry-source-task/v1"] = (
         "knowbench/registry-source-task/v1"
     )
-    source: RegisteredSource
+    source: ProgramSource
     program_epoch: int = Field(
         default=0, ge=0, strict=True, exclude_if=lambda value: value == 0
     )
@@ -131,6 +151,8 @@ class SourceTask(Strict):
 
     @property
     def version(self):
+        if isinstance(self.source, DraftSource):
+            return f"draft-{self.source.revision}"
         return str(self.source.version)
 
     def approved_input(self) -> dict:
@@ -152,10 +174,20 @@ class SourceTask(Strict):
             "approval_digest": approval_digest,
         }
 
+    def registration(self):
+        if isinstance(self.source, DraftSource):
+            return {"registration_id": None, "registration_digest": None}
+        return {
+            "registration_id": str(self.source.source_id),
+            "registration_digest": self.source.digest,
+        }
+
     def matches_script_call(self, task: dict, call: dict) -> bool:
         """Only the result and cleanup state may change after approval."""
         detail = call.get("detail")
-        if not isinstance(detail, dict):
+        if not isinstance(detail, dict) or any(
+            call.get(key) != value for key, value in self.registration().items()
+        ):
             return False
         approved = self.script_intent(task["pack_digest"])
         actual = {
@@ -186,6 +218,12 @@ class SourceTask(Strict):
             snap = cls.model_validate(task["pack_snapshot"])
         except ValidationError as exc:
             raise CapabilityError("Invalid registered source task") from exc
+        if isinstance(snap.source, DraftSource) and (
+            not snap.trial or snap.program_image is not None
+        ):
+            raise CapabilityError(
+                "Drafts require a private trial in the baseline environment"
+            )
         if task["pack_source"] != snap.origin or (
             snap.trial
             and (

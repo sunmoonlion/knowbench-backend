@@ -6,6 +6,7 @@ from uuid import UUID
 
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import StaleStateVersion, WorkbenchError
+from app.domain.workbench.program_drafts import DraftSource
 from app.domain.workbench.resource_history import (
     UsageDetail,
     UsageFilters,
@@ -207,6 +208,9 @@ async def detail(repo, owner, record_id):
 
     row = await repo.usage_evidence(owner, record_id)
     d = row["d"]
+    draft = None
+    if row.get("trial_id") and "draft_id" in (row["src"] or {}):
+        draft = DraftSource.model_validate(row["src"]).pin()
     operation = d.get("operation") or {}
     authorization = d.get("authorization") or {}
     current = await current_authority(repo, owner, row)
@@ -247,7 +251,9 @@ async def detail(repo, owner, record_id):
         if row["reference"]
         else None
     )
-    if row["source_id"]:
+    if draft:
+        evidence = draft.digest
+    elif row["source_id"]:
         evidence = row["src"].get("digest")
     elif row["origin"] == "skill":
         evidence = d.get("digest")
@@ -279,6 +285,7 @@ async def detail(repo, owner, record_id):
     return UsageDetail(
         **_item(row),
         trial_id=row.get("trial_id"),
+        draft=draft,
         skill_read_id=row["skill_read_id"],
         approval=preview,
         read_withdrawn=bool(row["revoked"]),
@@ -298,9 +305,9 @@ async def detail(repo, owner, record_id):
         authorization_id=row["auth_id"],
         authorization_revision=row["decision_revision"]
         or authorization.get("revision", d.get("selection_revision")),
-        authority=authority,
+        authority="draft" if draft else authority,
         decision=_decision(row),
-        current=current,
+        current="recorded" if draft else current,
         native="not_applicable" if row["mode"] == "direct" else "unknown",
         cost_receipts=row["cost_receipts"] or [],
         input_count=len(args) if isinstance(args, dict) else None,

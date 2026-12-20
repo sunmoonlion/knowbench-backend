@@ -7,6 +7,7 @@ from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 
 from app.application.workbench.formal_orchestration_execution import save_step_output
 from app.application.workbench.ledger import Ledger
+from app.application.workbench.program_drafts import candidate
 from app.application.workbench.program_environment_requests import pinned_image
 from app.application.workbench.script_budget import reserve
 from app.domain.workbench.ai_roles import NO_AI
@@ -21,6 +22,7 @@ from app.domain.workbench.errors import (
     WorkbenchError,
 )
 from app.domain.workbench.models import HandoverRequest
+from app.domain.workbench.program_drafts import DraftSource, DraftTarget
 from app.domain.workbench.program_execution import (
     admit_program_input,
     program_input,
@@ -29,6 +31,7 @@ from app.domain.workbench.program_execution import (
 from app.domain.workbench.registry_sources import SourceRevision
 from app.domain.workbench.source_tasks import (
     PROGRAM_TRIAL,
+    DraftApproval,
     InvalidExpectation,
     InvalidTrialInput,
     SourceTask,
@@ -36,6 +39,7 @@ from app.domain.workbench.source_tasks import (
     TrialOffer,
     TrialScope,
     TrialUnavailable,
+    trial_target,
 )
 from app.domain.workbench.states import (
     ATTEMPT_TERMINAL,
@@ -47,6 +51,26 @@ from app.domain.workbench.states import (
 
 async def resolve(repo, owner, ref):
     return await repo.source_metadata(owner, ref.source_id, ref.version, ref.digest)
+
+
+async def _trial_program(svc, owner, ref):
+    repo = svc.repo
+    if isinstance(ref, DraftTarget):
+        source, program, epoch = await candidate(
+            repo, owner, ref.draft_id, ref.revision, ref.stamp
+        )
+        if source.digest != ref.digest:
+            raise StaleStateVersion("The saved candidate does not match the trial")
+        if not source.program_contract.environment.is_baseline():
+            raise TrialUnavailable(
+                "A draft cannot use a registered version's environment grant"
+            )
+        return source, epoch, None, program
+    source = await resolve(repo, owner, ref)
+    if source.kind != "script" or not source.program_contract:
+        raise CapabilityError("Only an active program can start a trial")
+    image = await pinned_image(svc, owner, owner, source)
+    return source, await repo.program_epoch(owner, source), image, None
 
 
 def script_quote(svc):
@@ -76,10 +100,7 @@ async def _plan(svc, owner, body):
     from app.domain.workbench.tool_schema import schema_validator
 
     repo = svc.repo
-    source = await resolve(repo, owner, body)
-    if source.kind != "script" or not source.program_contract:
-        raise CapabilityError("Only an active program can start a trial")
-    image = await pinned_image(svc, owner, owner, source)
+    source, epoch, image, _ = await _trial_program(svc, owner, body)
     quote = script_quote(svc)
     try:
         admit_program_input(source, body.arguments, image)
@@ -95,7 +116,6 @@ async def _plan(svc, owner, body):
                 "Expected values must satisfy the return contract"
             ) from exc
     sandbox = await _trial_sandbox(repo, owner, lock=True)
-    epoch = await repo.program_epoch(owner, source)
     if Decimal(quote["maximum"]) <= 0:
         raise TrialUnavailable("Check the execution limit before authorizing")
     definition = runtime.select()
@@ -142,7 +162,7 @@ async def preview(svc, owner, body):
         return offer
 
 
-async def submit(svc, owner, body: TrialApproval):
+async def submit(svc, owner, body: TrialApproval | DraftApproval):
     repo = svc.repo
     operation = str(body.trial_id)
     async with repo.transaction(independent=True):
@@ -158,9 +178,7 @@ async def submit(svc, owner, body: TrialApproval):
             if (
                 not original.trial
                 or original.trial.basis != body.basis
-                or original.source.source_id != body.source_id
-                or original.source.version != body.version
-                or original.source.digest != body.digest
+                or trial_target(original.source) != trial_target(body)
                 or digest(original.arguments) != digest(body.arguments)
                 or digest(original.trial.expected) != digest(body.expected)
             ):
@@ -225,7 +243,7 @@ async def submit(svc, owner, body: TrialApproval):
         return made["task_id"]
 
 
-async def _active_trial(svc, owner, task):
+async def _active_trial(svc, owner, task, *, collecting=False):
     repo = svc.repo
     snap = SourceTask.load(task)
     if snap.trial is None:
@@ -248,25 +266,33 @@ async def _active_trial(svc, owner, task):
         or str(sandbox["id"]) != str(snap.trial.sandbox)
     ):
         raise CapabilityError("The trial sandbox changed")
-    source = await resolve(repo, owner, snap.source)
-    if await repo.program_epoch(owner, source) != snap.program_epoch:
+    if collecting and isinstance(snap.source, DraftSource):
+        # A late result belongs to the approved trial even after editing or
+        # registration. Never reload executable bytes here. Revocation still wins.
+        origin = snap.source.origin
+        epoch = await repo.program_epoch(owner, origin) if origin else 0
+        if epoch != snap.program_epoch:
+            raise CapabilityError("The original program was suspended")
+        return snap, snap.trial, None
+    source, epoch, image, program = await _trial_program(svc, owner, snap.source)
+    if epoch != snap.program_epoch:
         raise CapabilityError("The confirmed program was suspended")
-    if await pinned_image(svc, owner, owner, source) != snap.program_image:
+    if image != snap.program_image:
         raise CapabilityError("Approved program environment changed")
     if digest(source.model_dump(mode="json")) != digest(
         snap.source.model_dump(mode="json")
     ):
         raise CapabilityError("Registered source metadata changed")
-    return snap, snap.trial
+    return snap, snap.trial, program
 
 
-async def check_script_call(svc, owner, call):
+async def check_script_call(svc, owner, call, *, collecting=False):
     repo = svc.repo
     task = await repo.get_task(
         str(call["task_id"]), owner_actor_id=owner, for_update=True
     )
     attempt = await repo.get_attempt(str(call["attempt_id"]), for_update=True)
-    snap, _ = await _active_trial(svc, owner, task)
+    snap, _, program = await _active_trial(svc, owner, task, collecting=collecting)
     if (
         not snap.matches_script_call(task, call)
         or str(attempt["task_id"]) != str(task["id"])
@@ -282,7 +308,7 @@ async def check_script_call(svc, owner, call):
         raise CapabilityError(
             "Script execution no longer matches its approved source and tariff"
         )
-    return snap
+    return snap, program
 
 
 async def finish_script(repo, task, attempt, call):
@@ -349,7 +375,7 @@ async def drive_script(svc, task_id):
         if task["state"] == TaskState.RECEIVED:
             await ledger.transition(task_id, TaskState.VALIDATING)
         try:
-            snap, trial = await _active_trial(svc, owner, task)
+            snap, trial, _ = await _active_trial(svc, owner, task)
             if script_quote(svc) != snap.quote:
                 raise CapabilityError(
                     "Script executor or quote changed before dispatch"
@@ -390,8 +416,7 @@ async def drive_script(svc, task_id):
                 kind="tool",
                 origin="managed",
                 call_key=snap.origin + ":" + task_id,
-                registration_id=str(snap.source.source_id),
-                registration_digest=snap.source.digest,
+                **snap.registration(),
                 digest=digest([task_id, intent]),
                 status="pending_dispatch",
                 detail=intent,
@@ -430,13 +455,16 @@ async def dispatch_script(svc, owner, peek):
     prepared = False
     try:
         async with repo.transaction():
-            snap = await check_script_call(svc, owner, call)
+            snap, revision = await check_script_call(svc, owner, call)
             source = snap.source
-            revision = SourceRevision.from_row(
-                await repo.direct_revision(
-                    owner, source.source_id, source.version, source.digest
+            if not isinstance(source, DraftSource):
+                revision = SourceRevision.from_row(
+                    await repo.direct_revision(
+                        owner, source.source_id, source.version, source.digest
+                    )
                 )
-            )
+            if not revision:
+                raise CapabilityError("Trial content is unavailable")
             payload = program_input(revision, snap.arguments, snap.program_image)
         prepared = True
         await svc.script_executor.prepare(owner, cid, payload)

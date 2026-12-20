@@ -30,9 +30,11 @@ from app.domain.workbench.program_controls import (
     ProgramTarget,
 )
 from app.domain.workbench.program_drafts import (
+    CandidateReview,
     DraftDecision,
     DraftEdit,
     DraftPage,
+    DraftTarget,
     ProgramDraft,
 )
 from app.domain.workbench.program_inspection import (
@@ -49,11 +51,14 @@ from app.domain.workbench.registry_sources import (
     SourceRevision,
 )
 from app.domain.workbench.source_tasks import (
+    DraftApproval,
+    DraftSample,
     TrialApproval,
     TrialOffer,
     TrialReceipt,
     TrialSample,
     TrialStop,
+    trial_target,
 )
 from app.interfaces.endpoints.capability_dependencies import (
     method_read_service,
@@ -403,17 +408,51 @@ async def select_program_environment(
 _TRIALS = "/workbench/method-skill-center/program-trials"
 
 
-def _trial_version(
-    source_id: UUID,
-    version: int = Query(ge=1, le=2147483647),
-    digest: str = Query(pattern=r"^sha256:[a-f0-9]{64}$"),
+@router.get(_DRAFTS + "/{draft}/candidate", response_model=CandidateReview)
+async def draft_candidate(
+    draft: UUID,
+    response: Response,
+    revision: int = Query(ge=1, le=2147483647),
+    stamp: str = Query(pattern=r"^[a-f0-9]{64}$"),
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(method_read_service),
 ):
-    return ProgramTarget(source_id=source_id, version=version, digest=digest)
+    """The editor requests the saved sample interface, without creating or running it."""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        async with svc.repo.transaction():
+            source, _, _ = await program_drafts.candidate(
+                svc.repo, _actor(user), draft, revision, stamp
+            )
+        return CandidateReview(
+            source=source, baseline=source.program_contract.environment.is_baseline()
+        )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+def _trial_target(
+    digest: str = Query(pattern=r"^sha256:[a-f0-9]{64}$"),
+    source_id: UUID | None = None,
+    version: int | None = Query(None, ge=1, le=2147483647),
+    draft_id: UUID | None = None,
+    revision: int | None = Query(None, ge=1, le=2147483647),
+    stamp: str | None = Query(None, pattern=r"^[a-f0-9]{64}$"),
+):
+    if source_id and version and not (draft_id or revision or stamp):
+        return ProgramTarget(source_id=source_id, version=version, digest=digest)
+    if draft_id and revision and stamp and not (source_id or version):
+        return DraftTarget(
+            draft_id=draft_id, revision=revision, stamp=stamp, digest=digest
+        )
+    raise HTTPException(
+        422, "Choose one draft revision or a registered program version"
+    )
 
 
 @router.post(_TRIALS + "/review", response_model=TrialOffer)
 async def review_trial(
-    body: TrialSample,
+    body: TrialSample | DraftSample,
     response: Response,
     user: Principal = Depends(get_web_current_user),
     svc=Depends(method_read_service),
@@ -428,7 +467,7 @@ async def review_trial(
 
 @router.post(_TRIALS, response_model=TrialReceipt)
 async def start_trial(
-    body: TrialApproval,
+    body: TrialApproval | DraftApproval,
     response: Response,
     user: Principal = Depends(get_web_current_user),
     svc=Depends(method_read_service),
@@ -438,9 +477,7 @@ async def start_trial(
     owner = _actor(user)
     try:
         await source_tasks.submit(svc, owner, body)
-        pin = ProgramTarget(
-            source_id=body.source_id, version=body.version, digest=body.digest
-        )
+        pin = trial_target(body)
         return await program_trials.history(
             svc.repo, owner, pin, trial_id=body.trial_id
         )
@@ -451,7 +488,7 @@ async def start_trial(
 @router.get(_TRIALS, response_model=TrialReceipt | None)
 async def trial_receipt(
     response: Response,
-    pin: ProgramTarget = Depends(_trial_version),
+    pin: ProgramTarget | DraftTarget = Depends(_trial_target),
     trial_id: UUID | None = None,
     before: UUID | None = None,
     user: Principal = Depends(get_web_current_user),
@@ -474,7 +511,7 @@ async def stop_trial(
     trial_id: UUID,
     body: TrialStop,
     response: Response,
-    pin: ProgramTarget = Depends(_trial_version),
+    pin: ProgramTarget | DraftTarget = Depends(_trial_target),
     user: Principal = Depends(get_web_current_user),
     svc=Depends(method_read_service),
 ):

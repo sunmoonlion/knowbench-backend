@@ -10,7 +10,7 @@ from app.domain.workbench.errors import WorkbenchError
 from app.domain.workbench.formal_adapter import matches_retained_tool
 from app.domain.workbench.formal_host import validate_host_call
 from app.domain.workbench.formal_method_admission_generated import FormalMethodSource
-from app.domain.workbench.registry_sources import RegisteredSource
+from app.domain.workbench.program_drafts import ProgramSource
 from app.domain.workbench.source_tasks import PROGRAM_TASKS, SourceTask
 
 OperationStatus = Literal[
@@ -31,7 +31,7 @@ _OPERATION_STATUS = TypeAdapter(OperationStatus)
 @dataclass(frozen=True)
 class OperationEvidence:
     status: OperationStatus
-    source: RegisteredSource | FormalMethodSource
+    source: ProgramSource | FormalMethodSource
 
 
 def operation_evidence(
@@ -54,8 +54,6 @@ def operation_evidence(
                 or attempt["step_id"] != "direct"
                 or attempt["step_version"]
                 != snapshot.source.digest.removeprefix("sha256:")
-                or call["registration_id"] != str(snapshot.source.source_id)
-                or call["registration_digest"] != snapshot.source.digest
                 or call["call_key"] != snapshot.origin + ":" + tid
                 or (
                     snapshot.trial

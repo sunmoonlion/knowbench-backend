@@ -1,4 +1,4 @@
-"""A private editor snapshot can be incomplete. Only a validated version can run."""
+"""A private editor snapshot can be incomplete. Only validated programs can run."""
 
 import json
 from typing import Annotated, Literal
@@ -7,9 +7,45 @@ from uuid import UUID
 from pydantic import AwareDatetime, Field, field_validator
 
 from app.domain.workbench.errors import WorkbenchError
-from app.domain.workbench.formal_method_generated import Strict
+from app.domain.workbench.formal_method_generated import Digest, Strict
 from app.domain.workbench.program_controls import ProgramTarget
-from app.domain.workbench.registry_sources import RegisteredSource, SourceDraft
+from app.domain.workbench.registry_sources import (
+    ProgramContract,
+    RegisteredSource,
+    SourceDraft,
+)
+
+
+class DraftTarget(Strict):
+    draft_id: UUID
+    revision: int = Field(strict=True, ge=1, le=2147483647)
+    stamp: str = Field(pattern=r"^[a-f0-9]{64}$")
+    digest: Digest
+
+    def pin(self):
+        return DraftTarget(
+            draft_id=self.draft_id,
+            revision=self.revision,
+            stamp=self.stamp,
+            digest=self.digest,
+        )
+
+
+class DraftSource(DraftTarget):
+    """Private trial metadata, never a registration or an execution payload."""
+
+    kind: Literal["script"]
+    name: str
+    program_contract: ProgramContract
+    origin: ProgramTarget | None
+
+
+class CandidateReview(Strict):
+    source: DraftSource
+    baseline: bool
+
+
+ProgramSource = RegisteredSource | DraftSource
 
 
 class IncompleteProgram(WorkbenchError):

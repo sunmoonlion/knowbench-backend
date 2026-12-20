@@ -7,6 +7,7 @@ from uuid import UUID
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 from app.domain.workbench.capability_contract import ConnectorApproval
+from app.domain.workbench.program_drafts import DraftTarget
 
 
 class Strict(BaseModel):
@@ -105,6 +106,7 @@ class UsagePage(Strict):
 
 
 class UsageDetail(UsageItem):
+    draft: DraftTarget | None = Field(default=None, exclude_if=lambda v: v is None)
     trial_id: UUID | None = Field(default=None, exclude_if=lambda v: v is None)
     skill_read_id: UUID | None
     approval: ConnectorApproval | None

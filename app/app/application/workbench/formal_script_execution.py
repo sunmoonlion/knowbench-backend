@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
+from pydantic import TypeAdapter
 
 from app.application.workbench.script_budget import settle
 from app.domain.workbench.capabilities import (
@@ -17,8 +18,8 @@ from app.domain.workbench.formal_execution import (
     execution_steps,
     host_snapshot,
 )
+from app.domain.workbench.program_drafts import ProgramSource
 from app.domain.workbench.program_execution import program_input, program_outputs
-from app.domain.workbench.registry_sources import RegisteredSource
 from app.domain.workbench.script_contract_generated import ProgramImage
 from app.domain.workbench.script_pricing import rated_usage
 from app.domain.workbench.skill_execution import method_script_input
@@ -195,7 +196,7 @@ async def reconcile(svc):
 
 async def _validate_program_result(repo, intent, result):
     if intent["execution_kind"] == "registry_script":
-        revision = RegisteredSource.model_validate(intent.get("source"))
+        revision = TypeAdapter(ProgramSource).validate_python(intent.get("source"))
     else:
         registered = intent.get("registered_source")
         if not registered or registered.get("kind") != "registered_script":
@@ -228,7 +229,7 @@ async def _collect(svc, call):
     authorized = call["status"] == "dispatching"
     if authorized:
         try:
-            await svc._check_before_send(owner, call, intent)
+            await svc._check_before_send(owner, call, intent, collecting=True)
         except WorkbenchError:
             authorized = False
     if receipt["state"] in ("running", "absent"):
@@ -267,7 +268,9 @@ async def _collect(svc, call):
         intent = current["detail"]
         if current["status"] == "dispatching":
             try:
-                await svc._check_before_send(owner, current, intent, grants=grants)
+                await svc._check_before_send(
+                    owner, current, intent, grants=grants, collecting=True
+                )
             except WorkbenchError:
                 authorized = False
         await settle(svc.repo, owner, cid, amount=amount, evidence=evidence)

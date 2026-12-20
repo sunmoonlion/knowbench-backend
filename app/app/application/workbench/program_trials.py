@@ -12,9 +12,8 @@ from app.application.workbench.formal_orchestration_execution import read_step_o
 from app.application.workbench.ledger import Ledger
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import NotFound, StaleStateVersion, WorkbenchError
-from app.domain.workbench.program_controls import ProgramTarget
 from app.domain.workbench.program_execution import program_outputs
-from app.domain.workbench.source_tasks import SourceTask, TrialReceipt
+from app.domain.workbench.source_tasks import SourceTask, TrialReceipt, trial_target
 from app.domain.workbench.states import TASK_TERMINAL, TaskState
 
 
@@ -135,11 +134,7 @@ async def history(repo, owner, pin, *, trial_id=None, before=None):
         event_id=events[0] if len(events) == 1 else None,
         created_at=task["created_at"],
         state=state,
-        source=ProgramTarget(
-            source_id=snap.source.source_id,
-            version=snap.source.version,
-            digest=snap.source.digest,
-        ),
+        source=trial_target(snap.source),
         entry=contract.entrypoint.kind,
         environment=contract.environment.version,
         arguments=snap.arguments,
