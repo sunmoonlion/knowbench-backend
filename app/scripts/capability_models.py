@@ -61,6 +61,12 @@ from app.domain.workbench.program_controls import (
     ProgramListing,
     ProgramReceipt,
 )
+from app.domain.workbench.program_drafts import (
+    DraftDecision,
+    DraftEdit,
+    DraftPage,
+    ProgramDraft,
+)
 from app.domain.workbench.read_approvals import (
     ReadApproval,
     ReadWithdrawal,
@@ -148,6 +154,10 @@ MODELS = (
     ResourcePage,
     ResourceDecision,
     ProgramChange,
+    DraftEdit,
+    DraftDecision,
+    ProgramDraft,
+    DraftPage,
     ProgramControl,
     ProgramListing,
     ProgramReceipt,

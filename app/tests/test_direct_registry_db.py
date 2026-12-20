@@ -1,24 +1,24 @@
+"""HTTP checks for private program registration at the shared center."""
+
 import asyncio
-import hashlib
 from uuid import uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from program_draft_fixture import decision, fields
+from sqlalchemy import text
 from test_auth_routes_security import FakeAuthService, session
 from test_capabilities_db import OTHER, OWNER, service
 from test_formal_method_use_routes_db import application
+from test_program_environment_requests_db import draft
 from test_workbench_ledger_db import db as db
 from test_workbench_routes import principal
 
 from app.interfaces.http.middleware import auth
 
 
-@pytest.mark.parametrize(
-    "kind,content", [("script", "print(1)\n"), ("instruction", "逐行核对。\n")]
-)
-async def test_author_registers_without_skill_or_incubation(
-    db, monkeypatch, kind, content
-):
+@pytest.fixture
+async def author(db, monkeypatch):
     app = application(db, service)
     del app.dependency_overrides[auth.get_web_current_user]
     browser = session("web", "profile:read").model_copy(
@@ -26,109 +26,182 @@ async def test_author_registers_without_skill_or_incubation(
     )
     other = browser.model_copy(update={"principal": principal(OTHER)})
     monkeypatch.setattr(
-        auth, "web_auth_service", FakeAuthService({"author": browser, "other": other})
+        auth,
+        "web_auth_service",
+        FakeAuthService({"author": browser, "other": other}),
     )
-    base = "/api/workbench/method-skill-center/sources"
-    sid = str(uuid4())
-    path = f"{base}/{sid}/1"
-    draft = {"name": "reconcile", "kind": kind, "content": content}
-    if kind == "script":
-        draft["program_contract"] = {
-            "purpose": "Verify a registered program revision",
-            "input_schema": {
-                "type": "object",
-                "properties": {},
-                "additionalProperties": False,
-            },
-            "output_schema": {
-                "type": "object",
-                "properties": {},
-                "additionalProperties": False,
-            },
-            "entrypoint": {"kind": "script_file", "path": "reconcile.py"},
-            "environment": {"runtime": "python", "version": "3.13", "dependencies": []},
-        }
-    digest = "sha256:" + hashlib.sha256(content.encode()).hexdigest()
     async with AsyncClient(
         transport=ASGITransport(app), base_url="http://testserver"
     ) as client:
-        assert (await client.get(path, params={"digest": digest})).status_code == 401
+        assert (await client.get(DRAFTS)).status_code == 401
         client.cookies.set(auth._web_profile.session_cookie_name, "author")
-        headers = {
-            "X-CSRF-Token": browser.csrf_token,
-            "Origin": next(iter(auth._web_profile.frontend_origins)),
-        }
-        assert (await client.put(path, json=draft)).status_code == 403
-        assert (await client.get(base)).status_code == 404
-        assert (
-            await client.get("/api/workbench/method-skill-center")
-        ).status_code == 404
-        versions = f"{base}/{sid}?revision=1"
-        if kind == "instruction":
-            assert (
-                await client.put(path, json=draft, headers=headers)
-            ).status_code == 422
-            assert (await client.get(versions)).status_code == 404
-            return
-        r1, r2 = await asyncio.gather(
-            *(client.put(path, json=draft, headers=headers) for _ in range(2))
+        yield (
+            client,
+            {
+                "X-CSRF-Token": browser.csrf_token,
+                "Origin": next(iter(auth._web_profile.frontend_origins)),
+            },
         )
-        assert r1.status_code == r2.status_code == 200, (r1.text, r2.text)
-        assert (
-            r1.json()
-            == r2.json()
-            == {
-                "source_id": sid,
-                "version": 1,
-                "name": "reconcile",
-                "kind": kind,
-                "digest": digest,
-                "program_contract": draft["program_contract"],
-            }
-        )
-        assert (await client.get(versions)).json() == [r1.json()]
-        edit = {**draft, "content": "updated\n"}
-        assert (await client.put(path, json=edit, headers=headers)).status_code == 409
-        assert (
-            await client.put(f"{base}/{sid}/3", json=edit, headers=headers)
-        ).status_code == 409
-        assert (
-            await client.put(f"{base}/{sid}/2", json=edit, headers=headers)
-        ).status_code == 200
-        assert (await client.put(path, json=draft, headers=headers)).json() == r1.json()
-        assert (await client.get(versions)).status_code == 409
-        result = await client.get(f"{base}/{sid}?revision=2")
-        assert [r["version"] for r in result.json()] == [2, 1]
-        assert all("content" not in r for r in result.json())
-        got = await client.get(path, params={"digest": digest})
-        assert (
-            got.json()["content"] == content
-            and "no-store" in got.headers["cache-control"]
-        )
-        assert (
-            await client.get(path, params={"digest": "sha256:" + "0" * 64})
-        ).status_code == 404
-        client.cookies.set(auth._web_profile.session_cookie_name, "other")
-        assert (await client.get(versions)).status_code == 404
-        assert (await client.get(path, params={"digest": digest})).status_code == 404
 
-        latest = f"{base}/{sid}/2"
-        pin = {
-            "digest": "sha256:" + hashlib.sha256(edit["content"].encode()).hexdigest()
-        }
+
+ROOT = "/api/workbench/method-skill-center"
+DRAFTS = ROOT + "/program-drafts"
+
+
+async def test_author_registers_without_skill_or_incubation(author, db):
+    client, headers = author
+    path = f"{DRAFTS}/{uuid4()}"
+    program = draft("3.13")
+    data = dict(revision=0, fields=fields(program), origin=None)
+    assert (await client.put(path, json=data)).status_code == 403
+    assert (
+        await client.put(path, json={**data, "owner_actor_id": OTHER}, headers=headers)
+    ).status_code == 422
+    assert (await client.get(ROOT + "/sources")).status_code == 404
+    assert (await client.get(ROOT)).status_code == 404
+    for kind in ("instruction", "script"):
         assert (
-            await client.delete(latest, params=pin, headers=headers)
-        ).status_code == 404
-        client.cookies.set(auth._web_profile.session_cookie_name, "author")
-        assert (await client.delete(latest, params=pin)).status_code == 403
+            await client.put(
+                f"{ROOT}/sources/{uuid4()}/1",
+                json={**program.model_dump(mode="json"), "kind": kind},
+                headers=headers,
+            )
+        ).status_code == 405
         assert (
-            await client.delete(path, params={"digest": digest}, headers=headers)
+            await client.put(path, json={**data, "kind": kind}, headers=headers)
+        ).status_code == 422
+    a, b = await asyncio.gather(
+        *(client.put(path, json=data, headers=headers) for _ in range(2))
+    )
+    assert a.status_code == b.status_code == 200
+    assert a.json() == b.json() and a.json()["revision"] == 1
+    assert (await client.get(path)).json() == a.json()
+    assert "no-store" in a.headers["cache-control"]
+    assert "content" not in (await client.get(DRAFTS)).json()["items"][0]
+    async with db() as s:
+        assert not await s.scalar(
+            text("SELECT count(*) FROM workbench_registry_sources")
+        )
+    cmd = decision(a.json())
+    url = path + "/decisions"
+    assert (await client.post(url, json=cmd)).status_code == 403
+    r1, r2 = await asyncio.gather(
+        *(client.post(url, json=cmd, headers=headers) for _ in range(2))
+    )
+    assert r1.status_code == r2.status_code == 200 and r1.json() == r2.json()
+    receipt = r1.json()
+    assert receipt["fields"] is None and receipt["operation_id"] == cmd["operation_id"]
+    assert (await client.get(path)).json() == receipt
+    assert (await client.get(DRAFTS)).json() == {"items": [], "more": False}
+    saved = receipt["saved"]
+    assert saved == dict(
+        source_id=saved["source_id"],
+        version=1,
+        kind="script",
+        name=program.name,
+        digest=program.content_digest(),
+        program_contract=program.program_contract.model_dump(mode="json"),
+    )
+    versions = ROOT + "/sources/" + saved["source_id"]
+    assert (await client.get(versions + "?revision=1")).json() == [
+        {**saved, "state": "active", "unread": False}
+    ]
+    revision = versions + "/1?digest=" + saved["digest"]
+    got = await client.get(revision)
+    assert (
+        got.json()["content"] == program.content
+        and "no-store" in got.headers["cache-control"]
+    )
+    assert (
+        await client.get(versions + "/1?digest=sha256:" + "0" * 64)
+    ).status_code == 404
+    assert (await client.delete(revision, headers=headers)).status_code == 405
+    assert (await client.put(path, json=data, headers=headers)).status_code == 409
+    for change in (
+        {"action": "discard"},
+        {"stamp": "f" * 64},
+        {"operation_id": str(uuid4())},
+    ):
+        assert (
+            await client.post(url, json={**cmd, **change}, headers=headers)
         ).status_code == 409
-        results = await asyncio.gather(
-            *(client.delete(latest, params=pin, headers=headers) for _ in range(2))
+    edit = {**data, "origin": {k: saved[k] for k in ("source_id", "version", "digest")}}
+    second = f"{DRAFTS}/{uuid4()}"
+    made = (await client.put(second, json=edit, headers=headers)).json()
+    again = {**decision(made), "operation_id": cmd["operation_id"]}
+    assert (
+        await client.post(second + "/decisions", json=again, headers=headers)
+    ).status_code == 409
+    assert (
+        await client.post(second + "/decisions", json=decision(made), headers=headers)
+    ).json()["saved"]["version"] == 2
+    assert (await client.post(url, json=cmd, headers=headers)).json() == receipt
+    assert (await client.get(versions + "?revision=1")).status_code == 409
+    rows = (await client.get(versions + "?revision=2")).json()
+    assert [r["version"] for r in rows] == [2, 1] and all(
+        "content" not in r for r in rows
+    )
+    client.cookies.set(auth._web_profile.session_cookie_name, "other")
+    for location in (path, second, revision, versions + "?revision=2"):
+        assert (await client.get(location)).status_code == 404
+    assert (await client.post(url, json=cmd, headers=headers)).status_code == 404
+    assert (
+        await client.put(f"{DRAFTS}/{uuid4()}", json=edit, headers=headers)
+    ).status_code == 409
+    async with db() as s:
+        assert (
+            await s.scalar(text("SELECT count(*) FROM workbench_registry_sources")) == 2
         )
-        assert all(
-            r.status_code == 200 and r.json() == {"withdrawn": True} for r in results
+        assert not await s.scalar(
+            text(
+                "SELECT count(*) FROM workbench_program_drafts WHERE fields IS NOT NULL"
+            )
         )
-        assert (await client.get(versions)).status_code == 404
-        assert (await client.put(path, json=draft, headers=headers)).status_code == 409
+        assert not await s.scalar(text("SELECT count(*) FROM workbench_calls"))
+
+
+async def test_autosaves_can_be_partial_but_only_valid_content_is_registered(author):
+    client, headers = author
+    path = f"{DRAFTS}/{uuid4()}"
+    original = fields(draft())
+    for revision, fault in enumerate(
+        (
+            dict(content=""),
+            dict(purpose=""),
+            dict(entrypoint_path="../outside.py"),
+            dict(
+                input_schema='{"type":"number","type":"object","additionalProperties":false}'
+            ),
+            dict(dependencies="unversioned"),
+        )
+    ):
+        current = dict(revision=revision, origin=None, fields={**original, **fault})
+        a = await client.put(path, json=current, headers=headers)
+        assert a.status_code == 200
+        assert (
+            await client.post(
+                path + "/decisions", json=decision(a.json()), headers=headers
+            )
+        ).status_code == 422
+        assert (await client.get(path)).json()["fields"] == current["fields"]
+    assert (
+        await client.put(path, json={**current, "fields": original}, headers=headers)
+    ).status_code == 409
+    assert (await client.get(DRAFTS + "?after=" + str(uuid4()))).status_code == 422
+    for _ in range(10):
+        await client.put(
+            f"{DRAFTS}/{uuid4()}",
+            json=dict(revision=0, origin=None, fields=original),
+            headers=headers,
+        )
+    page = (await client.get(DRAFTS)).json()
+    assert len(page["items"]) == 10 and page["more"]
+    last = page["items"][-1]
+    more = (
+        await client.get(
+            DRAFTS, params={"after": last["draft_id"], "before": last["updated_at"]}
+        )
+    ).json()
+    assert [r["draft_id"] for r in more["items"]] == [path.split("/")[-1]] and not more[
+        "more"
+    ]

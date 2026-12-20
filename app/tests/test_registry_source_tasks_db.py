@@ -134,7 +134,13 @@ async def script_evidence(repo, tid):
     return entry
 
 
-async def test_same_version_replay_distinguishes_json_types(db):
+async def test_registration_replay_requires_original_decision_and_json_types(db):
+    from program_draft_fixture import fields
+
+    from app.application.workbench import program_drafts as editor
+    from app.domain.workbench.errors import StaleStateVersion
+    from app.domain.workbench.program_drafts import DraftDecision, DraftEdit
+
     def draft(choice):
         return SourceDraft(
             kind="script",
@@ -147,14 +153,32 @@ async def test_same_version_replay_distinguishes_json_types(db):
     key = uuid4()
     async with db() as session:
         repo = WorkbenchRepository(session)
-        async with repo.transaction():
-            original = await repo.register_direct_revision(OWNER, key, 1, draft(True))
-            with pytest.raises(IdempotencyConflict):
-                await repo.register_direct_revision(OWNER, key, 1, draft(1))
-            assert (
-                await repo.register_direct_revision(OWNER, key, 1, draft(True))
-                == original
+
+        def edit(value):
+            return DraftEdit.model_validate(
+                dict(origin=None, revision=0, fields=fields(draft(value)))
             )
+
+        row = await editor.write(repo, OWNER, key, edit(True))
+        assert await editor.write(repo, OWNER, key, edit(True)) == row
+        with pytest.raises(StaleStateVersion):
+            await editor.write(repo, OWNER, key, edit(1))
+        cmd = DraftDecision(
+            operation_id=uuid4(),
+            revision=row.revision,
+            stamp=row.stamp,
+            action="register",
+        )
+        receipt = await editor.decide(repo, OWNER, key, cmd)
+        assert receipt.saved
+        source = receipt.saved.source_id
+        for value in (1, True):
+            with pytest.raises(StaleStateVersion):
+                async with repo.transaction():
+                    await repo.register_direct_revision(OWNER, source, 1, draft(value))
+        async with repo.transaction():
+            await repo.register_direct_revision(OWNER, source, 2, draft(1))
+        assert await editor.decide(repo, OWNER, key, cmd) == receipt
 
 
 async def test_script_uses_confirmed_version_and_recovers_receipt(db, monkeypatch):

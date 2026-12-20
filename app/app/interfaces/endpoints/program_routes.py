@@ -2,9 +2,14 @@
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Path, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
+from pydantic import AwareDatetime
 
-from app.application.workbench import program_controls, program_environment_requests
+from app.application.workbench import (
+    program_controls,
+    program_drafts,
+    program_environment_requests,
+)
 from app.domain.security import Principal
 from app.domain.workbench.errors import WorkbenchError
 from app.domain.workbench.program_controls import (
@@ -14,13 +19,18 @@ from app.domain.workbench.program_controls import (
     ProgramReceipt,
     ProgramTarget,
 )
+from app.domain.workbench.program_drafts import (
+    DraftDecision,
+    DraftEdit,
+    DraftPage,
+    ProgramDraft,
+)
 from app.domain.workbench.registry_sources import (
     ProgramEnvironmentRequest,
     ProgramEnvironmentRequestCommand,
     ProgramEnvironmentStatus,
     RegisteredSource,
     SelectEnvironment,
-    SourceDraft,
     SourceRevision,
 )
 from app.domain.workbench.source_tasks import SourceTaskConfirmation, SourceTaskInput
@@ -50,24 +60,67 @@ async def program_versions(
         raise _http(exc) from exc
 
 
-@router.put(
-    "/workbench/method-skill-center/sources/{source_id}/{version}",
-    response_model=RegisteredSource,
-)
-async def register_direct_source(
-    source_id: UUID,
-    body: SourceDraft,
+_DRAFTS = "/workbench/method-skill-center/program-drafts"
+
+
+@router.get(_DRAFTS, response_model=DraftPage)
+async def draft_page(
     response: Response,
-    version: int = Path(ge=1, le=2147483647),
+    before: AwareDatetime | None = None,
+    after: UUID | None = None,
     user: Principal = Depends(get_web_current_user),
     svc=Depends(service),
 ):
+    """The center's new-program panel lists only the caller's unfinished work."""
+    response.headers["Cache-Control"] = "private, no-store"
+    if (before is None) != (after is None):
+        raise HTTPException(status_code=422, detail="Both cursor fields are required")
+    return await svc.repo.recent_drafts(_actor(user), before, after)
+
+
+@router.get(_DRAFTS + "/{draft}", response_model=ProgramDraft)
+async def open_draft(
+    draft: UUID,
+    response: Response,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    """Resume editing or reconcile the original save without performing it again."""
     response.headers["Cache-Control"] = "private, no-store"
     try:
-        async with svc.repo.transaction():
-            return await svc.repo.register_direct_revision(
-                _actor(user), source_id, version, body
-            )
+        return await program_drafts.read(svc.repo, _actor(user), draft)
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.put(_DRAFTS + "/{draft}", response_model=ProgramDraft)
+async def edit_draft(
+    draft: UUID,
+    body: DraftEdit,
+    response: Response,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    """The editor autosaves incomplete text against the last acknowledged revision."""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await program_drafts.write(svc.repo, _actor(user), draft, body)
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.post(_DRAFTS + "/{draft}/decisions", response_model=ProgramDraft)
+async def decide_draft(
+    draft: UUID,
+    body: DraftDecision,
+    response: Response,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    """Close a reviewed draft by discarding it or registering one private version."""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await program_drafts.decide(svc.repo, _actor(user), draft, body)
     except WorkbenchError as exc:
         raise _http(exc) from exc
 

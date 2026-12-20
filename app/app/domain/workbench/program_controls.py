@@ -11,6 +11,7 @@ from app.domain.workbench.registry_sources import RegisteredSource
 
 Action = Literal["disable", "resume", "withdraw", "delete"]
 DeletionBlock = Literal[
+    "drafts",
     "frozen",
     "trials",
     "tasks",

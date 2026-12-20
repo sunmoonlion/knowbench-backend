@@ -7,6 +7,7 @@ from uuid import uuid4
 import pytest
 from httpx import ASGITransport, AsyncClient
 from program_control_fixture import withdraw
+from program_draft_fixture import decision, fields
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from test_auth_routes_security import FakeAuthService, session
@@ -217,12 +218,18 @@ async def test_http_submit_and_recheck_stay_with_the_source_owner(db, monkeypatc
             "X-CSRF-Token": browser.csrf_token,
             "Origin": next(iter(auth._web_profile.frontend_origins)),
         }
-        saved = await client.put(
-            f"{base}/sources/{source_id}/1",
-            json=program.model_dump(mode="json"),
+        path = f"{base}/program-drafts/{uuid4()}"
+        edit = await client.put(
+            path,
+            json=dict(revision=0, origin=None, fields=fields(program)),
             headers=headers,
         )
+        assert edit.status_code == 200
+        saved = await client.post(
+            path + "/decisions", json=decision(edit.json()), headers=headers
+        )
         assert saved.status_code == 200, saved.text
+        source_id = saved.json()["saved"]["source_id"]
 
         def reject_source_read(*_args, **_kwargs):
             pytest.fail("Environment operations must never fetch program source")

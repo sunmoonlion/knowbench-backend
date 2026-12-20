@@ -7344,6 +7344,542 @@
     "title": "ProgramChange",
     "type": "object"
   },
+  "DraftEdit": {
+    "$defs": {
+      "ProgramFields": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "maxLength": 200,
+            "title": "Name",
+            "type": "string"
+          },
+          "content": {
+            "maxLength": 262144,
+            "title": "Content",
+            "type": "string"
+          },
+          "purpose": {
+            "maxLength": 1000,
+            "title": "Purpose",
+            "type": "string"
+          },
+          "input_schema": {
+            "maxLength": 65536,
+            "title": "Input Schema",
+            "type": "string"
+          },
+          "output_schema": {
+            "maxLength": 65536,
+            "title": "Output Schema",
+            "type": "string"
+          },
+          "entrypoint_path": {
+            "maxLength": 200,
+            "title": "Entrypoint Path",
+            "type": "string"
+          },
+          "python_version": {
+            "maxLength": 64,
+            "title": "Python Version",
+            "type": "string"
+          },
+          "dependencies": {
+            "maxLength": 16384,
+            "title": "Dependencies",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "content",
+          "purpose",
+          "input_schema",
+          "output_schema",
+          "entrypoint_path",
+          "python_version",
+          "dependencies"
+        ],
+        "title": "ProgramFields",
+        "type": "object"
+      },
+      "ProgramTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "source_id": {
+            "format": "uuid",
+            "title": "Source Id",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "title": "Version",
+            "type": "integer"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Digest",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_id",
+          "version",
+          "digest"
+        ],
+        "title": "ProgramTarget",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "revision": {
+        "maximum": 2147483646,
+        "minimum": 0,
+        "title": "Revision",
+        "type": "integer"
+      },
+      "origin": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ProgramTarget"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "fields": {
+        "$ref": "#/$defs/ProgramFields"
+      }
+    },
+    "required": [
+      "revision",
+      "origin",
+      "fields"
+    ],
+    "title": "DraftEdit",
+    "type": "object"
+  },
+  "DraftDecision": {
+    "additionalProperties": false,
+    "properties": {
+      "revision": {
+        "maximum": 2147483647,
+        "minimum": 1,
+        "title": "Revision",
+        "type": "integer"
+      },
+      "stamp": {
+        "pattern": "^[0-9a-f]{64}$",
+        "title": "Stamp",
+        "type": "string"
+      },
+      "action": {
+        "enum": [
+          "register",
+          "discard"
+        ],
+        "title": "Action",
+        "type": "string"
+      },
+      "operation_id": {
+        "format": "uuid",
+        "title": "Operation Id",
+        "type": "string"
+      }
+    },
+    "required": [
+      "revision",
+      "stamp",
+      "action",
+      "operation_id"
+    ],
+    "title": "DraftDecision",
+    "type": "object"
+  },
+  "ProgramDraft": {
+    "$defs": {
+      "ProgramContract": {
+        "additionalProperties": false,
+        "properties": {
+          "purpose": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Purpose",
+            "type": "string"
+          },
+          "input_schema": {
+            "additionalProperties": true,
+            "title": "Input Schema",
+            "type": "object"
+          },
+          "output_schema": {
+            "additionalProperties": true,
+            "title": "Output Schema",
+            "type": "object"
+          },
+          "entrypoint": {
+            "$ref": "#/$defs/ProgramEntrypoint"
+          },
+          "environment": {
+            "$ref": "#/$defs/ProgramEnvironment"
+          }
+        },
+        "required": [
+          "purpose",
+          "input_schema",
+          "output_schema",
+          "entrypoint",
+          "environment"
+        ],
+        "title": "ProgramContract",
+        "type": "object"
+      },
+      "ProgramEntrypoint": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "script_file",
+            "title": "Kind",
+            "type": "string"
+          },
+          "path": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "path"
+        ],
+        "title": "ProgramEntrypoint",
+        "type": "object"
+      },
+      "ProgramEnvironment": {
+        "additionalProperties": false,
+        "properties": {
+          "runtime": {
+            "const": "python",
+            "title": "Runtime",
+            "type": "string"
+          },
+          "version": {
+            "pattern": "^3\\.(?:1[0-9]|[0-9])(?:\\.(?:0|[1-9][0-9]*))?$",
+            "title": "Version",
+            "type": "string"
+          },
+          "dependencies": {
+            "items": {
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,78}[A-Za-z0-9])?==[A-Za-z0-9][A-Za-z0-9.+_-]{0,79}$",
+              "type": "string"
+            },
+            "maxItems": 64,
+            "title": "Dependencies",
+            "type": "array"
+          }
+        },
+        "required": [
+          "runtime",
+          "version"
+        ],
+        "title": "ProgramEnvironment",
+        "type": "object"
+      },
+      "ProgramFields": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "maxLength": 200,
+            "title": "Name",
+            "type": "string"
+          },
+          "content": {
+            "maxLength": 262144,
+            "title": "Content",
+            "type": "string"
+          },
+          "purpose": {
+            "maxLength": 1000,
+            "title": "Purpose",
+            "type": "string"
+          },
+          "input_schema": {
+            "maxLength": 65536,
+            "title": "Input Schema",
+            "type": "string"
+          },
+          "output_schema": {
+            "maxLength": 65536,
+            "title": "Output Schema",
+            "type": "string"
+          },
+          "entrypoint_path": {
+            "maxLength": 200,
+            "title": "Entrypoint Path",
+            "type": "string"
+          },
+          "python_version": {
+            "maxLength": 64,
+            "title": "Python Version",
+            "type": "string"
+          },
+          "dependencies": {
+            "maxLength": 16384,
+            "title": "Dependencies",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "content",
+          "purpose",
+          "input_schema",
+          "output_schema",
+          "entrypoint_path",
+          "python_version",
+          "dependencies"
+        ],
+        "title": "ProgramFields",
+        "type": "object"
+      },
+      "ProgramTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "source_id": {
+            "format": "uuid",
+            "title": "Source Id",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "title": "Version",
+            "type": "integer"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Digest",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_id",
+          "version",
+          "digest"
+        ],
+        "title": "ProgramTarget",
+        "type": "object"
+      },
+      "RegisteredSource": {
+        "additionalProperties": false,
+        "properties": {
+          "source_id": {
+            "format": "uuid",
+            "title": "Source Id",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "script",
+              "instruction"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Digest",
+            "type": "string"
+          },
+          "program_contract": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ProgramContract"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "source_id",
+          "version",
+          "kind",
+          "name",
+          "digest"
+        ],
+        "title": "RegisteredSource",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "draft_id": {
+        "format": "uuid",
+        "title": "Draft Id",
+        "type": "string"
+      },
+      "revision": {
+        "title": "Revision",
+        "type": "integer"
+      },
+      "stamp": {
+        "title": "Stamp",
+        "type": "string"
+      },
+      "updated_at": {
+        "format": "date-time",
+        "title": "Updated At",
+        "type": "string"
+      },
+      "origin": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ProgramTarget"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "latest": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ProgramTarget"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "fields": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ProgramFields"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "operation_id": {
+        "anyOf": [
+          {
+            "format": "uuid",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Operation Id"
+      },
+      "saved": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/RegisteredSource"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "draft_id",
+      "revision",
+      "stamp",
+      "updated_at",
+      "origin",
+      "latest",
+      "fields",
+      "operation_id",
+      "saved"
+    ],
+    "title": "ProgramDraft",
+    "type": "object"
+  },
+  "DraftPage": {
+    "$defs": {
+      "DraftSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "draft_id": {
+            "format": "uuid",
+            "title": "Draft Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "origin_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin Version"
+          }
+        },
+        "required": [
+          "draft_id",
+          "revision",
+          "updated_at",
+          "name",
+          "origin_version"
+        ],
+        "title": "DraftSummary",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "items": {
+        "items": {
+          "$ref": "#/$defs/DraftSummary"
+        },
+        "title": "Items",
+        "type": "array"
+      },
+      "more": {
+        "title": "More",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "items",
+      "more"
+    ],
+    "title": "DraftPage",
+    "type": "object"
+  },
   "ProgramControl": {
     "$defs": {
       "ProgramImpact": {
@@ -7534,6 +8070,7 @@
       "deletion_blocks": {
         "items": {
           "enum": [
+            "drafts",
             "frozen",
             "trials",
             "tasks",

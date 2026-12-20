@@ -77,6 +77,11 @@ _IMPACT = (
     SELECT 'versions' AS category, concat(owner_actor_id,':',source_id,':',version) AS id,
         concat(control_revision,':',digest) AS rev FROM targets
     UNION ALL
+    SELECT 'drafts',d.draft_id::text,d.revision::text
+    FROM workbench_program_drafts d JOIN pinned p ON d.owner_actor_id=p.owner_actor_id
+      AND d.origin_id=p.source_id AND d.origin_version=p.version AND d.origin_digest=p.digest
+    WHERE d.operation_id IS NULL
+    UNION ALL
     SELECT 'frozen',m.method_id::text,m.version::text
     FROM workbench_formal_methods m CROSS JOIN pinned p
     WHERE m.owner_actor_id=p.owner_actor_id AND m.document#>'{draft,source}' @> p.registered

@@ -15,6 +15,7 @@ from app.infrastructure.workbench.environment_restrictions import (
     EnvironmentRestrictions,
 )
 from app.infrastructure.workbench.program_controls import PROGRAM_STATE, ProgramControls
+from app.infrastructure.workbench.program_drafts import ProgramDrafts
 from app.infrastructure.workbench.program_selections import ProgramSelections
 
 _EXACT_REVISION = """
@@ -34,7 +35,7 @@ _RECEIPT = """
 
 
 class ProgramRepositoryMixin(
-    ProgramSelections, ProgramControls, EnvironmentRestrictions
+    ProgramDrafts, ProgramSelections, ProgramControls, EnvironmentRestrictions
 ):
     async def direct_registrations(self, owner):
         rows = await self.session.execute(
@@ -137,63 +138,33 @@ class ProgramRepositoryMixin(
         )
 
     async def register_direct_revision(self, owner, source_id, version, draft):
+        # Only the originating operation may replay its receipt. This writer
+        # always appends a new immutable revision, including after withdrawal.
+        await self.lock_direct_source(owner, source_id)
         params = {
             "owner": owner,
             "id": source_id,
             "version": version,
-            **draft.model_dump(),
+            "name": draft.name,
+            "kind": draft.kind,
+            "content": draft.content,
             "digest": draft.content_digest(),
-            "program_contract": draft.program_contract.model_dump(mode="json"),
+            "program_contract_json": draft.program_contract.model_dump_json(),
         }
-        params["program_contract_json"] = json.dumps(params["program_contract"])
-        await self.lock_direct_source(owner, source_id)
-        # A retry of any committed revision succeeds even after a newer edit.
         previous = (
             (
                 await self.session.execute(
                     text("""
-            SELECT source_id,version,kind,name,digest,program_contract,withdrawn_at,
-                   program_contract = CAST(:program_contract_json AS jsonb) AND NOT EXISTS (
-                      SELECT FROM workbench_program_environment_selections x
-                      WHERE x.owner_actor_id=s.owner_actor_id AND x.source_id=s.source_id
-                        AND x.version=s.version
-                   ) AS same_contract
-            FROM workbench_registry_sources s
-            WHERE owner_actor_id=:owner AND source_id=:id AND version<=:version
-            ORDER BY version DESC LIMIT 1
-        """),
+                    SELECT version,kind FROM workbench_registry_sources
+                    WHERE owner_actor_id=:owner AND source_id=:id
+                    ORDER BY version DESC LIMIT 1
+                """),
                     params,
                 )
             )
             .mappings()
             .first()
         )
-        if (
-            previous
-            and previous["version"] == version
-            and previous["withdrawn_at"] is not None
-        ):
-            raise StaleStateVersion("Registered source was withdrawn")
-        if previous and previous["version"] == version:
-            # JSON booleans and numbers are distinct even when Python considers
-            # their values equal. Ignore object key ordering on an exact retry.
-            if not previous["same_contract"] or any(
-                previous[k] != params[k] for k in ("name", "kind", "digest")
-            ):
-                raise IdempotencyConflict(
-                    "This source version already has different content"
-                )
-            return {
-                k: previous[k]
-                for k in (
-                    "source_id",
-                    "version",
-                    "kind",
-                    "name",
-                    "digest",
-                    "program_contract",
-                )
-            }
         expected = previous["version"] + 1 if previous else 1
         if version != expected or (previous and previous["kind"] != draft.kind):
             raise StaleStateVersion(

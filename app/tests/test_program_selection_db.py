@@ -181,7 +181,7 @@ async def test_compare_head_single_revision_and_recovery(empty_db, monkeypatch):
             assert not (
                 await env.get_for_revision(svc, owner, cmd.source_id, 3, cmd.digest)
             )["supported"]
-        with pytest.raises(IdempotencyConflict):
+        with pytest.raises(StaleStateVersion):
             async with repo.transaction():
                 await repo.register_direct_revision(owner, cmd.source_id, 3, original)
         with pytest.raises(StaleStateVersion):
