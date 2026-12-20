@@ -43,8 +43,12 @@ def trial_task(alias: str) -> str:
         or exists(select from workbench_test_cases bound where bound.task_id={alias}.id))"""
 
 
+def internal_or_retired_task(alias: str) -> str:
+    return f"({retired_task(alias)} or {alias}.pack_source in ({_BOUNDED_ORIGINS}))"
+
+
 def hidden_task(alias: str) -> str:
-    return f"({trial_task(alias)} or {retired_task(alias)} or {alias}.pack_source in ({_BOUNDED_ORIGINS}))"
+    return f"({trial_task(alias)} or {internal_or_retired_task(alias)})"
 
 
 def trial_session(alias: str) -> str:
@@ -52,8 +56,20 @@ def trial_session(alias: str) -> str:
         or {_trial_scope(alias + ".id", alias + ".project_id")})"""
 
 
+def internal_or_retired_session(alias: str) -> str:
+    return f"({retired_session(alias)} or coalesce({alias}.origin,'') in ({_BOUNDED_ORIGINS}))"
+
+
 def hidden_session(alias: str) -> str:
-    return f"({trial_session(alias)} or {retired_session(alias)} or coalesce({alias}.origin,'') in ({_BOUNDED_ORIGINS}))"
+    return f"({trial_session(alias)} or {internal_or_retired_session(alias)})"
+
+
+def session_view(row: Any) -> dict[str, Any]:
+    # A chat can be associated with a project. Membership grants no file scope.
+    result = dict(row)
+    if result["kind"] == "chat":
+        result.update(environment_id=None, project_root=None)
+    return result
 
 
 def owner_wait(alias: str, browser: bool) -> str:

@@ -26,7 +26,6 @@ from app.application.dto.outbox import OutboxEvent
 from app.application.ports.workbench import COMMAND_BATCH, ActivityPage
 from app.application.workbench import collaboration_runtime
 from app.domain.workbench.ai_roles import INTERACTOR
-from app.domain.workbench.bounded_turn import BOUNDED_TURNS
 from app.domain.workbench.collaboration_rules import CollaborationRules
 from app.domain.workbench.errors import (
     IdempotencyConflict,
@@ -38,7 +37,6 @@ from app.domain.workbench.errors import (
     RelayIdentityBusy,
     StaleStateVersion,
     TestCleanupPending,
-    TestManagedInKnowlab,
 )
 from app.domain.workbench.projects import (
     CODEX_VERSION,
@@ -79,10 +77,9 @@ from app.infrastructure.workbench.owner_visibility import (
     owner_wait,
     retired_session,
     retired_task,
+    session_view,
     task_projection,
     task_row,
-    trial_session,
-    trial_task,
     visible_browser_event,
     visible_delegation,
     visible_session_entry,
@@ -96,6 +93,7 @@ from app.infrastructure.workbench.resource_history import ResourceHistoryReposit
 from app.infrastructure.workbench.resource_returns import ResourceReturnRepository
 from app.infrastructure.workbench.script_holds import ScriptHolds, outcome, request_hold
 from app.infrastructure.workbench.usage_outbox import capture
+from app.infrastructure.workbench.workspace_lookups import WorkspaceLookups
 
 # Recover only the historical planner/confirmation race: a confirmed supply
 # phase was marked ready while its task still waits for data. Never revive a
@@ -265,15 +263,6 @@ def _j(v: Any) -> str:
     return json.dumps(v, ensure_ascii=False, default=str)
 
 
-def _session_view(row: Any) -> dict[str, Any]:
-    # Pre-0078 chats may still carry the directory copied by project attachment.
-    # Keep the original record for history. Membership grants no file scope.
-    result = dict(row)
-    if result["kind"] == "chat":
-        result.update(environment_id=None, project_root=None)
-    return result
-
-
 def _event(row: Any) -> dict[str, Any]:
     d = dict(row)
     for k in ("id", "session_id", "task_id", "attempt_id"):
@@ -428,6 +417,7 @@ _RELEASE_DUE = f"""
 
 
 class WorkbenchRepository(
+    WorkspaceLookups,
     ScriptHolds,
     CommissionBudgets,
     ModelConnections,
@@ -862,29 +852,6 @@ class WorkbenchRepository(
             raise
         return project_id
 
-    async def get_project(
-        self,
-        project_id: str,
-        *,
-        owner_actor_id: str | None = None,
-        for_update: bool = False,
-    ) -> dict[str, Any]:
-        try:
-            key = str(uuid.UUID(str(project_id)))
-        except ValueError:
-            raise NotFound("project not found", project_id=project_id) from None
-        sql = "select * from workbench_projects where id = :id" + (
-            " for update" if for_update else ""
-        )
-        row = (await self.session.execute(text(sql), {"id": key})).mappings().first()
-        if row is None or (
-            owner_actor_id is not None and str(row["owner_actor_id"]) != owner_actor_id
-        ):
-            raise NotFound("project not found", project_id=project_id)
-        if self.browser_view and row["purpose"] == "knowlab-test":
-            raise TestManagedInKnowlab("Manage this test in knowlab")
-        return dict(row)
-
     async def find_project(
         self,
         *,
@@ -1106,42 +1073,6 @@ class WorkbenchRepository(
             {"t": title, "id": session_id},
         )
 
-    async def get_session(
-        self,
-        session_id: str,
-        *,
-        owner_actor_id: str | None = None,
-        for_update: bool = False,
-        visible_only: bool = False,
-    ) -> dict[str, Any]:
-        # Serialize state changes without blocking foreign-key references from
-        # event writers holding the cursor advisory lock. Session IDs are stable.
-        sql = "select * from workbench_sessions where id = :id" + (
-            " for no key update" if for_update else ""
-        )
-        r = await self.session.execute(text(sql), {"id": session_id})
-        row = r.mappings().first()
-        if row is None or (
-            owner_actor_id is not None and str(row["owner_actor_id"]) != owner_actor_id
-        ):
-            raise NotFound("session not found", session_id=session_id)
-        if self.browser_view or visible_only:
-            if row["origin"] in BOUNDED_TURNS:
-                raise NotFound("session not found", session_id=session_id)
-            retired, trial = (
-                await self.session.execute(
-                    text(
-                        f"select {retired_session('s')}, {trial_session('s')} from workbench_sessions s where s.id=:id"
-                    ),
-                    {"id": session_id},
-                )
-            ).one()
-            if retired:
-                raise NotFound("session not found", session_id=session_id)
-            if self.browser_view and trial:
-                raise TestManagedInKnowlab("Manage this test in knowlab")
-        return _session_view(row)
-
     async def list_sessions(
         self,
         *,
@@ -1168,7 +1099,7 @@ class WorkbenchRepository(
             sql, {"o": owner_actor_id, "p": project_id}, page
         )
         rows = await self.session.execute(stmt, params)
-        return [_session_view(_activity_row(row)) for row in rows.mappings()]
+        return [session_view(_activity_row(row)) for row in rows.mappings()]
 
     async def archive_session(self, session_id: str, *, archived: bool) -> None:
         """从工作台移除（或找回）一段对话：只改标记，历史与审批日志都留着。"""
@@ -1915,40 +1846,6 @@ class WorkbenchRepository(
                     "the expert is already working on something in this project"
                 ) from None
             raise
-
-    async def get_task(
-        self,
-        task_id: str,
-        *,
-        owner_actor_id: str | None = None,
-        for_update: bool = False,
-    ) -> dict[str, Any]:
-        sql = (
-            f"select {task_projection(self.browser_view and not for_update)} from workbench_tasks t where t.id = :id"
-            + (" for update" if for_update else "")
-        )
-        r = await self.session.execute(text(sql), {"id": task_id})
-        row = r.mappings().first()
-        if row is None or (
-            owner_actor_id is not None and str(row["owner_actor_id"]) != owner_actor_id
-        ):
-            raise NotFound("task not found", task_id=task_id)
-        if self.browser_view:
-            if row["pack_source"] in BOUNDED_TURNS:
-                raise NotFound("task not found", task_id=task_id)
-            retired, trial = (
-                await self.session.execute(
-                    text(
-                        f"select {retired_task('t')}, {trial_task('t')} from workbench_tasks t where t.id=:id"
-                    ),
-                    {"id": task_id},
-                )
-            ).one()
-            if retired:
-                raise NotFound("task not found", task_id=task_id)
-            if trial:
-                raise TestManagedInKnowlab("Manage this test in knowlab")
-        return task_row(row)
 
     async def list_tasks(
         self,
@@ -5329,7 +5226,7 @@ class WorkbenchRepository(
             {"t": thread_id, "targets": list(collaboration_runtime.runtime.targets)},
         )
         row = r.mappings().one_or_none()
-        return _session_view(row) if row else None
+        return session_view(row) if row else None
 
     async def attempt_for_runtime_turn(
         self, *, session_id: str, thread_id: str, turn_id: str

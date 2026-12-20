@@ -227,6 +227,36 @@ async def test_other_user_cannot_touch_session_or_task(db):
             )
 
 
+@pytest.mark.parametrize("kind", ["project", "session", "task"])
+async def test_rejected_lookup_does_not_lock_another_owners_row(db, kind):
+    _, _, sid = await seed(db, kind="expert")
+    async with db() as setup:
+        repo = WorkbenchRepository(setup)
+        task = await Ledger(repo).handover(handover(sid), owner_actor_id=OWNER)
+        project = (await repo.get_session(sid))["project_id"]
+    ids = {"session": sid, "task": task["task_id"], "project": str(project)}
+    async with db() as outsider, db() as original:
+        browser = WorkbenchRepository(outsider, browser_view=True)
+        read = {
+            "session": browser.get_session,
+            "task": browser.get_task,
+            "project": browser.get_project,
+        }[kind]
+        with pytest.raises(NotFound):
+            await read(ids[kind], owner_actor_id=OTHER, for_update=True)
+        # Keep the denied transaction open while the actual owner obtains its lock.
+        lock = text(
+            f"SELECT id FROM workbench_{kind}s WHERE id=:id FOR UPDATE SKIP LOCKED"
+        )
+        assert await original.scalar(lock, {"id": ids[kind]}) is not None
+        await original.rollback()
+
+        # A valid request still serializes concurrent changes. No SQL-only field leaks.
+        record = await read(ids[kind], owner_actor_id=OWNER, for_update=True)
+        assert str(record["id"]) == ids[kind] and "managed_trial" not in record
+        assert await original.scalar(lock, {"id": ids[kind]}) is None
+
+
 async def test_project_root_must_be_inside_environment_roots(db):
     with pytest.raises(RootOutsideWhitelist):
         await seed(db, root="/etc")
