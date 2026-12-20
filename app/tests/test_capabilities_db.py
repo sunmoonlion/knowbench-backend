@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from copy import deepcopy
+from typing import Literal
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import mcp_services_fixture as mcp_fixture
@@ -34,6 +35,7 @@ from app.domain.workbench.errors import (
     StaleStateVersion,
 )
 from app.domain.workbench.mcp_refresh import RefreshRequest
+from app.domain.workbench.projects import ExecutionScene
 from app.domain.workbench.skill_installation import WrittenInput
 from app.domain.workbench.tool_operations import McpOperation, ResourceBinding
 from app.domain.workbench.tool_registry import ToolRegistration
@@ -133,7 +135,13 @@ async def prepared(db, *, kind="work"):
     return sid, a, key, token, remote
 
 
-def approval(call, decision="accept"):
+async def required_runtime(repo: WorkbenchRepository, sid: str):
+    selected = await repo.capability_runtime_by_session(sid)
+    assert selected is not None
+    return selected["runtime"]
+
+
+def approval(call, decision: Literal["accept", "decline"] = "accept"):
     return ActionDecision(
         decision=decision,
         token=call["detail"]["approval_token"],
@@ -196,15 +204,23 @@ async def test_selection_conflicts_dependencies_disabled_revision_and_method_bou
             ),
         )
         selection = await svc.selection(OWNER, sid)
-        with pytest.raises(CapabilityError):
-            await svc.save_selection(
-                OWNER,
-                sid,
-                SelectionPut(
-                    revision=selection["revision"],
-                    skill_revisions={skill["id"]: skill["revision"]},
-                ),
-            )
+        selection = await svc.save_selection(
+            OWNER,
+            sid,
+            SelectionPut(
+                revision=selection["revision"],
+                skill_revisions={skill["id"]: skill["revision"]},
+            ),
+        )
+        assert selection["skills"] == [skill["id"]] and selection["tools"] == []
+        guide = await svc.prepare(OWNER, sid)
+        assert (
+            key
+            not in guide["config"]["mcp_servers.sunmoon_capabilities"]["enabled_tools"]
+        )
+        with pytest.raises(Forbidden):
+            await svc.runtime(sid, token)
+        assert not remote.calls
         selection = await svc.save_selection(
             OWNER,
             sid,
@@ -223,7 +239,7 @@ async def test_selection_conflicts_dependencies_disabled_revision_and_method_bou
             await svc.save_selection(
                 OWNER, sid, SelectionPut(revision=selection["revision"] - 1)
             )
-        frozen = await svc.prepare(OWNER, sid, scene="method")
+        frozen = await svc.prepare(OWNER, sid, scene=ExecutionScene.METHOD)
         assert (
             frozen["inputs"] == []
             and frozen["config"]["mcp_servers.sunmoon_capabilities"]["enabled"] is False
@@ -514,9 +530,7 @@ async def test_prepare_rechecks_asset_after_preflight_and_blocks_schema_refresh(
         svc.selection = race
         result = await svc.prepare(OWNER, sid)
         assert result["config"]["mcp_servers.sunmoon_capabilities"]["enabled"] is False
-        assert (await repo.capability_runtime_by_session(sid))["runtime"][
-            "status"
-        ] == "prepared"
+        assert (await required_runtime(repo, sid))["status"] == "prepared"
         # The old token still cannot stage a call to a now-disabled connection.
         with pytest.raises(Forbidden):
             await request_call(svc, sid, token, key, {"to": "reader@example.test"})
@@ -548,9 +562,9 @@ async def test_renew_requires_reconfirmation_and_completed_scope_cannot_stage_ca
         with pytest.raises(CapabilityError):
             await request_call(svc, sid, token, key, {"to": "reader@example.test"})
         async with repo.transaction():
-            selected = await repo.capability_runtime_by_session(sid)
-            selected["runtime"]["status"] = "completed"
-            await repo.capability_runtime(OWNER, sid, selected["runtime"])
+            runtime = await required_runtime(repo, sid)
+            runtime["status"] = "completed"
+            await repo.capability_runtime(OWNER, sid, runtime)
         with pytest.raises(Forbidden):
             await svc.runtime(sid, token)
 
@@ -559,7 +573,7 @@ async def test_late_turn_events_cannot_overwrite_new_scope(db):
     sid, _, _, _, _ = await prepared(db)
     async with db() as s:
         repo = WorkbenchRepository(s)
-        old = (await repo.capability_runtime_by_session(sid))["runtime"]
+        old = await required_runtime(repo, sid)
     async with db() as s:
         repo = WorkbenchRepository(s)
         async with repo.transaction():
@@ -569,7 +583,7 @@ async def test_late_turn_events_cannot_overwrite_new_scope(db):
     async with db() as s:
         repo = WorkbenchRepository(s)
         await service(repo).prepare(OWNER, sid)
-        current = (await repo.capability_runtime_by_session(sid))["runtime"]
+        current = await required_runtime(repo, sid)
         assert current["scope_id"] != old["scope_id"]
     async with db() as s:
         repo = WorkbenchRepository(s)
@@ -580,7 +594,7 @@ async def test_late_turn_events_cannot_overwrite_new_scope(db):
             await repo.capability_runtime_event(
                 sid, old["scope_id"], "turn-old", started=True
             )
-        assert (await repo.capability_runtime_by_session(sid))["runtime"] == current
+        assert (await required_runtime(repo, sid)) == current
 
 
 @pytest.mark.parametrize("event", ["completed", "takeover", "reconnected"])
@@ -675,9 +689,7 @@ async def test_new_runner_closes_persisted_scope_without_in_memory_scope(
     async with db() as s:
         repo = WorkbenchRepository(s)
         svc = service(repo, remote)
-        assert (await repo.capability_runtime_by_session(sid))["runtime"][
-            "status"
-        ] == "completed"
+        assert (await required_runtime(repo, sid))["status"] == "completed"
         with pytest.raises(Forbidden):
             await read_skill(
                 svc, sid, token, {"skill_id": skill["id"], "path": "SKILL.md"}
@@ -722,6 +734,7 @@ async def test_migration_down_up_preserves_existing_sessions(empty_db):
         if path.name < "20261114_0041":
             continue
         spec = importlib.util.spec_from_file_location(path.stem, path)
+        assert spec is not None and spec.loader is not None
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         revisions.append(module)
@@ -820,7 +833,7 @@ async def test_stable_gateway_does_not_renew_pending_approval_or_cancelled_turn(
         pending = await svc.request_call(sid, gateway, key, args, meta=meta)
         call = await repo.capability_call(OWNER, pending["call_id"])
         # Stop has been accepted, but the provider has not consumed its command.
-        current_scope = (await repo.capability_runtime_by_session(sid))["runtime"]
+        current_scope = await required_runtime(repo, sid)
         cmd = await _dispatch_request(repo, sid, current_scope["scope_id"])
         async with repo.transaction():
             await repo.append_event(
@@ -873,7 +886,7 @@ async def test_interrupt_before_ack_only_revokes_matching_turn(db, requested):
     sid, _, _, gateway, _ = await prepared(db)
     async with db() as session:
         repo = WorkbenchRepository(session)
-        scope = (await repo.capability_runtime_by_session(sid))["runtime"]["scope_id"]
+        scope = (await required_runtime(repo, sid))["scope_id"]
         await _dispatch_request(
             repo, sid, scope if requested == "starting-turn" else "different-scope"
         )

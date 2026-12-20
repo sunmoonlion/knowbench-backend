@@ -3,7 +3,6 @@ import json
 import os
 from pathlib import Path
 
-import pytest
 from connection_change_fixture import confirm
 from httpx import ASGITransport, AsyncClient
 from skill_import_fixture import Example, install_example
@@ -14,7 +13,6 @@ from test_workbench_ledger_db import db as db
 from tool_invocation_support import read_skill
 
 from app.domain.workbench.capabilities import (
-    CapabilityError,
     SelectionPut,
     tool_key,
 )
@@ -58,15 +56,17 @@ async def test_install_before_connecting_then_bind_current_account_and_revoke(db
         assert resource["connection_dependencies"][0]["status"] == "connection_required"
         assert resource["connection_dependencies"][0]["selected_tools"] == []
         selection = await svc.selection(OWNER, sid)
-        with pytest.raises(CapabilityError):
-            await svc.save_selection(
-                OWNER,
-                sid,
-                SelectionPut(
-                    revision=selection["revision"],
-                    skill_revisions={skill["id"]: skill["revision"]},
-                ),
-            )
+        selection = await svc.save_selection(
+            OWNER,
+            sid,
+            SelectionPut(
+                revision=selection["revision"],
+                skill_revisions={skill["id"]: skill["revision"]},
+            ),
+        )
+        assert selection["skill_mode"] == "explicit"
+        assert selection["tools"] == [] and selection["issues"] == []
+        await check_guide_only(svc, sid, skill, "connection_required")
         first = await svc.create_connection(OWNER, body("portable-first-account"))
         second = await svc.create_connection(OWNER, body("portable-second-account"))
         output = os.getenv("CAPABILITY_UI_OUT")
@@ -111,11 +111,29 @@ async def test_install_before_connecting_then_bind_current_account_and_revoke(db
         ]
         assert second_key in enabled and tool_key(first["id"], "send") not in enabled
         await confirm(svc, OWNER, second["id"], "pause", second["revision"])
-        degraded = await svc.prepare(OWNER, sid)
-        assert (
-            degraded["config"]["mcp_servers.sunmoon_capabilities"]["enabled"] is False
-        )
+        degraded = await check_guide_only(svc, sid, skill, "selection_required")
         assert "excluded from this turn" in degraded["inputs"][0]["text"]
         # Presence of the first account never makes it an implicit replacement.
         current = await svc.selection(OWNER, sid)
         assert current["tools"] == [second_key]
+        assert current["skills"] == [skill["id"]]
+        assert {v["ref"] for v in current["issues"]} == {second_key}
+
+
+async def check_guide_only(svc, sid, skill, status):
+    prepared = await svc.prepare(OWNER, sid)
+    server = prepared["config"]["mcp_servers.sunmoon_capabilities"]
+    assert server["enabled"]
+    token = server["http_headers"]["Authorization"].split()[1]
+    resource = await read_skill(
+        svc, sid, token, {"skill_id": skill["id"], "path": "SKILL.md"}
+    )
+    (dependency,) = resource["connection_dependencies"]
+    assert dependency["status"] == status
+    assert dependency["selected_tools"] == []
+    assert "candidates" not in dependency
+    for asset in await svc.repo.capability_assets(OWNER):
+        if asset["kind"] == "connection":
+            assert tool_key(asset["id"], "send") not in server["enabled_tools"]
+    assert not svc.remote.calls
+    return prepared

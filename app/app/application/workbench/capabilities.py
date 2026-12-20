@@ -657,7 +657,7 @@ class Capabilities:
                 not scope and (snapshot or {}).get(key) != skill_snapshot(asset)
             ):
                 issues.append({"ref": key, "code": "revision_changed"})
-            elif skill_mode == "explicit" and missing_skill_dependencies(
+            elif scope and missing_skill_dependencies(
                 asset, assets, detail.get("tools", [])
             ):
                 issues.append({"ref": key, "code": "missing_dependencies"})
@@ -857,14 +857,8 @@ class Capabilities:
                 chosen.append(by_id[key])
             if any(a["status"] != "active" for a in chosen):
                 raise CapabilityError("Selected capability is not active")
-            if any(
-                missing_skill_dependencies(a, assets, body.tools)
-                for a in chosen
-                if a["kind"] == "skill"
-            ):
-                raise CapabilityError(
-                    "Select every required tool before selecting this skill"
-                )
+            # Selecting a guide only pins its version. Connections are a separate
+            # choice, even when the guide declares operations for optional steps.
             detail = body.model_dump(
                 mode="json", exclude={"revision", "skill_revisions"}
             )
@@ -1184,13 +1178,6 @@ class Capabilities:
                 ]
                 fresh["tools"] = [key for key in fresh["tools"] if key not in blocked]
                 fresh["skills"] = [key for key in fresh["skills"] if key not in blocked]
-                if fresh["skill_mode"] == "explicit":
-                    fresh["skills"] = [
-                        a["id"]
-                        for a in assets
-                        if a["id"] in fresh["skills"]
-                        and not missing_skill_dependencies(a, assets, fresh["tools"])
-                    ]
                 if "runtime" in blocked:
                     fresh["tools"], fresh["skills"] = [], []
                     formal_methods = []
@@ -1358,7 +1345,8 @@ class Capabilities:
                             + "\nChoose relevant Skills by name/description for the user's task, or follow the user's explicit Skill request. Before applying a Skill, use skill_read with its skill_id and path=SKILL.md to load its instructions, then read relevant references on demand. "
                             "Use skill_files for file discovery. These files are in the platform, not the local filesystem. Paths are package-root-relative by default; for links in a document set relative_to to that document's returned path. "
                             "When following the instructions for an operation that offers sunmoon_skill_id, supply its skill_id after loading all of SKILL.md this turn. Omit the field for unrelated operations. "
-                            "A Skill is guidance, not authorization. Missing tools are NOT granted by discovery or reading; ask the user to configure/select dependencies when the task requires them. When script_tool is present, use that tool to run a package script in an isolated cloud container after approval; it has no network, credentials or local project files. Never substitute cloud execution for an unavailable local project environment. Without script_tool, scripts are reference text only. "
+                            "Skill discovery, selection and reading never grant tools. Continue independent work from supplied material. Ask for missing tools only when needed for a requested step. Keep that step outstanding until its operation is verified. "
+                            "When script_tool is present, use that tool to run a package script in an isolated cloud container after approval; it has no network, credentials or local project files. Never substitute cloud execution for an unavailable local project environment. Without script_tool, scripts are reference text only. "
                             "Only the listed IDs and versions are available this turn. Other Skills named in their text are not implicitly enabled."
                         ),
                     }
