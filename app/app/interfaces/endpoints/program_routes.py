@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
 from pydantic import AwareDatetime
 
 from app.application.workbench import (
+    explanation_permissions,
     program_assistance,
     program_controls,
     program_drafts,
@@ -15,6 +16,10 @@ from app.application.workbench import (
 )
 from app.domain.security import Principal
 from app.domain.workbench.errors import WorkbenchError
+from app.domain.workbench.explanation_permissions import (
+    ExplanationPermission,
+    PermissionCommand,
+)
 from app.domain.workbench.program_assistance import (
     AssistanceApproval,
     AssistanceChoice,
@@ -144,6 +149,22 @@ async def program_suggestion(
         return await program_assistance.history(
             svc.repo, _actor(user), draft, operation, before
         )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.post(_ASSISTANCE + "/explanation")
+async def explanation_permission(
+    draft: UUID,
+    body: PermissionCommand,
+    response: Response,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(method_read_service),
+) -> ExplanationPermission | None:
+    """The author reviews, withdraws or uses a one-time permission on draft reopen."""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await explanation_permissions.manage(svc, _actor(user), draft, body)
     except WorkbenchError as exc:
         raise _http(exc) from exc
 

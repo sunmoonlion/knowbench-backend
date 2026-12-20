@@ -3,6 +3,7 @@
 import asyncio
 
 from app.application.workbench import (
+    explanation_permissions,
     program_assistance,
     program_drafts,
     program_trials,
@@ -92,6 +93,10 @@ async def edit(svc, owner, workdraft, draft, cmd: commands.EditorCommand):
             trial_id=cmd.operation,
             before=cmd.before,
             workdraft=workdraft,
+        )
+    if isinstance(cmd, commands.Permission):
+        return await explanation_permissions.manage(
+            svc, owner, draft, cmd.body, workdraft=workdraft
         )
     if isinstance(cmd, (commands.SuggestionReview, commands.Suggest)):
         return await program_assistance.review(

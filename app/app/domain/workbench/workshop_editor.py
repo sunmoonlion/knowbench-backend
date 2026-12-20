@@ -5,6 +5,10 @@ from uuid import UUID
 
 from pydantic import Field, model_validator
 
+from app.domain.workbench.explanation_permissions import (
+    ExplanationPermission,
+    PermissionCommand,
+)
 from app.domain.workbench.formal_method_generated import Strict
 from app.domain.workbench.program_assistance import (
     AssistanceApproval,
@@ -119,6 +123,11 @@ class Suggestions(History):
     action: Literal["suggestions"]
 
 
+class Permission(Strict):
+    action: Literal["explanation"]
+    body: PermissionCommand
+
+
 class Choose(Strict):
     action: Literal["choose"]
     operation: UUID
@@ -140,6 +149,7 @@ EditorCommand = Annotated[
     | SuggestionReview
     | Suggest
     | Suggestions
+    | Permission
     | Choose,
     Field(discriminator="action"),
 ]
@@ -152,6 +162,7 @@ EditorResult = (
     | TrialReceipt
     | AssistanceQuote
     | AssistanceReceipt
+    | ExplanationPermission
     | None
 )
 

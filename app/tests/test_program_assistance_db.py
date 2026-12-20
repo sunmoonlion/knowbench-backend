@@ -55,7 +55,7 @@ async def browser(db, actor=OWNER):
         yield client
 
 
-async def prepare(db, *, cipher, action, identifier):
+async def reviewed(db, *, cipher, action, identifier):
     _, sandbox, _ = await seed(db)
     async with db() as session:
         repo = WorkbenchRepository(session)
@@ -127,6 +127,43 @@ async def prepare(db, *, cipher, action, identifier):
             assert not await session.scalar(
                 text("select count(*) from workbench_tasks")
             )
+    return host, cred, url, request, command, material
+
+
+async def prepare(db, *, cipher, action, identifier, deferred=False):
+    host, cred, url, request, command, material = await reviewed(
+        db, cipher=cipher, action=action, identifier=identifier
+    )
+    async with browser(db) as client:
+        if deferred:
+            path = url + "/explanation"
+            grant = dict(action="allow", approval=command)
+            pair = await asyncio.gather(
+                client.post(path, json=grant), client.post(path, json=grant)
+            )
+            assert all(r.status_code == 200 for r in pair), [r.text for r in pair]
+            consent = pair[0].json()
+            assert pair[1].json() == consent and consent["status"] == "allowed"
+            assert "material" not in consent["offer"] and "count=24" not in json.dumps(
+                consent
+            )
+            assert (
+                await client.post(path, json=dict(action="check", operation_id=None))
+            ).json() == consent
+            assert (await client.post(url, json=command)).status_code == 409
+            assert (await client.get(url)).json() is None
+            open_draft = dict(
+                action="complete",
+                **{k: command[k] for k in ("operation_id", "revision", "stamp")},
+            )
+            pair = await asyncio.gather(
+                client.post(path, json=open_draft), client.post(path, json=open_draft)
+            )
+            assert all(r.status_code == 200 for r in pair), [r.text for r in pair]
+            assert (
+                pair[0].json() == pair[1].json() and pair[0].json()["status"] == "used"
+            )
+            assert pair[0].json()["receipt"] == (await client.get(url)).json()
         both = await asyncio.gather(
             client.post(url, json=command), client.post(url, json=command)
         )

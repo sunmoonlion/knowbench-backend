@@ -35,7 +35,7 @@ from app.domain.workbench.program_drafts import (
 from app.domain.workbench.program_inspection import InspectionRequest, inspect_candidate
 
 
-def _matches(row, request):
+def matches(row, request):
     return (
         row.fields is not None
         and row.revision == request.revision
@@ -45,7 +45,7 @@ def _matches(row, request):
 
 
 async def _released(repo, owner, row, request: AssistanceRequest):
-    if not _matches(row, request):
+    if not matches(row, request):
         raise StaleStateVersion("Review the current draft before sending")
     if row.origin:
         await repo.check_draft_origin(owner, row.origin)
@@ -85,7 +85,7 @@ def _basis(owner, draft, request: AssistanceRequest, material, route, sandbox):
     )
 
 
-async def _receipt(repo, owner, row, task, decision=None):
+async def receipt_for(repo, owner, row, task, decision=None):
     snap = ProgramTurn.load(task)
     if snap.draft_id != row.draft_id or str(snap.owner) != owner:
         raise CapabilityError("Invalid program request scope")
@@ -111,7 +111,7 @@ async def _receipt(repo, owner, row, task, decision=None):
             draft_id=snap.draft_id,
             first_line=snap.request.first_line,
             last_line=snap.request.last_line,
-            current=_matches(row, snap.request),
+            current=matches(row, snap.request),
             proposal=proposal,
             proposal_digest=proof,
             decision_id=decision.decision_id if decision else None,
@@ -123,7 +123,44 @@ async def _receipt(repo, owner, row, task, decision=None):
 async def history(repo, owner, draft, operation=None, before=None, *, workdraft=None):
     row = await program_drafts.read(repo, owner, draft, workdraft=workdraft)
     task = await repo.program_request(owner, draft, operation=operation, before=before)
-    return await _receipt(repo, owner, row, task) if task else None
+    return await receipt_for(repo, owner, row, task) if task else None
+
+
+async def price(svc, owner, row, request):
+    draft = row.draft_id
+    repo = svc.repo
+    material = await _released(repo, owner, row, request)
+    route, sandbox, name = await executor_quote(svc, owner)
+    basis = _basis(owner, draft, request, material, route, sandbox)
+    offer = AssistanceQuote(
+        basis=basis,
+        material=material,
+        role="executor",
+        version=EXECUTOR.version,
+        connection=name,
+        destination=route["base_url"] + "/responses",
+        price_as_of=route["as_of"],
+        payer="personal_external",
+        **{k: route[k] for k in ("provider", "model", "currency", "maximum")},
+    )
+    return offer, route, sandbox
+
+
+async def start(repo, owner, draft, body, offer, route, sandbox):
+    if body.basis != offer.basis:
+        raise StaleStateVersion("Review the exact release and price again")
+    snapshot = ProgramTurn(
+        owner=UUID(owner),
+        sandbox=sandbox["id"],
+        quote=route,
+        draft_id=draft,
+        request=body,
+    )
+    return await enqueue(
+        repo,
+        snapshot,
+        {"operation": str(body.operation_id), "action": body.action},
+    )
 
 
 async def review(svc, owner, draft, body: AssistanceRequest, *, workdraft=None):
@@ -145,49 +182,44 @@ async def review(svc, owner, draft, body: AssistanceRequest, *, workdraft=None):
                 snap = ProgramTurn.load(prior)
                 if snap.draft_id != draft or snap.request != body:
                     raise IdempotencyConflict("Check the original request")
-                return await _receipt(repo, owner, row, prior)
-        material = await _released(repo, owner, row, request)
-        route, sandbox, name = await executor_quote(svc, owner)
-        basis = _basis(owner, draft, request, material, route, sandbox)
-        prior = await repo.program_request(owner, draft, basis=basis)
+                return await receipt_for(repo, owner, row, prior)
+        offer, route, sandbox = await price(svc, owner, row, request)
+        prior = await repo.program_request(owner, draft, basis=offer.basis)
         if prior:
             if isinstance(body, AssistanceApproval):
                 raise IdempotencyConflict("This request already has an operation")
-            return await _receipt(repo, owner, row, prior)
+            return await receipt_for(repo, owner, row, prior)
         if not isinstance(body, AssistanceApproval):
-            return AssistanceQuote(
-                basis=basis,
-                material=material,
-                role="executor",
-                version=EXECUTOR.version,
-                connection=name,
-                destination=route["base_url"] + "/responses",
-                price_as_of=route["as_of"],
-                payer="personal_external",
-                **{k: route[k] for k in ("provider", "model", "currency", "maximum")},
+            return offer
+        if await repo.explanation_permission(owner, operation=body.operation_id):
+            raise IdempotencyConflict("Check the original permission")
+        if body.action == "explain":
+            saved = await repo.explanation_permission(
+                owner, draft=draft, revision=row.revision
             )
-        if basis != body.basis:
-            raise StaleStateVersion("Review the exact release and price again")
-        snapshot = ProgramTurn(
-            owner=UUID(owner),
-            sandbox=sandbox["id"],
-            quote=route,
-            draft_id=draft,
-            request=body,
-        )
-        await enqueue(
-            repo,
-            snapshot,
-            {"operation": str(body.operation_id), "action": request.action},
-        )
+            if saved and not (saved.withdrawn_at or saved.expired or saved.task_id):
+                raise IdempotencyConflict("Withdraw the existing permission first")
+        await start(repo, owner, draft, body, offer, route, sandbox)
         task = await repo.program_request(owner, draft, operation=body.operation_id)
-        return await _receipt(repo, owner, row, task)
+        return await receipt_for(repo, owner, row, task)
 
 
 async def approved_job(engine, owner, task, caller):
     snap = ProgramTurn.load(task)
     repo = engine.repo
     await repo.lock_draft(owner, snap.draft_id)
+    if snap.request.action == "explain":
+        permission = await repo.explanation_permission(owner, operation=snap.request_id)
+        if permission and (
+            permission.withdrawn_at
+            or permission.expired
+            or permission.task_id != task["id"]
+            or permission.draft_id != snap.draft_id
+            or permission.offer["basis"] != snap.request.basis
+        ):
+            raise CapabilityError(
+                "The explanation permission no longer covers this request"
+            )
     scope = await repo.draft_scope(owner, snap.draft_id)
     row = await program_drafts.read(repo, owner, snap.draft_id, workdraft=scope)
     try:
@@ -231,8 +263,8 @@ async def choose(
         if decision:
             if decision.request_digest != proof:
                 raise IdempotencyConflict("A proposal decision was already recorded")
-            return await _receipt(repo, owner, row, task, decision)
-        receipt = await _receipt(repo, owner, row, task)
+            return await receipt_for(repo, owner, row, task, decision)
+        receipt = await receipt_for(repo, owner, row, task)
         if not receipt.proposal or receipt.proposal_digest != body.proposal_digest:
             raise StaleStateVersion("Check original proposal")
         if row.stamp != body.stamp or row.revision != body.revision:
@@ -256,4 +288,4 @@ async def choose(
         await repo.record_program_choice(
             owner, draft, task["id"], body.decision_id, proof, revision
         )
-        return await _receipt(repo, owner, row, task)
+        return await receipt_for(repo, owner, row, task)

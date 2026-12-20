@@ -18,14 +18,22 @@ from test_workbench_routes import make_client as make_client
     os.getenv("RUN_CODEX_INSTRUCTION_PROBE") != "1",
     reason="requires pinned local Codex and Docker",
 )
-@pytest.mark.parametrize("action", ["compose", "explain"])
+@pytest.mark.parametrize("action", ["compose", "explain", "preapproved"])
 async def test_codex_suggestion_recovers_by_original_charge(
     db, make_client, monkeypatch, tmp_path, action
 ):
     identifier = uuid4()
     cipher = Fernet(Fernet.generate_key())
+    deferred = action == "preapproved"
+    if deferred:
+        action = "explain"
     s = await stack(
-        db, setup_case=prepare, action=action, cipher=cipher, identifier=identifier
+        db,
+        setup_case=prepare,
+        action=action,
+        cipher=cipher,
+        identifier=identifier,
+        deferred=deferred,
     )
     s.driver.credential_cipher = cipher
     result = (

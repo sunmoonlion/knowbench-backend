@@ -1,9 +1,11 @@
 """Owner-only projection of bounded program assistance and its adoption receipt."""
 
+import json
+
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.domain.workbench.errors import IdempotencyConflict, NotFound
+from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
 
 
 class ProgramProposals:
@@ -93,3 +95,85 @@ class ProgramProposals:
         )
         if not saved:
             raise IdempotencyConflict("Check the original proposal decision")
+
+    async def explanation_permission(
+        self, owner, *, operation=None, draft=None, revision=None
+    ):
+        if operation:
+            condition = "operation_id=:operation"
+            args = dict(operation=operation)
+        else:
+            condition = "draft_id=:draft AND revision=:revision"
+            args = dict(draft=draft, revision=revision)
+        return (
+            (
+                await self.session.execute(
+                    text(
+                        """
+                SELECT *, expires_at <= clock_timestamp() AS expired
+                FROM workbench_explanation_permissions
+                WHERE owner_actor_id=:owner AND """
+                        + condition
+                        + " ORDER BY granted_at DESC LIMIT 1"
+                    ),
+                    dict(owner=owner, **args),
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+
+    async def explanation_started(self, owner, draft, revision):
+        return await self.session.scalar(
+            text("""
+            SELECT EXISTS (SELECT FROM workbench_tasks
+                WHERE owner_actor_id=:owner AND pack_source='program-assist'
+                  AND pack_snapshot->>'draft_id'=:draft
+                  AND pack_snapshot#>>'{request,revision}'=:revision
+                  AND pack_snapshot#>>'{request,action}'='explain')
+        """),
+            dict(owner=owner, draft=str(draft), revision=str(revision)),
+        )
+
+    async def permit_explanation(self, owner, draft, approval, offer):
+        await self.session.execute(
+            text("""
+            INSERT INTO workbench_explanation_permissions
+                (owner_actor_id,draft_id,operation_id,revision,stamp,first_line,last_line,offer,expires_at)
+            VALUES (:owner,:draft,:operation,:revision,:stamp,:first,:last,
+                    CAST(:offer AS jsonb),statement_timestamp()+interval '24 hours')
+        """),
+            dict(
+                owner=owner,
+                draft=draft,
+                operation=approval.operation_id,
+                revision=approval.revision,
+                stamp=approval.stamp,
+                first=approval.first_line,
+                last=approval.last_line,
+                offer=json.dumps(offer.model_dump(exclude={"material"})),
+            ),
+        )
+
+    async def use_explanation(self, owner, draft, operation, task):
+        used = await self.session.scalar(
+            text("""
+            UPDATE workbench_explanation_permissions SET task_id=:task
+            WHERE owner_actor_id=:owner AND draft_id=:draft AND operation_id=:operation
+              AND withdrawn_at IS NULL AND expires_at>clock_timestamp() AND task_id IS NULL
+            RETURNING operation_id
+        """),
+            dict(owner=owner, draft=draft, operation=operation, task=task),
+        )
+        if not used:
+            raise StaleStateVersion("Explanation permission is no longer available")
+
+    async def withdraw_explanation(self, owner, draft, operation):
+        await self.session.execute(
+            text("""
+            UPDATE workbench_explanation_permissions SET withdrawn_at=clock_timestamp()
+            WHERE owner_actor_id=:owner AND draft_id=:draft AND operation_id=:operation
+              AND withdrawn_at IS NULL
+        """),
+            dict(owner=owner, draft=draft, operation=operation),
+        )
