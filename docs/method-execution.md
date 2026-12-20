@@ -347,7 +347,7 @@ KnowBench 可复核作者本人私有登记的精确指令版本。核对项包�
 
 KnowBench 在登记簿中按作者、来源 ID、版本和摘要读取脚本。审批和发往执行器前再次核对来源；试跑费用按容器运行时间计入根任务。直接登记脚本的授权独立于安装的 Skill 版本。运行器重启后按原调用取回结果和用量。后续修订保留已经确认的来源版本。
 
-在两套一次性 PostgreSQL 测试库上运行平台仓的 `scripts/local-integration/p1_author.py --registered-script`，沿用该脚本开头的两项数据库配置和 KnowLab 虚拟环境。本地需备好 `luna-local/script-input:work8` 镜像。该用例通过作者接口、P1 编辑组件及真实离线工作容器核验产物，容器时长和价格使用测试配置。后端 `tests/test_formal_script_execution_db.py -k registered_script` 另行覆盖来源修订、摘要重核和三级固定图。
+使用一次性 PostgreSQL 库，在后端应用目录将 `SCRIPT_TEST_IMAGE_BASELINE` 指向本机 Python 3.13 隔离镜像的完整 SHA256 ID。运行 `pytest tests/test_registry_source_tasks_db.py -k real_worker` 核验登记程序的实际产物，容器时长和价格用测试配置。另用 `tests/test_formal_script_execution_db.py -k registered_script` 覆盖来源修订、摘要重核和三级固定图。要核对实际供给、取回结果及容器计量，配置隔离供给服务的 `SCRIPT_TEST_PROVISIONER_URL` 和 `SCRIPT_TEST_PROVISIONER_TOKEN`，运行同文件的 `-k real_container`。这些测试没有覆盖 KnowLab 作者界面。
 
 ### 固定专家的公开冻结与买方使用
 

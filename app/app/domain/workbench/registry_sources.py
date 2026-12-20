@@ -1,7 +1,6 @@
 """User-authored registry entries. Loading a revision does not dispatch it."""
 
 import hashlib
-import re
 from datetime import datetime
 from pathlib import PurePosixPath
 from typing import Any, Literal
@@ -12,6 +11,13 @@ from jsonschema.exceptions import SchemaError
 from pydantic import Field, field_validator
 
 from app.domain.workbench.formal_method_generated import Digest, Strict
+from app.domain.workbench.script_contract_generated import (
+    PinnedDependencies,
+    RequestedPython,
+    package_path,
+    pinned_dependencies,
+    program_baseline,
+)
 
 SourceKind = Literal["script", "instruction"]
 
@@ -23,35 +29,31 @@ class ProgramEntrypoint(Strict):
     @field_validator("path")
     @classmethod
     def package_relative_path(cls, value):
-        from app.domain.workbench.script_contract_generated import package_path
-
         if PurePosixPath(package_path(value)).suffix != ".py":
             raise ValueError("A Python program requires a .py entrypoint")
         return value
 
 
-def dependency_key(item: str) -> str:
-    return re.sub(r"[-_.]+", "-", item.partition("==")[0]).lower()
-
-
 class ProgramEnvironment(Strict):
     runtime: Literal["python"]
-    version: str = Field(pattern=r"^3\.(?:1[0-9]|[0-9])(?:\.[0-9]+)?$")
-    dependencies: list[str] = Field(default_factory=list, max_length=64)
+    version: RequestedPython
+    dependencies: PinnedDependencies = Field(default_factory=list)
 
     @field_validator("dependencies")
     @classmethod
-    def pinned_dependencies(cls, values):
-        names = {dependency_key(item) for item in values}
-        if len(values) != len(names) or any(
-            not re.fullmatch(
-                r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}==[A-Za-z0-9][A-Za-z0-9.+_-]{0,79}",
-                item,
-            )
-            for item in values
-        ):
-            raise ValueError("Dependencies must be unique and pinned with ==")
+    def check_dependencies(cls, values):
+        pinned_dependencies(values)
         return values
+
+    def is_baseline(self) -> bool:
+        return self.model_dump() == program_baseline().model_dump()
+
+    def canonical_requirements(self) -> dict:
+        """Normalize package names for deduplication only. Preserve the author's pins."""
+        return {
+            **self.model_dump(mode="json"),
+            "dependencies": pinned_dependencies(self.dependencies),
+        }
 
 
 def _local_json_schema(value: dict[str, Any]) -> dict[str, Any]:

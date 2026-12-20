@@ -6,6 +6,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
 from datetime import datetime
 from pathlib import PurePosixPath
 from typing import Annotated, Literal
@@ -96,6 +97,63 @@ class InputFile(ScriptFile):
     path: InputName
 
 
+PinnedDependency = Annotated[
+    str,
+    Field(
+        pattern=(
+            r"^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,78}[A-Za-z0-9])?=="
+            r"[A-Za-z0-9][A-Za-z0-9.+_-]{0,79}$"
+        )
+    ),
+]
+PinnedDependencies = Annotated[list[PinnedDependency], Field(max_length=64)]
+
+
+def pinned_dependencies(values: PinnedDependencies) -> list[str]:
+    """One canonical name per package. Keep versions and local version suffixes exact."""
+    pins: dict[str, str] = {}
+    for item in values:
+        name, version = item.split("==")
+        key = re.sub(r"[-_.]+", "-", name).lower()
+        if key in pins:
+            raise ValueError("Dependencies must be unique and pinned with ==")
+        pins[key] = version
+    return sorted(f"{key}=={value}" for key, value in pins.items())
+
+
+def _fingerprint(descriptor: Strict) -> str:
+    return hashlib.sha256(
+        json.dumps(
+            descriptor.model_dump(mode="json"), sort_keys=True, separators=(",", ":")
+        ).encode()
+    ).hexdigest()
+
+
+ImageDigest = Annotated[str, Field(pattern=r"^sha256:[a-f0-9]{64}$")]
+_MINOR = r"3\.(?:1[0-9]|[0-9])"
+_PATCH = r"\.(?:0|[1-9][0-9]*)"
+RequestedPython = Annotated[str, Field(pattern=rf"^{_MINOR}(?:{_PATCH})?$")]
+ExactPython = Annotated[str, Field(pattern=rf"^{_MINOR}{_PATCH}$")]
+
+
+class ProgramImage(Strict):
+    """Pinned build in the sandbox repository. The caller cannot supply a registry or tag."""
+
+    runtime: Literal["python"]
+    version: ExactPython
+    dependencies: PinnedDependencies
+    image_digest: ImageDigest
+
+    @model_validator(mode="after")
+    def canonical(self):
+        if self.dependencies != pinned_dependencies(self.dependencies):
+            raise ValueError("The image must declare the canonical dependency set")
+        return self
+
+    def fingerprint(self) -> str:
+        return _fingerprint(self)
+
+
 class ScriptEnvironment(Strict):
     """A runtime request must name the interpreter image baked into this executor."""
 
@@ -106,14 +164,13 @@ class ScriptEnvironment(Strict):
     @model_validator(mode="after")
     def supported_runtime(self):
         if self.dependencies:
-            raise ValueError("The isolated executor has no approved Python dependencies")
+            raise ValueError(
+                "The isolated executor has no approved Python dependencies"
+            )
         return self
 
     def fingerprint(self) -> str:
-        descriptor = self.model_dump(mode="json")
-        return hashlib.sha256(
-            json.dumps(descriptor, sort_keys=True, separators=(",", ":")).encode()
-        ).hexdigest()
+        return _fingerprint(self)
 
 
 def program_baseline() -> ScriptEnvironment:
@@ -123,20 +180,26 @@ def program_baseline() -> ScriptEnvironment:
 
 class ResolvedScriptEnvironment(Strict):
     runtime: Literal["python"]
-    version: str = Field(pattern=r"^3\.[0-9]+\.(0|[1-9][0-9]*)$")
-    dependencies: list[str]
+    version: ExactPython
+    dependencies: PinnedDependencies
+    image_digest: ImageDigest | None = None
     fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
 
     @model_validator(mode="after")
     def consistent_resolution(self):
-        # The worker reports its exact patch. This contract pins the minor version.
-        requested = ScriptEnvironment.model_validate(
-            {
-                "runtime": self.runtime,
-                "version": self.version.rsplit(".", 1)[0],
-                "dependencies": self.dependencies,
-            }
-        )
+        if self.image_digest:
+            requested = ProgramImage.model_validate(
+                self.model_dump(exclude={"fingerprint"})
+            )
+        else:
+            # The platform baseline pins the minor version and has no add-ons.
+            requested = ScriptEnvironment.model_validate(
+                {
+                    "runtime": self.runtime,
+                    "version": self.version.rsplit(".", 1)[0],
+                    "dependencies": self.dependencies,
+                }
+            )
         if requested.fingerprint() != self.fingerprint:
             raise ValueError("Resolved environment does not match its fingerprint")
         return self
@@ -149,7 +212,7 @@ class ScriptFrame(Strict):
 
 
 class ScriptExecution(ScriptCommand):
-    environment: ScriptEnvironment | None = None
+    environment: ScriptEnvironment | ProgramImage | None = None
     inputs: list[InputFile] = Field(default_factory=list, max_length=8)
     files: list[ScriptFile] = Field(min_length=1, max_length=256)
 
@@ -169,7 +232,9 @@ class ScriptExecution(ScriptCommand):
         ):
             raise ValueError("Duplicate paths or incomplete Skill package")
         if self.environment is not None and PurePosixPath(self.path).suffix != ".py":
-            raise ValueError("A declared Python environment requires a Python entrypoint")
+            raise ValueError(
+                "A declared Python environment requires a Python entrypoint"
+            )
         if (
             sum(len(base64.b64decode(f.data_base64)) for f in self.files)
             > 4 * 1024 * 1024
@@ -186,7 +251,9 @@ def execution_frame(body: ScriptExecution) -> tuple[ScriptFrame, bytes]:
     return ScriptFrame(
         sha256=hashlib.sha256(raw).hexdigest(),
         size=len(raw),
-        environment_fingerprint=body.environment.fingerprint() if body.environment else None,
+        environment_fingerprint=body.environment.fingerprint()
+        if body.environment
+        else None,
     ), raw
 
 

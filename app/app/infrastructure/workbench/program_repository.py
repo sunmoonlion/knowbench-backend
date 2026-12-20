@@ -1,0 +1,304 @@
+"""KnowBench-owned program versions and private environment applications."""
+
+import json
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.domain.workbench.capabilities import digest
+from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
+from app.domain.workbench.registry_sources import (
+    ProgramEnvironment,
+    ProgramEnvironmentRequestCommand,
+)
+
+# Read only the owner's receipt, never program text or internal setup data.
+_RECEIPT = """
+    r.id AS request_id, r.source_id, r.source_version AS version,
+    r.source_digest AS digest, r.environment, r.state, r.public_reason,
+    r.revision, r.submitted_at, r.updated_at
+"""
+
+
+class ProgramRepositoryMixin:
+    session: AsyncSession
+
+    async def direct_registrations(self, owner):
+        rows = await self.session.execute(
+            text("""
+            SELECT source_id,version,kind,name,digest,program_contract FROM workbench_registry_sources
+            WHERE owner_actor_id=:owner AND kind='script' AND program_contract IS NOT NULL
+              AND withdrawn_at IS NULL ORDER BY name, source_id, version DESC
+        """),
+            {"owner": owner},
+        )
+        return rows.mappings().all()
+
+    async def program_versions(self, owner, source_id, revision):
+        rows = (
+            (
+                await self.session.execute(
+                    text("""
+            SELECT source_id,version,kind,name,digest,program_contract FROM workbench_registry_sources
+            WHERE owner_actor_id=:owner AND kind='script' AND source_id=:sid
+              AND withdrawn_at IS NULL
+            ORDER BY version DESC"""),
+                    {"owner": owner, "sid": source_id},
+                )
+            )
+            .mappings()
+            .all()
+        )
+        if not rows:
+            raise NotFound("Program not found")
+        if rows[0]["version"] != revision:
+            raise StaleStateVersion("Program changed. Reload the resource page.")
+        return rows
+
+    async def direct_revision(self, owner, source_id, version, digest):
+        row = (
+            (
+                await self.session.execute(
+                    text("""
+            SELECT source_id,version,kind,name,digest,content,program_contract FROM workbench_registry_sources
+            WHERE owner_actor_id=:owner AND source_id=:id AND version=:version AND digest=:digest AND withdrawn_at IS NULL FOR SHARE
+        """),
+                    {
+                        "owner": owner,
+                        "id": source_id,
+                        "version": version,
+                        "digest": digest,
+                    },
+                )
+            )
+            .mappings()
+            .first()
+        )
+        if row is None:
+            raise NotFound("Registered source revision not found")
+        return row
+
+    async def lock_direct_source(self, owner, source_id):
+        await self.session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 71))"),
+            {"key": f"{owner}:{source_id}"},
+        )
+
+    async def withdraw_direct_source(self, owner, source_id, version, digest):
+        await self.lock_direct_source(owner, source_id)
+        params = {"owner": owner, "id": source_id}
+        latest = (
+            (
+                await self.session.execute(
+                    text("""
+            SELECT version,digest,withdrawn_at FROM workbench_registry_sources
+            WHERE owner_actor_id=:owner AND kind='script' AND source_id=:id ORDER BY version DESC LIMIT 1
+        """),
+                    params,
+                )
+            )
+            .mappings()
+            .first()
+        )
+        if not latest:
+            raise NotFound("Registered source not found")
+        if latest["version"] != version or latest["digest"] != digest:
+            raise StaleStateVersion("Registered source changed before withdrawal")
+        if latest["withdrawn_at"] is None:
+            await self.session.execute(
+                text("""
+                UPDATE workbench_registry_sources SET withdrawn_at=now()
+                WHERE owner_actor_id=:owner AND source_id=:id AND withdrawn_at IS NULL
+            """),
+                params,
+            )
+
+    async def register_direct_revision(self, owner, source_id, version, draft):
+        params = {
+            "owner": owner,
+            "id": source_id,
+            "version": version,
+            **draft.model_dump(),
+            "digest": draft.content_digest(),
+            "program_contract": draft.program_contract.model_dump(mode="json"),
+        }
+        params["program_contract_json"] = json.dumps(params["program_contract"])
+        await self.lock_direct_source(owner, source_id)
+        # A retry of any committed revision succeeds even after a newer edit.
+        previous = (
+            (
+                await self.session.execute(
+                    text("""
+            SELECT source_id,version,kind,name,digest,program_contract,withdrawn_at FROM workbench_registry_sources
+            WHERE owner_actor_id=:owner AND source_id=:id AND version<=:version
+            ORDER BY version DESC LIMIT 1
+        """),
+                    params,
+                )
+            )
+            .mappings()
+            .first()
+        )
+        if previous and previous["withdrawn_at"] is not None:
+            raise StaleStateVersion("Registered source was withdrawn")
+        if previous and previous["version"] == version:
+            if any(
+                previous[k] != params[k]
+                for k in ("name", "kind", "digest", "program_contract")
+            ):
+                raise IdempotencyConflict(
+                    "This source version already has different content"
+                )
+            return {
+                k: previous[k]
+                for k in (
+                    "source_id",
+                    "version",
+                    "kind",
+                    "name",
+                    "digest",
+                    "program_contract",
+                )
+            }
+        expected = previous["version"] + 1 if previous else 1
+        if version != expected or (previous and previous["kind"] != draft.kind):
+            raise StaleStateVersion(
+                "Expected the next revision of the same registered source"
+            )
+        return (
+            (
+                await self.session.execute(
+                    text("""
+            INSERT INTO workbench_registry_sources(owner_actor_id, source_id, version, kind, name, content, digest, program_contract)
+            VALUES (:owner,:id,:version,:kind,:name,:content,:digest,CAST(:program_contract_json AS jsonb))
+            RETURNING source_id,version,kind,name,digest,program_contract
+        """),
+                    params,
+                )
+            )
+            .mappings()
+            .one()
+        )
+
+    async def program_environment(
+        self, owner, source_id, version, source_digest, *, for_submission=False
+    ):
+        # Only a submission needs to serialize with withdrawal. Keep source bytes
+        # in PostgreSQL even when validating the digest of the saved revision.
+        sql = f"""
+            SELECT s.program_contract->'environment' AS required, {_RECEIPT}
+            FROM workbench_registry_sources s
+            LEFT JOIN workbench_program_environment_requests r
+              ON r.owner_actor_id=s.owner_actor_id AND r.source_id=s.source_id
+             AND r.source_version=s.version AND r.source_digest=s.digest
+            WHERE s.owner_actor_id=:owner AND s.source_id=:source_id
+              AND s.version=:version AND s.digest=:source_digest
+              AND s.kind='script' AND s.withdrawn_at IS NULL
+              AND s.program_contract IS NOT NULL
+              AND s.digest='sha256:' || encode(sha256(convert_to(s.content, 'UTF8')), 'hex')
+        """
+        if for_submission:
+            sql += " FOR SHARE OF s"
+        result = await self.session.execute(
+            text(sql),
+            dict(
+                owner=owner,
+                source_id=source_id,
+                version=version,
+                source_digest=source_digest,
+            ),
+        )
+        row = result.mappings().one_or_none()
+        if row is None:
+            raise NotFound("Registered program revision not found")
+        request = dict(row)
+        required = ProgramEnvironment.model_validate(request.pop("required"))
+        if request["request_id"] is None:
+            return required, None
+        if request["environment"] != required.model_dump(mode="json"):
+            raise StaleStateVersion("Stored request does not match this program")
+        return required, request
+
+    async def submit_program_environment_request(
+        self,
+        owner,
+        command: ProgramEnvironmentRequestCommand,
+        required: ProgramEnvironment,
+    ):
+        operation_id = command.operation_id
+        source_id = command.source_id
+        version = command.version
+        source_digest = command.digest
+        environment_value = required.model_dump(mode="json")
+        request_digest = digest(
+            [
+                "program-environment-request",
+                str(source_id),
+                version,
+                source_digest,
+                environment_value,
+            ]
+        )
+        await self.session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 134))"),
+            {"key": f"{owner}:program-environment-request:{operation_id}"},
+        )
+        previous = await self.session.execute(
+            text(f"""
+                SELECT o.request_digest,{_RECEIPT}
+                FROM workbench_program_environment_request_operations o
+                JOIN workbench_program_environment_requests r
+                  ON r.id=o.request_id AND r.owner_actor_id=o.owner_actor_id
+                WHERE o.owner_actor_id=:owner AND o.operation_id=:operation_id
+            """),
+            {"owner": owner, "operation_id": operation_id},
+        )
+        operation = previous.mappings().one_or_none()
+        if operation is not None:
+            receipt = dict(operation)
+            if receipt.pop("request_digest") != request_digest:
+                raise IdempotencyConflict(
+                    "This operation belongs to a different program request"
+                )
+            return receipt
+
+        # Distinct operations for the same revision converge via the unique
+        # constraint. Do not update the original request or its timestamps.
+        inserted = await self.session.execute(
+            text(f"""
+                INSERT INTO workbench_program_environment_requests AS r(
+                    owner_actor_id,source_id,source_version,source_digest,environment
+                ) VALUES (:owner,:source_id,:version,:source_digest,CAST(:environment AS jsonb))
+                ON CONFLICT (owner_actor_id,source_id,source_version,source_digest)
+                    DO NOTHING
+                RETURNING {_RECEIPT}
+            """),
+            dict(
+                owner=owner,
+                source_id=source_id,
+                version=version,
+                source_digest=source_digest,
+                environment=json.dumps(environment_value, separators=(",", ":")),
+            ),
+        )
+        request = inserted.mappings().one_or_none()
+        if request is None:
+            _, request = await self.program_environment(
+                owner, source_id, version, source_digest
+            )
+        if request is None:
+            raise RuntimeError("Environment request was not persisted")
+        await self.session.execute(
+            text("""
+                INSERT INTO workbench_program_environment_request_operations(
+                    owner_actor_id,operation_id,request_id,request_digest
+                ) VALUES (:owner,:operation_id,:request_id,:request_digest)
+            """),
+            {
+                "owner": owner,
+                "operation_id": operation_id,
+                "request_id": request["request_id"],
+                "request_digest": request_digest,
+            },
+        )
+        return request

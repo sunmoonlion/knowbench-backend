@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import os
+import re
 
 from app.domain.workbench.script_contract_generated import (
     ScriptExecution,
@@ -10,6 +12,9 @@ from app.domain.workbench.script_contract_generated import (
 
 
 async def run_script_image(body):
+    image = os.environ["SCRIPT_TEST_IMAGE_BASELINE"]
+    if not re.fullmatch(r"sha256:[a-f0-9]{64}", image):
+        raise ValueError("Expected a local image ID")
     frame, raw = execution_frame(ScriptExecution.model_validate(body))
     proc = await asyncio.create_subprocess_exec(
         "docker",
@@ -27,7 +32,7 @@ async def run_script_image(body):
         "-i",
         "--entrypoint",
         "/usr/bin/python3",
-        "luna-local/script-input:work8",
+        image,
         "/opt/sandbox/skill_execute.py",
         str(frame.size),
         frame.sha256,

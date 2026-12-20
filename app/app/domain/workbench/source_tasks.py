@@ -26,15 +26,6 @@ from app.domain.workbench.skill_execution import method_script_outputs
 PACK_SOURCE = "registry-source"
 
 
-def supports_program_environment(environment: ProgramEnvironment) -> bool:
-    """Describe environments the current isolated executor can actually run."""
-    try:
-        ScriptEnvironment.model_validate(environment.model_dump())
-    except ValidationError:
-        return False
-    return True
-
-
 class SourceTaskInput(Strict):
     source_id: UUID
     version: int = Field(ge=1, le=2147483647, strict=True)
@@ -115,7 +106,7 @@ def script_input(source, content, arguments):
     if source.program_contract.entrypoint.kind != "script_file":
         raise ValueError("This execution environment does not support the entrypoint")
     environment = source.program_contract.environment
-    if not supports_program_environment(environment):
+    if not environment.is_baseline():
         raise ValueError(
             "The isolated executor cannot provide this program environment"
         )

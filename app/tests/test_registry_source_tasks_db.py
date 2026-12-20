@@ -1,5 +1,6 @@
 import base64
 import json
+import os
 from decimal import Decimal
 from functools import partial
 from uuid import UUID, uuid4
@@ -492,8 +493,8 @@ async def test_web_approval_and_changed_authority_between_prepare_and_input(db):
 
 
 @pytest.mark.skipif(
-    __import__("os").environ.get("RUN_REGISTRY_SCRIPT_CONTAINER") != "1",
-    reason="uses the local isolated script image",
+    not os.environ.get("SCRIPT_TEST_IMAGE_BASELINE"),
+    reason="set SCRIPT_TEST_IMAGE_BASELINE to the isolated Python 3.13 image ID",
 )
 @pytest.mark.parametrize("date_difference", [False, True])
 async def test_registered_source_executes_in_real_worker(db, date_difference):

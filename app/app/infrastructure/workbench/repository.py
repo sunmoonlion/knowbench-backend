@@ -84,8 +84,8 @@ from app.infrastructure.workbench.owner_visibility import (
     visible_delegation,
     visible_session_entry,
 )
-from app.infrastructure.workbench.program_environment_requests import (
-    ProgramEnvironmentRequestRepositoryMixin,
+from app.infrastructure.workbench.program_repository import (
+    ProgramRepositoryMixin,
 )
 from app.infrastructure.workbench.resource_grants import ResourceGrantsRepository
 from app.infrastructure.workbench.resource_handoffs import ResourceHandoffRepository
@@ -431,7 +431,7 @@ class WorkbenchRepository(
     CallRepositoryMixin,
     AuthorizationRepositoryMixin,
     FormalMethodRepositoryMixin,
-    ProgramEnvironmentRequestRepositoryMixin,
+    ProgramRepositoryMixin,
 ):
     def __init__(
         self, session: AsyncSession, *, browser_view: bool = False, operations=()

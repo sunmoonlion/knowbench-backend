@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import timedelta
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -17,9 +18,11 @@ from app.application.errors.exceptions import (
     ForbiddenError,
     NotFoundError,
 )
+from app.application.workbench import program_environment_requests
 from app.application.workbench.environment_review import EnvironmentDesk
 from app.domain.workbench.environment_review import MANAGER, REVIEWER
-from app.domain.workbench.registry_sources import SourceRevision
+from app.domain.workbench.errors import NotFound
+from app.domain.workbench.registry_sources import ProgramEnvironmentRequestCommand
 from app.infrastructure.external.relationship import independent
 from app.infrastructure.workbench.environment_review import EnvironmentReviews
 from app.infrastructure.workbench.repository import WorkbenchRepository
@@ -28,13 +31,20 @@ from app.infrastructure.workbench.repository import WorkbenchRepository
 async def submit(db, owner, dependencies=None):
     form = draft(dependencies=dependencies)
     source = uuid4()
-    async with db.begin() as session:
+    async with db() as session:
         repo = WorkbenchRepository(session)
-        await repo.register_direct_revision(owner, source, 1, form)
-        revision = SourceRevision.from_row(
-            await repo.direct_revision(owner, source, 1, form.content_digest())
+        async with repo.transaction():
+            await repo.register_direct_revision(owner, source, 1, form)
+        return await program_environment_requests.submit(
+            SimpleNamespace(repo=repo),
+            owner,
+            ProgramEnvironmentRequestCommand(
+                source_id=source,
+                version=1,
+                digest=form.content_digest(),
+                operation_id=uuid4(),
+            ),
         )
-        return await repo.submit_program_environment_request(owner, uuid4(), revision)
 
 
 async def read(db, staff, method, *args, **kwargs):
@@ -166,7 +176,7 @@ async def test_transfer_rechecks_both_jobs_and_preserves_owner_reason(
     )
     async with db() as session:
         repo = WorkbenchRepository(session)
-        value = await repo.program_environment_request_for_revision(
+        _, value = await repo.program_environment(
             user.actor_id, request["source_id"], 1, request["digest"]
         )
         assert (
@@ -175,12 +185,10 @@ async def test_transfer_rechecks_both_jobs_and_preserves_owner_reason(
             and value["public_reason"] == reason
         )
         assert "reviewer" not in value and "preparation_id" not in value
-        assert (
-            await repo.program_environment_request_for_revision(
+        with pytest.raises(NotFound):
+            await repo.program_environment(
                 uuid4(), request["source_id"], 1, request["digest"]
             )
-            is None
-        )
 
 
 async def test_canonical_preparation_concurrency_and_rollback(empty_db, monkeypatch):

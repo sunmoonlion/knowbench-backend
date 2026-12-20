@@ -33,6 +33,7 @@ from app.domain.workbench.formal_method_calls import (  # noqa: E402
 from app.domain.workbench.read_approvals import (  # noqa: E402
     ReadWithdrawal,
 )
+from app.domain.workbench.registry_sources import ProgramEnvironment  # noqa: E402
 from app.domain.workbench.resource_delegation import ResourceDelegation  # noqa: E402
 from app.domain.workbench.resource_permissions import (  # noqa: E402
     ResourceDecision,
@@ -607,6 +608,10 @@ if f is None:
     sys.exit(0)
 (f / "tests/fixtures/capabilities-v1.samples.json").write_text(text)
 (f / "contracts/provider-locks").mkdir(exist_ok=True)
+# Ship only the environment fields to the browser, not the full server schema.
+(f / "contracts/provider-locks/program-environment.json").write_text(
+    json.dumps(ProgramEnvironment.model_json_schema()["properties"], indent=2) + "\n"
+)
 for name in ("capabilities-v1.json", "capabilities-v1.samples.json"):
     data = (b / "contracts" / name).read_bytes()
     (f / "contracts/provider-locks" / name).write_bytes(data)

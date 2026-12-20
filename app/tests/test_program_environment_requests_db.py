@@ -17,12 +17,11 @@ from test_workbench_routes import principal
 
 from app.application.workbench.program_environment_requests import submit
 from app.domain.workbench.capabilities import CapabilityError
-from app.domain.workbench.errors import IdempotencyConflict
+from app.domain.workbench.errors import IdempotencyConflict, NotFound
 from app.domain.workbench.registry_sources import (
     ProgramContract,
     ProgramEnvironmentRequestCommand,
     SourceDraft,
-    SourceRevision,
 )
 from app.infrastructure.workbench.repository import WorkbenchRepository
 from app.interfaces.http.middleware import auth
@@ -90,35 +89,17 @@ async def test_request_is_revision_bound_private_and_idempotent(db):
         repo = WorkbenchRepository(session)
         async with repo.transaction():
             await repo.register_direct_revision(OWNER, source_id, 1, draft())
-            source = SourceRevision.from_row(
-                await repo.direct_revision(
-                    OWNER,
-                    source_id,
-                    1,
-                    draft().content_digest(),
-                )
-            )
-            assert source.program_contract is not None
             command = ProgramEnvironmentRequestCommand(
                 operation_id=uuid4(),
                 source_id=source_id,
                 version=1,
-                digest=source.digest,
+                digest=draft().content_digest(),
             )
-            first = await repo.submit_program_environment_request(
-                OWNER,
-                command.operation_id,
-                source,
-            )
-            retry = await repo.submit_program_environment_request(
-                OWNER,
-                command.operation_id,
-                source,
-            )
-            second_operation = await repo.submit_program_environment_request(
-                OWNER,
-                uuid4(),
-                source,
+            svc = SimpleNamespace(repo=repo)
+            first = await submit(svc, OWNER, command)
+            retry = await submit(svc, OWNER, command)
+            second_operation = await submit(
+                svc, OWNER, command.model_copy(update={"operation_id": uuid4()})
             )
             assert (
                 first is not None and retry is not None and second_operation is not None
@@ -131,12 +112,8 @@ async def test_request_is_revision_bound_private_and_idempotent(db):
                 "version": "3.12",
                 "dependencies": [],
             }
-            assert (
-                await repo.program_environment_request_for_revision(
-                    OTHER, source_id, 1, source.digest
-                )
-                is None
-            )
+            with pytest.raises(NotFound):
+                await repo.program_environment(OTHER, source_id, 1, command.digest)
 
 
 @pytest.mark.asyncio
@@ -148,29 +125,19 @@ async def test_operation_id_cannot_be_reused_for_another_program_revision(db):
             first_draft, second_draft = draft(), draft("3.11", ["example==1.0"])
             await repo.register_direct_revision(OWNER, first_id, 1, first_draft)
             await repo.register_direct_revision(OWNER, second_id, 1, second_draft)
-            first = SourceRevision.from_row(
-                await repo.direct_revision(
-                    OWNER, first_id, 1, first_draft.content_digest()
+            svc = SimpleNamespace(repo=repo)
+
+            def command(key, form):
+                return ProgramEnvironmentRequestCommand(
+                    operation_id=operation_id,
+                    source_id=key,
+                    version=1,
+                    digest=form.content_digest(),
                 )
-            )
-            second = SourceRevision.from_row(
-                await repo.direct_revision(
-                    OWNER, second_id, 1, second_draft.content_digest()
-                )
-            )
-            assert first.program_contract is not None
-            assert second.program_contract is not None
-            await repo.submit_program_environment_request(
-                OWNER,
-                operation_id,
-                first,
-            )
+
+            await submit(svc, OWNER, command(first_id, first_draft))
             with pytest.raises(IdempotencyConflict):
-                await repo.submit_program_environment_request(
-                    OWNER,
-                    operation_id,
-                    second,
-                )
+                await submit(svc, OWNER, command(second_id, second_draft))
 
 
 @pytest.mark.asyncio
@@ -186,18 +153,16 @@ async def test_concurrent_duplicate_submissions_create_one_request(db, same_oper
     async def submit_once(operation_id):
         async with db() as session:
             repo = WorkbenchRepository(session)
-            async with repo.transaction():
-                source = SourceRevision.from_row(
-                    await repo.direct_revision(
-                        OWNER, source_id, 1, program.content_digest()
-                    )
-                )
-                assert source.program_contract is not None
-                return await repo.submit_program_environment_request(
-                    OWNER,
-                    operation_id,
-                    source,
-                )
+            return await submit(
+                SimpleNamespace(repo=repo),
+                OWNER,
+                ProgramEnvironmentRequestCommand(
+                    operation_id=operation_id,
+                    source_id=source_id,
+                    version=1,
+                    digest=program.content_digest(),
+                ),
+            )
 
     first, second = await asyncio.gather(
         submit_once(operation_id),
@@ -257,6 +222,11 @@ async def test_http_submit_and_recheck_stay_with_the_source_owner(db, monkeypatc
             headers=headers,
         )
         assert saved.status_code == 200, saved.text
+
+        def reject_source_read(*_args, **_kwargs):
+            pytest.fail("Environment operations must never fetch program source")
+
+        monkeypatch.setattr(WorkbenchRepository, "direct_revision", reject_source_read)
         body = {
             "operation_id": str(uuid4()),
             "source_id": str(source_id),
@@ -285,3 +255,76 @@ async def test_http_submit_and_recheck_stay_with_the_source_owner(db, monkeypatc
         query = f"{base}/sources/{source_id}/1/environment-request"
         hidden = await client.get(query, params={"digest": source_digest})
         assert hidden.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_progress_is_lock_free_but_submission_holds_the_revision(db):
+    key = uuid4()
+    form = draft()
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        async with repo.transaction():
+            await repo.register_direct_revision(OWNER, key, 1, form)
+
+        async def free_to_withdraw():
+            async with db() as concurrent:
+                return await concurrent.scalar(
+                    text("""
+                    SELECT true FROM workbench_registry_sources
+                    WHERE owner_actor_id=:owner AND source_id=:key AND version=1
+                    FOR UPDATE SKIP LOCKED
+                """),
+                    dict(owner=OWNER, key=key),
+                )
+
+        async with repo.transaction():
+            required, request = await repo.program_environment(
+                OWNER, key, 1, form.content_digest()
+            )
+            assert required == form.program_contract.environment and request is None
+            assert await free_to_withdraw() is True
+            await repo.program_environment(
+                OWNER, key, 1, form.content_digest(), for_submission=True
+            )
+            assert await free_to_withdraw() is None
+        assert await free_to_withdraw() is True
+
+
+@pytest.mark.asyncio
+async def test_bad_source_digest_or_withdrawal_cannot_create_a_request(db):
+    form = draft()
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        for withdrawn in [True, False]:
+            key = uuid4()
+            async with repo.transaction():
+                await repo.register_direct_revision(OWNER, key, 1, form)
+                if withdrawn:
+                    await repo.withdraw_direct_source(
+                        OWNER, key, 1, form.content_digest()
+                    )
+                else:
+                    await session.execute(
+                        text("""
+                        UPDATE workbench_registry_sources SET content='changed'
+                        WHERE owner_actor_id=:owner AND source_id=:key
+                    """),
+                        dict(owner=OWNER, key=key),
+                    )
+            with pytest.raises(NotFound):
+                await submit(
+                    SimpleNamespace(repo=repo),
+                    OWNER,
+                    ProgramEnvironmentRequestCommand(
+                        source_id=key,
+                        version=1,
+                        digest=form.content_digest(),
+                        operation_id=uuid4(),
+                    ),
+                )
+            assert not await session.scalar(
+                text("""
+                SELECT 1 FROM workbench_program_environment_requests WHERE source_id=:key
+            """),
+                dict(key=key),
+            )

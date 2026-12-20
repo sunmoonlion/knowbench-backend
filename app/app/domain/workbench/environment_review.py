@@ -4,7 +4,6 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 from app.domain.security import Principal
-from app.domain.workbench.registry_sources import ProgramEnvironment, dependency_key
 from app.domain.workbench.script_contract_generated import program_baseline
 
 REVIEWER = "knowbench.environment"
@@ -43,15 +42,3 @@ def actions(state: str, assigned: UUID | None, who: UUID, role: str) -> list[str
     if state in ("preparing", "verification"):
         return ["transfer"]
     return []
-
-
-def canonical_requirements(environment: ProgramEnvironment) -> dict:
-    """A package name is case-insensitive. Keep every requested version exact."""
-
-    def pinned(item: str):
-        return dependency_key(item) + "==" + item.partition("==")[2]
-
-    return {
-        **environment.model_dump(mode="json"),
-        "dependencies": sorted(pinned(item) for item in environment.dependencies),
-    }

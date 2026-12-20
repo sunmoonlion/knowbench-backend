@@ -22,7 +22,6 @@ from app.domain.workbench.source_tasks import (
     SourceTask,
     program_outputs,
     script_input,
-    supports_program_environment,
 )
 from app.domain.workbench.states import (
     ATTEMPT_TERMINAL,
@@ -63,7 +62,7 @@ async def preview(svc, owner, session_id, body):
         raise CapabilityError("Only an active program can start a new source task")
     if source.program_contract is None:
         raise CapabilityError("This archived program has no executable contract")
-    if not supports_program_environment(source.program_contract.environment):
+    if not source.program_contract.environment.is_baseline():
         raise CapabilityError("The requested program environment is unavailable")
     quote = script_quote(svc)
     try:

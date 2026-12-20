@@ -14,11 +14,9 @@ from app.domain.workbench.environment_review import (
     MANAGER,
     REVIEWER,
     actions,
-    canonical_requirements,
     reviewer_id,
 )
 from app.domain.workbench.registry_sources import ProgramEnvironment
-from app.domain.workbench.source_tasks import supports_program_environment
 
 
 class EnvironmentDesk:
@@ -167,9 +165,9 @@ class EnvironmentDesk:
                 reason = body.public_reason
             elif isinstance(body, dto.Prepare):
                 required = ProgramEnvironment.model_validate(row.environment)
-                if supports_program_environment(required):
+                if required.is_baseline():
                     raise AppException("environment_already_supported", 409)
-                job = await self.repo.prepare(canonical_requirements(required))
+                job = await self.repo.prepare(required.canonical_requirements())
                 state = "preparing"
             else:
                 raise ForbiddenError()

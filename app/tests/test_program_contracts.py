@@ -224,6 +224,7 @@ def test_registered_program_requires_an_environment_the_executor_provides(enviro
     ("entry", "dependencies"),
     [
         ("run.py", ["example-package"]),
+        ("run.py", ["demo-==1"]),
         ("run.py", ["Demo-Pkg==1.0", "demo_pkg==2.0"]),
         ("run.py", ["Demo..Pkg==1.0", "demo-pkg==1.0"]),
         ("run.sh", []),
@@ -244,3 +245,10 @@ def test_program_contract_requires_python_and_unique_pinned_packages(
             content="pass",
             program_contract=ProgramContract.model_validate(contract),
         )
+
+
+def test_program_patch_version_must_be_unambiguous():
+    contract = program_contract().model_dump()
+    contract["environment"]["version"] = "3.13.00"
+    with pytest.raises(ValidationError):
+        ProgramContract.model_validate(contract)
