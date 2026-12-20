@@ -5985,6 +5985,7 @@
       "state": {
         "enum": [
           "pending",
+          "reviewing",
           "preparing",
           "verification",
           "ready",
@@ -6095,6 +6096,7 @@
           "state": {
             "enum": [
               "pending",
+              "reviewing",
               "preparing",
               "verification",
               "ready",

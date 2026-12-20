@@ -30,6 +30,10 @@ class ProgramEntrypoint(Strict):
         return value
 
 
+def dependency_key(item: str) -> str:
+    return re.sub(r"[-_.]+", "-", item.partition("==")[0]).lower()
+
+
 class ProgramEnvironment(Strict):
     runtime: Literal["python"]
     version: str = Field(pattern=r"^3\.(?:1[0-9]|[0-9])(?:\.[0-9]+)?$")
@@ -38,9 +42,7 @@ class ProgramEnvironment(Strict):
     @field_validator("dependencies")
     @classmethod
     def pinned_dependencies(cls, values):
-        names = {
-            re.sub(r"[-_.]+", "-", item.partition("==")[0]).lower() for item in values
-        }
+        names = {dependency_key(item) for item in values}
         if len(values) != len(names) or any(
             not re.fullmatch(
                 r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}==[A-Za-z0-9][A-Za-z0-9.+_-]{0,79}",
@@ -144,21 +146,25 @@ class ProgramEnvironmentRequestCommand(Strict):
     digest: Digest
 
 
+EnvironmentState = Literal[
+    "pending",
+    "reviewing",
+    "preparing",
+    "verification",
+    "ready",
+    "unavailable",
+    "disabled",
+    "stopped",
+]
+
+
 class ProgramEnvironmentRequest(Strict):
     request_id: UUID
     source_id: UUID
     version: int
     digest: Digest
     environment: ProgramEnvironment
-    state: Literal[
-        "pending",
-        "preparing",
-        "verification",
-        "ready",
-        "unavailable",
-        "disabled",
-        "stopped",
-    ]
+    state: EnvironmentState
     public_reason: str | None
     revision: int
     submitted_at: datetime

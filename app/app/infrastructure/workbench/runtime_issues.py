@@ -9,7 +9,6 @@ from pydantic import ValidationError as ModelError
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.application.dto.relationship import AccountRef, ConflictCheck
 from app.application.dto.runtime_issue import (
     Acknowledgement,
     Category,
@@ -42,7 +41,7 @@ from app.domain.security.staff_policy import VERSION
 from app.domain.workbench.ai_roles import RoleUnavailable
 from app.domain.workbench.errors import StaleStateVersion
 from app.domain.workbench.states import TASK_TERMINAL
-from app.infrastructure.external.relationship import verify_relationship
+from app.infrastructure.external.relationship import staff_conflict
 from app.infrastructure.workbench.issue_approvals import check_reported_approvals
 from app.infrastructure.workbench.issue_step import step_number
 from app.infrastructure.workbench.owner_visibility import hidden_session, hidden_task
@@ -285,19 +284,7 @@ async def _verify(db, issue, staff, action):
     actor = _runtime(staff)
     if actor == issue.owner_id:
         raise ForbiddenError()
-    check = ConflictCheck(
-        source="knowbench",
-        issue=issue.id,
-        revision=issue.revision,
-        action=action,
-        candidate=AccountRef(
-            issuer=staff.issuer, organization="sunmoon-staff", subject=staff.subject
-        ),
-        reporter=AccountRef(
-            issuer=issue.issuer, organization=issue.organization, subject=issue.subject
-        ),
-    )
-    proof = await verify_relationship(check)
+    proof = await staff_conflict(issue, staff, action)
     if proof.result != "different":
         if issue.assignee == actor and proof.result == "same":
             await release(db, actor, conflict=issue.assignment_id)

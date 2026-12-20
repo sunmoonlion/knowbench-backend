@@ -6,7 +6,6 @@ from uuid import UUID
 from sqlalchemy import text
 
 from app.application.dto import mcp_intake as dto
-from app.application.dto.relationship import AccountRef, ConflictCheck
 from app.application.errors.exceptions import (
     AppException,
     ForbiddenError,
@@ -15,7 +14,7 @@ from app.application.errors.exceptions import (
 from app.domain.security import Principal
 from app.domain.security.staff_policy import VERSION
 from app.domain.workbench.capabilities import digest
-from app.infrastructure.external.relationship import verify_relationship
+from app.infrastructure.external.relationship import independent
 
 REVIEW = "knowbench.integration"
 MANAGER = "knowbench.manager"
@@ -283,25 +282,6 @@ async def assigned(db, staff, request, *, lock=False):
     if not row or not available(row, who, staff.roles[0]):
         raise NotFoundError()
     return row
-
-
-async def independent(row, staff, step):
-    check = ConflictCheck(
-        source="knowbench",
-        issue=row.id,
-        revision=row.revision,
-        action=step,
-        candidate=AccountRef(
-            issuer=staff.issuer, organization="sunmoon-staff", subject=staff.subject
-        ),
-        reporter=AccountRef(
-            issuer=row.issuer, organization=row.organization, subject=row.subject
-        ),
-    )
-    proof = await verify_relationship(check)
-    if proof.result != "different":
-        raise ForbiddenError(code="independent_review_required")
-    return proof.check_id
 
 
 async def review(

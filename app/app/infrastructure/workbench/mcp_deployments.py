@@ -12,8 +12,9 @@ from app.application.errors.exceptions import (
 )
 from app.domain.security.staff_policy import VERSION
 from app.domain.workbench.capabilities import digest
+from app.infrastructure.external.relationship import independent
 from app.infrastructure.workbench.mcp_discovery import stage_page, staged_operations
-from app.infrastructure.workbench.mcp_intake import OPS, REVIEW, actor, independent, one
+from app.infrastructure.workbench.mcp_intake import OPS, REVIEW, actor, one
 from core.config import get_settings
 
 

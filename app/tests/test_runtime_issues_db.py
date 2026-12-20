@@ -49,7 +49,9 @@ async def setup(factory, monkeypatch):
             result=verdicts.get(check.candidate.subject, "different"),
         )
 
-    monkeypatch.setattr(issues, "verify_relationship", verify)
+    monkeypatch.setattr(
+        "app.infrastructure.external.relationship.verify_relationship", verify
+    )
     async with factory.begin() as s:
         for who in (a, b, None):
             await s.execute(

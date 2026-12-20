@@ -15,6 +15,7 @@ from app.application.errors.exceptions import (
 from app.application.services.auth_service import AuthService
 from app.bootstrap.auth import build_auth_service
 from app.domain.security import BrowserSession, Principal
+from app.domain.workbench.environment_review import REVIEWER
 from app.infrastructure.security import ServiceIdentityVerifier
 from app.infrastructure.security.staff import (
     authorize_action,
@@ -25,6 +26,7 @@ from app.infrastructure.security.staff import (
 )
 from app.infrastructure.storage.postgres import get_postgres
 from app.infrastructure.storage.staff_session import store_selection
+from app.infrastructure.workbench.environment_review import release_reviews
 from app.infrastructure.workbench.runtime_issues import ROLE, release
 from app.infrastructure.workbench.special_agents import withdraw
 from core.config import get_settings
@@ -62,13 +64,20 @@ async def live_staff(session: BrowserSession, settings, *, authority, session_id
     roles = await directory_staff(
         session, settings, authority=authority, session_id=session_id
     )
+    await release_unassigned(session.principal.actor_id, roles)
+    return roles
+
+
+async def release_unassigned(actor, roles):
     # Active selection can be a different job. A failed directory read never
     # reaches here and is not evidence that an assignment was withdrawn.
-    if session.principal.actor_id and ROLE not in roles:
+    if actor and (ROLE not in roles or REVIEWER not in roles):
         async with get_postgres().session_factory() as db:
-            await withdraw(db, session.principal.actor_id)
-            await release(db, session.principal.actor_id)
-    return roles
+            if ROLE not in roles:
+                await withdraw(db, actor)
+                await release(db, actor)
+            if REVIEWER not in roles:
+                await release_reviews(db, actor)
 
 
 async def get_admin_browser_session(

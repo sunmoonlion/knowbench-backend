@@ -88,7 +88,9 @@ async def actors(factory, monkeypatch):
     check = AsyncMock(
         return_value=SimpleNamespace(result="different", check_id=uuid4())
     )
-    monkeypatch.setattr(intake, "verify_relationship", check)
+    monkeypatch.setattr(
+        "app.infrastructure.external.relationship.verify_relationship", check
+    )
     return user, role(intake.REVIEW), role(intake.REVIEW), role(intake.OPS), check
 
 

@@ -5,9 +5,10 @@ from functools import lru_cache
 
 from pydantic import ValidationError
 
-from app.application.dto.relationship import ConflictCheck, ConflictReceipt
+from app.application.dto.relationship import AccountRef, ConflictCheck, ConflictReceipt
 from app.application.errors.exceptions import (
     BadGatewayError,
+    ForbiddenError,
     ServiceUnavailableError,
 )
 from app.infrastructure.external.service_client import ServiceClient, service_relation
@@ -40,3 +41,26 @@ async def verify_relationship(check: ConflictCheck) -> ConflictReceipt:
     ):
         raise ServiceUnavailableError(code="conflict_unavailable")
     return receipt
+
+
+async def staff_conflict(row, staff, step):
+    check = ConflictCheck(
+        source="knowbench",
+        issue=row.id,
+        revision=row.revision,
+        action=step,
+        candidate=AccountRef(
+            issuer=staff.issuer, organization="sunmoon-staff", subject=staff.subject
+        ),
+        reporter=AccountRef(
+            issuer=row.issuer, organization=row.organization, subject=row.subject
+        ),
+    )
+    return await verify_relationship(check)
+
+
+async def independent(row, staff, step):
+    proof = await staff_conflict(row, staff, step)
+    if proof.result != "different":
+        raise ForbiddenError(code="independent_review_required")
+    return proof.check_id
