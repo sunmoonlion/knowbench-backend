@@ -28,13 +28,16 @@ from app.domain.workbench.ai_roles import REVIEWER
 from app.domain.workbench.collaboration_rules import (
     DEFAULT_RULES,
     CollaborationConflict,
+    Mode,
     Preferences,
 )
 from app.domain.workbench.states import AttemptRole
 from app.infrastructure.workbench import collaboration_rules as policy
 
+pytestmark = pytest.mark.usefixtures("registration_organizations")
 
-def proposal(revision, mode="single", op=None):
+
+def proposal(revision, mode: Mode = "single", op=None):
     return Save(
         expected_revision=revision,
         limits_version=1,
@@ -141,7 +144,8 @@ async def test_either_original_or_current_solo_prevents_a_separate_member(
             "task_id"
         ]
         first, _ = await assignment_for(repo, tid)
-        assert first and first.collaboration.revision == int(original_solo)
+        assert first and first.collaboration
+        assert first.collaboration.revision == int(original_solo)
         if not original_solo:
             await check_review_rules(repo, await repo.get_task(tid))
     await call(

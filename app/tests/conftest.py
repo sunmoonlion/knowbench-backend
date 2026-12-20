@@ -14,6 +14,17 @@ from app.domain.workbench import packs
 
 
 @pytest.fixture
+def registration_organizations(monkeypatch):
+    """Match the two distinct browser organizations used by the application."""
+    from core.config import get_settings
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "web_casdoor_organizations", "sunmoonai")
+    monkeypatch.setattr(settings, "casdoor_organization", "sunmoon-staff")
+    return settings
+
+
+@pytest.fixture
 def celery_probe_config(tmp_path, monkeypatch):
     """Use the deployed Celery queue policy in opt-in real broker probes."""
     if not os.environ.get("CELERY_PROBE_TEST_BROKER_URL"):

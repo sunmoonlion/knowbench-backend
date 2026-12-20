@@ -18,8 +18,10 @@ from app.application.errors.exceptions import (
 )
 from app.infrastructure.workbench import personal_agents as agents
 
+pytestmark = pytest.mark.usefixtures("registration_organizations")
 
-async def individual(factory, actor=None):
+
+async def individual(factory, actor=None, *, organization="sunmoonai"):
     user = operator().model_copy(
         update={"surface": "web", "roles": (), "actor_id": actor or uuid4()}
     )
@@ -27,9 +29,14 @@ async def individual(factory, actor=None):
         await session.execute(
             text("""
             INSERT INTO auth_user (id,issuer,subject,organization,surface,active)
-            VALUES (:id,:iss,:sub,'sunmoonai','web',true)
+            VALUES (:id,:iss,:sub,:organization,'web',true)
         """),
-            dict(id=user.actor_id, iss=user.issuer, sub=user.subject),
+            dict(
+                id=user.actor_id,
+                iss=user.issuer,
+                sub=user.subject,
+                organization=organization,
+            ),
         )
     return user
 
@@ -66,6 +73,32 @@ async def no_work(factory):
             "agent_execution_leases",
         ):
             assert not await s.scalar(text(f"SELECT count(*) FROM {table}")), table
+
+
+async def test_only_current_web_organizations_can_use_private_registrations(
+    db, registration_organizations
+):
+    from app.infrastructure.workbench import collaboration_rules
+
+    member = await individual(db, organization="alternate-web")
+    original = await individual(db)
+    staff = await individual(db, organization="sunmoon-staff")
+    settings = registration_organizations
+    settings.web_casdoor_organizations = "sunmoonai,alternate-web"
+    receipt = await call(db, agents.change, member, register())
+    assert (await call(db, agents.directory, member)).items == [receipt.current]
+    await call(db, collaboration_rules.settings, member)
+    settings.web_casdoor_organizations = "alternate-web,sunmoon-staff"
+    for denied in (original, staff):
+        for handler in (agents.directory, collaboration_rules.settings):
+            with pytest.raises(ForbiddenError):
+                await call(db, handler, denied)
+        with pytest.raises(ForbiddenError):
+            await call(db, agents.change, denied, register())
+    settings.web_casdoor_organizations = "sunmoonai"
+    with pytest.raises(ForbiddenError):
+        await call(db, agents.receipt, member, "create", receipt.operation_id)
+    await no_work(db)
 
 
 async def test_owner_scoped_search_cursor_and_session_revocation(db, monkeypatch):

@@ -503,6 +503,7 @@ async def test_host_notification_cannot_manufacture_a_dispatch_receipt(db):
         await fake.close()
 
 
+@pytest.mark.usefixtures("registration_organizations")
 async def test_registered_personal_identity_never_becomes_the_default(db):
     from uuid import UUID
 

@@ -81,6 +81,7 @@ def revise(row, name=None):
     )
 
 
+@pytest.mark.usefixtures("registration_organizations")
 async def test_same_name_private_staff_peer_and_other_app(db, monkeypatch):
     monkeypatch.setattr(agents, "_PAGE", 1)
     a, b, private = await employee(db), await employee(db), await individual(db)
@@ -247,13 +248,16 @@ async def test_live_directory_loss_is_distinct_from_outage_or_another_job(
     from types import SimpleNamespace
 
     from app.application.errors.exceptions import ServiceUnavailableError
+    from app.domain.security import BrowserSession
     from app.interfaces.http.middleware import auth
 
     staff = await employee(db)
     scope = await appoint(db, staff)
     req = draft(scope)
     assigned = await call(db, agents.save, staff, req)
-    session = SimpleNamespace(principal=staff, selected_job="knowbench.operations")
+    session = BrowserSession(
+        principal=staff, selected_job="knowbench.operations", csrf_token="x" * 32
+    )
     roles = None
 
     async def lookup(*args, **kwargs):
