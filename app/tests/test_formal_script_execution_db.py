@@ -108,6 +108,23 @@ class Executor:
         self.calls.append(run)
         args = json.loads(base64.b64decode(body["inputs"][0]["data_base64"]))
         raw = json.dumps({"receipt": args["to"]}).encode()
+        environment = None
+        if body.get("environment") is not None:
+            from app.domain.workbench.registry_sources import ProgramEnvironment
+            from app.domain.workbench.source_tasks import (
+                program_environment_fingerprint,
+            )
+
+            requested = ProgramEnvironment.model_validate(body["environment"])
+            actual_version = requested.version
+            if len(actual_version.split(".")) == 2:
+                actual_version += ".14"
+            environment = {
+                "runtime": requested.runtime,
+                "version": actual_version,
+                "dependencies": requested.dependencies,
+                "fingerprint": program_environment_fingerprint(requested),
+            }
         self.receipts[run] = {
             "state": "finished",
             "result": {
@@ -116,6 +133,7 @@ class Executor:
                 "stderr": "",
                 "timed_out": False,
                 "output_truncated": False,
+                "environment": environment,
                 "artifacts": [
                     {
                         "path": "result.json",
