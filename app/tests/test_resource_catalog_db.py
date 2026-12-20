@@ -96,7 +96,7 @@ async def test_resource_paging_rechecks_owner_filter_and_visibility(db):
         assert history["paths"][0]["state"] == "unavailable"
         old_path = f"{ROOT}/sources/{legacy}/1?digest={old['digest']}"
         assert (await http.get(old_path)).status_code == 404
-        assert (await http.delete(old_path)).status_code == 404
+        assert (await http.delete(old_path)).status_code in (404, 405)
         async with db() as s:
             async with s.begin():
                 await s.execute(
@@ -111,9 +111,39 @@ async def test_resource_paging_rechecks_owner_filter_and_visibility(db):
             await http.delete(
                 f"{ROOT}/sources/{second}/1?digest={versions[0]['digest']}"
             )
-        ).status_code == 200
+        ).status_code == 405
+        assert (await search(**next_page)).status_code == 200
+        target = f"{ROOT}/sources/{second}/1"
+        review = (
+            await http.get(
+                target + "/control", params={"digest": versions[0]["digest"]}
+            )
+        ).json()
+        assert review["state"] == "active"
+        command = dict(
+            operation_id=str(uuid4()),
+            source_id=str(second),
+            version=1,
+            digest=versions[0]["digest"],
+            revision=review["revision"],
+            action="withdraw",
+            impact_digest=review["impact_digest"],
+        )
+        decision = await http.post(ROOT + "/program-controls", json=command)
+        assert decision.status_code == 200, decision.text
+        assert decision.json()["state"] == "withdrawn"
+        assert (
+            await http.post(ROOT + "/program-controls", json=command)
+        ).json() == decision.json()
+        receipt_url = ROOT + "/program-controls/" + str(command["operation_id"])
+        assert (await http.get(receipt_url)).json() == decision.json()
+        app.dependency_overrides[get_web_current_user] = lambda: principal(OTHER)
+        assert (await http.get(receipt_url)).status_code == 404
+        app.dependency_overrides[get_web_current_user] = lambda: principal(OWNER)
         assert (await search(**next_page)).status_code == 409
-        assert (await search()).json()["total"] == 1
+        assert (await search()).json()["total"] == 2
+        [closed] = (await search(asset_id=str(second))).json()["items"]
+        assert closed["status"] == "withdrawn" and closed["attention"]
         async with db() as s:
             assert (
                 await s.execute(

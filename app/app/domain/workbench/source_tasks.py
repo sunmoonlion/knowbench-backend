@@ -41,6 +41,9 @@ class SourceTask(Strict):
         "knowbench/registry-source-task/v1"
     )
     source: RegisteredSource
+    program_epoch: int = Field(
+        default=0, ge=0, strict=True, exclude_if=lambda value: value == 0
+    )
     program_image: ProgramImage | None = Field(
         default=None, exclude_if=lambda value: value is None
     )

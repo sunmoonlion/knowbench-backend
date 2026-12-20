@@ -55,6 +55,12 @@ from app.domain.workbench.operation_needs import (
     OperationNeeds,
     OperationStop,
 )
+from app.domain.workbench.program_controls import (
+    ProgramChange,
+    ProgramControl,
+    ProgramListing,
+    ProgramReceipt,
+)
 from app.domain.workbench.read_approvals import (
     ReadApproval,
     ReadWithdrawal,
@@ -141,6 +147,10 @@ MODELS = (
     SelectEnvironment,
     ResourcePage,
     ResourceDecision,
+    ProgramChange,
+    ProgramControl,
+    ProgramListing,
+    ProgramReceipt,
     ResourceReceipt,
     Asset,
     InstallationView,

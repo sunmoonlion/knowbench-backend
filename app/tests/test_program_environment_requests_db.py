@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from program_control_fixture import withdraw
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from test_auth_routes_security import FakeAuthService, session
@@ -278,10 +279,14 @@ async def test_progress_is_lock_free_but_submission_holds_the_revision(db):
                 )
 
         async with repo.transaction():
-            required, request = await repo.program_environment(
+            required, request, active = await repo.program_environment(
                 OWNER, key, 1, form.content_digest()
             )
-            assert required == form.program_contract.environment and request is None
+            assert (
+                active
+                and required == form.program_contract.environment
+                and request is None
+            )
             assert await free_to_withdraw() is True
             await repo.program_environment(
                 OWNER, key, 1, form.content_digest(), for_submission=True
@@ -300,9 +305,7 @@ async def test_bad_source_digest_or_withdrawal_cannot_create_a_request(db):
             async with repo.transaction():
                 await repo.register_direct_revision(OWNER, key, 1, form)
                 if withdrawn:
-                    await repo.withdraw_direct_source(
-                        OWNER, key, 1, form.content_digest()
-                    )
+                    await withdraw(repo, OWNER, key, 1, form.content_digest())
                 else:
                     await session.execute(
                         text("""

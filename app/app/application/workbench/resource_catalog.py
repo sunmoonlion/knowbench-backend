@@ -98,6 +98,9 @@ def _item(row, connections, locale):
                 or sync["status"] in ("incomplete", "stale", "unknown")
             )
         )
+        or status in ("disabled", "withdrawn")
+        and kind == "program"
+        or detail.get("program_notice", False)
         or status
         in (
             "reauth_required",

@@ -47,7 +47,7 @@ async def pinned_image(svc, actor, owner, source: RegisteredSource):
 
 async def submit(svc, owner, command: ProgramEnvironmentRequestCommand):
     async with svc.repo.transaction():
-        required, _ = await svc.repo.program_environment(
+        required, _, _ = await svc.repo.program_environment(
             owner,
             command.source_id,
             command.version,
@@ -66,10 +66,10 @@ async def submit(svc, owner, command: ProgramEnvironmentRequestCommand):
 
 
 async def get_for_revision(svc, owner, source_id, version, source_digest):
-    required, request = await svc.repo.program_environment(
+    required, request, active = await svc.repo.program_environment(
         owner, source_id, version, source_digest
     )
-    supported = required.is_baseline()
+    supported = active and required.is_baseline()
     choice = None
     if not supported:
         row = await svc.repo.accepted_environment(
@@ -80,7 +80,8 @@ async def get_for_revision(svc, owner, source_id, version, source_digest):
             latest = await svc.repo.compare_program_versions(owner, source_id, version)
             grant = access(svc, owner, row, image)
             available = bool(
-                grant
+                active
+                and grant
                 and svc.script_executor
                 and await svc.script_executor.offers(image)
                 and grant.active(owner, image.fingerprint())

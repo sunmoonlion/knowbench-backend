@@ -11,11 +11,12 @@ from app.domain.workbench.registry_sources import (
     ProgramEnvironmentRequestCommand,
     RegisteredSource,
 )
+from app.infrastructure.workbench.program_controls import ProgramControls
 from app.infrastructure.workbench.program_selections import ProgramSelections
 
-_ACTIVE_REVISION = """
+_EXACT_REVISION = """
     s.owner_actor_id=:owner AND s.source_id=:source_id
-    AND s.version=:version AND s.digest=:source_digest AND s.withdrawn_at IS NULL
+    AND s.version=:version AND s.digest=:source_digest
 """
 _VALID_CONTENT = (
     "s.digest='sha256:' || encode(sha256(convert_to(s.content, 'UTF8')), 'hex')"
@@ -29,13 +30,13 @@ _RECEIPT = """
 """
 
 
-class ProgramRepositoryMixin(ProgramSelections):
+class ProgramRepositoryMixin(ProgramSelections, ProgramControls):
     async def direct_registrations(self, owner):
         rows = await self.session.execute(
             text("""
             SELECT source_id,version,kind,name,digest,program_contract FROM workbench_registry_sources
             WHERE owner_actor_id=:owner AND kind='script' AND program_contract IS NOT NULL
-              AND withdrawn_at IS NULL ORDER BY name, source_id, version DESC
+              AND withdrawn_at IS NULL AND disabled_at IS NULL ORDER BY name, source_id, version DESC
         """),
             {"owner": owner},
         )
@@ -46,9 +47,15 @@ class ProgramRepositoryMixin(ProgramSelections):
             (
                 await self.session.execute(
                     text("""
-            SELECT source_id,version,kind,name,digest,program_contract FROM workbench_registry_sources
+            SELECT source_id,version,kind,name,digest,program_contract,
+                   CASE WHEN withdrawn_at IS NOT NULL THEN 'withdrawn'
+                        WHEN disabled_at IS NOT NULL THEN 'disabled' ELSE 'active' END AS state,
+                   EXISTS(SELECT FROM workbench_program_changes c
+                         JOIN workbench_program_notices n USING(owner_actor_id,operation_id)
+                         WHERE c.owner_actor_id=s.owner_actor_id AND c.source_id=s.source_id
+                           AND c.version=s.version AND n.seen_at IS NULL) AS unread
+            FROM workbench_registry_sources s
             WHERE owner_actor_id=:owner AND kind='script' AND source_id=:sid
-              AND withdrawn_at IS NULL
             ORDER BY version DESC"""),
                     {"owner": owner, "sid": source_id},
                 )
@@ -68,7 +75,7 @@ class ProgramRepositoryMixin(ProgramSelections):
             text(f"""
                 SELECT source_id, version, kind, name, digest, program_contract,
                        {_VALID_CONTENT} AS verified
-                FROM workbench_registry_sources s WHERE {_ACTIVE_REVISION} FOR SHARE OF s
+                FROM workbench_registry_sources s WHERE {_EXACT_REVISION} AND s.disabled_at IS NULL AND s.withdrawn_at IS NULL FOR SHARE OF s
             """),
             dict(
                 owner=owner,
@@ -88,19 +95,22 @@ class ProgramRepositoryMixin(ProgramSelections):
             {k: row[k] for k in RegisteredSource.model_fields}
         )
 
-    async def direct_revision(self, owner, source_id, version, digest):
+    async def direct_revision(
+        self, owner, source_id, version, digest, *, management=False
+    ):
         row = (
             (
                 await self.session.execute(
                     text("""
             SELECT source_id,version,kind,name,digest,content,program_contract FROM workbench_registry_sources
-            WHERE owner_actor_id=:owner AND source_id=:id AND version=:version AND digest=:digest AND withdrawn_at IS NULL FOR SHARE
+            WHERE owner_actor_id=:owner AND source_id=:id AND version=:version AND digest=:digest AND (:management OR (withdrawn_at IS NULL AND disabled_at IS NULL)) FOR SHARE
         """),
                     {
                         "owner": owner,
                         "id": source_id,
                         "version": version,
                         "digest": digest,
+                        "management": management,
                     },
                 )
             )
@@ -116,35 +126,6 @@ class ProgramRepositoryMixin(ProgramSelections):
             text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 71))"),
             {"key": f"{owner}:{source_id}"},
         )
-
-    async def withdraw_direct_source(self, owner, source_id, version, digest):
-        await self.lock_direct_source(owner, source_id)
-        params = {"owner": owner, "id": source_id}
-        latest = (
-            (
-                await self.session.execute(
-                    text("""
-            SELECT version,digest,withdrawn_at FROM workbench_registry_sources
-            WHERE owner_actor_id=:owner AND kind='script' AND source_id=:id ORDER BY version DESC LIMIT 1
-        """),
-                    params,
-                )
-            )
-            .mappings()
-            .first()
-        )
-        if not latest:
-            raise NotFound("Registered source not found")
-        if latest["version"] != version or latest["digest"] != digest:
-            raise StaleStateVersion("Registered source changed before withdrawal")
-        if latest["withdrawn_at"] is None:
-            await self.session.execute(
-                text("""
-                UPDATE workbench_registry_sources SET withdrawn_at=now()
-                WHERE owner_actor_id=:owner AND source_id=:id AND withdrawn_at IS NULL
-            """),
-                params,
-            )
 
     async def register_direct_revision(self, owner, source_id, version, draft):
         params = {
@@ -178,7 +159,11 @@ class ProgramRepositoryMixin(ProgramSelections):
             .mappings()
             .first()
         )
-        if previous and previous["withdrawn_at"] is not None:
+        if (
+            previous
+            and previous["version"] == version
+            and previous["withdrawn_at"] is not None
+        ):
             raise StaleStateVersion("Registered source was withdrawn")
         if previous and previous["version"] == version:
             # JSON booleans and numbers are distinct even when Python considers
@@ -226,17 +211,20 @@ class ProgramRepositoryMixin(ProgramSelections):
         # Only a submission needs to serialize with withdrawal. Keep source bytes
         # in PostgreSQL even when validating the digest of the saved revision.
         sql = f"""
-            SELECT s.program_contract->'environment' AS required, {_RECEIPT}
+            SELECT s.program_contract->'environment' AS required,
+                   s.withdrawn_at IS NULL AND s.disabled_at IS NULL AS active, {_RECEIPT}
             FROM workbench_registry_sources s
             LEFT JOIN workbench_program_environment_requests r
               ON r.owner_actor_id=s.owner_actor_id AND r.source_id=s.source_id
              AND r.source_version=s.version AND r.source_digest=s.digest
-            WHERE {_ACTIVE_REVISION} AND {_VALID_CONTENT}
+            WHERE {_EXACT_REVISION} AND {_VALID_CONTENT}
               AND s.kind='script'
               AND s.program_contract IS NOT NULL
         """
         if for_submission:
-            sql += " FOR SHARE OF s"
+            sql += (
+                " AND s.disabled_at IS NULL AND s.withdrawn_at IS NULL FOR SHARE OF s"
+            )
         result = await self.session.execute(
             text(sql),
             dict(
@@ -250,12 +238,13 @@ class ProgramRepositoryMixin(ProgramSelections):
         if row is None:
             raise NotFound("Registered program revision not found")
         request = dict(row)
+        active = request.pop("active")
         required = ProgramEnvironment.model_validate(request.pop("required"))
         if request["request_id"] is None:
-            return required, None
+            return required, None, active
         if request["environment"] != required.model_dump(mode="json"):
             raise StaleStateVersion("Stored request does not match this program")
-        return required, request
+        return required, request, active
 
     async def submit_program_environment_request(
         self,
@@ -321,7 +310,7 @@ class ProgramRepositoryMixin(ProgramSelections):
         )
         request = inserted.mappings().one_or_none()
         if request is None:
-            _, request = await self.program_environment(
+            _, request, _ = await self.program_environment(
                 owner, source_id, version, source_digest
             )
         if request is None:

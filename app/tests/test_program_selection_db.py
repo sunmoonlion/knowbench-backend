@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from program_control_fixture import command_for, withdraw
 from pydantic import ValidationError
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
@@ -16,6 +17,7 @@ from test_program_environment_requests_db import draft
 from test_workbench_ledger_db import empty_db as empty_db
 
 from app.application.dto.environment_review import Verify
+from app.application.workbench import program_controls as controls
 from app.application.workbench import program_environment_requests as env
 from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.environment_checks import EnvironmentAccess
@@ -25,6 +27,7 @@ from app.domain.workbench.errors import (
     NotFound,
     StaleStateVersion,
 )
+from app.domain.workbench.program_controls import ProgramTarget
 from app.domain.workbench.program_execution import (
     program_input,
     validate_program_environment,
@@ -259,6 +262,60 @@ async def test_authority_and_revision_checked_again_after_provider_lookup(
             )
             == 1
         )
+
+
+async def test_resume_checks_current_access_and_rechecks_after_provider_lookup(
+    empty_db, monkeypatch
+):
+    db = empty_db
+    owner, cmd, access, executor, image = await ready(db, monkeypatch)
+    selected = await select(db, owner, cmd, access, executor)
+    executor.reset_mock()
+    target = ProgramTarget(
+        source_id=cmd.source_id, version=selected["version"], digest=cmd.digest
+    )
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        svc = SimpleNamespace(repo=repo, program_access=[], script_executor=executor)
+        await withdraw(repo, owner, cmd.source_id, cmd.version, cmd.digest)
+        await controls.change(
+            svc, owner, await command_for(repo, owner, target, "disable")
+        )
+        denied = await command_for(repo, owner, target, "resume")
+        with pytest.raises(StaleStateVersion):
+            await controls.change(svc, owner, denied)
+        executor.offers.assert_not_awaited()
+        with pytest.raises(NotFound):
+            await controls.receipt(repo, owner, denied.operation_id)
+
+        async def revoke_before_commit(offered):
+            assert offered == image
+            svc.program_access.clear()
+            return True
+
+        svc.program_access = [access]
+        executor.offers.side_effect = revoke_before_commit
+        expired = await command_for(repo, owner, target, "resume")
+        with pytest.raises(StaleStateVersion):
+            await controls.change(svc, owner, expired)
+        with pytest.raises(NotFound):
+            await controls.receipt(repo, owner, expired.operation_id)
+        view = await controls.preview(repo, owner, target)
+        assert view.state == "disabled" and view.revision == 1
+
+        svc.program_access = [access]
+        executor.offers.side_effect = None
+        restored = await controls.change(
+            svc, owner, await command_for(repo, owner, target, "resume")
+        )
+        assert restored.state == "active" and restored.revision == 2
+        await withdraw(repo, owner, target.source_id, target.version, target.digest)
+        executor.offers.reset_mock()
+        assert await select(db, owner, cmd, access, executor) == selected
+        executor.offers.assert_not_awaited()
+        assert (await controls.preview(repo, owner, target)).state == "withdrawn"
+        executor.prepare.assert_not_awaited()
+        executor.start.assert_not_awaited()
 
 
 async def test_provider_cannot_silently_offer_another_revision():

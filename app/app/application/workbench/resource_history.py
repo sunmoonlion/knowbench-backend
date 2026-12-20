@@ -99,6 +99,10 @@ def _current(row):
     d = row["d"]
     if row["asset_state"] and row["asset_state"] != "active" or row["withdrawn_at"]:
         return "withdrawn"
+    if row["disabled_at"] or (
+        row["control_changed_at"] and row["control_changed_at"] > row["at"]
+    ):
+        return "changed"
     if row["asset_revision"] is not None and d.get("revision") != row["asset_revision"]:
         return "changed"
     if row["read_key"]:

@@ -56,7 +56,7 @@ _USAGE = """WITH source_rows AS (
 ), identified AS (
     SELECT q.*,d#>>'{{skill_basis,read_id}}' AS skill_read_id, x.id AS installed_id,x.status AS asset_state,x.revision AS asset_revision,
            x.detail->>'digest' AS installed_digest,
-           reg.source_id, reg.withdrawn_at,
+           reg.source_id, reg.withdrawn_at,reg.disabled_at,reg.control_changed_at,
            COALESCE(x.id,reg.source_id) AS asset_id,
            CASE WHEN origin='skill' OR execution='formal_instruction' OR src->>'kind'='instruction' THEN 'skill'
                 WHEN execution IN ('registry_script','skill_script','formal_script') OR src->>'kind' IN ('script','registered_script') THEN 'program'

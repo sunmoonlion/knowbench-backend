@@ -7281,6 +7281,476 @@
     "title": "ResourceDecision",
     "type": "object"
   },
+  "ProgramChange": {
+    "additionalProperties": false,
+    "properties": {
+      "source_id": {
+        "format": "uuid",
+        "title": "Source Id",
+        "type": "string"
+      },
+      "version": {
+        "maximum": 2147483647,
+        "minimum": 1,
+        "title": "Version",
+        "type": "integer"
+      },
+      "digest": {
+        "pattern": "^sha256:[a-f0-9]{64}$",
+        "title": "Digest",
+        "type": "string"
+      },
+      "revision": {
+        "maximum": 2147483646,
+        "minimum": 0,
+        "title": "Revision",
+        "type": "integer"
+      },
+      "operation_id": {
+        "format": "uuid",
+        "title": "Operation Id",
+        "type": "string"
+      },
+      "action": {
+        "enum": [
+          "disable",
+          "resume",
+          "withdraw"
+        ],
+        "title": "Action",
+        "type": "string"
+      },
+      "impact_digest": {
+        "pattern": "^[a-f0-9]{64}$",
+        "title": "Impact Digest",
+        "type": "string"
+      }
+    },
+    "required": [
+      "source_id",
+      "version",
+      "digest",
+      "revision",
+      "operation_id",
+      "action",
+      "impact_digest"
+    ],
+    "title": "ProgramChange",
+    "type": "object"
+  },
+  "ProgramControl": {
+    "$defs": {
+      "ProgramImpact": {
+        "additionalProperties": false,
+        "properties": {
+          "frozen": {
+            "title": "Frozen",
+            "type": "integer"
+          },
+          "guaranteed": {
+            "title": "Guaranteed",
+            "type": "integer"
+          },
+          "tasks": {
+            "title": "Tasks",
+            "type": "integer"
+          },
+          "calls": {
+            "title": "Calls",
+            "type": "integer"
+          },
+          "unsettled": {
+            "title": "Unsettled",
+            "type": "integer"
+          },
+          "requests": {
+            "title": "Requests",
+            "type": "integer"
+          },
+          "unverified": {
+            "title": "Unverified",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "frozen",
+          "guaranteed",
+          "tasks",
+          "calls",
+          "unsettled",
+          "requests",
+          "unverified"
+        ],
+        "title": "ProgramImpact",
+        "type": "object"
+      },
+      "ProgramReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "source_id": {
+            "format": "uuid",
+            "title": "Source Id",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "title": "Version",
+            "type": "integer"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Digest",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "operation_id": {
+            "format": "uuid",
+            "title": "Operation Id",
+            "type": "string"
+          },
+          "action": {
+            "enum": [
+              "disable",
+              "resume",
+              "withdraw"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "active",
+              "disabled",
+              "withdrawn"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "changed_at": {
+            "format": "date-time",
+            "title": "Changed At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_id",
+          "version",
+          "digest",
+          "revision",
+          "operation_id",
+          "action",
+          "state",
+          "changed_at"
+        ],
+        "title": "ProgramReceipt",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "source_id": {
+        "format": "uuid",
+        "title": "Source Id",
+        "type": "string"
+      },
+      "version": {
+        "maximum": 2147483647,
+        "minimum": 1,
+        "title": "Version",
+        "type": "integer"
+      },
+      "digest": {
+        "pattern": "^sha256:[a-f0-9]{64}$",
+        "title": "Digest",
+        "type": "string"
+      },
+      "state": {
+        "enum": [
+          "active",
+          "disabled",
+          "withdrawn"
+        ],
+        "title": "State",
+        "type": "string"
+      },
+      "revision": {
+        "title": "Revision",
+        "type": "integer"
+      },
+      "allowed": {
+        "items": {
+          "enum": [
+            "disable",
+            "resume",
+            "withdraw"
+          ],
+          "type": "string"
+        },
+        "title": "Allowed",
+        "type": "array"
+      },
+      "impact": {
+        "$ref": "#/$defs/ProgramImpact"
+      },
+      "impact_digest": {
+        "title": "Impact Digest",
+        "type": "string"
+      },
+      "latest": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ProgramReceipt"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "unread": {
+        "title": "Unread",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "source_id",
+      "version",
+      "digest",
+      "state",
+      "revision",
+      "allowed",
+      "impact",
+      "impact_digest",
+      "latest",
+      "unread"
+    ],
+    "title": "ProgramControl",
+    "type": "object"
+  },
+  "ProgramListing": {
+    "$defs": {
+      "ProgramContract": {
+        "additionalProperties": false,
+        "properties": {
+          "purpose": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Purpose",
+            "type": "string"
+          },
+          "input_schema": {
+            "additionalProperties": true,
+            "title": "Input Schema",
+            "type": "object"
+          },
+          "output_schema": {
+            "additionalProperties": true,
+            "title": "Output Schema",
+            "type": "object"
+          },
+          "entrypoint": {
+            "$ref": "#/$defs/ProgramEntrypoint"
+          },
+          "environment": {
+            "$ref": "#/$defs/ProgramEnvironment"
+          }
+        },
+        "required": [
+          "purpose",
+          "input_schema",
+          "output_schema",
+          "entrypoint",
+          "environment"
+        ],
+        "title": "ProgramContract",
+        "type": "object"
+      },
+      "ProgramEntrypoint": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "script_file",
+            "title": "Kind",
+            "type": "string"
+          },
+          "path": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "path"
+        ],
+        "title": "ProgramEntrypoint",
+        "type": "object"
+      },
+      "ProgramEnvironment": {
+        "additionalProperties": false,
+        "properties": {
+          "runtime": {
+            "const": "python",
+            "title": "Runtime",
+            "type": "string"
+          },
+          "version": {
+            "pattern": "^3\\.(?:1[0-9]|[0-9])(?:\\.(?:0|[1-9][0-9]*))?$",
+            "title": "Version",
+            "type": "string"
+          },
+          "dependencies": {
+            "items": {
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,78}[A-Za-z0-9])?==[A-Za-z0-9][A-Za-z0-9.+_-]{0,79}$",
+              "type": "string"
+            },
+            "maxItems": 64,
+            "title": "Dependencies",
+            "type": "array"
+          }
+        },
+        "required": [
+          "runtime",
+          "version"
+        ],
+        "title": "ProgramEnvironment",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "source_id": {
+        "format": "uuid",
+        "title": "Source Id",
+        "type": "string"
+      },
+      "version": {
+        "title": "Version",
+        "type": "integer"
+      },
+      "kind": {
+        "enum": [
+          "script",
+          "instruction"
+        ],
+        "title": "Kind",
+        "type": "string"
+      },
+      "name": {
+        "title": "Name",
+        "type": "string"
+      },
+      "digest": {
+        "pattern": "^sha256:[a-f0-9]{64}$",
+        "title": "Digest",
+        "type": "string"
+      },
+      "program_contract": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ProgramContract"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "state": {
+        "enum": [
+          "active",
+          "disabled",
+          "withdrawn"
+        ],
+        "title": "State",
+        "type": "string"
+      },
+      "unread": {
+        "title": "Unread",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "source_id",
+      "version",
+      "kind",
+      "name",
+      "digest",
+      "state",
+      "unread"
+    ],
+    "title": "ProgramListing",
+    "type": "object"
+  },
+  "ProgramReceipt": {
+    "additionalProperties": false,
+    "properties": {
+      "source_id": {
+        "format": "uuid",
+        "title": "Source Id",
+        "type": "string"
+      },
+      "version": {
+        "maximum": 2147483647,
+        "minimum": 1,
+        "title": "Version",
+        "type": "integer"
+      },
+      "digest": {
+        "pattern": "^sha256:[a-f0-9]{64}$",
+        "title": "Digest",
+        "type": "string"
+      },
+      "revision": {
+        "title": "Revision",
+        "type": "integer"
+      },
+      "operation_id": {
+        "format": "uuid",
+        "title": "Operation Id",
+        "type": "string"
+      },
+      "action": {
+        "enum": [
+          "disable",
+          "resume",
+          "withdraw"
+        ],
+        "title": "Action",
+        "type": "string"
+      },
+      "state": {
+        "enum": [
+          "active",
+          "disabled",
+          "withdrawn"
+        ],
+        "title": "State",
+        "type": "string"
+      },
+      "changed_at": {
+        "format": "date-time",
+        "title": "Changed At",
+        "type": "string"
+      }
+    },
+    "required": [
+      "source_id",
+      "version",
+      "digest",
+      "revision",
+      "operation_id",
+      "action",
+      "state",
+      "changed_at"
+    ],
+    "title": "ProgramReceipt",
+    "type": "object"
+  },
   "ResourceReceipt": {
     "additionalProperties": false,
     "properties": {

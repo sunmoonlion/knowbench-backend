@@ -464,6 +464,9 @@ class FormalHostCalls:
                 )
             intent["material_sha256"] = pin.sha256
         if source.kind == "registered_script":
+            await self.repo.program_epoch(
+                source_owner, asset["program"], task_id=task["id"]
+            )
             image = await pinned_image(
                 self.capabilities, owner, source_owner, asset["program"]
             )

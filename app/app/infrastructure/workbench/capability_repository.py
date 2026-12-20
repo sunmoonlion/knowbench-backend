@@ -161,12 +161,19 @@ class CapabilityRepositoryMixin(
                     COALESCE(detail#>>'{oauth,protocol}','mcp')='mcp'))
             UNION ALL
             (SELECT DISTINCT ON (source_id) source_id::text, 'program', name, version,
-                    CASE WHEN program_contract IS NULL THEN 'missing_contract' ELSE 'active' END,
-                    registered_at,
-                    jsonb_build_object('purpose', COALESCE(program_contract->>'purpose','')),
+                    CASE WHEN withdrawn_at IS NOT NULL THEN 'withdrawn'
+                         WHEN disabled_at IS NOT NULL THEN 'disabled'
+                         WHEN program_contract IS NULL THEN 'missing_contract' ELSE 'active' END,
+                    greatest(registered_at,withdrawn_at,control_changed_at),
+                    jsonb_build_object('purpose', COALESCE(program_contract->>'purpose',''),
+                      'program_notice', EXISTS (
+                        SELECT FROM workbench_program_changes c
+                        JOIN workbench_program_notices n USING(owner_actor_id,operation_id)
+                        WHERE c.owner_actor_id=s.owner_actor_id AND c.source_id=s.source_id
+                          AND n.seen_at IS NULL)),
                     false
-               FROM workbench_registry_sources
-              WHERE owner_actor_id=:owner AND kind='script' AND withdrawn_at IS NULL
+               FROM workbench_registry_sources s
+              WHERE owner_actor_id=:owner AND kind='script'
               ORDER BY source_id, version DESC)
         """),
             {"owner": owner},

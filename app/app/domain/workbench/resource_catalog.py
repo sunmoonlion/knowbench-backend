@@ -41,6 +41,7 @@ class Resource(Strict):
     status: Literal[
         "active",
         "disabled",
+        "withdrawn",
         "disconnected",
         "reauth_required",
         "task",

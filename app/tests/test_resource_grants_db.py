@@ -179,25 +179,28 @@ async def test_current_read_and_qualification_are_distinct_and_rechecked(db):
 
 
 async def test_program_versions_page_without_contents_and_invalidate_on_withdrawal(db):
-    from uuid import uuid4
+    from hashlib import sha256
 
+    from program_control_fixture import withdraw
     from sqlalchemy import text
     from test_capabilities_db import service
     from test_program_contracts import program_contract
 
     key = str(uuid4())
+    digest = "sha256:" + sha256(b"private-implementation").hexdigest()
     async with db.begin() as s:
         await s.execute(
             text("""
             INSERT INTO workbench_registry_sources
             (owner_actor_id,source_id,version,kind,name,content,digest,program_contract)
-            SELECT :owner,:key,i,'script','local-'||i,'private-implementation',repeat(md5(i::text),2),
+            SELECT :owner,:key,i,'script','local-'||i,'private-implementation',:digest,
                    CASE WHEN i > 1 THEN CAST(:contract AS jsonb) END
             FROM generate_series(1,106) i
             """),
             {
                 "owner": OWNER,
                 "key": key,
+                "digest": digest,
                 "contract": program_contract().model_dump_json(),
             },
         )
@@ -220,13 +223,8 @@ async def test_program_versions_page_without_contents_and_invalidate_on_withdraw
                 break
             page = await query(http, limit=31, cursor=page["cursor"])
         assert len(ids) == 105
-        async with db.begin() as s:
-            await s.execute(
-                text(
-                    "update workbench_registry_sources set withdrawn_at=now() where source_id=:key and version=2"
-                ),
-                {"key": key},
-            )
+        async with db() as s:
+            await withdraw(WorkbenchRepository(s), OWNER, key, 2, digest)
         assert (
             await http.post(PATH, json={"limit": 31, "cursor": first})
         ).status_code == 409

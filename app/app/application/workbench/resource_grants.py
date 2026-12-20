@@ -93,6 +93,8 @@ async def _qualifications(svc, owner, subject, now, assets):
             effect=row["kind"],
             state="withdrawn"
             if row["withdrawn_at"]
+            else "disabled"
+            if row["disabled_at"]
             else "active"
             if row["kind"] == "script" and row["program_entry"]
             else "unavailable",

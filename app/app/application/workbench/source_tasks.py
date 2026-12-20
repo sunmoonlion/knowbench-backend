@@ -74,6 +74,7 @@ async def preview(svc, owner, session_id, body):
         owner=owner,
         session_id=session_id,
         source=source,
+        program_epoch=await repo.program_epoch(owner, source),
         program_image=image,
         arguments=body.arguments,
         budget_limit=body.budget_limit,
@@ -158,6 +159,8 @@ async def active_source(svc, owner, task):
     ):
         raise CapabilityError("Registered source task approval is no longer active")
     source = await resolve(repo, owner, snap.source)
+    if await repo.program_epoch(owner, source) != snap.program_epoch:
+        raise CapabilityError("The confirmed program was suspended")
     if await pinned_image(svc, owner, owner, source) != snap.program_image:
         raise CapabilityError("Approved program environment changed")
     if digest(source.model_dump(mode="json")) != digest(

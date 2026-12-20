@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from model_connection_fixture import register_model
+from program_control_fixture import withdraw
 from test_formal_script_execution_db import TARIFF, Executor
 from test_instruction_requests_db import PRICES, ROUTE
 from test_program_contracts import program_contract
@@ -19,7 +20,7 @@ from app.application.workbench.ledger import Ledger
 from app.application.workbench.source_tasks import drive_script, preview, submit
 from app.bootstrap.workbench import capability_service
 from app.domain.workbench.capabilities import CapabilityError
-from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
+from app.domain.workbench.errors import IdempotencyConflict, NotFound
 from app.domain.workbench.registry_sources import SourceDraft
 from app.domain.workbench.source_tasks import SourceTaskConfirmation, SourceTaskInput
 from app.infrastructure.workbench.repository import WorkbenchRepository
@@ -644,9 +645,7 @@ async def test_uncertain_script_is_never_resent_and_late_usage_settles_once(db):
         pending = await script_evidence(repo, tid)
         assert pending.operation_status == "unknown" and pending.ledger_amount is None
         async with repo.transaction():
-            await repo.withdraw_direct_source(
-                OWNER, req.source_id, req.version, req.digest
-            )
+            await withdraw(repo, OWNER, req.source_id, req.version, req.digest)
         executor.receipts[cid] = receipt
         await svc.reconcile_scripts()
         await svc.reconcile_scripts()
@@ -749,7 +748,7 @@ def test_direct_service_evidence_requires_null_asset_and_connection():
         assert not call_matches_source({field: "None"}, source)
 
 
-async def test_withdraw_source_blocks_all_revisions_and_stale_confirmations(db):
+async def test_withdraw_version_preserves_other_revisions_and_stops_old_tasks(db):
     sid, req, service, _ = await setup(db, "script")
     async with db() as session:
         repo = WorkbenchRepository(session)
@@ -766,27 +765,26 @@ async def test_withdraw_source_blocks_all_revisions_and_stale_confirmations(db):
             second = await repo.register_direct_revision(OWNER, req.source_id, 2, edit)
         with pytest.raises(NotFound):
             async with repo.transaction():
-                await repo.withdraw_direct_source(
-                    str(uuid4()), req.source_id, 2, second["digest"]
-                )
-        with pytest.raises(StaleStateVersion):
-            async with repo.transaction():
-                await repo.withdraw_direct_source(OWNER, req.source_id, 1, req.digest)
-        for _ in range(2):
-            async with repo.transaction():
-                await repo.withdraw_direct_source(
-                    OWNER, req.source_id, 2, second["digest"]
-                )
+                await withdraw(repo, str(uuid4()), req.source_id, 2, second["digest"])
+        await withdraw(repo, OWNER, req.source_id, 1, req.digest)
         async with repo.transaction():
-            assert not await repo.direct_registrations(OWNER)
+            [active] = await repo.direct_registrations(OWNER)
+            assert active["version"] == 2
             assert await repo.get_task(tid, owner_actor_id=OWNER)
-        for version, digest in [(1, req.digest), (2, second["digest"])]:
-            with pytest.raises(NotFound):
-                async with repo.transaction():
-                    await repo.direct_revision(OWNER, req.source_id, version, digest)
-        with pytest.raises(StaleStateVersion):
+            assert (
+                await repo.direct_revision(OWNER, req.source_id, 2, second["digest"])
+            )["content"] == "second"
+            assert (
+                await repo.direct_revision(
+                    OWNER, req.source_id, 1, req.digest, management=True
+                )
+            )["content"] == "print(1)"
+            assert (await repo.register_direct_revision(OWNER, req.source_id, 3, edit))[
+                "version"
+            ] == 3
+        with pytest.raises(NotFound):
             async with repo.transaction():
-                await repo.register_direct_revision(OWNER, req.source_id, 3, edit)
+                await repo.direct_revision(OWNER, req.source_id, 1, req.digest)
         with pytest.raises(NotFound):
             await preview(svc, OWNER, sid, req)
         await drive_script(svc, tid)

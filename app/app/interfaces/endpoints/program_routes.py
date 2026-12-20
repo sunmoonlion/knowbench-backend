@@ -4,9 +4,16 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Path, Query, Response
 
-from app.application.workbench import program_environment_requests
+from app.application.workbench import program_controls, program_environment_requests
 from app.domain.security import Principal
 from app.domain.workbench.errors import WorkbenchError
+from app.domain.workbench.program_controls import (
+    ProgramChange,
+    ProgramControl,
+    ProgramListing,
+    ProgramReceipt,
+    ProgramTarget,
+)
 from app.domain.workbench.registry_sources import (
     ProgramEnvironmentRequest,
     ProgramEnvironmentRequestCommand,
@@ -26,7 +33,7 @@ router = APIRouter()
 
 @router.get(
     "/workbench/method-skill-center/sources/{source_id}",
-    response_model=list[RegisteredSource],
+    response_model=list[ProgramListing],
 )
 async def program_versions(
     source_id: UUID,
@@ -65,20 +72,81 @@ async def register_direct_source(
         raise _http(exc) from exc
 
 
-@router.delete("/workbench/method-skill-center/sources/{source_id}/{version}")
-async def withdraw_direct_source(
+@router.get(
+    "/workbench/method-skill-center/sources/{source_id}/{version}/control",
+    response_model=ProgramControl,
+)
+async def program_control(
     source_id: UUID,
+    response: Response,
     version: int = Path(ge=1, le=2147483647),
     digest: str = Query(pattern=r"^sha256:[a-f0-9]{64}$"),
     user: Principal = Depends(get_web_current_user),
     svc=Depends(service),
 ):
+    """An owner opening a version can review its status and the affected uses."""
+    response.headers["Cache-Control"] = "private, no-store"
     try:
-        async with svc.repo.transaction():
-            await svc.repo.withdraw_direct_source(
-                _actor(user), source_id, version, digest
-            )
-        return {"withdrawn": True}
+        return await program_controls.preview(
+            svc.repo,
+            _actor(user),
+            ProgramTarget(source_id=source_id, version=version, digest=digest),
+        )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.post(
+    "/workbench/method-skill-center/program-controls", response_model=ProgramReceipt
+)
+async def change_program(
+    body: ProgramChange,
+    response: Response,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    """The shared center confirms the exact impact shown to the owner."""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await program_controls.change(svc, _actor(user), body)
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.get(
+    "/workbench/method-skill-center/program-controls/{operation}",
+    response_model=ProgramReceipt,
+)
+async def program_change_receipt(
+    operation: UUID,
+    response: Response,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    """After disconnection the center reads the original decision without another write."""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await program_controls.receipt(svc.repo, _actor(user), operation)
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.post(
+    "/workbench/method-skill-center/program-controls/{operation}/seen",
+    response_model=ProgramReceipt,
+)
+async def see_program_change(
+    operation: UUID,
+    response: Response,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    """Acknowledge version notices through the receipt actually reviewed."""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await program_controls.receipt(
+            svc.repo, _actor(user), operation, seen=True
+        )
     except WorkbenchError as exc:
         raise _http(exc) from exc
 
@@ -97,7 +165,9 @@ async def read_direct_source(
 ):
     response.headers["Cache-Control"] = "private, no-store"
     try:
-        row = await svc.repo.direct_revision(_actor(user), source_id, version, digest)
+        row = await svc.repo.direct_revision(
+            _actor(user), source_id, version, digest, management=True
+        )
         if row["kind"] != "script":
             from app.domain.workbench.errors import NotFound
 

@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
+from program_control_fixture import withdraw
 from sqlalchemy import text
 from test_mcp_intake_db import actors, role
 from test_program_environment_requests_db import draft
@@ -176,9 +177,10 @@ async def test_transfer_rechecks_both_jobs_and_preserves_owner_reason(
     )
     async with db() as session:
         repo = WorkbenchRepository(session)
-        _, value = await repo.program_environment(
+        _, value, active = await repo.program_environment(
             user.actor_id, request["source_id"], 1, request["digest"]
         )
+        assert active
         assert (
             value is not None
             and value["revision"] == 4
@@ -285,12 +287,14 @@ async def test_filtered_queue_never_returns_conflicted_or_withdrawn_sources(
             since=second.items[0].submitted_at + timedelta(seconds=1),
         )
     ).items
-    async with db.begin() as session:
-        await session.execute(
-            text(
-                "UPDATE workbench_registry_sources SET withdrawn_at=now() WHERE source_id=:source"
-            ),
-            dict(source=requests[1]["source_id"]),
+    request = requests[1]
+    async with db() as session:
+        await withdraw(
+            WorkbenchRepository(session),
+            owner.actor_id,
+            request["source_id"],
+            request["version"],
+            request["digest"],
         )
     with pytest.raises(NotFoundError):
         await decide(db, staff, first.items[0].request_id, claim())

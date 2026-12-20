@@ -3,6 +3,7 @@
 from uuid import UUID
 
 import pytest
+from program_control_fixture import withdraw
 from test_capabilities_db import body, service
 from test_formal_script_execution_db import mixed_expert
 from test_public_expert_db import reviewed_plan
@@ -10,7 +11,9 @@ from test_source_licenses import SourceLicenseCatalog, license_record
 from test_workbench_ledger_db import OTHER, OWNER
 from test_workbench_ledger_db import db as db
 
+from app.application.workbench import program_controls
 from app.domain.workbench.errors import WorkbenchError
+from app.domain.workbench.program_controls import ProgramTarget
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
 
@@ -99,9 +102,19 @@ async def test_missing_or_different_root_cannot_promote_local_script(db):
                 for r in await repo.direct_registrations(OWNER)
                 if str(r["source_id"]) == source.source
             )
-            await repo.withdraw_direct_source(
-                OWNER, source.source, latest["version"], latest["digest"]
+            await withdraw(
+                repo, OWNER, source.source, latest["version"], latest["digest"]
             )
+        assert str(latest["version"]) != source.version
+        assert await registry.leaf_source_authority(
+            OWNER, "author", expert.reference, ref, source
+        ) == (OWNER, "author", source)
+        bound = ProgramTarget(
+            source_id=source.source, version=int(source.version), digest=source.digest
+        )
+        view = await program_controls.preview(repo, OWNER, bound)
+        assert view.impact.frozen == 1 and view.impact.guaranteed == 0
+        await withdraw(repo, OWNER, source.source, int(source.version), source.digest)
         with pytest.raises(WorkbenchError):
             await registry.leaf_source_authority(
                 OWNER, "author", expert.reference, ref, source
