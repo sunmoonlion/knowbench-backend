@@ -17,13 +17,15 @@ from app.application.dto.runtime_issue import (
     Disposition,
     Handover,
     Inspection,
+    InterventionCommand,
+    InterventionReceipt,
     Page,
     Peer,
     Queue,
 )
 from app.application.errors.exceptions import AppException, ForbiddenError
 from app.infrastructure.storage.postgres import get_postgres
-from app.infrastructure.workbench import issue_evidence
+from app.infrastructure.workbench import issue_evidence, issue_interventions
 from app.infrastructure.workbench import runtime_issues as service
 from app.interfaces.http.admin.review_sessions import (
     DB,
@@ -139,6 +141,31 @@ async def runtime_disposition(
         await check_current(sid, staff, login)
 
     return await issue_evidence.disposition(db, staff, issue_id, body, recheck=recheck)
+
+
+@router.post("/{issue_id}/program-decisions")
+async def runtime_program_decision(
+    issue_id: UUID,
+    staff: Staff,
+    db: DB,
+    body: InterventionCommand,
+    sid: SID,
+    login: Login,
+) -> InterventionReceipt:
+    """The assigned desk confirms a reviewed restriction or a separate reopening."""
+
+    async def recheck():
+        await check_current(sid, staff, login)
+
+    return await issue_interventions.decide(db, staff, issue_id, body, recheck=recheck)
+
+
+@router.get("/{issue_id}/program-decisions/{operation}")
+async def runtime_program_receipt(
+    issue_id: UUID, operation: UUID, staff: Staff, db: DB
+) -> InterventionReceipt:
+    """The same operator recovers a lost response without repeating a decision."""
+    return await issue_interventions.receipt(db, staff, issue_id, operation)
 
 
 @router.get("/{issue_id}/receipt")

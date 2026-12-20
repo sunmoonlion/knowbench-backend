@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 from app.application.dto.runtime_issue import ProgramCheck, ReportedProgram
+from app.application.workbench import program_interventions
 from app.application.workbench.formal_methods import FormalMethods
 from app.application.workbench.program_environment_requests import selected_image
 from app.domain.workbench.capabilities import digest
@@ -201,6 +202,8 @@ async def _eligibility(repo, observed: ProgramObservation):
     row = await repo.program_control(observed.owner, observed.target)
     if row.withdrawn_at:
         return "withdrawn"
+    if row.suspended_at:
+        return "suspended"
     if row.disabled_at:
         return "disabled"
     if not row.verified or not row.program_contract:
@@ -242,14 +245,27 @@ async def _eligibility(repo, observed: ProgramObservation):
     return "method" if observed.method else "eligible"
 
 
-async def check_reported_program(db, issue):
+async def check_reported_program(db, issue, actor=None):
     observed = await reported_program(db, issue)
     if not observed:
         return None
+    repo = WorkbenchRepository(db)
+    plan = None
     try:
-        access = await _eligibility(WorkbenchRepository(db), observed)
+        access = await _eligibility(repo, observed)
+        if actor:
+            plan = await program_interventions.review(
+                repo,
+                get_settings().workbench_program_interventions,
+                actor,
+                issue,
+                observed,
+            )
     except (ValueError, WorkbenchError):
         access = "unverified"
     return ProgramCheck(
-        checked_at=datetime.now(UTC), receipt=observed.receipt, access=access
+        checked_at=datetime.now(UTC),
+        receipt=observed.receipt,
+        access=access,
+        intervention=plan.preview if plan else None,
     )

@@ -21,7 +21,7 @@ def _receipt(row):
         raise NotFound("Program decision not found")
     return ProgramReceipt(
         **{key: row[key] for key in ProgramReceipt.model_fields if key != "state"},
-        state=RESULT[row.action],
+        state="disabled" if row.remains_disabled else RESULT[row.action],
     )
 
 
@@ -33,7 +33,7 @@ async def receipt(repo, owner, operation, *, seen=False):
         return result
 
 
-async def _review(repo, owner, target, *, lock=False):
+async def review_version(repo, owner, target, *, lock=False):
     row = await repo.program_control(owner, target, lock=lock)
     facts = await repo.program_impact(owner, target)
     revision = row.control_revision
@@ -47,7 +47,7 @@ async def _review(repo, owner, target, *, lock=False):
     if state == "active":
         allowed = ["disable", "withdraw"]
     elif state == "disabled":
-        if row.verified and row.program_contract:
+        if not row.suspended_at and row.verified and row.program_contract:
             allowed.append("resume")
         allowed.append("withdraw")
     # The formal source contract accepts delivery terms only for Skills. A
@@ -62,6 +62,7 @@ async def _review(repo, owner, target, *, lock=False):
         **target_data,
         revision=revision,
         state=state,
+        suspended=row.suspended_at is not None,
         allowed=allowed,
         latest=_receipt(latest) if latest else None,
         unread=bool(latest and latest.unread),
@@ -75,7 +76,7 @@ async def _review(repo, owner, target, *, lock=False):
 
 async def preview(repo, owner, target: ProgramTarget):
     async with repo.transaction():
-        view, _ = await _review(repo, owner, target)
+        view, _ = await review_version(repo, owner, target)
         return view
 
 
@@ -123,7 +124,7 @@ async def change(svc, owner, command: ProgramChange):
         async with repo.transaction():
             if saved := await prior():
                 return saved
-            view, row = await _review(repo, owner, target)
+            view, row = await review_version(repo, owner, target)
             _check(view, command)
             image = await _resume_image(svc, owner, target, row)
         if not svc.script_executor or not await svc.script_executor.offers(image):
@@ -133,7 +134,7 @@ async def change(svc, owner, command: ProgramChange):
         if saved := await prior(lock=True):
             return saved
         await repo.lock_direct_source(owner, target.source_id)
-        view, row = await _review(repo, owner, target, lock=True)
+        view, row = await review_version(repo, owner, target, lock=True)
         _check(view, command)
         if image and image != await _resume_image(svc, owner, target, row):
             raise StaleStateVersion("The selected execution environment changed")

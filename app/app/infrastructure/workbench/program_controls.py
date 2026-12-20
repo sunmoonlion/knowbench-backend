@@ -60,7 +60,7 @@ FROM affected GROUP BY category ORDER BY category
 
 _RECEIPT = """
     SELECT c.operation_id,c.source_id,c.version,c.digest,c.revision,c.action,c.changed_at,
-           c.command_digest,n.seen_at IS NULL AS unread
+           c.command_digest,c.remains_disabled,n.seen_at IS NULL AS unread
     FROM workbench_program_changes c JOIN workbench_program_notices n USING (owner_actor_id,operation_id)
     WHERE c.owner_actor_id=:owner
 """
@@ -75,7 +75,8 @@ class ProgramControls:
                 await self.session.execute(
                     text(
                         """
-            SELECT s.control_revision,s.withdrawn_at,s.disabled_at,s.program_contract,s.name,
+            SELECT s.control_revision,s.withdrawn_at,s.disabled_at,s.suspended_at,
+                   s.owner_disabled_at,s.program_contract,s.name,
                    s.digest='sha256:' || encode(sha256(convert_to(s.content,'UTF8')),'hex') AS verified
             FROM workbench_registry_sources s
             WHERE s.owner_actor_id=:owner AND s.source_id=:source_id AND s.kind='script'
@@ -155,19 +156,23 @@ class ProgramControls:
             WITH stamp AS (SELECT clock_timestamp() AS at), changed AS (
               UPDATE workbench_registry_sources s
               SET control_revision=s.control_revision+1,control_changed_at=stamp.at,
-                  disabled_at=CASE WHEN :action='disable' THEN stamp.at END,
+                  owner_disabled_at=CASE WHEN :action='disable' THEN stamp.at
+                    WHEN :action IN ('suspend','reopen') THEN s.owner_disabled_at END,
+                  suspended_at=CASE WHEN :action='suspend' THEN stamp.at
+                    WHEN :action<>'reopen' THEN s.suspended_at END,
                   withdrawn_at=CASE WHEN :action='withdraw' THEN stamp.at END
               FROM stamp
               WHERE s.owner_actor_id=:owner AND s.source_id=:source_id AND s.version=:version
                 AND s.kind='script' AND s.digest=:digest AND s.control_revision=:revision
                 AND s.withdrawn_at IS NULL
-              RETURNING s.owner_actor_id,s.source_id,s.version,s.digest,s.control_revision,s.control_changed_at
+              RETURNING s.owner_actor_id,s.source_id,s.version,s.digest,s.control_revision,s.control_changed_at,s.disabled_at
             ), recorded AS (
               INSERT INTO workbench_program_changes(
                 owner_actor_id,operation_id,source_id,version,digest,command_digest,revision,
-                action,impact,impact_digest,environment_fingerprint,changed_at)
+                action,impact,impact_digest,environment_fingerprint,changed_at,remains_disabled)
               SELECT owner_actor_id,:operation_id,source_id,version,digest,:proof,control_revision,
-                :action,CAST(:impact AS jsonb),:impact_digest,:fingerprint,control_changed_at
+                :action,CAST(:impact AS jsonb),:impact_digest,:fingerprint,control_changed_at,
+                :action='reopen' AND disabled_at IS NOT NULL
               FROM changed RETURNING owner_actor_id,operation_id
             )
             INSERT INTO workbench_program_notices(owner_actor_id,operation_id)

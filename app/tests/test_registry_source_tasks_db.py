@@ -84,7 +84,7 @@ async def setup(db, kind, script="print(1)", *, contract=None, arguments=None):
     return sid, request, service, executor
 
 
-async def confirm(svc, sid, req):
+async def confirm(svc, sid, req, *, operation="source-task-01"):
     from app.application.workbench.source_tasks import resolve
     from app.domain.workbench.source_tasks import SourceTask
 
@@ -106,13 +106,13 @@ async def confirm(svc, sid, req):
         )
         from instruction_history_fixture import accepted_instruction
 
-        await accepted_instruction(svc.repo, snap, "source-task-01")
+        await accepted_instruction(svc.repo, snap, operation)
     else:
         snap = await preview(svc, OWNER, sid, req)
     body = SourceTaskConfirmation(
         **req.model_dump(),
         approval_digest=snap.task_columns()["pack_digest"],
-        idempotency_key="source-task-01",
+        idempotency_key=operation,
     )
     first = await submit(svc, OWNER, sid, body)
     assert (await submit(svc, OWNER, sid, body))["task_id"] == first["task_id"]

@@ -620,7 +620,7 @@ async def inspect_issue(
         detail = action == "inspect" and assignment is None and row.location_id is None
         continuation = await _continuation(db, row, before_claim) if detail else None
         approval_check = await check_reported_approvals(db, row) if detail else None
-        program_check = await check_reported_program(db, row) if detail else None
+        program_check = await check_reported_program(db, row, actor) if detail else None
         _runtime(staff)
         if row.assigned_until <= datetime.now(UTC):
             raise NotFoundError()

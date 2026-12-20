@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.application.dto.service_handoff import Category as Category
 from app.application.dto.service_handoff import Note
 from app.domain.workbench.operation_evidence import OperationStatus
+from app.domain.workbench.program_controls import Intervention, ProgramImpact
 from app.domain.workbench.script_contract_generated import ExactPython
 
 
@@ -157,12 +158,52 @@ class ReportedProgram(Strict):
     python: ExactPython | None
 
 
+class InterventionPreview(Strict):
+    action: Intervention
+    revision: int = Field(ge=0)
+    owner_disabled: bool
+    impact: ProgramImpact
+    preview: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class InterventionCommand(Strict):
+    operation_id: UUID
+    assignment_id: UUID
+    issue_revision: int = Field(ge=1, strict=True)
+    call_id: UUID
+    version: int = Field(ge=1, strict=True)
+    revision: int = Field(ge=0, strict=True)
+    action: Intervention
+    preview: str = Field(pattern=r"^[0-9a-f]{64}$")
+    reason: Note
+
+
+class InterventionReceipt(Strict):
+    operation_id: UUID
+    issue_id: UUID
+    call_id: UUID
+    version: int
+    revision: int
+    action: Intervention
+    state: Literal["active", "disabled"]
+    changed_at: datetime
+
+
 class ProgramCheck(Strict):
     checked_at: datetime
     receipt: ReportedProgram
     access: Literal[
-        "eligible", "method", "disabled", "withdrawn", "environment", "unverified"
+        "eligible",
+        "method",
+        "disabled",
+        "suspended",
+        "withdrawn",
+        "environment",
+        "unverified",
     ]
+    intervention: InterventionPreview | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class ExecutionSummary(Strict):

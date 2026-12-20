@@ -45,6 +45,12 @@ ACTIONS = {
     "runtime_disposition": [
         "knowbench.runtime"
     ],
+    "runtime_program_decision": [
+        "knowbench.runtime"
+    ],
+    "runtime_program_receipt": [
+        "knowbench.runtime"
+    ],
     "special_directory": [
         "knowbench.runtime"
     ],
@@ -187,4 +193,4 @@ PAGES = {
         "knowbench.operations"
     ]
 }
-VERSION = "9f30f6f2256e02abee51a11fdacfa460aaaf0ee64896d20cd90b4505ee9ad765"
+VERSION = "837cabfa1010457f8b3a263baaac0193ed8d971028d9e556b1f3bf50616c779e"
