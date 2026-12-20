@@ -99,12 +99,69 @@ def test_only_reviewed_owned_operations_at_the_current_location_can_match():
     )
 
 
+def test_skill_options_disclose_reviewed_input_names_without_payload_or_account():
+    from app.domain.workbench.capability_contract import DependencyOption
+    from app.domain.workbench.tool_registry import ToolRegistration
+
+    item = account("first")
+    tool = item["detail"]["tools"][0]
+    schema = tool["inputSchema"]
+    schema["properties"].update(
+        {
+            "subject": {"type": "string", "default": "NOT_SHARED"},
+            "receipt_files": {"type": "array", "items": {"type": "string"}},
+        }
+    )
+    [recipient] = OPERATION.resources
+    policy = OPERATION.model_copy(
+        update={
+            "descriptor_digest": ToolRegistration.discover(
+                "mcp", URL, tool
+            ).descriptor_digest,
+            "resources": (
+                recipient.model_copy(update={"allowed_values": ("PRIVATE_ADDRESS",)}),
+            ),
+            "inline_attachments_field": "receipt_files",
+        }
+    )
+    catalog = OperationCatalog((policy,))
+    [option] = SkillOperations(
+        catalog, [item, deepcopy(item), account("different")]
+    ).options()
+    view = DependencyOption.model_validate(option).model_dump(mode="json")
+    assert view["effect"] == "send" and view["url"] == URL
+    assert view["argument_fields"] == ["receipt_files", "subject", "to"]
+    assert not view["open_arguments"]
+    assert view["resource_fields"] == [{"role": "recipient", "path": ["to"]}]
+    assert view["attachment_field"] == "receipt_files"
+    for private in (
+        "PRIVATE_ADDRESS",
+        "NOT_SHARED",
+        "first@example.test",
+        "allowed_values",
+        "inputSchema",
+    ):
+        assert private not in str(view)
+    assert not SkillOperations(catalog, [account("different")]).options()
+
+    schema.pop("additionalProperties")
+    open_policy = policy.model_copy(
+        update={
+            "descriptor_digest": ToolRegistration.discover(
+                "mcp", URL, tool
+            ).descriptor_digest
+        }
+    )
+    [changed] = SkillOperations(OperationCatalog((open_policy,)), [item]).options()
+    assert changed["open_arguments"]
+
+
 def test_declared_contract_must_match_even_when_a_new_operation_is_reviewed():
     asset = account("work")
     key = tool_key("work", "send")
     index = SkillOperations(CATALOG, [asset])
     [option] = index.options()
-    assert set(option) == {"url", "name", "descriptor_digest", "service"}
+    assert option["argument_fields"] == ["to"] and option["effect"] == "send"
     declaration = dict(
         url=URL,
         name="send",

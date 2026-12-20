@@ -55,6 +55,40 @@ def test_install_source_rejects_credentials_and_untrusted_urls(url):
         RepositoryInput(kind="repository", url=url)
 
 
+def test_import_and_restoring_history_warn_about_the_same_inert_files():
+    from datetime import UTC, datetime
+    from uuid import uuid4
+
+    from app.application.workbench.skill_versions import history
+
+    expected = ["check.cjs", "lib.COm", "scripts/helpers/verify", "verify.wasm"]
+    [(item, _)] = repository_packages(
+        archive(
+            {
+                "repo/SKILL.md": CONTENT,
+                "repo/notes.md": "Never executable",
+                **{"repo/" + p: "DO NOT RUN" for p in expected},
+            }
+        ),
+        "",
+        commit=COMMIT,
+    )
+    assert item["scripts"] == expected
+    key = str(uuid4())
+    row = dict(
+        id=key,
+        current_id=key,
+        installation_id=key,
+        installation_revision=1,
+        name="previous",
+        created_at=datetime.now(UTC),
+        source_url=None,
+        detail={**item, "version": "1", "imported_from": "zip"},
+    )
+    [prior] = history([row])["editions"]
+    assert prior["scripts"] == item["scripts"]
+
+
 def test_complete_package_is_reproducible_and_keeps_scripts_inert():
     packages = repository_packages(archive(), "skills", commit=COMMIT)
     candidate, encoded = packages[0]

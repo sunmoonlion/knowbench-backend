@@ -2,6 +2,7 @@
 
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import StaleStateVersion
+from app.domain.workbench.skill_execution import script_warnings
 
 
 def pin(row):
@@ -59,7 +60,7 @@ def history(rows) -> dict:
         if selected["source_url"]
         else None,
         editions=[
-            edition(r)
+            dict(**edition(r), scripts=script_warnings(r["detail"]["files"]))
             for r in sorted(
                 rows, key=lambda a: (a["created_at"], a["id"]), reverse=True
             )

@@ -21,6 +21,7 @@ from app.domain.workbench.skill_dependencies import (
     EditionRequirement,
     SkillOperationRequirement,
 )
+from app.domain.workbench.skill_execution import script_warnings
 from app.domain.workbench.skill_package import (
     MAX_FILE,
     MAX_FILES,
@@ -151,11 +152,15 @@ class SkillObservation(Strict):
     digest: str | None
 
 
+class InstalledEdition(SkillEdition):
+    scripts: list[str]
+
+
 class SkillHistory(Strict):
     observation: SkillObservation | None
     pin: SkillPin
     source_url: str | None
-    editions: list[SkillEdition]
+    editions: list[InstalledEdition]
 
 
 class SkillSwitch(Strict):
@@ -345,30 +350,7 @@ def candidate(package: dict, *, path: str = "", repository=False) -> dict:
         digest=package["digest"],
         files=package["files"],
         instructions=instructions,
-        scripts=[
-            p
-            for p in paths
-            if p.startswith("scripts/")
-            or p.lower().endswith(
-                (
-                    ".py",
-                    ".sh",
-                    ".exe",
-                    ".bat",
-                    ".cmd",
-                    ".ps1",
-                    ".js",
-                    ".mjs",
-                    ".ts",
-                    ".vbs",
-                    ".com",
-                    ".dll",
-                    ".rb",
-                    ".jar",
-                    ".wasm",
-                )
-            )
-        ],
+        scripts=script_warnings(package["files"]),
         nested=[p for p in paths if p.casefold().endswith("/skill.md")],
     ).model_dump(mode="json", exclude_unset=True)
 

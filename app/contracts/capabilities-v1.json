@@ -12078,6 +12078,66 @@
       "DependencyOption": {
         "additionalProperties": false,
         "properties": {
+          "effect": {
+            "enum": [
+              "read",
+              "write",
+              "send"
+            ],
+            "title": "Effect",
+            "type": "string"
+          },
+          "argument_fields": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Argument Fields",
+            "type": "array"
+          },
+          "open_arguments": {
+            "title": "Open Arguments",
+            "type": "boolean"
+          },
+          "resource_fields": {
+            "items": {
+              "$ref": "#/$defs/OperationResourceField"
+            },
+            "title": "Resource Fields",
+            "type": "array"
+          },
+          "attachment_field": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attachment Field"
+          },
+          "browser": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BrowserScope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "local": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LocalScope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "descriptor_digest": {
             "pattern": "^[a-f0-9]{64}$",
             "title": "Descriptor Digest",
@@ -12097,6 +12157,11 @@
           }
         },
         "required": [
+          "effect",
+          "argument_fields",
+          "open_arguments",
+          "resource_fields",
+          "attachment_field",
           "descriptor_digest",
           "url",
           "name",
@@ -12289,6 +12354,113 @@
           "listing"
         ],
         "title": "Impact",
+        "type": "object"
+      },
+      "InstalledEdition": {
+        "additionalProperties": false,
+        "properties": {
+          "platform": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PlatformPin"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "id": {
+            "format": "uuid4",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          },
+          "digest": {
+            "title": "Digest",
+            "type": "string"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/$defs/SkillFile"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "tools": {
+            "items": {
+              "$ref": "#/$defs/EditionRequirement"
+            },
+            "title": "Tools",
+            "type": "array"
+          },
+          "program_requirements": {
+            "items": {
+              "$ref": "#/$defs/EditionProgram"
+            },
+            "title": "Program Requirements",
+            "type": "array"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SkillSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "imported_from": {
+            "anyOf": [
+              {
+                "enum": [
+                  "written",
+                  "markdown",
+                  "zip",
+                  "repository",
+                  "platform"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Imported From"
+          },
+          "scripts": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Scripts",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "description",
+          "version",
+          "digest",
+          "files",
+          "tools",
+          "source",
+          "imported_from",
+          "scripts"
+        ],
+        "title": "InstalledEdition",
         "type": "object"
       },
       "InstalledRequirement": {
@@ -12688,6 +12860,28 @@
           "eligibility"
         ],
         "title": "OperationEvidence",
+        "type": "object"
+      },
+      "OperationResourceField": {
+        "additionalProperties": false,
+        "properties": {
+          "role": {
+            "title": "Role",
+            "type": "string"
+          },
+          "path": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Path",
+            "type": "array"
+          }
+        },
+        "required": [
+          "role",
+          "path"
+        ],
+        "title": "OperationResourceField",
         "type": "object"
       },
       "PairedTarget": {
@@ -13343,105 +13537,6 @@
         "title": "SkillDetail",
         "type": "object"
       },
-      "SkillEdition": {
-        "additionalProperties": false,
-        "properties": {
-          "platform": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/PlatformPin"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
-          },
-          "id": {
-            "format": "uuid4",
-            "title": "Id",
-            "type": "string"
-          },
-          "name": {
-            "title": "Name",
-            "type": "string"
-          },
-          "description": {
-            "title": "Description",
-            "type": "string"
-          },
-          "version": {
-            "title": "Version",
-            "type": "string"
-          },
-          "digest": {
-            "title": "Digest",
-            "type": "string"
-          },
-          "files": {
-            "items": {
-              "$ref": "#/$defs/SkillFile"
-            },
-            "title": "Files",
-            "type": "array"
-          },
-          "tools": {
-            "items": {
-              "$ref": "#/$defs/EditionRequirement"
-            },
-            "title": "Tools",
-            "type": "array"
-          },
-          "program_requirements": {
-            "items": {
-              "$ref": "#/$defs/EditionProgram"
-            },
-            "title": "Program Requirements",
-            "type": "array"
-          },
-          "source": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/SkillSource"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "imported_from": {
-            "anyOf": [
-              {
-                "enum": [
-                  "written",
-                  "markdown",
-                  "zip",
-                  "repository",
-                  "platform"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Imported From"
-          }
-        },
-        "required": [
-          "id",
-          "name",
-          "description",
-          "version",
-          "digest",
-          "files",
-          "tools",
-          "source",
-          "imported_from"
-        ],
-        "title": "SkillEdition",
-        "type": "object"
-      },
       "SkillFile": {
         "additionalProperties": false,
         "properties": {
@@ -13500,7 +13595,7 @@
           },
           "editions": {
             "items": {
-              "$ref": "#/$defs/SkillEdition"
+              "$ref": "#/$defs/InstalledEdition"
             },
             "title": "Editions",
             "type": "array"

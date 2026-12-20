@@ -322,6 +322,9 @@ class Capabilities:
                 for a in await self.repo.capability_assets(owner)
                 if not external_account(a)
             ]
+            reviewed = (
+                SkillOperations(self.operations, assets) if kind == "skill" else None
+            )
             if asset_id:
                 selected = next(
                     (
@@ -338,15 +341,15 @@ class Capabilities:
                         "Installation changed. Reload the resource list."
                     )
                 asset = (
-                    SkillOperations(self.operations, assets).public_asset(
+                    reviewed.public_asset(
                         selected,
                         programs=await programs_for(self.repo, owner, [selected]),
                     )
-                    if kind == "skill"
+                    if reviewed is not None
                     else public_asset(selected)
                 )
-            if kind == "skill":
-                options = SkillOperations(self.operations, assets).options()
+            if reviewed is not None:
+                options = reviewed.options()
         history = None
         if selected and kind == "skill" and selected["status"] != "disconnected":
             from app.application.workbench.skill_versions import (

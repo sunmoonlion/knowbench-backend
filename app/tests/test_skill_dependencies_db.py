@@ -6,7 +6,7 @@ from pathlib import Path
 from connection_change_fixture import confirm
 from httpx import ASGITransport, AsyncClient
 from skill_import_fixture import Example, install_example
-from test_capabilities_db import URL, body, service
+from test_capabilities_db import URL, Remote, body, service
 from test_capability_routes_db import application
 from test_workbench_ledger_db import OTHER, OWNER, seed
 from test_workbench_ledger_db import db as db
@@ -23,7 +23,8 @@ from app.infrastructure.workbench.repository import WorkbenchRepository
 async def test_install_before_connecting_then_bind_current_account_and_revoke(db):
     _, _, sid = await seed(db)
     async with db() as s:
-        svc = service(WorkbenchRepository(s))
+        remote = Remote()
+        svc = service(WorkbenchRepository(s), remote)
         skill = await install_example(
             svc,
             OWNER,
@@ -80,29 +81,36 @@ async def test_install_before_connecting_then_bind_current_account_and_revoke(db
         await check_guide_only(svc, sid, skill, "connection_required")
         first = await svc.create_connection(OWNER, body("portable-first-account"))
         second = await svc.create_connection(OWNER, body("portable-second-account"))
-        output = os.getenv("CAPABILITY_UI_OUT")
-        if output:
-            target = Path(output)
-            await asyncio.to_thread(target.mkdir, parents=True, exist_ok=True)
-            async with AsyncClient(
-                transport=ASGITransport(application(db, svc.remote)),
-                base_url="http://testserver",
-            ) as http:
-                for name, path in (
-                    (
-                        "connector-installation",
-                        f"/api/workbench/method-skill-center/installations/skill?asset_id={skill['id']}&revision={skill['revision']}",
-                    ),
-                    (
-                        "connector-selection",
-                        f"/api/workbench/sessions/{sid}/capabilities",
-                    ),
+        assert not (await svc.installation(OTHER, "skill", None, None))["requirements"]
+        async with AsyncClient(
+            transport=ASGITransport(application(db, svc.remote)),
+            base_url="http://testserver",
+        ) as http:
+            response = await http.get(
+                "/api/workbench/method-skill-center/installations/skill",
+                params={"asset_id": skill["id"], "revision": skill["revision"]},
+            )
+            assert response.status_code == 200
+            view = response.json()
+            [option] = view["requirements"]
+            assert option["url"] == URL and option["effect"] == "send"
+            assert option["resource_fields"] == [{"role": "recipient", "path": ["to"]}]
+            assert option["argument_fields"] == ["to"]
+            assert not view["history"]["editions"][0]["scripts"]
+            assert not remote.calls
+            output = os.getenv("CAPABILITY_UI_OUT")
+            if output:
+                target = Path(output)
+                await asyncio.to_thread(target.mkdir, parents=True, exist_ok=True)
+                response = await http.get(f"/api/workbench/sessions/{sid}/capabilities")
+                assert response.status_code == 200
+                for name, data in (
+                    ("connector-installation", view),
+                    ("connector-selection", response.json()),
                 ):
-                    response = await http.get(path)
-                    assert response.status_code == 200
                     await asyncio.to_thread(
                         (target / (name + ".json")).write_text,
-                        json.dumps(response.json(), ensure_ascii=False, indent=2),
+                        json.dumps(data, ensure_ascii=False, indent=2),
                     )
         second_key = tool_key(second["id"], "send")
         selected = await svc.save_selection(

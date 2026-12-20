@@ -73,6 +73,28 @@ class SkillDependency(Strict):
     candidates: list[DependencyCandidate]
 
 
+def _operation_fields(policy: McpOperation, schema: dict) -> dict:
+    """Disclose possible input names only. Neither account values nor schema samples are terms."""
+    properties = schema.get("properties", {})
+    names = sorted(k for k in properties if 0 < len(k) <= 128 and k.isprintable())[:100]
+    return {
+        "effect": policy.effect,
+        "argument_fields": names,
+        "open_arguments": (
+            len(names) != len(properties)
+            or schema.get("additionalProperties") is not False
+            or bool(schema.get("patternProperties"))
+            or "$ref" in schema
+        ),
+        "resource_fields": [
+            {"role": r.resource_role, "path": list(r.argument_path)}
+            for r in policy.resources
+        ],
+        "attachment_field": policy.inline_attachments_field,
+        **policy.lookup_terms(),
+    }
+
+
 class SkillOperations:
     """Index one owner-scoped snapshot. Matching never selects or authorizes an account."""
 
@@ -105,15 +127,15 @@ class SkillOperations:
         for key, policy in self.policies.items():
             asset, tool = self.by_tool[key]
             url = asset["detail"]["url"]
-            options.setdefault(
-                (url, tool["name"]),
-                {
+            identity = (url, tool["name"])
+            if identity not in options:
+                options[identity] = {
                     "url": url,
                     "name": tool["name"],
                     "service": asset["name"],
                     "descriptor_digest": policy.descriptor_digest,
-                },
-            )
+                    **_operation_fields(policy, tool["inputSchema"]),
+                }
         return list(options.values())
 
     def dependencies(

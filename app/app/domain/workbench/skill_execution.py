@@ -7,9 +7,34 @@ from pathlib import PurePosixPath
 from app.domain.workbench.script_contract_generated import ScriptArguments
 from app.domain.workbench.script_io import arguments_file
 
+_RUNNABLE = (".py", ".sh", ".js", ".mjs", ".cjs")
+_WARN_SUFFIXES = _RUNNABLE + (
+    ".exe",
+    ".bat",
+    ".cmd",
+    ".ps1",
+    ".ts",
+    ".vbs",
+    ".com",
+    ".dll",
+    ".rb",
+    ".jar",
+    ".wasm",
+)
+
+
+def script_warnings(files: list[dict]) -> list[str]:
+    """Both import and switch-back show potentially executable files, even if unsupported."""
+    return sorted(
+        f["path"]
+        for f in files
+        if f["path"].startswith("scripts/")
+        or f["path"].lower().endswith(_WARN_SUFFIXES)
+    )
+
 
 def is_script_path(path: str) -> bool:
-    return PurePosixPath(path).suffix in (".py", ".sh", ".js", ".mjs", ".cjs")
+    return PurePosixPath(path).suffix in _RUNNABLE
 
 
 def script_tool(asset: dict) -> dict | None:

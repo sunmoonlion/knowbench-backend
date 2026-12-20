@@ -200,7 +200,19 @@ class Service(Strict):
     accounts: list[AccountLink]
 
 
+class OperationResourceField(Strict):
+    role: str
+    path: list[str]
+
+
 class DependencyOption(Strict):
+    effect: Literal["read", "write", "send"]
+    argument_fields: list[str]
+    open_arguments: bool
+    resource_fields: list[OperationResourceField]
+    attachment_field: str | None
+    browser: BrowserScope | None = None
+    local: LocalScope | None = None
     descriptor_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
     url: str
     name: str
