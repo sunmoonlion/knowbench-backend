@@ -23,6 +23,7 @@ from app.domain.workbench.wording_turn import (
     Target,
     WordingReceipt,
     WordingTurn,
+    grounded_wording,
     identity,
 )
 
@@ -231,10 +232,13 @@ async def apply_result(repo, task, output):
     """Store only an outcome in the task. Late or rejected text never becomes searchable."""
     snap = WordingTurn.load(task)
     wording = snap.validate_output(output)
-    if not wording or not wording.purpose:
+    if not wording:
         return {"saved": False}
     try:
-        spec, asset, _ = await current(repo, snap)
+        spec, asset, original = await current(repo, snap)
+        wording = grounded_wording(wording, original)
+        if not wording:
+            return {"saved": False}
         body = Correction(
             operation_id=snap.request_id,
             revision=snap.request.revision,

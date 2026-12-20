@@ -16,7 +16,7 @@ from test_capabilities_db import TOOLS, Remote, body, service
 from test_capability_routes_db import application, principal
 from test_instruction_requests_db import ROUTE
 from test_instruction_runner_db import drive, stack
-from test_operation_labels_db import PRIVATE, edit
+from test_operation_labels_db import edit
 from test_public_operations_db import ROOT, publish
 from test_service_answers_db import engine
 from test_workbench_ledger_db import OTHER, OWNER, seed
@@ -29,13 +29,84 @@ from app.application.workbench.wording_turns import result
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import NotFound
 from app.domain.workbench.instruction_requests import leaf_responses_body
-from app.domain.workbench.operation_labels import Correction
-from app.domain.workbench.wording_turn import MaintenanceGrant, WordingTurn
+from app.domain.workbench.operation_labels import Correction, Wording
+from app.domain.workbench.wording_turn import (
+    MaintenanceGrant,
+    WordingTurn,
+    grounded_wording,
+)
 from app.infrastructure.workbench.repository import WorkbenchRepository
 from app.interfaces.endpoints import capability_routes as routes
 from app.interfaces.http.middleware.auth import get_web_current_user
 
-WORDS = {"title": "查询发件状态", "purpose": "查看发送进度", "category": "通信"}
+PRIVATE = dict(TOOLS[0], description="核对测试记录 4")
+WORDS = {"title": PRIVATE["description"], "purpose": "", "category": ""}
+ANSWERS = {
+    "public": {"title": "发送通知", "purpose": "发送一条通知", "category": "通信"},
+    "empty": {key: "" for key in WORDS},
+    "invented": {
+        "title": "第4次测试记录核查界面",
+        "purpose": "用于查看和确认第4次测试的相关记录",
+        "category": "质量控制与测试",
+    },
+}
+
+
+@pytest.mark.parametrize(
+    "source,title,purpose,category,expected",
+    [
+        ("禁止删除记录", "删除记录", "", "", None),
+        ("核对测试记录 6", "核对测试记录", "", "测试管理", None),
+        ("...", "订单查询", "", "", None),
+        (
+            "Find a receipt and its delivery date by order number.",
+            "查找订单号对应的收据及其交付日期",
+            "",
+            "财务",
+            "",
+        ),
+        ("List up to 20 rows", "最多列出 20 行", "", "查询", ""),
+        ("List up to 20 rows", "查询", "", "", None),
+        (
+            "List at most 25 shipments by warehouse and dispatch date. Return carrier, tracking number and last scan time for each shipment.",
+            "仓库发货记录",
+            "列出最多25个按仓库和发运日期排序的发货信息，包括承运商、跟踪号及最近扫描时间。",
+            "",
+            None,
+        ),
+        ("Find an order by number", "订单排序", "按编号查询订单", "", None),
+        ("List shipments by date", "查询货单", "按日期分组并汇总", "", None),
+        ("List shipments by date", "查询货单", "按日期查询货单", "去重", None),
+        ("List shipments sorted by date", "查询货单", "按日期排序", "", ""),
+        (
+            "Find up to 30 returns by warehouse and date. Return the order number, item, quantity and reason for each return.",
+            "仓库退货查询",
+            "查找指定仓库和日期范围内的最多30笔退货记录，包括订单号、商品名称、数量及退货原因。",
+            "库存管理",
+            None,
+        ),
+        ("Find returns by date range", "退货查询", "按日期范围查询退货记录", "", ""),
+        ("查询回执。仅返回已签收的订单。", "查询回执", "返回订单", "", None),
+        (
+            "查询回执。仅返回已签收的订单。",
+            "查询回执",
+            "仅返回已签收的订单。",
+            "支付",
+            "",
+        ),
+        ("查询回执。", "查询回执", "第 4 次查询", "", None),
+        ("List up to 20 rows", "查询", "最多列出 200 行", "", None),
+        ("List up to 20 rows", "查询 200 行", "最多列出 20 行", "", None),
+        ("List up to 20 rows", "查询", "最多列出 20 行", "查询", "查询"),
+    ],
+)
+def test_description_evidence(source, title, purpose, category, expected):
+    candidate = Wording(title=title, purpose=purpose, category=category)
+    result = grounded_wording(candidate, source)
+    if expected is None:
+        assert result is None
+    else:
+        assert result == candidate.model_copy(update={"category": expected})
 
 
 def configured(repo):
@@ -191,6 +262,7 @@ async def prepare(db, *, cipher, patch, case):
         "revoked",
         "changed",
         "empty",
+        "invented",
         "before",
         "reprovisioned",
         "reprovisioned_late",
@@ -204,7 +276,7 @@ async def test_bounded_wording(db, monkeypatch, case):
         cipher=cipher,
         patch=monkeypatch,
         case=case,
-        result=WORDS if case != "empty" else {k: "" for k in WORDS},
+        result=ANSWERS.get(case, WORDS),
     )
     s.driver.credential_cipher = cipher
     s.units.ready = True
@@ -268,10 +340,12 @@ async def test_bounded_wording(db, monkeypatch, case):
         assert len(outgoing["input"]) == 2 and not outgoing.get("tools")
         labels = (
             await svc.repo.session.execute(
-                text("SELECT source,connection_id,title FROM workbench_mcp_labels")
+                text(
+                    "SELECT source,connection_id,title,purpose,category FROM workbench_mcp_labels"
+                )
             )
         ).all()
-        if case in ("revoked", "changed", "empty", "reprovisioned_late"):
+        if case in ("revoked", "changed", "empty", "invented", "reprovisioned_late"):
             assert receipt.state == "unchanged"
             assert [r.source for r in labels] == (
                 ["owner"] if case == "changed" else []
@@ -279,7 +353,10 @@ async def test_bounded_wording(db, monkeypatch, case):
         else:
             assert receipt.state == "saved"
             (row,) = labels
-            assert row.title == WORDS["title"] and row.source == "model"
+            assert row.source == "model"
+            assert dict(
+                title=row.title, purpose=row.purpose, category=row.category
+            ) == ANSWERS.get(case, WORDS)
             assert (row.connection_id is None) == (case == "public")
             if case == "private":
                 before = await svc.repo.wording_history(OWNER, snap.account, 1)
