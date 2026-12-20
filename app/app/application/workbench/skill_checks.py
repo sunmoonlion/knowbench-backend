@@ -7,7 +7,9 @@ from app.domain.workbench.skill_installation import repository_packages
 
 
 def inspect_path(result, path):
-    packages = repository_packages(result["archive"], result["prefix"], only=path)
+    packages = repository_packages(
+        result["archive"], result["prefix"], commit=result["commit"], only=path
+    )
     if not packages:
         return {"issue": "missing"}
     item = packages[0][0]

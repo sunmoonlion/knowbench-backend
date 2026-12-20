@@ -43,7 +43,7 @@ def repository_parts(url: str) -> tuple[str, str, str | None, str]:
         raise ValueError("Invalid GitHub repository URL")
     owner, repo = segments[:2]
     repo = repo.removesuffix(".git")
-    if not repo:
+    if repo in ("", ".", ".."):
         raise ValueError("Repository name is required")
     if len(segments) == 2:
         return owner, repo, None, ""
@@ -314,11 +314,19 @@ def candidate(package: dict, *, path: str = "", repository=False) -> dict:
 
 
 def repository_packages(
-    raw: bytes, prefix: str = "", *, only: str | None = None
+    raw: bytes, prefix: str = "", *, commit: str, only: str | None = None
 ) -> list[tuple[dict, str]]:
     """Never extract the repository, execute scripts, or follow archive links."""
     try:
         with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            # Git's ZIP archive stores the commit ID in the archive comment.
+            # Check it before accepting a preview, installation or update.
+            if not re.fullmatch(
+                r"[a-f0-9]{40}", commit
+            ) or archive.comment != commit.encode("ascii"):
+                raise CapabilityError(
+                    "Repository archive does not match the requested commit"
+                )
             entries = archive.infolist()
             if len(entries) > 10000:
                 raise CapabilityError(

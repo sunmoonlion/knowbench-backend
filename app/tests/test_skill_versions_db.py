@@ -220,7 +220,10 @@ async def test_racing_versions_and_repository_identity(db):
         async def fetch(self, url):
             files = {"root/example/SKILL.md": CONTENT + self.commit}
             return dict(
-                repository=url, prefix="", archive=archive(files), commit=self.commit
+                repository=url,
+                prefix="",
+                archive=archive(files, commit=self.commit),
+                commit=self.commit,
             )
 
     remote = Source()

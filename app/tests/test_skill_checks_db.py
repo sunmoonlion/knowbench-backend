@@ -20,6 +20,7 @@ URL = "https://github.com/isolated/watch"
 
 class Repository:
     revision = "a"
+    marker: str | None = None
     fail = False
     missing = False
     reads = 0
@@ -33,7 +34,10 @@ class Repository:
         if not self.missing:
             files["test/b/SKILL.md"] = CONTENT + "second"
         return dict(
-            repository=url, prefix="", commit=self.revision * 40, archive=archive(files)
+            repository=url,
+            prefix="",
+            commit=self.revision * 40,
+            archive=archive(files, commit=self.marker or self.revision * 40),
         )
 
 
@@ -88,6 +92,17 @@ async def test_grouped_check_records_only_metadata_and_retains_last_success(db):
         assert initial["observation"]["commit"] == "b" * 40
         assert initial["editions"][0]["source"]["commit"] == "a" * 40
         assert initial["pin"]["revision"] == 1
+        source.marker = "e" * 40
+        await due(repo)
+        assert await check_source(repo, source) == 2
+        mismatch = skill_versions.history(await repo.skill_editions(OWNER, first["id"]))
+        assert mismatch["observation"]["issue"] == "invalid"
+        assert (
+            mismatch["observation"]["last_success"]
+            == initial["observation"]["last_success"]
+        )
+        assert mismatch["pin"] == initial["pin"]
+        source.marker = None
         source.fail = True
         await due(repo)
         assert await check_source(repo, source) == 2

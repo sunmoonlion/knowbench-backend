@@ -190,6 +190,7 @@ async def test_repository_scope_search_change_and_disabled_reimport(db):
 
     class Remote:
         commit = COMMIT
+        marker: str | None = None
         calls = 0
 
         async def fetch(self, url):
@@ -197,7 +198,10 @@ async def test_repository_scope_search_change_and_disabled_reimport(db):
             files = {f"repo/{i}/SKILL.md": CONTENT for i in range(6)}
             files["repo/SKILL.md"] = CONTENT
             return dict(
-                repository=url, prefix="", archive=archive(files), commit=self.commit
+                repository=url,
+                prefix="",
+                archive=archive(files, commit=self.marker or self.commit),
+                commit=self.commit,
             )
 
     async with db() as s:
@@ -205,6 +209,12 @@ async def test_repository_scope_search_change_and_disabled_reimport(db):
         remote = Remote()
         svc.skill_source = remote
         source = request("repository", url="https://github.com/test/fixtures")
+        remote.marker = "f" * 40
+        with pytest.raises(CapabilityError, match="requested commit"):
+            await skill_imports.preview(svc, OWNER, source)
+        assert await svc.repo.skill_import(OWNER, source.preview_id) is None
+        await s.rollback()
+        remote.marker = None
         page = await skill_imports.preview(svc, OWNER, source)
         assert (
             page["total"] == 7
@@ -219,10 +229,17 @@ async def test_repository_scope_search_change_and_disabled_reimport(db):
         with pytest.raises(StaleStateVersion):
             await skill_imports.install(svc, OWNER, source.preview_id, body)
         remote.commit = COMMIT
+        remote.marker = "e" * 40
+        with pytest.raises(CapabilityError, match="requested commit"):
+            await skill_imports.install(svc, OWNER, source.preview_id, body)
+        assert not await svc.repo.capability_assets(OWNER)
+        assert await svc.repo.skill_import_receipt(OWNER, body.operation_id) is None
+        await s.rollback()
+        remote.marker = None
         asset = await skill_imports.install(svc, OWNER, source.preview_id, body)
         assert len(asset["detail"]["files"]) == 1
         assert await skill_imports.install(svc, OWNER, source.preview_id, body) == asset
-        assert remote.calls == 3
+        assert remote.calls == 5
         await decide_example(svc, OWNER, asset["id"], "disable")
         again = source.model_copy(update={"preview_id": uuid4()})
         await skill_imports.preview(svc, OWNER, again)

@@ -91,7 +91,10 @@ async def preview(svc, owner, body: SkillPreview):
     elif isinstance(source, RepositoryInput):
         result = await download(svc, source)
         packages = await asyncio.to_thread(
-            repository_packages, result["archive"], result["prefix"]
+            repository_packages,
+            result["archive"],
+            result["prefix"],
+            commit=result["commit"],
         )
         if not packages:
             raise CapabilityError("No SKILL.md in the selected repository directory")
@@ -145,6 +148,7 @@ async def materialize(svc, preview_id, data, selected):
             repository_packages,
             result["archive"],
             result["prefix"],
+            commit=data["commit"],
             only=selected["path"],
         )
         if len(packages) != 1 or packages[0][0] != selected:

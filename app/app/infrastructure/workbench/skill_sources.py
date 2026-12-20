@@ -49,38 +49,37 @@ class GitHubSkills:
                         )
                 return bytes(data)
 
+    async def _resolve(
+        self, owner: str, repo: str, ref: str | None, prefix: str
+    ) -> tuple[str, str]:
+        parts = [ref or "HEAD", *(prefix.split("/") if prefix else [])]
+        if len(parts) > 24:
+            raise CapabilityError("Repository link exceeds the directory depth limit")
+        # A full commit fixes the boundary. Never consume directory components
+        # as part of a longer, mutable branch name.
+        if ref and re.fullmatch(r"[0-9a-fA-F]{40}", ref):
+            return ref.lower(), prefix
+        for split in range(len(parts), 0, -1):
+            candidate = quote("/".join(parts[:split]), safe="")
+            try:
+                raw = await self.download(
+                    f"https://api.github.com/repos/{owner}/{repo}/commits/{candidate}",
+                    limit=1024 * 1024,
+                )
+            except RevisionNotFound:
+                continue
+            response = json.loads(raw)
+            commit = response.get("sha") if isinstance(response, dict) else None
+            if not isinstance(commit, str) or not re.fullmatch(r"[a-f0-9]{40}", commit):
+                raise CapabilityError("Repository did not return an immutable commit")
+            return commit, "/".join(parts[split:])
+        raise RevisionNotFound("Repository revision was not found")
+
     async def fetch(self, url: str) -> dict:
         owner, repo, ref, prefix = repository_parts(url)
         try:
             async with asyncio.timeout(60):
-                commit = None
-                parts = ([ref] if ref else ["HEAD"]) + (
-                    prefix.split("/") if prefix else []
-                )
-                if len(parts) > 24:
-                    raise CapabilityError(
-                        "Repository link exceeds the directory depth limit"
-                    )
-                for split in range(len(parts), 0, -1):
-                    candidate = quote("/".join(parts[:split]), safe="")
-                    try:
-                        raw = await self.download(
-                            f"https://api.github.com/repos/{owner}/{repo}/commits/{candidate}",
-                            limit=1024 * 1024,
-                        )
-                    except RevisionNotFound:
-                        if split == 1:
-                            raise
-                        continue
-                    commit = json.loads(raw).get("sha")
-                    prefix = "/".join(parts[split:])
-                    break
-                if not isinstance(commit, str) or not re.fullmatch(
-                    r"[a-f0-9]{40}", commit
-                ):
-                    raise CapabilityError(
-                        "Repository did not return an immutable commit"
-                    )
+                commit, prefix = await self._resolve(owner, repo, ref, prefix)
                 raw = await self.download(
                     f"https://codeload.github.com/{owner}/{repo}/zip/{commit}",
                     limit=20 * 1024 * 1024,
