@@ -129,7 +129,8 @@ class UsageDetail(UsageItem):
     authority: str
     decision: str
     current: str
-    native: str
+    native: Literal["not_applicable", "allowed_once", "unknown"]
+    native_permission_id: UUID | None
     cost_receipts: list[UUID]
     input_count: int | None
     output_count: int | None

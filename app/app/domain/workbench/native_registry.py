@@ -9,10 +9,16 @@ class NativeAction:
     name: str
     item_type: str | None = None
     request: str | None = None
-    interaction: Literal["approval", "question"] | None = None
+    interaction: Literal["approval", "question", "elicitation"] | None = None
 
+
+MCP_ELICITATION = "mcpServer/elicitation/request"
+MCP_TOOL_CALL = "mcp_tool_call"
 
 NATIVE_ACTIONS = (
+    # The request may also be a typed form. An observed mcpToolCall alone
+    # never implies that Codex asked for an execution permission.
+    NativeAction(MCP_TOOL_CALL, request=MCP_ELICITATION, interaction="elicitation"),
     NativeAction(
         "command",
         "commandExecution",

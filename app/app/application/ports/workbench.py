@@ -1330,6 +1330,16 @@ class WorkbenchStore(Protocol):
         self, *, session_id: str, thread_id: str, turn_id: str
     ) -> bool: ...
 
+    async def pending_mcp_item(
+        self,
+        session_id: str,
+        thread: str,
+        turn: str,
+        server: str,
+        tool: str,
+        arguments: dict,
+    ) -> dict[str, Any] | None: ...
+
     async def observed_mcp_call(
         self, *, session_id: str, thread_id: str, turn_id: str, call_id: str
     ) -> dict[str, Any] | None: ...

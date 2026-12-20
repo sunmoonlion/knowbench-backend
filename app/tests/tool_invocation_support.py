@@ -29,8 +29,10 @@ async def running_platform_world(db, replies, *, extra_tools=()):
         session = await repo.get_session(ids["current"])
         assert str(session["active_task_id"]) == str(row["id"]), row["state"]
         pack = pack_for_task(row)
+        assert pack is not None
         index = int(row["current_step"])
         step = pack.step(index)
+        assert step is not None
         step = step.model_copy(
             update={
                 "tools": (
@@ -109,6 +111,7 @@ async def observe_capability_call(svc, sid, name, arguments, *, call_id=None):
                 "item": {
                     "id": call_id,
                     "type": "mcpToolCall",
+                    "status": "inProgress",
                     "server": "sunmoon_capabilities",
                     "tool": name,
                     "arguments": arguments,

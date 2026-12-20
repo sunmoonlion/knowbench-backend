@@ -4,6 +4,7 @@ from base64 import urlsafe_b64decode, urlsafe_b64encode
 from datetime import datetime
 from uuid import UUID
 
+from app.application.workbench.native_mcp import permission_id
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import StaleStateVersion, WorkbenchError
 from app.domain.workbench.program_drafts import DraftSource
@@ -282,6 +283,7 @@ async def detail(repo, owner, record_id):
         )
         if raw:
             preview = ConnectorApproval.model_validate(raw)
+    permission = permission_id(row)
     return UsageDetail(
         **_item(row),
         trial_id=row.get("trial_id"),
@@ -308,7 +310,12 @@ async def detail(repo, owner, record_id):
         authority="draft" if draft else authority,
         decision=_decision(row),
         current="recorded" if draft else current,
-        native="not_applicable" if row["mode"] == "direct" else "unknown",
+        native="not_applicable"
+        if row["mode"] == "direct"
+        else "allowed_once"
+        if permission
+        else "unknown",
+        native_permission_id=permission,
         cost_receipts=row["cost_receipts"] or [],
         input_count=len(args) if isinstance(args, dict) else None,
         output_count=len(result) if isinstance(result, (dict, list)) else None,

@@ -40,7 +40,7 @@ from app.infrastructure.workbench.repository import WorkbenchRepository
 
 
 async def setup_method(
-    db, *, access=None, remote=None, operation=None, before_grant=None
+    db, *, access=None, remote=None, operation=None, before_grant=None, guide=None
 ):
     _, _, sid = await seed(db, kind="expert")
     remote = remote or Remote()
@@ -57,7 +57,8 @@ async def setup_method(
         skill = await install_example(
             svc,
             OWNER,
-            Example(
+            guide
+            or Example(
                 source=WrittenInput(kind="written", content="METHOD_SKILL_BODY"),
                 name="notice",
                 version="1",
@@ -91,7 +92,7 @@ async def setup_method(
             "skills": [
                 {
                     "name": skill["name"],
-                    "version": "1",
+                    "version": skill["detail"]["version"],
                     "digest": skill["detail"]["digest"],
                 }
             ],

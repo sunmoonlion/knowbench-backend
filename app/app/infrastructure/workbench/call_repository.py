@@ -30,6 +30,41 @@ class CallRepositoryMixin:
     session: AsyncSession
     transaction: Callable[[], AbstractAsyncContextManager[Any]]
 
+    async def pending_mcp_item(self, session_id, thread, turn, server, tool, arguments):
+        # Codex 0.170 sends the tool and parameters, but no item ID, on a permission request.
+        # Never guess between concurrent identical actions or use an already answered one.
+        result = await self.session.execute(
+            text("""
+            WITH events AS (
+                SELECT event_type, payload->'item' AS item
+                FROM workbench_session_events
+                WHERE session_id=:sid AND payload->>'threadId'=:thread
+                  AND (payload->>'turnId'=:turn OR payload#>>'{turn,id}'=:turn)
+                  AND event_type IN ('item/started','item/completed','turn/completed')
+            )
+            SELECT e.item FROM events e
+            WHERE e.event_type='item/started' AND e.item->>'type'='mcpToolCall'
+              AND e.item->>'server'=:server AND e.item->>'tool'=:tool
+              AND e.item->'arguments'=CAST(:args AS jsonb)
+              AND NOT EXISTS (SELECT FROM events done WHERE done.event_type='turn/completed'
+                 OR (done.event_type='item/completed' AND done.item->>'id'=e.item->>'id'))
+              AND NOT EXISTS (SELECT FROM workbench_approval_log l
+                 WHERE l.session_id=:sid AND l.summary->>'threadId'=:thread
+                   AND l.summary->>'turnId'=:turn AND l.summary->>'itemId'=e.item->>'id'
+                   AND l.dispatch_at IS NOT NULL)
+            LIMIT 2"""),
+            dict(
+                sid=session_id,
+                thread=thread,
+                turn=turn,
+                server=server,
+                tool=tool,
+                args=json.dumps(arguments, allow_nan=False),
+            ),
+        )
+        items = result.scalars().all()
+        return items[0] if len(items) == 1 else None
+
     async def attempt_operation(
         self, owner: str, task_id: str, attempt_id: str
     ) -> dict | None:

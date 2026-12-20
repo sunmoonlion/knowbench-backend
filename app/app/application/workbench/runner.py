@@ -28,6 +28,7 @@ from app.application.ports.workbench import (
 from app.application.workbench import (
     cleanup_observation,
     collaboration_runtime,
+    native_mcp,
     operation_needs,
     runner_observation,
     turn_recovery,
@@ -82,7 +83,12 @@ from app.domain.workbench.memory import memory_note
 from app.domain.workbench.method_plan import PLAN_STEP
 from app.domain.workbench.models import InteractionPrompt
 from app.domain.workbench.native_permissions import inside, permission_profile
-from app.domain.workbench.native_registry import NATIVE_REQUESTS, native_event_payload
+from app.domain.workbench.native_registry import (
+    MCP_ELICITATION,
+    MCP_TOOL_CALL,
+    NATIVE_REQUESTS,
+    native_event_payload,
+)
 from app.domain.workbench.native_target import (
     pinned_runtime,
     target_agrees,
@@ -971,6 +977,7 @@ class SandboxLink:
                     native_method = {
                         "fileChange": native_approval.FILE,
                         "commandExecution": native_approval.COMMAND,
+                        "mcpToolCall": MCP_ELICITATION,
                     }.get(str(item.get("type")))
                     if (
                         native_method
@@ -1780,6 +1787,42 @@ class SandboxLink:
                         waiter["probe_guard"].failure = "unexpected_elicitation"
                 await client.respond(rid, {"action": "decline"})
                 return
+            meta = params.get("_meta")
+            if isinstance(meta, dict) and "codex_approval_kind" in meta:
+                if (
+                    not session
+                    or not thread_id
+                    or await self.session_for_thread(thread_id, repo)
+                    != str(session["id"])
+                    or self.active_turns.get(thread_id) != params.get("turnId")
+                ):
+                    await client.respond(rid, {"action": "decline"})
+                    return
+                proposal = await self._mcp_proposal(repo, session, params)
+                if not proposal:
+                    await client.respond(rid, {"action": "decline"})
+                    return
+                where = await self._where(repo, session)
+                summary = native_mcp.subject(proposal, params)
+                await self._reply_context(
+                    repo, client, session, where, summary, lock=False
+                )
+            else:
+                summary = None
+        if summary and session:
+            await self._ask_human(
+                rid,
+                request_id=f"{self.sandbox_id}:{rid}",
+                method=MCP_ELICITATION,
+                params=params,
+                summary=summary,
+                session=session,
+                where=where,
+                category=MCP_TOOL_CALL,
+                options=list(native_mcp.OPTIONS),
+                after_decline=False,
+            )
+            return
         log.info("MCP elicitation received sandbox=%s", self.sandbox_id)
         from app.domain.workbench.elicitation import form_questions, form_reply
 
@@ -1791,6 +1834,16 @@ class SandboxLink:
         answers = await self._user_answers(rid, {**params, "questions": questions})
         if answers is not None:
             await client.respond(rid, form_reply(schema, answers))
+
+    async def _mcp_proposal(self, repo, session, params, *, lock=False):
+        factory = self.runner.capabilities
+        return await native_mcp.proposal(
+            repo,
+            session,
+            params,
+            lock=lock,
+            delegations=factory(repo).resource_delegations if factory else None,
+        )
 
     async def _native_receipt(self, channel_id, thread, rid, *, resolved=False):
         if not thread or type(rid) not in (str, int) or channel_id != self.channel_id:
@@ -1859,6 +1912,13 @@ class SandboxLink:
                     fresh = await self._reply_context(
                         repo, client, session, where, summary, lock=True
                     )
+                    if summary["method"] == MCP_ELICITATION and (
+                        await self._mcp_proposal(repo, session, params, lock=True)
+                        != {"itemId": summary["itemId"], "mcp": summary["mcp"]}
+                    ):
+                        raise RuntimeError(
+                            "MCP tool permission changed before dispatch"
+                        )
                     if summary["method"] == native_approval.FILE and summary[
                         "changes"
                     ] != await self._file_proposal(
@@ -1889,7 +1949,14 @@ class SandboxLink:
                 ):
                     raise RuntimeError("Reply already dispatched or request closed")
 
-        await client.respond(rid, result, before_reply=dispatch)
+        wire = result
+        if summary and summary["method"] == MCP_ELICITATION:
+            wire = (
+                {"action": "accept", "content": {}}
+                if result.get("decision") == "accept"
+                else {"action": "decline"}
+            )
+        await client.respond(rid, wire, before_reply=dispatch)
         try:
             await self._native_receipt(channel, thread, rid)
         except Exception:  # noqa: BLE001
@@ -2045,10 +2112,10 @@ class SandboxLink:
                     rid, -32600, "Expert turn is no longer active"
                 )
                 return
-        if method == "mcpServer/elicitation/request":
+        action = NATIVE_REQUESTS.get(method)
+        if action and action.interaction == "elicitation":
             await self._on_elicitation(rid, params)
             return
-        action = NATIVE_REQUESTS.get(method)
         if action and action.interaction == "question":
             await self._on_user_input(rid, params)
             return
@@ -2746,8 +2813,12 @@ class SandboxLink:
             else [],
         }
         prompt = InteractionPrompt(
-            title="Codex 执行许可｜修改文件" if is_file else "Codex 执行许可｜执行命令",
-            question=params.get("reason") or "本次请求未提供理由",
+            title=native_mcp.TITLE
+            if method == MCP_ELICITATION
+            else "Codex 执行许可｜修改文件"
+            if is_file
+            else "Codex 执行许可｜执行命令",
+            question=summary.get("reason") or "本次请求未提供理由",
             options=options,
             subject=subject,
         )
@@ -2768,7 +2839,11 @@ class SandboxLink:
         if response is None:
             if source != "cancelled":
                 await self._settle_timeout(session=session, where=where, opened=opened)
-            response = {"decision": DECISION_CANCEL}
+            response = {
+                "decision": DECISION_DECLINE
+                if method == MCP_ELICITATION
+                else DECISION_CANCEL
+            }
         decision = str(response.get("decision") or DECISION_DECLINE)
         if not any(o["id"] == decision for o in options):
             if source != "connection_lost":

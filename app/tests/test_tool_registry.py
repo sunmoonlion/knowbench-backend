@@ -2,13 +2,15 @@
 
 from copy import deepcopy
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import mcp_services_fixture as mcp_fixture
 import pytest
 from test_workbench_ledger_db import db as db
 
-from app.application.workbench.capabilities import Capabilities
+from app.application.workbench.capabilities import Capabilities, McpPort
+from app.application.workbench.records import ProjectRecords
+from app.application.workbench.scoped_data_functions import ScopedDataFunctions
 from app.application.workbench.tool_registry import (
     mcp_catalog,
     registered_call,
@@ -98,34 +100,40 @@ def available_records_limiter(monkeypatch):
 
 async def test_native_mcp_lists_the_same_registered_definitions_without_losing_hints():
     response = await handle(
-        SimpleNamespace(
+        Mock(
+            spec=ProjectRecords,
             repo=SimpleNamespace(
                 scene_function_revisions=AsyncMock(
                     return_value=[find_subject_revision()]
                 )
-            )
+            ),
         ),
         {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
         owner="synthetic",
         per_minute=10,
     )
+    assert response is not None
     listed = response["result"]["tools"]
     assert listed == [{"name": "find_subject", **TOOLS["find_subject"]}]
 
 
 async def test_native_mcp_does_not_publish_colliding_data_definitions():
-    relay = SimpleNamespace(
-        available=True, tools=AsyncMock(return_value=[{**TOOL, "name": "compute"}])
+    relay = Mock(
+        spec=ScopedDataFunctions,
+        available=True,
+        tools=AsyncMock(return_value=[{**TOOL, "name": "compute"}]),
     )
     response = await handle(
-        SimpleNamespace(
-            repo=SimpleNamespace(scene_function_revisions=AsyncMock(return_value=[]))
+        Mock(
+            spec=ProjectRecords,
+            repo=SimpleNamespace(scene_function_revisions=AsyncMock(return_value=[])),
         ),
         {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
         owner="synthetic",
         per_minute=10,
         relay=relay,
     )
+    assert response is not None
     assert response["result"]["tools"] == []
     relay.tools.assert_not_awaited()
 
@@ -140,7 +148,7 @@ async def test_connection_registration_refuses_duplicate_tools_before_saving(db)
     spec = mcp_fixture.service(mcp_fixture.MAIL)
     async with db() as session:
         repo = WorkbenchRepository(session)
-        remote = SimpleNamespace(discover=AsyncMock(return_value=[TOOL, TOOL]))
+        remote = Mock(spec=McpPort, discover=AsyncMock(return_value=[TOOL, TOOL]))
         svc = Capabilities(repo, remote)
         body = ConnectionCreate(
             operation_id=uuid4(),
@@ -195,6 +203,7 @@ def test_native_action_evidence_only_annotates_registered_observations():
     assert NATIVE_REQUESTS["item/fileChange/requestApproval"].name == "file_change"
     assert NATIVE_REQUESTS["item/tool/requestUserInput"].interaction == "question"
     assert "item/webSearch/requestApproval" not in NATIVE_REQUESTS
+    assert NATIVE_REQUESTS["mcpServer/elicitation/request"].interaction == "elicitation"
     assert NATIVE_REQUESTS["item/permissions/requestApproval"].name == "permissions"
     command = {"item": {"type": "commandExecution", "id": "one", "status": "failed"}}
     assert native_event_payload("item/completed", command) == {

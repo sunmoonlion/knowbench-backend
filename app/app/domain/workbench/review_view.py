@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+from app.domain.workbench.native_registry import MCP_TOOL_CALL
 from app.domain.workbench.packs import ExpertPack
 from app.domain.workbench.step_view import budget_view
 
@@ -204,6 +205,11 @@ def review_view(
 
     def impact(option):
         choice = str(option.get("id") or option.get("value"))
+        if subject.get("registry_action") == MCP_TOOL_CALL:
+            if choice == "accept":
+                return "允许 Codex 请求这一次工具调用。工作台会另行核对业务授权。"
+            if choice == "decline":
+                return "不向工作台发出这一次工具请求。"
         if subject.get("registry_action") == "permissions" and choice == "accept":
             return "仅允许本轮使用列明的权限。"
         if business:
@@ -247,6 +253,7 @@ def review_view(
                 for k in (
                     "approval_kind",
                     "registry_action",
+                    "mcp",
                     "itemId",
                     "turnId",
                     "threadId",

@@ -245,9 +245,32 @@ class ResourceHistoryRepository:
                    decision.receipt->'deadlines'->>(z.d#>>'{{method,context}}') AS path_expiry,
                    sel.revision AS selection_now,sel.runtime->>'scope_id' AS current_scope,
                    sel.runtime->>'status' AS scope_state,
-                   statement_timestamp() AS checked_at
+                   receipt.permission AS native_permission, statement_timestamp() AS checked_at
             FROM identified z
             {_COST}
+            LEFT JOIN LATERAL (
+                SELECT CASE WHEN count(*)=1 THEN (jsonb_agg(jsonb_build_object(
+                    'id',l.interaction_id,'mcp',l.summary->'mcp'
+                )))->0 END AS permission
+                FROM workbench_approval_log l
+                JOIN workbench_interactions i ON i.id=l.interaction_id AND i.session_id=l.session_id
+                  AND i.task_id IS NOT DISTINCT FROM l.task_id
+                  AND i.attempt_id IS NOT DISTINCT FROM z.attempt_id
+                  AND i.kind='tool_approval' AND i.status='consumed' AND i.responded_by=:owner
+                  AND i.response->>'decision'='accept'
+                  AND i.prompt#>>'{{subject,request_id}}'=l.request_id
+                  AND i.prompt#>'{{subject,mcp}}'=l.summary->'mcp'
+                  AND i.prompt#>>'{{subject,itemId}}'=l.summary->>'itemId'
+                  AND i.prompt#>>'{{subject,threadId}}'=l.summary->>'threadId'
+                  AND i.prompt#>>'{{subject,turnId}}'=l.summary->>'turnId'
+                WHERE l.session_id=z.session_id AND l.task_id IS NOT DISTINCT FROM z.task_id
+                  AND l.method='mcpServer/elicitation/request' AND l.source='user' AND l.decision='accept'
+                  AND l.dispatch_at IS NOT NULL AND l.sent_at IS NOT NULL AND l.resolved_at IS NOT NULL
+                  AND l.summary->>'registry_action'='mcp_tool_call'
+                  AND l.summary->>'threadId'=z.d#>>'{{invocation,thread_id}}'
+                  AND l.summary->>'turnId'=z.turn_id
+                  AND l.summary->>'itemId'=z.d#>>'{{invocation,call_id}}'
+            ) receipt ON z.origin='managed' AND z.resource='mcp' AND z.mode='codex'
             LEFT JOIN workbench_task_resource_decisions decision ON decision.actor_id=:owner
                AND decision.task_id=z.task_id AND decision.operation_id::text=z.d#>>'{{method,decision_id}}'
                AND decision.bindings ? (z.d#>>'{{method,context}}')
