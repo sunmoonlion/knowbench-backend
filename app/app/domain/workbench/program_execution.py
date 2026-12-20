@@ -21,6 +21,7 @@ from app.domain.workbench.script_contract_generated import (
     ScriptExecution,
 )
 from app.domain.workbench.script_io import (
+    OutputError,
     argument_bytes,
     arguments_file,
     script_outputs,
@@ -126,20 +127,35 @@ def validate_program_environment(receipt, source, image=None):
 
 
 def program_outputs(
-    receipt: dict, source: ProgramSource | SourceDraft, image=None
+    receipt: dict, source: ProgramSource | SourceDraft, image=None, *, archived=False
 ) -> dict:
     """Validate the same evidence before publishing a call and delivering its output."""
     if source.program_contract is None:
         raise ValueError("Program contract is unavailable")
-    validate_program_environment(receipt, source, image)
+    try:
+        validate_program_environment(receipt, source, image)
+    except ValueError as exc:
+        raise OutputError(
+            "environment",
+            "Execution receipt does not match the pinned program environment",
+        ) from exc
     entry = source.program_contract.entrypoint
     expected = None if entry.kind == "script_file" else entry.fingerprint()
     if receipt.get("invocation_fingerprint") != expected:
-        raise ValueError(
-            "Execution receipt does not match the pinned program entrypoint"
+        raise OutputError(
+            "entry", "Execution receipt does not match the pinned program entrypoint"
         )
-    outputs = script_outputs(receipt)
-    schema_validator(source.program_contract.output_schema, program=True).validate(
-        outputs
+    outputs = script_outputs(
+        receipt,
+        stdout_delivery=entry.kind == "cli" and entry.result == "json_stdout",
+        archived=archived,
     )
+    try:
+        schema_validator(source.program_contract.output_schema, program=True).validate(
+            outputs
+        )
+    except JsonSchemaValidationError as exc:
+        raise OutputError(
+            "schema", "Program output does not match the pinned schema"
+        ) from exc
     return outputs

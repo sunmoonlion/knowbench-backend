@@ -10,6 +10,7 @@ from test_program_contracts import date_difference_contract
 
 from app.domain.workbench.program_execution import program_input, program_outputs
 from app.domain.workbench.registry_sources import ProgramContract, SourceRevision
+from app.domain.workbench.script_io import OutputError
 
 DATES = {"start_date": "2026-12-01", "end_date": "2026-12-20"}
 FUNCTION = dict(
@@ -148,3 +149,45 @@ async def test_entry_fingerprint_is_checked_even_when_the_business_result_is_cor
     receipt.pop("invocation_fingerprint")
     with pytest.raises(ValueError, match="entrypoint"):
         program_outputs(receipt, source)
+
+
+@worker
+@pytest.mark.parametrize(
+    "entry,code,reason",
+    [
+        (FUNCTION, CALC.replace("elapsed", "unavailable"), "entry"),
+        (FUNCTION, CALC.replace("start, end", "start, end, missing"), "entry"),
+        (FUNCTION, CALC + "raise SystemExit(0)", "format"),
+        (FUNCTION, "def elapsed(start,end): return object()", "format"),
+        (OPTIONS, "raise SystemExit(7)", "exit"),
+        (OPTIONS, "print('')", "missing"),
+        (OPTIONS, "print('debug')", "format"),
+        (OPTIONS, "print('{}')", "schema"),
+        (OPTIONS, "print('x'*70000)", "incomplete"),
+        (OPTIONS, "import os; os.write(1,b'\\xff')", "encoding"),
+    ],
+)
+async def test_explicit_failure_from_the_actual_worker(entry, code, reason):
+    source = revision(entry, code)
+    result = await run_script_image(program_input(source, DATES))
+    with pytest.raises(OutputError) as exc:
+        program_outputs(result, source)
+    assert exc.value.reason == reason
+
+
+@worker
+async def test_stdout_delivery_does_not_depend_on_diagnostic_size_or_guess_from_old_receipts():
+    source = revision(
+        OPTIONS, "import sys\nprint('x'*80000,file=sys.stderr)\nprint('{\"days\":19}')"
+    )
+    result = await run_script_image(program_input(source, DATES))
+    assert result["capture"] == {"stdout": "complete", "stderr": "truncated"}
+    assert program_outputs(result, source) == {"days": 19}
+    result.pop("capture")
+    result["output_truncated"] = True
+    with pytest.raises(OutputError, match="original stdout"):
+        program_outputs(result, source, archived=True)
+    result["output_truncated"] = False
+    with pytest.raises(ValueError):
+        program_outputs(result, source)
+    assert program_outputs(result, source, archived=True) == {"days": 19}

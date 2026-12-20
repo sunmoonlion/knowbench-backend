@@ -134,7 +134,7 @@ class Executor:
                 "stdout": "diagnostic",
                 "stderr": "",
                 "timed_out": False,
-                "output_truncated": False,
+                "capture": {"stdout": "complete", "stderr": "complete"},
                 "environment": environment,
                 "artifacts": [
                     {

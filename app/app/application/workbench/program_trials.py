@@ -1,6 +1,7 @@
 """Version history, expected values and cancellation for the program editor."""
 
 from dataclasses import dataclass
+from typing import get_args
 
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 
@@ -14,6 +15,8 @@ from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import NotFound, StaleStateVersion, WorkbenchError
 from app.domain.workbench.program_drafts import DraftTarget
 from app.domain.workbench.program_execution import program_outputs
+from app.domain.workbench.script_contract_generated import ScriptCapture
+from app.domain.workbench.script_io import ProgramFailure
 from app.domain.workbench.source_tasks import SourceTask, TrialReceipt, trial_target
 from app.domain.workbench.states import TASK_TERMINAL, TaskState
 
@@ -38,6 +41,7 @@ class _Result:
     failure: str | None = None
     actual: dict | None = None
     exit_code: int | None = None
+    capture: ScriptCapture | None = None
 
 
 async def _outcome(repo, task, snap, attempt, record, call):
@@ -66,15 +70,21 @@ async def _outcome(repo, task, snap, attempt, record, call):
     if not isinstance(result, dict):
         return unknown
     code = result.get("exit_code")
+    capture = result.get("capture")
+    if capture is not None:
+        try:
+            capture = ScriptCapture.model_validate(capture)
+        except ValueError:
+            return unknown
     if type(code) is not int:
         code = None
     if call["status"] != "succeeded" or task["state"] != TaskState.SUCCEEDED:
         failure = result.get("failure_kind")
-        if failure not in ("delivery", "authority"):
+        if failure != "authority" and failure not in get_args(ProgramFailure):
             failure = "timeout" if result.get("timed_out") is True else "execution"
-        return _Result("failed", failure, exit_code=code)
+        return _Result("failed", failure, exit_code=code, capture=capture)
     try:
-        actual = program_outputs(result, snap.source, snap.program_image)
+        actual = program_outputs(result, snap.source, snap.program_image, archived=True)
         await read_step_output(
             repo,
             str(task["id"]),
@@ -91,7 +101,7 @@ async def _outcome(repo, task, snap, attempt, record, call):
             return unknown
     except (WorkbenchError, ValueError, JsonSchemaValidationError):
         return unknown
-    return _Result("succeeded", actual=actual, exit_code=code)
+    return _Result("succeeded", actual=actual, exit_code=code, capture=capture)
 
 
 async def _scope(repo, owner, pin, workdraft, *, exact_receipt=False):
@@ -168,6 +178,7 @@ async def history(repo, owner, pin, *, trial_id=None, before=None, workdraft=Non
         payment=snap.quote["payment"],
         maximum=snap.quote["maximum"],
         failure=result.failure,
+        capture=result.capture,
         exit_code=result.exit_code,
         can_stop=not read_only
         and state in ("queued", "running")

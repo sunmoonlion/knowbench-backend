@@ -227,7 +227,7 @@ def test_unfinished_receipt_must_not_carry_output(state):
                     "stdout": "unconfirmed",
                     "stderr": "",
                     "timed_out": False,
-                    "output_truncated": False,
+                    "capture": {"stdout": "complete", "stderr": "complete"},
                 },
             }
         )

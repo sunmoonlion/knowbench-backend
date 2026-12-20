@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import json
 import os
 from decimal import Decimal
@@ -289,9 +290,23 @@ async def test_script_uses_confirmed_version_and_recovers_receipt(db, monkeypatc
 
 
 @pytest.mark.parametrize(
-    "defect", ["missing_output", "wrong_environment", "bad_version"]
+    "defect,reason",
+    [
+        ("missing_output", "missing"),
+        ("wrong_environment", "environment"),
+        ("bad_version", "environment"),
+        ("timeout", "timeout"),
+        ("exit", "exit"),
+        ("format", "format"),
+        ("schema", "schema"),
+        ("encoding", "encoding"),
+        ("artifact_error", "incomplete"),
+        ("wrong_entry", "entry"),
+    ],
 )
-async def test_invalid_program_result_fails_the_call_before_publication(db, defect):
+async def test_invalid_program_result_fails_the_call_before_publication(
+    db, defect, reason
+):
     sid, req, service, executor = await setup(db, "script")
     async with db() as session:
         repo = WorkbenchRepository(session)
@@ -304,8 +319,28 @@ async def test_invalid_program_result_fails_the_call_before_publication(db, defe
             result["artifacts"] = []
         elif defect == "wrong_environment":
             result["environment"]["fingerprint"] = "0" * 64
-        else:
+        elif defect == "bad_version":
             result["environment"]["version"] = "3.13.invalid"
+        elif defect == "timeout":
+            result.update(exit_code=-9, timed_out=True)
+        elif defect == "exit":
+            result.update(exit_code=7)
+        elif defect == "artifact_error":
+            result.update(artifact_error="private diagnostic")
+        elif defect == "wrong_entry":
+            result.update(invocation_fingerprint="a" * 64)
+        else:
+            raw = {
+                "encoding": b'{"receipt":"\xff"}',
+                "format": b"not json",
+                "schema": b'{"wrong":5}',
+            }[defect]
+            result["artifacts"][0].update(
+                data_base64=base64.b64encode(raw).decode(),
+                sha256=hashlib.sha256(raw).hexdigest(),
+            )
+        result["stderr"] = "private diagnostic"
+        result["capture"]["stderr"] = "truncated"
         await svc.reconcile_scripts()
         await svc.reconcile_scripts()
         await drive_script(svc, tid)
@@ -314,7 +349,12 @@ async def test_invalid_program_result_fails_the_call_before_publication(db, defe
         assert "artifacts" not in call["detail"]["result"]
         receipt = await history(repo, OWNER, req, trial_id=req.trial_id)
         assert receipt is not None
-        assert receipt.failure == "delivery" and receipt.actual is None
+        assert receipt.failure == reason and receipt.actual is None
+        assert "private diagnostic" not in str(call["detail"]["result"])
+        if reason != "environment":
+            assert receipt.exit_code == result["exit_code"]
+            assert receipt.capture and receipt.capture.stderr == "truncated"
+        assert receipt.comparison in ("none", "unavailable")
         assert (await repo.get_task(tid))["state"] == "FAILED"
         evidence = await script_evidence(repo, tid)
         assert evidence.operation_status == "failed"
@@ -542,6 +582,9 @@ async def test_web_approval_and_changed_authority_between_prepare_and_input(db):
 
             detail = Call.model_validate(calls[0]).detail
             assert detail.execution_kind == "registry_script"
+            from app.domain.workbench.registry_sources import RegisteredSource
+
+            assert isinstance(detail.source, RegisteredSource)
             assert detail.source.version == 1
             assert not {
                 "approval_token",

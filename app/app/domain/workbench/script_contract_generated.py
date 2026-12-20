@@ -342,16 +342,34 @@ class ScriptArtifact(ScriptFile):
     pass
 
 
-class ScriptResult(Strict):
+StreamState = Literal["complete", "truncated", "invalid_encoding"]
+
+
+class ScriptCapture(Strict):
+    stdout: StreamState
+    stderr: StreamState
+
+
+class ScriptEvidence(Strict):
     invocation_fingerprint: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     exit_code: int | None
     stdout: str = Field(max_length=65536)
     stderr: str = Field(max_length=65536)
     timed_out: bool
-    output_truncated: bool
     artifacts: list[ScriptArtifact] = Field(default_factory=list, max_length=32)
     artifact_error: str | None = None
     environment: ResolvedScriptEnvironment | None = None
+
+
+class ScriptResult(ScriptEvidence):
+    capture: ScriptCapture
+    function_error: Literal["entry", "return"] | None = None
+
+    @model_validator(mode="after")
+    def check_function(self):
+        if self.function_error and (self.artifacts or not self.invocation_fingerprint):
+            raise ValueError("A failed function cannot deliver artifacts")
+        return self
 
 
 class ScriptStatus(Strict):

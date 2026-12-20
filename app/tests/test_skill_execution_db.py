@@ -111,8 +111,12 @@ async def setup(db, *, method=False):
             from test_skill_package_db import select_skill
 
             await select_skill(svc, sid, asset)
+        from app.domain.workbench.projects import ExecutionScene
+
         prepared = await svc.prepare(
-            OWNER, sid, scene="method" if method else "conversation"
+            OWNER,
+            sid,
+            scene=ExecutionScene.METHOD if method else ExecutionScene.CONVERSATION,
         )
         cfg = prepared["config"]["mcp_servers.sunmoon_capabilities"]
         token = cfg["http_headers"]["Authorization"].removeprefix("Bearer ")
@@ -155,7 +159,7 @@ async def test_script_approval_receipt_and_artifact_redaction(db, method):
                 "stdout": "42",
                 "stderr": "",
                 "timed_out": False,
-                "output_truncated": False,
+                "capture": {"stdout": "complete", "stderr": "complete"},
                 "artifacts": [
                     {
                         "path": "answer.txt",
@@ -268,7 +272,7 @@ async def test_http_script_waits_for_real_result_and_protects_download(db):
                     "stdout": "42",
                     "stderr": "",
                     "timed_out": False,
-                    "output_truncated": False,
+                    "capture": {"stdout": "complete", "stderr": "complete"},
                     "artifacts": [
                         {
                             "path": "answer.txt",
@@ -422,7 +426,7 @@ async def test_twenty_unavailable_script_receipts_do_not_starve_the_next_one(
                     "stdout": "42",
                     "stderr": "",
                     "timed_out": False,
-                    "output_truncated": False,
+                    "capture": {"stdout": "complete", "stderr": "complete"},
                     "artifacts": [],
                 },
             }

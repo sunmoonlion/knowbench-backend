@@ -20,7 +20,8 @@ from app.domain.workbench.formal_execution import (
 )
 from app.domain.workbench.program_drafts import ProgramSource
 from app.domain.workbench.program_execution import program_input, program_outputs
-from app.domain.workbench.script_contract_generated import ProgramImage
+from app.domain.workbench.script_contract_generated import ProgramImage, ScriptCapture
+from app.domain.workbench.script_io import OutputError, ProgramFailure
 from app.domain.workbench.script_pricing import rated_usage
 from app.domain.workbench.skill_execution import method_script_input
 
@@ -213,6 +214,25 @@ async def _validate_program_result(repo, intent, result):
     program_outputs(result, revision, _image(intent))
 
 
+def _failed_delivery(reason: ProgramFailure, result: dict):
+    # Never return logs, partial outputs or exception text as failure evidence.
+    failure = {
+        "isError": True,
+        "failure_kind": reason,
+        "message": "Program result did not satisfy its pinned return contract",
+    }
+    if reason not in ("delivery", "environment"):
+        code = result.get("exit_code")
+        if type(code) is int:
+            failure["exit_code"] = code
+        try:
+            capture = ScriptCapture.model_validate(result.get("capture"))
+        except ValueError:
+            return failure
+        failure["capture"] = capture.model_dump()
+    return failure
+
+
 async def _collect(svc, call):
     owner, cid, intent = call["owner_actor_id"], call["id"], call["detail"]
     executor = svc.script_executor
@@ -251,15 +271,16 @@ async def _collect(svc, call):
             grants = await svc._dispatch_grants(owner, intent)
         except WorkbenchError:
             authorized = False
-    contract_error = False
+    contract_error: ProgramFailure | None = None
     if authorized and receipt["state"] == "finished":
         try:
             await _validate_program_result(
                 svc.repo, intent, receipt.get("result") or {}
             )
+        except OutputError as exc:
+            contract_error = exc.reason
         except (WorkbenchError, ValueError, JsonSchemaValidationError):
-            contract_error = True
-            authorized = False
+            contract_error = "delivery"
     async with svc.repo.transaction():
         await svc._locked_call_session(owner, call)
         current = await svc.repo.capability_call(owner, cid, lock=True)
@@ -286,21 +307,21 @@ async def _collect(svc, call):
                 result = {
                     **_stop_marker(intent),
                     "isError": True,
-                    "failure_kind": "delivery"
-                    if contract_error
-                    else "execution"
-                    if receipt.get("error")
+                    "failure_kind": "execution"
+                    if authorized and receipt.get("error")
                     else "authority",
-                    "message": (
-                        "Program result did not satisfy its pinned return contract"
-                        if contract_error
-                        else receipt.get("error") or "Script execution authority ended"
-                    ),
+                    "message": receipt.get("error")
+                    if authorized and receipt.get("error")
+                    else "Script execution authority ended",
                 }
+            elif contract_error:
+                result = _failed_delivery(contract_error, result)
             else:
                 result = {
                     **result,
-                    "isError": result["exit_code"] != 0 or result["timed_out"],
+                    "isError": result["exit_code"] != 0
+                    or result["timed_out"]
+                    or bool(result.get("function_error")),
                 }
             status = "failed" if result["isError"] else "succeeded"
             intent = {**intent, "result": result}

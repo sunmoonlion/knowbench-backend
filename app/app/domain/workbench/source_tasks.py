@@ -13,7 +13,8 @@ from app.domain.workbench.formal_method_execution_generated import (
 from app.domain.workbench.formal_method_generated import Strict
 from app.domain.workbench.program_controls import ProgramTarget
 from app.domain.workbench.program_drafts import DraftSource, DraftTarget, ProgramSource
-from app.domain.workbench.script_contract_generated import ProgramImage
+from app.domain.workbench.script_contract_generated import ProgramImage, ScriptCapture
+from app.domain.workbench.script_io import ProgramFailure
 from app.domain.workbench.tool_schema import check_contract_document
 
 PACK_SOURCE = "registry-source"
@@ -117,9 +118,8 @@ class TrialReceipt(Strict):
     currency: Literal["CNY"]
     payment: Literal["budget", "simulation"]
     maximum: str
-    failure: (
-        Literal["authority", "execution", "delivery", "timeout", "unconfirmed"] | None
-    )
+    failure: ProgramFailure | Literal["authority", "execution", "unconfirmed"] | None
+    capture: ScriptCapture | None
     exit_code: int | None
     can_stop: bool
     has_older: bool
