@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime
 from functools import lru_cache
+from typing import Literal
 
 from app.application.errors.exceptions import AppException
 from app.domain.model_rates import Catalog, ModelKey, Query
@@ -30,7 +31,11 @@ def configured_models() -> set[ModelPair]:
     return keys
 
 
-async def model_prices(key: ModelPair | None = None) -> PriceList:
+async def model_prices(
+    key: ModelPair | None = None,
+    *,
+    connection: Literal["personal_external", "platform"] = "personal_external",
+) -> PriceList:
     # Lack of a verified catalog blocks new bounded model quotes. Usage queries
     # and previously accepted receipts do not depend on this network call.
     missing = PriceList("", "CNY", {})
@@ -42,7 +47,7 @@ async def model_prices(key: ModelPair | None = None) -> PriceList:
         query = Query(
             models=tuple(ModelKey(provider=p, model=m) for p, m in sorted(keys)),
             currency="CNY",
-            connection="personal_external",
+            connection=connection,
         )
         status, body = await service.request(
             "POST",

@@ -24,6 +24,7 @@ from app.infrastructure.external import model_rates as catalog
         "currency",
         "connection",
         "new",
+        "maintenance",
     ],
 )
 async def test_current_price_scope(monkeypatch, issue):
@@ -39,6 +40,9 @@ async def test_current_price_scope(monkeypatch, issue):
 
     async def request(method, path, *, json):
         assert method == "POST" and path == "/api/internal/v1/billing/model-rates"
+        assert json["connection"] == (
+            "platform" if issue == "maintenance" else "personal_external"
+        )
         assert json["models"] == [dict(provider=p, model="a") for p in ("one", "two")]
         checked = clock + timedelta(
             seconds={"stale": -20, "future": 10, "expired": -4}.get(issue, 0)
@@ -72,8 +76,12 @@ async def test_current_price_scope(monkeypatch, issue):
         )
 
     monkeypatch.setattr(catalog, "client", lambda: SimpleNamespace(request=request))
-    current = await catalog.model_prices()
-    if issue != "new":
+    current = (
+        await catalog.model_prices(connection="platform")
+        if issue == "maintenance"
+        else await catalog.model_prices()
+    )
+    if issue not in ("new", "maintenance"):
         assert not current.models
         return
     price = current.of("one", "a")

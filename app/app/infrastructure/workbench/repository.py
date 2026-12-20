@@ -26,6 +26,7 @@ from app.application.dto.outbox import OutboxEvent
 from app.application.ports.workbench import COMMAND_BATCH, ActivityPage
 from app.application.workbench import collaboration_runtime
 from app.domain.workbench.ai_roles import INTERACTOR
+from app.domain.workbench.bounded_turn import BOUNDED_TURNS
 from app.domain.workbench.collaboration_rules import CollaborationRules
 from app.domain.workbench.errors import (
     IdempotencyConflict,
@@ -309,7 +310,7 @@ def _trial_task(alias: str) -> str:
 
 
 def _test_task(alias: str) -> str:
-    return f"({_trial_task(alias)} or {_retired_task(alias)} or {alias}.pack_source='service-answer')"
+    return f"({_trial_task(alias)} or {_retired_task(alias)} or {alias}.pack_source in ('service-answer','mcp-wording'))"
 
 
 def _trial_session(alias: str) -> str:
@@ -318,7 +319,7 @@ def _trial_session(alias: str) -> str:
 
 
 def _test_session(alias: str) -> str:
-    return f"({_trial_session(alias)} or {_retired_session(alias)} or {alias}.origin is not distinct from 'service-answer')"
+    return f"({_trial_session(alias)} or {_retired_session(alias)} or coalesce({alias}.origin,'') in ('service-answer','mcp-wording'))"
 
 
 # Match the execution lane used by SessionService at submission. A task
@@ -1267,7 +1268,7 @@ class WorkbenchRepository(
         ):
             raise NotFound("session not found", session_id=session_id)
         if self.browser_view or visible_only:
-            if row["origin"] == "service-answer":
+            if row["origin"] in BOUNDED_TURNS:
                 raise NotFound("session not found", session_id=session_id)
             retired, trial = (
                 await self.session.execute(
@@ -2075,7 +2076,7 @@ class WorkbenchRepository(
         ):
             raise NotFound("task not found", task_id=task_id)
         if self.browser_view:
-            if row["pack_source"] == "service-answer":
+            if row["pack_source"] in BOUNDED_TURNS:
                 raise NotFound("task not found", task_id=task_id)
             retired, trial = (
                 await self.session.execute(

@@ -201,6 +201,7 @@ class DependencyOption(Strict):
 
 
 class OperationEvidence(Strict):
+    has_wording_turn: bool = False
     label: Label | None = None
     browser: BrowserScope | None = None
     local: LocalScope | None = None

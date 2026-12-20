@@ -63,8 +63,8 @@ async def account_labels(repo, owner, assets):
     return await repo.label_views(owner, refs)
 
 
-async def personal_definition(svc, owner, asset_id, body):
-    asset = await svc.repo.capability_asset(owner, asset_id, lock=True)
+async def personal_definition(repo, owner, asset_id, body):
+    asset = await repo.capability_asset(owner, asset_id, lock=True)
     if not visible(asset):
         raise NotFound("Connection unavailable")
     if (
@@ -72,13 +72,17 @@ async def personal_definition(svc, owner, asset_id, body):
         or asset.get("mcp_sync", {}).get("status") == "fetching"
     ):
         raise StaleStateVersion("Review the current account listing")
-    spec = await svc.require_service(owner, asset["detail"], lock=True)
+    spec = current_service(
+        await repo.personal_mcp_services(owner, lock=True), asset["detail"]
+    )
+    if not spec:
+        raise NotFound("Connection unavailable")
     tool = connection_registration(asset, body.name)
     if tool.descriptor_digest != body.descriptor_digest:
         raise StaleStateVersion("The operation changed")
-    listing = (await svc.repo.public_mcp_listings([spec])).get(spec.service_id)
+    listing = (await repo.public_mcp_listings([spec])).get(spec.service_id)
     ref = reference(spec, listing, tool.name, tool.descriptor_digest, asset=asset)
-    label = (await svc.repo.label_views(owner, [ref])).get(ref["ref"])
+    label = (await repo.label_views(owner, [ref])).get(ref["ref"])
     if not label or label.audience != "personal":
         raise NotFound("Private operation unavailable")
     return spec, asset, tool, label
@@ -86,7 +90,9 @@ async def personal_definition(svc, owner, asset_id, body):
 
 async def correct_private(svc, owner, asset_id, body):
     async with svc.repo.transaction(independent=True):
-        spec, asset, tool, _ = await personal_definition(svc, owner, asset_id, body)
+        spec, asset, tool, _ = await personal_definition(
+            svc.repo, owner, asset_id, body
+        )
         await svc.repo.retain_account_contracts(spec, [tool.descriptor()])
         proof = digest(
             ["owner", str(asset_id), spec.fingerprint, body.model_dump(mode="json")]

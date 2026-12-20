@@ -42,6 +42,7 @@ from app.application.workbench.turn import STEP_TIMEOUT_SECONDS, TurnDriver, Tur
 from app.domain.workbench import hierarchical_planning as htn
 from app.domain.workbench import knowbots
 from app.domain.workbench.ai_roles import ROLES
+from app.domain.workbench.bounded_turn import DIRECT_INSTRUCTIONS
 from app.domain.workbench.data_planning import STOP_REASONS
 from app.domain.workbench.deliverables import (
     HANDBACK_FILE,
@@ -152,9 +153,9 @@ class TaskRuntime:
                     retired_reason=reason,
                 )
                 return stopped["state"]
-            formal = is_formal(formal_task) or formal_task.get("pack_source") in (
-                "registry-source",
-                "service-answer",
+            formal = (
+                is_formal(formal_task)
+                or formal_task.get("pack_source") in DIRECT_INSTRUCTIONS
             )
         if is_formal_model(formal_task):
             from app.application.workbench.formal_model_execution import (

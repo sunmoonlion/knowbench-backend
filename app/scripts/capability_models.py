@@ -80,11 +80,16 @@ from app.domain.workbench.skill_installation import (
     SkillPage,
     SkillPreview,
 )
+from app.domain.workbench.wording_turn import Approval, Offer, Target, WordingReceipt
 
 MODELS = (
     Correction,
     Label,
     PublicCorrection,
+    Approval,
+    Offer,
+    Target,
+    WordingReceipt,
     ConnectionChange,
     ConnectionReceipt,
     ConnectionPreview,

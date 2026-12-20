@@ -10,6 +10,7 @@ from uuid import UUID
 
 from pydantic import Field, PrivateAttr, model_validator
 
+from app.domain.workbench.bounded_turn import DIRECT_INSTRUCTIONS
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.formal_method_admission_generated import (
     FormalMethodDraft,
@@ -158,10 +159,7 @@ def is_formal_host(task: dict) -> bool:
 
 
 def uses_host_driver(task: dict) -> bool:
-    return task.get("pack_source") in (
-        "registry-source",
-        "service-answer",
-    ) or is_formal_host(task)
+    return task.get("pack_source") in DIRECT_INSTRUCTIONS or is_formal_host(task)
 
 
 def recursive_plan(snapshot: FormalTaskSnapshot | ConsumerPlan) -> bool:

@@ -17,6 +17,7 @@ from app.domain.workbench.ai_roles import (
     instruction_role,
     resolve_role,
 )
+from app.domain.workbench.bounded_turn import same_turn
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.collaboration_rules import CollaborationRules
 from app.domain.workbench.review_routes import ModelConnection, RouteKey
@@ -163,8 +164,7 @@ def verify_instruction_duty(refs: dict, job: dict) -> None:
         if (
             assigned.require_role()
             == instruction_role(phase, purpose=job.get("purpose"))
-            and (quote.get("caller") == "service-answer")
-            == (job.get("purpose") == "service-answer")
+            and same_turn(quote.get("caller"), job.get("purpose"))
             and assigned.human_role == "not_required"
             and assigned.role_phase == phase
             and assigned.planned_model is not None

@@ -10,6 +10,7 @@ from dataclasses import asdict
 from app.application.workbench import collaboration_runtime
 from app.application.workbench.ledger import Ledger
 from app.domain.workbench.ai_roles import NO_AI
+from app.domain.workbench.bounded_turn import BOUNDED_TURNS, DIRECT_INSTRUCTIONS
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.formal_execution import (
     direct_procedure,
@@ -44,11 +45,11 @@ class FormalExecution:
                 (task.get("pack_snapshot") or {}).get("draft", {}).get("definition", {})
             )
             procedure = definition.get("procedure", {})
-        if task.get("pack_source") in ("registry-source", "service-answer"):
+        if task.get("pack_source") in DIRECT_INSTRUCTIONS:
             from app.application.workbench.source_tasks import drive_script
 
             if (
-                task["pack_source"] == "service-answer"
+                task["pack_source"] in BOUNDED_TURNS
                 or task["pack_snapshot"]["source"]["kind"] == "instruction"
             ):
                 if self.instructions is not None:

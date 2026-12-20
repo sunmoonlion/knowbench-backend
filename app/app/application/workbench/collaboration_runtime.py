@@ -24,6 +24,7 @@ from app.domain.workbench.ai_roles import (
     instruction_role,
     resolve_role,
 )
+from app.domain.workbench.bounded_turn import same_turn
 from app.domain.workbench.collaboration_rules import (
     CollaborationRules,
     require_separate_member,
@@ -346,8 +347,8 @@ class CollaborationRuntime:
             raise RoleUnavailable()
         phase = meta.get("review_phase")
         if "instruction_quote" in meta:
-            if (task.get("pack_source") == "service-answer") != (
-                meta["instruction_quote"].get("caller") == "service-answer"
+            if not same_turn(
+                task.get("pack_source"), meta["instruction_quote"].get("caller")
             ):
                 raise RoleUnavailable()
             if ai_role != instruction_role(phase, purpose=task.get("pack_source")):

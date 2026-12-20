@@ -492,7 +492,7 @@ def build_incubation_folders(
     )
 
 
-def capability_service(repo):
+def capability_service(repo, *, maintenance=False):
     from app.application.workbench.capabilities import Capabilities
     from app.infrastructure.workbench.browser_executor import configured_browser
     from app.infrastructure.workbench.capability_mcp import RemoteMcp
@@ -562,7 +562,9 @@ def capability_service(repo):
             provider=settings.workbench_sandbox_model_provider
             or DEFAULT_MODEL.provider,
             model=settings.workbench_sandbox_model or DEFAULT_MODEL.model,
-            prices=model_prices,
+            prices=partial(model_prices, connection="platform")
+            if maintenance
+            else model_prices,
             default_url=settings.workbench_sandbox_provider_base_url,
         )
     return Capabilities(

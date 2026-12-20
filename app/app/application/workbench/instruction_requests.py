@@ -15,6 +15,7 @@ from app.application.workbench.ledger import Ledger
 from app.application.workbench.tokens import InstructionGateway
 from app.application.workbench.trial_models import approved_trial, check_route
 from app.domain.workbench.ai_roles import EXECUTOR, INTERACTOR
+from app.domain.workbench.bounded_turn import DIRECT_INSTRUCTIONS
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.errors import Forbidden, IdempotencyConflict
 from app.domain.workbench.formal_execution import FormalTaskSnapshot, host_snapshot
@@ -150,6 +151,12 @@ class InstructionRequests:
         return options
 
     async def authority(self, owner, task, caller, *, grants=None):
+        if task.get("pack_source") == "mcp-wording":
+            from app.application.workbench.wording_turns import (
+                approved_job as wording_job,
+            )
+
+            return await wording_job(self, owner, task, caller)
         if task.get("pack_source") == "service-answer":
             from app.application.workbench.service_answers import approved_job
 
@@ -296,7 +303,7 @@ class InstructionRequests:
                 task_id, owner_actor_id=owner, for_update=True
             )
             if (
-                task.get("pack_source") not in ("registry-source", "service-answer")
+                task.get("pack_source") not in DIRECT_INSTRUCTIONS
                 and host_snapshot(task).dependencies
             ):
                 raise CapabilityError(
@@ -402,8 +409,7 @@ class InstructionRequests:
             leaf = refs.get("kind") == "formal_orchestration_step"
             outgoing = (
                 leaf_responses_body(job, quote["model"], limit)
-                if leaf
-                or task.get("pack_source") in ("registry-source", "service-answer")
+                if leaf or task.get("pack_source") in DIRECT_INSTRUCTIONS
                 else {**body, "max_output_tokens": limit}
             )
             await self.repo.update_attempt(

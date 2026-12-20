@@ -23,6 +23,76 @@ def present(row, personal):
 class OperationLabels:
     session: AsyncSession
 
+    def maintenance_grant(self):
+        from core.config import get_settings
+
+        return get_settings().workbench_mcp_maintenance
+
+    def public_wording_services(self):
+        from app.infrastructure.workbench.mcp_deployments import get_settings, registry
+
+        # No restricted service is eligible for the platform-wide maintenance queue.
+        return {
+            k: s
+            for k, s in registry(get_settings()).items()
+            if s.audience == "personal"
+        }
+
+    async def lock_public_wording(self, spec):
+        from app.infrastructure.workbench.mcp_deployments import latest, state
+
+        return state(spec, await latest(self.session, spec, lock=True)) == "ready"
+
+    async def wording_history(self, owner, account, revision):
+        rows = await self.session.execute(
+            text("""
+            SELECT DISTINCT ON (pack_snapshot#>>'{request,descriptor_digest}')
+                pack_snapshot#>>'{request,descriptor_digest}' AS descriptor,
+                pack_snapshot->>'scope' AS scope
+            FROM workbench_tasks
+            WHERE pack_source='mcp-wording' AND owner_actor_id=:owner AND pack_snapshot->>'account'=:account
+              AND (pack_snapshot#>>'{request,revision}')::bigint=:revision
+            ORDER BY descriptor,created_at DESC,id DESC
+        """),
+            dict(owner=owner, account=str(account), revision=revision),
+        )
+        return dict(rows.tuples().all())
+
+    async def wording_tasks(self, scopes, *, owner=None):
+        if not scopes:
+            return {}
+        result = await self.session.execute(
+            text("""
+            SELECT * FROM workbench_tasks
+            WHERE pack_source='mcp-wording' AND pack_snapshot->>'scope'=ANY(CAST(:scopes AS text[]))
+              AND ((CAST(:owner AS uuid) IS NULL AND pack_snapshot->>'grant_id' IS NOT NULL)
+                OR (owner_actor_id=:owner AND pack_snapshot->>'grant_id' IS NULL))
+        """),
+            dict(scopes=scopes, owner=owner),
+        )
+        return {r["pack_snapshot"]["scope"]: dict(r) for r in result.mappings()}
+
+    async def maintenance_available(self, grant, proof):
+        from decimal import Decimal
+
+        await self.session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:grant,133))"),
+            dict(grant=str(grant.grant_id)),
+        )
+        # A grant is immutable and consumed conservatively at the approved ceiling.
+        used, changed = (
+            await self.session.execute(
+                text("""
+            SELECT COALESCE(sum((budget->>'limit')::numeric),0),
+                bool_or(pack_snapshot->>'grant_basis' IS DISTINCT FROM :proof)
+            FROM workbench_tasks WHERE pack_source='mcp-wording'
+               AND pack_snapshot->>'grant_id'=:grant
+        """),
+                dict(grant=str(grant.grant_id), proof=proof),
+            )
+        ).one()
+        return Decimal(0) if changed else grant.maximum - used
+
     async def label_views(self, owner, references):
         """Resolve exact public matches before consulting any private correction."""
         if not references:
@@ -40,7 +110,7 @@ class OperationLabels:
                 WHERE (x.account IS NULL AND p.discovery_id IS NOT NULL) OR
                     EXISTS (SELECT 1 FROM workbench_capability_assets a
                             WHERE a.id=x.account AND a.owner_actor_id=:owner AND a.status='active'
-                              AND a.kind='connection' AND a.revision=x.asset_revision
+                              AND a.kind='connection'
                               AND a.detail->>'service_id'=x.service_id::text)
             )
             SELECT a.ref,a.connection_id,l.* FROM allowed a LEFT JOIN LATERAL (

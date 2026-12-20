@@ -169,6 +169,18 @@ from app.domain.workbench.skill_installation import (
     SkillPreview,
 )
 from app.domain.workbench.source_tasks import SourceTaskConfirmation, SourceTaskInput
+from app.domain.workbench.wording_turn import (
+    Approval as WordingApproval,
+)
+from app.domain.workbench.wording_turn import (
+    Offer as WordingOffer,
+)
+from app.domain.workbench.wording_turn import (
+    Target as WordingTarget,
+)
+from app.domain.workbench.wording_turn import (
+    WordingReceipt,
+)
 from app.infrastructure.storage.postgres import get_db_session
 from app.interfaces.endpoints.workbench_routes import (
     _actor,
@@ -556,6 +568,53 @@ async def renew_connection(
 ):
     try:
         return await svc.renew(_actor(user), str(asset_id), body, handoff=handoff)
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.get("/workbench/method-skill-center/connections/{asset_id}/operations/wording")
+async def wording_review(
+    asset_id: UUID,
+    response: Response,
+    revision: int = Query(ge=1),
+    name: str = Query(min_length=1, max_length=128),
+    descriptor_digest: str = Query(pattern="^[a-f0-9]{64}$"),
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(method_read_service),
+) -> WordingOffer | WordingReceipt:
+    """Only the connection owner can preview the exact transfer or inspect the original charge."""
+    from app.application.workbench.wording_turns import personal
+
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await personal(
+            svc,
+            _actor(user),
+            asset_id,
+            WordingTarget(
+                revision=revision, name=name, descriptor_digest=descriptor_digest
+            ),
+        )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.post("/workbench/method-skill-center/connections/{asset_id}/operations/wording")
+async def approve_wording(
+    asset_id: UUID,
+    body: WordingApproval,
+    response: Response,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(method_read_service),
+) -> WordingReceipt:
+    """User confirms one private description and the cost ceiling on the center's account page."""
+    from app.application.workbench.wording_turns import personal
+
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return WordingReceipt.model_validate(
+            await personal(svc, _actor(user), asset_id, body)
+        )
     except WorkbenchError as exc:
         raise _http(exc) from exc
 

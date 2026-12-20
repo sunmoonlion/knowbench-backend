@@ -359,11 +359,23 @@ class Capabilities:
             if history["pin"]["asset_id"] != selected["id"]:
                 raise StaleStateVersion("Review the current installation")
         evidence = operation_evidence(self.operations, asset, selected)
-        if evidence:
+        if evidence and selected:
             labels = await account_labels(self.repo, owner, [selected])
+            prior = (
+                await self.repo.wording_history(
+                    owner, selected["id"], selected["revision"]
+                )
+                if any(label.audience == "personal" for label in labels.values())
+                else {}
+            )
             for key, label in labels.items():
                 if key in evidence:
                     evidence[key]["label"] = label
+                    if (
+                        label.audience == "personal"
+                        and evidence[key]["descriptor_digest"] in prior
+                    ):
+                        evidence[key]["has_wording_turn"] = True
         affected = []
         if selected and (sync := selected.get("mcp_sync")):
             names = set(sync["held"])

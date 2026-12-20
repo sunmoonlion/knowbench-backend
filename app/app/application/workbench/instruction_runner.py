@@ -21,6 +21,7 @@ from app.application.workbench.provisioning import (
     ProvisionerFailed,
     ProvisioningUnavailable,
 )
+from app.domain.workbench.bounded_turn import BOUNDED_TURNS, DIRECT_INSTRUCTIONS
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.errors import BudgetExhausted, IdempotencyConflict, NotFound
 from app.domain.workbench.formal_execution import host_snapshot, validate_values
@@ -121,7 +122,7 @@ class InstructionRunner:
                 owner,
                 task_id,
                 caller=task["pack_source"]
-                if task.get("pack_source") in ("registry-source", "service-answer")
+                if task.get("pack_source") in DIRECT_INSTRUCTIONS
                 else "knowlab",
                 managed=True,
             )
@@ -336,7 +337,12 @@ class InstructionRunner:
                         raise CapabilityError(
                             "Instruction output lacks its authorized usage receipt"
                         )
-                    if task.get("pack_source") == "service-answer":
+                    if task.get("pack_source") == "mcp-wording":
+                        # Validate here, publish only after verifying the original usage below.
+                        from app.domain.workbench.wording_turn import WordingTurn
+
+                        WordingTurn.load(task).validate_output(outputs)
+                    elif task.get("pack_source") == "service-answer":
                         from app.domain.workbench.service_answer import ServiceAnswer
 
                         ServiceAnswer.load(task).suggestion(outputs)
@@ -417,11 +423,19 @@ class InstructionRunner:
                             },
                         )
                     return
+                if (
+                    task.get("pack_source") == "mcp-wording"
+                    and outputs is not None
+                    and code is None
+                ):
+                    from app.application.workbench.wording_turns import apply_result
+
+                    outputs = await apply_result(repo, task, outputs)
                 versions = []
                 if (
                     outputs is not None
                     and code is None
-                    and task.get("pack_source") != "service-answer"
+                    and task.get("pack_source") not in BOUNDED_TURNS
                 ):
                     from app.application.workbench.formal_orchestration_execution import (
                         save_step_output,

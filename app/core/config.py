@@ -35,6 +35,7 @@ from app.domain.workbench.source_licenses import (
     SourceLicenseCatalog,
 )
 from app.domain.workbench.tool_operations import McpOperation, OperationCatalog
+from app.domain.workbench.wording_turn import MaintenanceGrant
 
 
 class AgentDownload(BaseModel):
@@ -409,6 +410,7 @@ class Settings(BaseSettings):
     workbench_connection_oauth_providers: tuple[OAuthProvider, ...] = Field(
         default=(), max_length=64
     )
+    workbench_mcp_maintenance: MaintenanceGrant | None = None
     workbench_mcp_services: tuple[McpService, ...] = Field(default=(), max_length=512)
     workbench_capability_mcp_url: str = Field(
         default="",

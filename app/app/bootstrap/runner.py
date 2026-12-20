@@ -111,6 +111,18 @@ async def main() -> None:
         if settings.workbench_output_write_enabled
         else None
     )
+    maintenance = None
+    if settings.workbench_mcp_maintenance:
+        from app.application.workbench.public_wording import maintain
+        from app.bootstrap.workbench import capability_service, workbench_stores
+
+        maintenance = asyncio.create_task(
+            maintain(
+                workbench_stores(get_postgres().session_factory),
+                lambda repo: capability_service(repo, maintenance=True),
+                stopping,
+            )
+        )
     funding = simulated_client()
     reservations = (
         asyncio.create_task(
@@ -142,6 +154,8 @@ async def main() -> None:
         await runner.run_forever()
     finally:
         stopping.set()
+        if maintenance is not None:
+            await maintenance
         if reservations is not None:
             await reservations
         if receipts is not None:

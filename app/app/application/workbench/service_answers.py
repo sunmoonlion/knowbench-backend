@@ -3,15 +3,15 @@
 from decimal import Decimal
 from uuid import UUID
 
+from app.application.workbench.bounded_turns import approved_quote, enqueue
 from app.application.workbench.collaboration_runtime import runtime
 from app.application.workbench.instruction_models import InstructionModels
-from app.application.workbench.ledger import Ledger
 from app.domain.service_answer import Accept, Answer, Evidence, Price
 from app.domain.workbench.ai_roles import INTERACTOR
+from app.domain.workbench.bounded_turn import SERVICE_ANSWER
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.errors import IdempotencyConflict, NotFound
-from app.domain.workbench.models import HandoverRequest
-from app.domain.workbench.service_answer import SERVICE_ANSWER, ServiceAnswer
+from app.domain.workbench.service_answer import ServiceAnswer
 from app.domain.workbench.states import TASK_TERMINAL, TaskState
 
 
@@ -73,26 +73,9 @@ async def review(svc, owner, question_hash):
 
 async def approved_job(engine, owner, task, caller):
     snap = ServiceAnswer.load(task)
-    session = await engine.controlled_session(owner, task)
-    if (
-        caller != SERVICE_ANSWER
-        or session["origin"] != SERVICE_ANSWER
-        or str(session["sandbox_id"]) != str(snap.sandbox)
-        or str(snap.owner) != owner
-    ):
-        raise CapabilityError("Wrong service session")
-    quote = await engine.at_rates([snap.quote]).account_quote(
-        owner, session, "CNY", pin={**snap.quote, "source": "task"}, role=INTERACTOR
-    )
-    if quote != snap.quote or Decimal(task["budget"]["limit"]) != Decimal(
-        quote["maximum"]
-    ):
-        raise CapabilityError("Service answer account or tariff changed")
-    return {
-        **quote,
-        "caller": caller,
-        "snapshot_digest": task["pack_digest"],
-    }, snap.job()
+    return await approved_quote(
+        engine, owner, task, caller, snap, INTERACTOR
+    ), snap.job()
 
 
 async def original(repo, owner, message):
@@ -118,37 +101,15 @@ async def accept(svc, owner, body: Accept):
         price, quote, sandbox = await review(svc, owner, body.question.fingerprint())
         if price.basis != body.basis:
             raise CapabilityError("Review this question and price again")
-        sid = await repo.create_session(
-            owner_actor_id=owner,
-            environment_id=None,
-            sandbox_id=str(sandbox["id"]),
-            project_root=None,
-            agent_target=runtime.select().definition_id,
-            kind="chat",
-            origin=SERVICE_ANSWER,
-        )
-        made = await Ledger(repo).handover(
-            HandoverRequest(
-                idempotency_key=str(message),
-                session_id=sid,
-                profile_id=SERVICE_ANSWER,
-                original_input={
-                    "question_hash": body.question.fingerprint(),
-                    "operation": str(body.operation),
-                },
-                budget_limit=Decimal(price.maximum),
-                budget_currency=price.currency,
-            ),
-            owner_actor_id=owner,
-            snapshot=ServiceAnswer(
+        await enqueue(
+            repo,
+            ServiceAnswer(
                 owner=UUID(owner), request=body, sandbox=sandbox["id"], quote=quote
             ),
-        )
-        await repo.enqueue_command(
-            session_id=sid,
-            sandbox_id=str(sandbox["id"]),
-            kind="task.drive",
-            payload={"task_id": made["task_id"]},
+            {
+                "question_hash": body.question.fingerprint(),
+                "operation": str(body.operation),
+            },
         )
         return await receipt(repo, owner, message, body.operation)
 

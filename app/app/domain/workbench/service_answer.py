@@ -1,46 +1,19 @@
 """One authorized interactor turn with a closed set of possible public replies."""
 
-from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import ValidationError
-
-from app.domain.service_answer import Accept, Strict
-from app.domain.workbench.capabilities import CapabilityError, digest
-
-SERVICE_ANSWER = "service-answer"
+from app.domain.service_answer import Accept
+from app.domain.workbench.bounded_turn import SERVICE_ANSWER, BoundedTurn
+from app.domain.workbench.capabilities import CapabilityError
 
 
-class ServiceAnswer(Strict):
-    version: Literal["1"] = "1"
+class ServiceAnswer(BoundedTurn):
+    origin = SERVICE_ANSWER
     request: Accept
-    owner: UUID
-    sandbox: UUID
-    quote: dict[str, Any]
 
-    def task_columns(self):
-        document = self.model_dump(mode="json")
-        return dict(
-            pack_snapshot=document,
-            pack_source=SERVICE_ANSWER,
-            pack_digest=digest(document),
-        )
-
-    @classmethod
-    def load(cls, task):
-        try:
-            snap = cls.model_validate(task["pack_snapshot"])
-        except ValidationError as exc:
-            raise CapabilityError("Invalid service answer") from exc
-        if (
-            any(task[key] != val for key, val in snap.task_columns().items())
-            or str(snap.owner) != str(task["owner_actor_id"])
-            or task.get("profile_id") != SERVICE_ANSWER
-            or task.get("profile_version") != snap.version
-            or str(snap.request.question.target.message) != task["idempotency_key"]
-        ):
-            raise CapabilityError("Service answer does not match this question")
-        return snap
+    @property
+    def request_id(self) -> UUID:
+        return self.request.question.target.message
 
     def job(self):
         question = self.request.question

@@ -23,6 +23,7 @@ from app.application.workbench.catalog import (
 )
 from app.application.workbench.turn import TurnResult
 from app.domain.workbench.ai_roles import ExecutionDuty
+from app.domain.workbench.bounded_turn import DIRECT_INSTRUCTIONS, BoundedTurn
 from app.domain.workbench.errors import (
     ConversationChangeRefused,
     DataChoiceInvalid,
@@ -57,8 +58,7 @@ from app.domain.workbench.projects import (
     workspace_allowed,
 )
 from app.domain.workbench.scheduling import ProjectLane, lane_of
-from app.domain.workbench.service_answer import SERVICE_ANSWER, ServiceAnswer
-from app.domain.workbench.source_tasks import PACK_SOURCE, SourceTask
+from app.domain.workbench.source_tasks import SourceTask
 from app.domain.workbench.states import (
     ATTEMPT_TERMINAL,
     PLATFORM_FAILURE,
@@ -163,7 +163,7 @@ def _unresolved_usage(
 
 def writes_files(task: dict[str, Any]) -> bool:
     """这件委托的专家会不会往项目里写成稿文件（0015 §3.3）。认不出专家包时按会写算，照旧指向底稿。"""
-    if is_formal(task) or task.get("pack_source") in (PACK_SOURCE, SERVICE_ANSWER):
+    if is_formal(task) or task.get("pack_source") in DIRECT_INSTRUCTIONS:
         return False
     if task.get("pack_source") in SNAPSHOT_SOURCES:
         # Dynamic catalogs select the actual deliverables during execution.
@@ -242,7 +242,7 @@ class Ledger:
         | ConsumerPlan
         | PinnedFormalMethod
         | SourceTask
-        | ServiceAnswer
+        | BoundedTurn
         | None = None,
         pins: list[dict[str, Any]] | None = None,
         resolution: dict[str, Any] | None = None,
@@ -272,7 +272,7 @@ class Ledger:
                     (
                         PinnedFormalMethod,
                         SourceTask,
-                        ServiceAnswer,
+                        BoundedTurn,
                         ConsumerPlan,
                         PinnedTestCatalog,
                     ),
@@ -311,13 +311,13 @@ class Ledger:
             session = await self.repo.get_session(
                 req.session_id, owner_actor_id=owner_actor_id, for_update=True
             )
-            service_answer = isinstance(snapshot, ServiceAnswer)
-            if service_answer and (
-                session.get("origin") != SERVICE_ANSWER
+            bounded = isinstance(snapshot, BoundedTurn)
+            if bounded and (
+                session.get("origin") != snapshot.origin
                 or str(snapshot.owner) != owner_actor_id
                 or str(snapshot.sandbox) != str(session["sandbox_id"])
-                or req.profile_id != SERVICE_ANSWER
-                or req.idempotency_key != str(snapshot.request.question.target.message)
+                or req.profile_id != snapshot.origin
+                or req.idempotency_key != str(snapshot.request_id)
                 or req.budget_limit != Decimal(snapshot.quote["maximum"])
                 or req.budget_currency != snapshot.quote["currency"]
                 or pins
@@ -327,11 +327,9 @@ class Ledger:
                 or req.attachments
                 or req.client_context
             ):
-                raise ConversationChangeRefused(
-                    "Service answer authority does not match"
-                )
+                raise ConversationChangeRefused("Bounded turn authority does not match")
             if (
-                session["kind"] != ("chat" if service_answer else "expert")
+                session["kind"] != ("chat" if bounded else "expert")
                 or session["archived_at"] is not None
             ):
                 raise ConversationChangeRefused(
@@ -343,7 +341,7 @@ class Ledger:
                     session_id=req.session_id,
                 )
             queued_behind = None
-            if not service_answer:
+            if not bounded:
                 if session["project_id"] is None:
                     raise ProjectRequired(
                         "put this conversation into a project before asking the expert",
@@ -418,7 +416,7 @@ class Ledger:
                 "profile_version": snapshot.version
                 if isinstance(
                     snapshot,
-                    (PinnedFormalMethod, SourceTask, ServiceAnswer, ConsumerPlan),
+                    (PinnedFormalMethod, SourceTask, BoundedTurn, ConsumerPlan),
                 )
                 else snapshot.pack.version
                 if snapshot
@@ -445,11 +443,9 @@ class Ledger:
                     ),
                 },
                 "thread_id": session["thread_id"],
-                "environment_id": None
-                if service_answer
-                else str(session["environment_id"]),
+                "environment_id": None if bounded else str(session["environment_id"]),
                 "project_root": session["project_root"],
-                "project_id": None if service_answer else str(session["project_id"]),
+                "project_id": None if bounded else str(session["project_id"]),
                 "state": TaskState.RECEIVED,
                 "budget": budget.as_json(),
             }

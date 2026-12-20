@@ -229,6 +229,263 @@
     "title": "PublicCorrection",
     "type": "object"
   },
+  "Approval": {
+    "additionalProperties": false,
+    "properties": {
+      "revision": {
+        "minimum": 1,
+        "title": "Revision",
+        "type": "integer"
+      },
+      "name": {
+        "maxLength": 128,
+        "minLength": 1,
+        "title": "Name",
+        "type": "string"
+      },
+      "descriptor_digest": {
+        "pattern": "^[a-f0-9]{64}$",
+        "title": "Descriptor Digest",
+        "type": "string"
+      },
+      "operation_id": {
+        "format": "uuid",
+        "title": "Operation Id",
+        "type": "string"
+      },
+      "basis": {
+        "pattern": "^[a-f0-9]{64}$",
+        "title": "Basis",
+        "type": "string"
+      }
+    },
+    "required": [
+      "revision",
+      "name",
+      "descriptor_digest",
+      "operation_id",
+      "basis"
+    ],
+    "title": "Approval",
+    "type": "object"
+  },
+  "Offer": {
+    "additionalProperties": false,
+    "properties": {
+      "basis": {
+        "pattern": "^[a-f0-9]{64}$",
+        "title": "Basis",
+        "type": "string"
+      },
+      "description": {
+        "title": "Description",
+        "type": "string"
+      },
+      "role": {
+        "const": "executor",
+        "title": "Role",
+        "type": "string"
+      },
+      "version": {
+        "title": "Version",
+        "type": "string"
+      },
+      "provider": {
+        "title": "Provider",
+        "type": "string"
+      },
+      "model": {
+        "title": "Model",
+        "type": "string"
+      },
+      "connection": {
+        "title": "Connection",
+        "type": "string"
+      },
+      "destination": {
+        "title": "Destination",
+        "type": "string"
+      },
+      "maximum": {
+        "title": "Maximum",
+        "type": "string"
+      },
+      "currency": {
+        "const": "CNY",
+        "title": "Currency",
+        "type": "string"
+      },
+      "price_as_of": {
+        "title": "Price As Of",
+        "type": "string"
+      },
+      "payer": {
+        "const": "personal_external",
+        "title": "Payer",
+        "type": "string"
+      }
+    },
+    "required": [
+      "basis",
+      "description",
+      "role",
+      "version",
+      "provider",
+      "model",
+      "connection",
+      "destination",
+      "maximum",
+      "currency",
+      "price_as_of",
+      "payer"
+    ],
+    "title": "Offer",
+    "type": "object"
+  },
+  "Target": {
+    "additionalProperties": false,
+    "properties": {
+      "revision": {
+        "minimum": 1,
+        "title": "Revision",
+        "type": "integer"
+      },
+      "name": {
+        "maxLength": 128,
+        "minLength": 1,
+        "title": "Name",
+        "type": "string"
+      },
+      "descriptor_digest": {
+        "pattern": "^[a-f0-9]{64}$",
+        "title": "Descriptor Digest",
+        "type": "string"
+      }
+    },
+    "required": [
+      "revision",
+      "name",
+      "descriptor_digest"
+    ],
+    "title": "Target",
+    "type": "object"
+  },
+  "WordingReceipt": {
+    "additionalProperties": false,
+    "properties": {
+      "revision": {
+        "title": "Revision",
+        "type": "integer"
+      },
+      "operation_id": {
+        "format": "uuid",
+        "title": "Operation Id",
+        "type": "string"
+      },
+      "task_id": {
+        "format": "uuid",
+        "title": "Task Id",
+        "type": "string"
+      },
+      "attempt_id": {
+        "anyOf": [
+          {
+            "format": "uuid",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Attempt Id"
+      },
+      "state": {
+        "enum": [
+          "queued",
+          "processing",
+          "unconfirmed",
+          "saved",
+          "unchanged",
+          "failed"
+        ],
+        "title": "State",
+        "type": "string"
+      },
+      "meter": {
+        "enum": [
+          "not_called",
+          "pending",
+          "measured"
+        ],
+        "title": "Meter",
+        "type": "string"
+      },
+      "estimated": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Estimated"
+      },
+      "currency": {
+        "const": "CNY",
+        "title": "Currency",
+        "type": "string"
+      },
+      "maximum": {
+        "title": "Maximum",
+        "type": "string"
+      },
+      "provider": {
+        "title": "Provider",
+        "type": "string"
+      },
+      "model": {
+        "title": "Model",
+        "type": "string"
+      },
+      "tokens": {
+        "anyOf": [
+          {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Tokens"
+      },
+      "request_time": {
+        "format": "date-time",
+        "title": "Request Time",
+        "type": "string"
+      }
+    },
+    "required": [
+      "revision",
+      "operation_id",
+      "task_id",
+      "attempt_id",
+      "state",
+      "meter",
+      "estimated",
+      "currency",
+      "maximum",
+      "provider",
+      "model",
+      "tokens",
+      "request_time"
+    ],
+    "title": "WordingReceipt",
+    "type": "object"
+  },
   "ConnectionChange": {
     "additionalProperties": false,
     "properties": {
@@ -8242,6 +8499,11 @@
       "OperationEvidence": {
         "additionalProperties": false,
         "properties": {
+          "has_wording_turn": {
+            "default": false,
+            "title": "Has Wording Turn",
+            "type": "boolean"
+          },
           "label": {
             "anyOf": [
               {
