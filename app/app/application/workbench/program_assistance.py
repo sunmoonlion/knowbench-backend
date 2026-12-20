@@ -131,7 +131,7 @@ async def review(svc, owner, draft, body: AssistanceRequest):
     request = body.request() if isinstance(body, AssistanceApproval) else body
     async with repo.transaction(independent=True):
         if isinstance(body, AssistanceApproval):
-            await repo.lock_program_request(owner, body.operation_id)
+            await repo.lock_program_operation(owner, body.operation_id)
         await repo.lock_draft(owner, draft)
         row = await program_drafts.read(repo, owner, draft)
         if isinstance(body, AssistanceApproval):

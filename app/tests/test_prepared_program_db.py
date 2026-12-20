@@ -36,7 +36,7 @@ from app.domain.workbench.registry_sources import (
     SelectEnvironment,
 )
 from app.domain.workbench.script_contract_generated import ProgramImage
-from app.domain.workbench.source_tasks import SourceTaskInput
+from app.domain.workbench.source_tasks import TrialSample
 from app.infrastructure.workbench import issue_programs
 from app.infrastructure.workbench.environment_checks import EnvironmentChecks
 from app.infrastructure.workbench.repository import WorkbenchRepository
@@ -202,13 +202,13 @@ async def test_real_container_selected_revision(db, monkeypatch):
     await settle(conductor, req)
     assert (await status(db, req, factory))["status"] == "passed"
     _, _, sid = await seed(db, kind="expert", root="/home/u/research/prepared")
-    body = SourceTaskInput.model_validate(
+    body = TrialSample.model_validate(
         dict(
             source_id=source.source,
             version=2,
             digest=source.digest,
             arguments={"to": "example"},
-            budget_limit="1",
+            trial_id=uuid4(),
         )
     )
     async with db() as session:
@@ -216,7 +216,7 @@ async def test_real_container_selected_revision(db, monkeypatch):
         svc = factory(repo)
         svc.program_access = ()
         with pytest.raises(CapabilityError):
-            await preview(svc, OWNER, sid, body)
+            await preview(svc, OWNER, body)
         svc.program_access = (access,)
         tid = await confirm(svc, sid, body)
         await drive_script(svc, tid)

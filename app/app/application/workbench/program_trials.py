@@ -1,0 +1,179 @@
+"""Version history, expected values and cancellation for the program editor."""
+
+from dataclasses import dataclass
+
+from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
+
+from app.application.workbench.execution_evidence import (
+    ExecutionEvidence,
+    read_operation,
+)
+from app.application.workbench.formal_orchestration_execution import read_step_output
+from app.application.workbench.ledger import Ledger
+from app.domain.workbench.capabilities import digest
+from app.domain.workbench.errors import NotFound, StaleStateVersion, WorkbenchError
+from app.domain.workbench.program_controls import ProgramTarget
+from app.domain.workbench.program_execution import program_outputs
+from app.domain.workbench.source_tasks import SourceTask, TrialReceipt
+from app.domain.workbench.states import TASK_TERMINAL, TaskState
+
+
+async def evidence(repo, owner, task, attempt):
+    result = ExecutionEvidence(
+        session_id=str(task["session_id"]), source_id=str(attempt["id"])
+    )
+    if (
+        str(attempt["task_id"]) != str(task["id"])
+        or str(attempt["session_id"]) != result.session_id
+    ):
+        raise NotFound("Trial attempt not found")
+    result.path = "program"
+    checked, _ = await read_operation(repo, owner, task, attempt, result)
+    return result, checked
+
+
+@dataclass(frozen=True)
+class _Result:
+    state: str
+    failure: str | None = None
+    actual: dict | None = None
+    exit_code: int | None = None
+
+
+async def _outcome(repo, task, snap, attempt, record, call):
+    unknown = _Result("unknown", "unconfirmed")
+    if record is None:
+        if task["state"] == TaskState.CANCELLED:
+            return _Result("stopped")
+        if task["state"] in TASK_TERMINAL:
+            return _Result("failed", "authority")
+        return _Result("queued")
+    # An automatic stop signal after a lost delivery reply proves neither
+    # that the job stopped nor that the original action did not execute.
+    if not call or call["status"] == "unknown":
+        return unknown
+    usage = record.script_usage
+    if task["cancel_requested_at"] or (usage and usage.stop_requested):
+        stopped = call["status"] == "not_dispatched" or (
+            usage and usage.container != "pending"
+        )
+        return _Result("stopped" if stopped else "stopping")
+    if call["status"] == "pending_dispatch":
+        return _Result("queued")
+    if call["status"] == "dispatching" or task["state"] not in TASK_TERMINAL:
+        return _Result("running")
+    result = call["detail"].get("result") or {}
+    if not isinstance(result, dict):
+        return unknown
+    code = result.get("exit_code")
+    if type(code) is not int:
+        code = None
+    if call["status"] != "succeeded" or task["state"] != TaskState.SUCCEEDED:
+        failure = result.get("failure_kind")
+        if failure not in ("delivery", "authority"):
+            failure = "timeout" if result.get("timed_out") is True else "execution"
+        return _Result("failed", failure, exit_code=code)
+    try:
+        actual = program_outputs(result, snap.source, snap.program_image)
+        await read_step_output(
+            repo,
+            str(task["id"]),
+            str(attempt["id"]),
+            "registry-result",
+            attempt.get("output_artifacts") or [],
+            {"outputs": actual, "outputs_digest": digest(actual)},
+        )
+        if (
+            record.ledger_amount is None
+            or code != 0
+            or result.get("timed_out") is not False
+        ):
+            return unknown
+    except (WorkbenchError, ValueError, JsonSchemaValidationError):
+        return unknown
+    return _Result("succeeded", actual=actual, exit_code=code)
+
+
+async def history(repo, owner, pin, *, trial_id=None, before=None):
+    tid, older = await repo.program_trial(owner, pin, trial_id=trial_id, before=before)
+    if not tid:
+        return None
+    task = await repo.get_task(tid, owner_actor_id=owner)
+    snap = SourceTask.load(task)
+    scope = snap.trial
+    contract = snap.source.program_contract
+    if not scope or not contract or (trial_id and str(scope.trial_id) != str(trial_id)):
+        raise NotFound("Trial not found")
+    attempts = await repo.list_attempts(tid)
+    attempt = attempts[-1] if attempts else None
+    openings = (
+        (await repo.list_task_events(tid, types=("attempt/opened",))) if attempt else []
+    )
+    events = [
+        e["id"]
+        for e in openings
+        if attempt
+        and str(e["attempt_id"]) == str(attempt["id"])
+        and str(e["session_id"]) == str(snap.session_id)
+    ]
+    record, call = (
+        await evidence(repo, owner, task, attempt) if attempt else (None, None)
+    )
+    result = await _outcome(repo, task, snap, attempt, record, call)
+    state, actual = result.state, result.actual
+    expected = scope.expected
+    if expected is None:
+        comparison = "none"
+    elif actual is not None:
+        comparison = "matched" if digest(actual) == digest(expected) else "different"
+    else:
+        comparison = "pending" if state in ("queued", "running") else "unavailable"
+    return TrialReceipt(
+        trial_id=scope.trial_id,
+        task_id=task["id"],
+        attempt_id=attempt["id"] if attempt else None,
+        event_id=events[0] if len(events) == 1 else None,
+        created_at=task["created_at"],
+        state=state,
+        source=ProgramTarget(
+            source_id=snap.source.source_id,
+            version=snap.source.version,
+            digest=snap.source.digest,
+        ),
+        entry=contract.entrypoint.kind,
+        environment=contract.environment.version,
+        arguments=snap.arguments,
+        expected=expected,
+        actual=actual,
+        comparison=comparison,
+        amount=record.ledger_amount if record else None,
+        seconds=record.script_usage.seconds if record and record.script_usage else None,
+        currency=snap.quote["currency"],
+        payment=snap.quote["payment"],
+        maximum=snap.quote["maximum"],
+        failure=result.failure,
+        exit_code=result.exit_code,
+        can_stop=state in ("queued", "running") and task["state"] not in TASK_TERMINAL,
+        has_older=older,
+    )
+
+
+async def stop(svc, owner, pin, trial_id, body):
+    repo = svc.repo
+    async with repo.transaction(independent=True):
+        tid, _ = await repo.program_trial(owner, pin, trial_id=trial_id)
+        if not tid:
+            raise NotFound("Trial not found")
+        task = await repo.get_task(tid, owner_actor_id=owner, for_update=True)
+        snap = SourceTask.load(task)
+        if not snap.trial or snap.trial.trial_id != trial_id:
+            raise NotFound("Trial not found")
+        if task["state"] not in TASK_TERMINAL:
+            if str(task["active_attempt_id"]) != str(body.attempt_id):
+                raise StaleStateVersion(
+                    "Check the current trial attempt before stopping"
+                )
+            await Ledger(repo).request_cancel(
+                tid, control="runtime", owner_actor_id=owner
+            )
+    return await history(repo, owner, pin, trial_id=trial_id)

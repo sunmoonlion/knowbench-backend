@@ -18,6 +18,7 @@ from app.infrastructure.workbench.program_controls import PROGRAM_STATE, Program
 from app.infrastructure.workbench.program_drafts import ProgramDrafts
 from app.infrastructure.workbench.program_proposals import ProgramProposals
 from app.infrastructure.workbench.program_selections import ProgramSelections
+from app.infrastructure.workbench.program_trials import ProgramTrials
 
 _EXACT_REVISION = """
     s.owner_actor_id=:owner AND s.source_id=:source_id
@@ -38,6 +39,7 @@ _RECEIPT = """
 class ProgramRepositoryMixin(
     ProgramDrafts,
     ProgramProposals,
+    ProgramTrials,
     ProgramSelections,
     ProgramControls,
     EnvironmentRestrictions,

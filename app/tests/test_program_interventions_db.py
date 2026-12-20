@@ -215,14 +215,14 @@ async def test_queued_before_suspension_does_not_restart_on_reopening(
     async with db() as session:
         service = factory(WorkbenchRepository(session))
         with pytest.raises(NotFound):
-            await preview(service, str(USER), sid, body)
+            await preview(service, str(USER), body)
     await x.send(command(await x.show()))
     async with db() as session:
         repo = WorkbenchRepository(session)
         service = factory(repo)
         await drive_script(service, task)
         assert (await repo.get_task(task))["state"] in ("FAILED", "REJECTED")
-        assert (await preview(service, str(USER), sid, body)).program_epoch == 2
+        assert (await preview(service, str(USER), body)).program_epoch == 2
     assert not executor.calls
     assert len(x.executor.calls) == 1
 

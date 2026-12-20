@@ -1,4 +1,4 @@
-"""Submit and execute owner-confirmed registry revisions in expert sessions."""
+"""Admit isolated samples and execute the exact approved program revision."""
 
 from decimal import Decimal
 from uuid import uuid4
@@ -15,7 +15,11 @@ from app.domain.workbench.capabilities import (
     ScriptNotProvisioned,
     digest,
 )
-from app.domain.workbench.errors import IdempotencyConflict, WorkbenchError
+from app.domain.workbench.errors import (
+    IdempotencyConflict,
+    StaleStateVersion,
+    WorkbenchError,
+)
 from app.domain.workbench.models import HandoverRequest
 from app.domain.workbench.program_execution import (
     admit_program_input,
@@ -24,8 +28,14 @@ from app.domain.workbench.program_execution import (
 )
 from app.domain.workbench.registry_sources import SourceRevision
 from app.domain.workbench.source_tasks import (
-    PACK_SOURCE,
+    PROGRAM_TRIAL,
+    InvalidExpectation,
+    InvalidTrialInput,
     SourceTask,
+    TrialApproval,
+    TrialOffer,
+    TrialScope,
+    TrialUnavailable,
 )
 from app.domain.workbench.states import (
     ATTEMPT_TERMINAL,
@@ -50,99 +60,176 @@ def script_quote(svc):
     return tariff.quote()
 
 
-async def preview(svc, owner, session_id, body):
+async def _trial_sandbox(repo, owner, *, lock=False):
+    sandbox = await repo.current_sandbox(owner, for_update=lock)
+    if not sandbox or sandbox["status"] not in ("ready", "registered"):
+        raise TrialUnavailable("Check the original sandbox before approving a trial")
+    if sandbox["provisioned"]:
+        identity = await repo.get_relay_identity(owner)
+        if not identity or sandbox["relay_user"] != identity["relay_user"]:
+            raise TrialUnavailable("Verify the original sandbox binding")
+    return sandbox
+
+
+async def _plan(svc, owner, body):
+    from app.application.workbench.collaboration_runtime import runtime
+    from app.domain.workbench.tool_schema import schema_validator
+
     repo = svc.repo
-    session = await repo.get_session(str(session_id), owner_actor_id=owner)
-    if session["kind"] != "expert" or not session["project_id"]:
-        raise CapabilityError(
-            "A registered source requires an owned expert project session"
-        )
     source = await resolve(repo, owner, body)
-    if source.kind != "script":
-        raise CapabilityError("Only an active program can start a new source task")
+    if source.kind != "script" or not source.program_contract:
+        raise CapabilityError("Only an active program can start a trial")
     image = await pinned_image(svc, owner, owner, source)
     quote = script_quote(svc)
-    admit_program_input(source, body.arguments, image)
-    if Decimal(quote["maximum"]) > body.budget_limit:
-        raise CapabilityError("The maximum execution cost exceeds the task budget")
-    return SourceTask(
-        owner=owner,
-        session_id=session_id,
-        source=source,
-        program_epoch=await repo.program_epoch(owner, source),
-        program_image=image,
-        arguments=body.arguments,
-        budget_limit=body.budget_limit,
-        quote=quote,
+    try:
+        admit_program_input(source, body.arguments, image)
+    except CapabilityError as exc:
+        raise InvalidTrialInput("Sample does not satisfy the input contract") from exc
+    if body.expected is not None:
+        try:
+            schema_validator(
+                source.program_contract.output_schema, program=True
+            ).validate(body.expected)
+        except JsonSchemaValidationError as exc:
+            raise InvalidExpectation(
+                "Expected values must satisfy the return contract"
+            ) from exc
+    sandbox = await _trial_sandbox(repo, owner, lock=True)
+    epoch = await repo.program_epoch(owner, source)
+    if Decimal(quote["maximum"]) <= 0:
+        raise TrialUnavailable("Check the execution limit before authorizing")
+    definition = runtime.select()
+    basis = digest(
+        [
+            PROGRAM_TRIAL,
+            str(owner),
+            str(body.trial_id),
+            str(sandbox["id"]),
+            str(sandbox["provision_revision"]),
+            definition.definition_id,
+            definition.version,
+            source.model_dump(mode="json"),
+            epoch,
+            image.model_dump(mode="json") if image else None,
+            body.arguments,
+            body.expected,
+            quote,
+        ]
     )
+    offer = TrialOffer(
+        trial_id=body.trial_id,
+        basis=basis,
+        program_epoch=epoch,
+        **{
+            k: quote[k]
+            for k in (
+                "maximum",
+                "maximum_seconds",
+                "per_container_second",
+                "currency",
+                "payment",
+                "environment",
+                "revision",
+            )
+        },
+    )
+    return offer, sandbox, source, image, quote, definition
 
 
-async def submit(svc, owner, session_id, body):
+async def preview(svc, owner, body):
+    async with svc.repo.transaction():
+        offer, *_ = await _plan(svc, owner, body)
+        return offer
+
+
+async def submit(svc, owner, body: TrialApproval):
     repo = svc.repo
-    async with repo.transaction():
-        await repo.get_session(str(session_id), owner_actor_id=owner, for_update=True)
+    operation = str(body.trial_id)
+    async with repo.transaction(independent=True):
+        await repo.lock_program_operation(owner, operation)
         prior = await repo.find_task_by_idempotency(
             tenant="default",
             owner_actor_id=owner,
-            profile_id=PACK_SOURCE,
-            idempotency_key=body.idempotency_key,
+            profile_id=PROGRAM_TRIAL,
+            idempotency_key=operation,
         )
-        if prior is not None:
+        if prior:
             original = SourceTask.load(prior)
             if (
-                str(original.session_id) != str(session_id)
-                or prior["pack_digest"] != body.approval_digest
+                not original.trial
+                or original.trial.basis != body.basis
                 or original.source.source_id != body.source_id
                 or original.source.version != body.version
                 or original.source.digest != body.digest
-                or original.budget_limit != body.budget_limit
                 or digest(original.arguments) != digest(body.arguments)
+                or digest(original.trial.expected) != digest(body.expected)
             ):
-                raise IdempotencyConflict(
-                    "Existing source task differs from the confirmed request"
-                )
-            return {
-                "task_id": str(prior["id"]),
-                "state": prior["state"],
-                "created": False,
-            }
-        snap = await preview(svc, owner, session_id, body)
-        if snap.task_columns()["pack_digest"] != body.approval_digest:
-            raise CapabilityError(
-                "Source, arguments, session or price changed since confirmation"
+                raise IdempotencyConflict("Check the original program trial")
+            return str(prior["id"])
+        try:
+            offer, sandbox, source, image, quote, definition = await _plan(
+                svc, owner, body
             )
-        return await _hand_over_program(repo, owner, snap, body.idempotency_key)
-
-
-async def _hand_over_program(repo, owner, snap, idempotency_key):
-    made = await Ledger(repo).handover(
-        HandoverRequest(
-            idempotency_key=idempotency_key,
-            session_id=str(snap.session_id),
-            profile_id=PACK_SOURCE,
-            original_input=snap.approved_input(),
-            budget_limit=snap.budget_limit,
-            budget_currency=snap.quote["currency"],
-        ),
-        owner_actor_id=owner,
-        snapshot=snap,
-    )
-    if made["created"] and not made.get("queued_behind"):
-        session = await repo.get_session(str(snap.session_id), owner_actor_id=owner)
+        except CapabilityError as exc:
+            # No task exists yet. The browser can safely retain the sample and
+            # request a fresh review instead of searching for a lost receipt.
+            raise StaleStateVersion("Trial terms changed before approval") from exc
+        if offer.basis != body.basis:
+            raise StaleStateVersion("Check the program, sample and price again")
+        sid = await repo.create_session(
+            owner_actor_id=owner,
+            environment_id=None,
+            sandbox_id=str(sandbox["id"]),
+            project_root=None,
+            agent_target=definition.definition_id,
+            kind="chat",
+            origin=PROGRAM_TRIAL,
+        )
+        snap = SourceTask(
+            owner=owner,
+            session_id=sid,
+            source=source,
+            program_epoch=offer.program_epoch,
+            program_image=image,
+            arguments=body.arguments,
+            budget_limit=Decimal(offer.maximum),
+            quote=quote,
+            trial=TrialScope(
+                trial_id=body.trial_id,
+                sandbox=sandbox["id"],
+                revision=sandbox["provision_revision"],
+                expected=body.expected,
+                basis=body.basis,
+            ),
+        )
+        made = await Ledger(repo).handover(
+            HandoverRequest(
+                idempotency_key=operation,
+                session_id=sid,
+                profile_id=PROGRAM_TRIAL,
+                original_input=snap.approved_input(),
+                budget_limit=snap.budget_limit,
+                budget_currency=offer.currency,
+            ),
+            owner_actor_id=owner,
+            snapshot=snap,
+        )
+        if not made["created"]:
+            raise IdempotencyConflict("Trial already exists")
         await repo.enqueue_command(
-            session_id=str(snap.session_id),
-            sandbox_id=str(session["sandbox_id"]),
+            session_id=sid,
+            sandbox_id=str(sandbox["id"]),
             kind="task.drive",
             payload={"task_id": made["task_id"]},
         )
-    return made
+        return made["task_id"]
 
 
-async def active_source(svc, owner, task):
+async def _active_trial(svc, owner, task):
     repo = svc.repo
     snap = SourceTask.load(task)
-    if snap.source.kind != "script" or snap.source.program_contract is None:
-        raise CapabilityError("Source has no active program contract")
+    if snap.trial is None:
+        raise CapabilityError("Retired direct tasks cannot start a program")
     session = await repo.get_session(str(snap.session_id), owner_actor_id=owner)
     if (
         str(snap.owner) != owner
@@ -153,6 +240,14 @@ async def active_source(svc, owner, task):
         or digest(task["original_input"]["input"]) != digest(snap.approved_input())
     ):
         raise CapabilityError("Registered source task approval is no longer active")
+    sandbox = await _trial_sandbox(repo, owner)
+    if (
+        session["origin"] != PROGRAM_TRIAL
+        or str(session["sandbox_id"]) != str(snap.trial.sandbox)
+        or str(sandbox["provision_revision"]) != str(snap.trial.revision)
+        or str(sandbox["id"]) != str(snap.trial.sandbox)
+    ):
+        raise CapabilityError("The trial sandbox changed")
     source = await resolve(repo, owner, snap.source)
     if await repo.program_epoch(owner, source) != snap.program_epoch:
         raise CapabilityError("The confirmed program was suspended")
@@ -162,7 +257,7 @@ async def active_source(svc, owner, task):
         snap.source.model_dump(mode="json")
     ):
         raise CapabilityError("Registered source metadata changed")
-    return snap
+    return snap, snap.trial
 
 
 async def check_script_call(svc, owner, call):
@@ -171,7 +266,7 @@ async def check_script_call(svc, owner, call):
         str(call["task_id"]), owner_actor_id=owner, for_update=True
     )
     attempt = await repo.get_attempt(str(call["attempt_id"]), for_update=True)
-    snap = await active_source(svc, owner, task)
+    snap, _ = await _active_trial(svc, owner, task)
     if (
         not snap.matches_script_call(task, call)
         or str(attempt["task_id"]) != str(task["id"])
@@ -254,7 +349,7 @@ async def drive_script(svc, task_id):
         if task["state"] == TaskState.RECEIVED:
             await ledger.transition(task_id, TaskState.VALIDATING)
         try:
-            snap = await active_source(svc, owner, task)
+            snap, trial = await _active_trial(svc, owner, task)
             if script_quote(svc) != snap.quote:
                 raise CapabilityError(
                     "Script executor or quote changed before dispatch"
@@ -277,7 +372,10 @@ async def drive_script(svc, task_id):
             ai_role=NO_AI,
             step_id="direct",
             step_version=snap.source.digest.removeprefix("sha256:"),
-            meta={"capability_call_id": cid},
+            meta={
+                "capability_call_id": cid,
+                "program_trial_id": str(trial.trial_id),
+            },
         )
         aid = opened["attempt_id"]
         await ledger.attempt_transition(aid, AttemptState.RUNNING)
@@ -291,7 +389,7 @@ async def drive_script(svc, task_id):
                 attempt_id=aid,
                 kind="tool",
                 origin="managed",
-                call_key=PACK_SOURCE + ":" + task_id,
+                call_key=snap.origin + ":" + task_id,
                 registration_id=str(snap.source.source_id),
                 registration_digest=snap.source.digest,
                 digest=digest([task_id, intent]),

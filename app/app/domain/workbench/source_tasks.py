@@ -1,39 +1,108 @@
-"""Owner-approved, immutable workbench tasks for standalone source revisions."""
+"""Isolated sample approvals and immutable program execution records."""
 
 from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import Field, ValidationError, field_validator
+from pydantic import AwareDatetime, Field, ValidationError, field_validator
 
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.formal_method_execution_generated import (
     bounded_json,
 )
-from app.domain.workbench.formal_method_generated import Digest, Strict
+from app.domain.workbench.formal_method_generated import Strict
+from app.domain.workbench.program_controls import ProgramTarget
 from app.domain.workbench.registry_sources import RegisteredSource
 from app.domain.workbench.script_contract_generated import ProgramImage
+from app.domain.workbench.tool_schema import check_contract_document
 
 PACK_SOURCE = "registry-source"
+PROGRAM_TRIAL = "program-trial"
+PROGRAM_TASKS = (PACK_SOURCE, PROGRAM_TRIAL)
 
 
-class SourceTaskInput(Strict):
-    source_id: UUID
-    version: int = Field(ge=1, le=2147483647, strict=True)
-    digest: Digest
+class TrialUnavailable(CapabilityError):
+    code = "program_trial_unavailable"
+
+
+class InvalidExpectation(CapabilityError):
+    code = "program_trial_expected_invalid"
+
+
+class InvalidTrialInput(CapabilityError):
+    code = "program_trial_input_invalid"
+
+
+class TrialSample(ProgramTarget):
+    trial_id: UUID
     arguments: dict[str, Any]
-    budget_limit: Decimal = Field(gt=0, max_digits=12, decimal_places=6)
+    expected: dict[str, Any] | None = None
 
-    @field_validator("arguments")
+    @field_validator("arguments", "expected")
     @classmethod
-    def bounded_arguments(cls, value):
-        bounded_json(value)
+    def bounded_sample(cls, value):
+        if value is not None:
+            bounded_json(value)
+            check_contract_document(value)
         return value
 
 
-class SourceTaskConfirmation(SourceTaskInput):
-    approval_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
-    idempotency_key: str = Field(min_length=8, max_length=128)
+class TrialApproval(TrialSample):
+    basis: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class TrialScope(Strict):
+    trial_id: UUID
+    sandbox: UUID
+    revision: UUID
+    expected: dict[str, Any] | None
+    basis: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class TrialOffer(Strict):
+    trial_id: UUID
+    basis: str
+    maximum: str
+    maximum_seconds: int
+    per_container_second: str
+    currency: Literal["CNY"]
+    payment: Literal["budget", "simulation"]
+    environment: str
+    revision: int
+    program_epoch: int
+
+
+class TrialStop(Strict):
+    attempt_id: UUID | None
+
+
+class TrialReceipt(Strict):
+    trial_id: UUID
+    task_id: UUID
+    attempt_id: UUID | None
+    event_id: UUID | None
+    created_at: AwareDatetime
+    state: Literal[
+        "queued", "running", "stopping", "stopped", "succeeded", "failed", "unknown"
+    ]
+    source: ProgramTarget
+    entry: Literal["script_file", "cli", "function"]
+    environment: str
+    arguments: dict[str, Any]
+    expected: dict[str, Any] | None
+    actual: dict[str, Any] | None
+    comparison: Literal["none", "pending", "matched", "different", "unavailable"]
+    amount: str | None
+    seconds: str | None
+    currency: Literal["CNY"]
+    payment: Literal["budget", "simulation"]
+    maximum: str
+    failure: (
+        Literal["authority", "execution", "delivery", "timeout", "unconfirmed"] | None
+    )
+    exit_code: int | None
+    can_stop: bool
+    has_older: bool
 
 
 class SourceTask(Strict):
@@ -52,6 +121,13 @@ class SourceTask(Strict):
     quote: dict[str, Any]
     owner: UUID
     session_id: UUID
+    trial: TrialScope | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @property
+    def origin(self):
+        return PROGRAM_TRIAL if self.trial else PACK_SOURCE
 
     @property
     def version(self):
@@ -94,7 +170,7 @@ class SourceTask(Strict):
     def task_columns(self):
         document = self.model_dump(mode="json")
         return {
-            "pack_source": PACK_SOURCE,
+            "pack_source": self.origin,
             "pack_snapshot": document,
             "pack_digest": digest(document),
         }
@@ -102,7 +178,7 @@ class SourceTask(Strict):
     @classmethod
     def load(cls, task):
         if (
-            task["pack_source"] != PACK_SOURCE
+            task["pack_source"] not in PROGRAM_TASKS
             or digest(task["pack_snapshot"]) != task["pack_digest"]
         ):
             raise CapabilityError("Registered source task snapshot changed")
@@ -110,6 +186,16 @@ class SourceTask(Strict):
             snap = cls.model_validate(task["pack_snapshot"])
         except ValidationError as exc:
             raise CapabilityError("Invalid registered source task") from exc
+        if task["pack_source"] != snap.origin or (
+            snap.trial
+            and (
+                task.get("profile_id") != PROGRAM_TRIAL
+                or task.get("idempotency_key") != str(snap.trial.trial_id)
+                or snap.source.kind != "script"
+                or snap.source.program_contract is None
+            )
+        ):
+            raise CapabilityError("Invalid program trial identity")
         if str(snap.owner) != str(task["owner_actor_id"]) or str(
             snap.session_id
         ) != str(task["session_id"]):

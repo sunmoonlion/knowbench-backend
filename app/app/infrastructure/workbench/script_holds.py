@@ -22,7 +22,7 @@ async def request_hold(db, reference, quote):
                    WHERE k.task_id=t.id OR k.session_id=s.id)
                OR EXISTS(SELECT FROM workbench_projects p
                    WHERE p.id=s.project_id AND p.purpose='knowlab-test')) AS trial,
-            s.kind
+            s.kind,t.pack_source='program-trial' AS program_trial
       FROM workbench_calls c
       JOIN workbench_tasks t ON t.id=c.task_id AND t.owner_actor_id=c.owner_actor_id
       JOIN workbench_sessions s ON s.id=c.session_id AND s.owner_actor_id=t.owner_actor_id
@@ -44,7 +44,11 @@ async def request_hold(db, reference, quote):
         task=src.task,
         attempt=src.attempt_id,
         application="knowlab" if src.trial else "knowbench",
-        scene="trial" if src.trial else "expert" if src.kind == "expert" else "work",
+        scene="trial"
+        if src.trial or src.program_trial
+        else "expert"
+        if src.kind == "expert"
+        else "work",
         currency=quote["currency"],
         maximum=format(Decimal(quote["maximum"]), "f"),
         rate=format(Decimal(quote["per_container_second"]), "f"),

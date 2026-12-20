@@ -45,10 +45,16 @@ from app.infrastructure.external.relationship import staff_conflict
 from app.infrastructure.workbench.issue_approvals import check_reported_approvals
 from app.infrastructure.workbench.issue_programs import check_reported_program
 from app.infrastructure.workbench.issue_step import step_number
-from app.infrastructure.workbench.owner_visibility import hidden_session, hidden_task
+from app.infrastructure.workbench.owner_visibility import (
+    hidden_session,
+    hidden_task,
+    program_trial_scope,
+)
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
 ROLE = "knowbench.runtime"
+_REPORTABLE = f"""((NOT {hidden_session("s")} AND NOT {hidden_task("t")})
+    OR {program_trial_scope("t", "s")})"""
 # Link by original owner AND task. A subsequent reassignment of the underlying
 # work must never silently transfer an issue or disclose a different user's data.
 BINDING = f"""
@@ -56,7 +62,7 @@ BINDING = f"""
         EXISTS (SELECT 1 FROM workbench_tasks t JOIN workbench_sessions s
                 ON s.id=t.session_id AND s.owner_actor_id=i.owner_id
                 WHERE t.id=i.task_id AND t.owner_actor_id=i.owner_id
-                AND NOT {hidden_session("s")} AND NOT {hidden_task("t")} AND s.archived_at IS NULL
+                AND {_REPORTABLE} AND s.archived_at IS NULL
                 AND (s.project_id IS NULL OR EXISTS (SELECT FROM workbench_projects p
                     WHERE p.id=s.project_id AND p.owner_actor_id=i.owner_id)))
         OR (i.location_kind='project' AND EXISTS (
@@ -106,7 +112,7 @@ async def _task(db, owner, task):
         SELECT t.state,t.state_version,t.active_attempt_id,t.current_step,t.updated_at,t.active_interaction_id,s.agent_target
         FROM workbench_tasks t JOIN workbench_sessions s ON s.id=t.session_id
         WHERE t.owner_actor_id=:owner AND s.owner_actor_id=:owner AND t.id=:task
-          AND NOT {hidden_session("s")} AND NOT {hidden_task("t")} AND s.archived_at IS NULL
+          AND {_REPORTABLE} AND s.archived_at IS NULL
           AND (s.project_id IS NULL OR EXISTS(SELECT FROM workbench_projects p
               WHERE p.id=s.project_id AND p.owner_actor_id=:owner))
     """,

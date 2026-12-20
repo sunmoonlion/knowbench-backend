@@ -138,7 +138,7 @@ async def affected_records(session, targets, values):
 class ProgramControls:
     session: AsyncSession
 
-    async def lock_program_request(self, owner, target):
+    async def lock_program_environment_request(self, owner, target):
         # Same order as the review desk. Wait for its decision before
         # recomputing the impact of withdrawal under the source lock.
         await self.session.execute(

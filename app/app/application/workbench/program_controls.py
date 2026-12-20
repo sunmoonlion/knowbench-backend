@@ -210,7 +210,7 @@ async def change(svc, owner, command: ProgramChange):
             return saved
         await repo.lock_direct_source(owner, target.source_id)
         if command.action == "withdraw":
-            await repo.lock_program_request(owner, target)
+            await repo.lock_program_environment_request(owner, target)
         view, row = await review_version(repo, owner, target, lock=True)
         _check(view, command)
         if image and image != await _resume_image(svc, owner, target, row):

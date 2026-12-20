@@ -4,7 +4,11 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
-from app.infrastructure.workbench.owner_visibility import hidden_session, hidden_task
+from app.infrastructure.workbench.owner_visibility import (
+    hidden_session,
+    hidden_task,
+    program_trial_scope,
+)
 
 _USAGE = """WITH source_rows AS (
     SELECT c.id AS record_id,c.session_id,c.task_id,c.attempt_id,c.created_at AS at,
@@ -24,11 +28,13 @@ _USAGE = """WITH source_rows AS (
            jsonb_build_object('source',t.pack_snapshot->'source'),'registered',NULL,
            t.state,NULL,NULL,NULL,NULL,NULL
     FROM workbench_tasks t
-    WHERE t.pack_source='registry-source' AND t.owner_actor_id=:owner
+    WHERE t.pack_source IN ('registry-source','program-trial') AND t.owner_actor_id=:owner
       AND NOT EXISTS(SELECT FROM workbench_calls c WHERE c.task_id=t.id AND c.kind='tool'
                      AND c.owner_actor_id=t.owner_actor_id AND c.detail->>'execution_kind'='registry_script')
 ), scoped AS (
-    SELECT r.*,s.kind scene,s.project_id,s.environment_id,t.profile_id,t.state AS task_state,
+    SELECT r.*,CASE WHEN t.pack_source='program-trial' THEN 'trial' ELSE s.kind END scene,
+           CASE WHEN t.pack_source='program-trial' THEN t.idempotency_key END trial_id,
+           s.project_id,s.environment_id,t.profile_id,t.state AS task_state,
            t.cancel_requested_at,t.budget->>'currency' AS task_currency,a.step_id,a.role,a.model,
            i.status AS question,i.expires_at AS question_until,
            COALESCE(d#>'{{formal_method,reference}}',d#>'{{formal_host,reference}}',d#>'{{frozen,reference}}') AS reference,
@@ -41,7 +47,8 @@ _USAGE = """WITH source_rows AS (
     LEFT JOIN workbench_tasks t ON t.id=r.task_id AND t.session_id=s.id AND t.owner_actor_id=:owner
     LEFT JOIN workbench_attempts a ON a.id=r.attempt_id AND a.task_id=t.id AND a.session_id=s.id
     LEFT JOIN workbench_interactions i ON i.id=r.interaction_id AND i.session_id=s.id
-    WHERE NOT {test_session} AND (r.task_id IS NULL OR (t.id IS NOT NULL AND NOT {test_task}))
+    WHERE ((NOT {test_session} AND (r.task_id IS NULL OR (t.id IS NOT NULL AND NOT {test_task})))
+           OR ({program_trial} AND (r.origin='registered' OR r.d->>'execution_kind'='registry_script')))
         AND (r.attempt_id IS NULL OR a.id IS NOT NULL)
         AND (s.project_id IS NULL OR EXISTS(SELECT FROM workbench_projects p
              WHERE p.id=s.project_id AND p.owner_actor_id=:owner AND p.purpose<>'knowlab-test'))
@@ -98,7 +105,11 @@ _USAGE = """WITH source_rows AS (
 
 def _evidence():
 
-    return _USAGE.format(test_task=hidden_task("t"), test_session=hidden_session("s"))
+    return _USAGE.format(
+        test_task=hidden_task("t"),
+        test_session=hidden_session("s"),
+        program_trial=program_trial_scope("t", "s"),
+    )
 
 
 def _conditions(filters, args):

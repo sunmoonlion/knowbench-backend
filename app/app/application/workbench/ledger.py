@@ -60,7 +60,7 @@ from app.domain.workbench.projects import (
     workspace_allowed,
 )
 from app.domain.workbench.scheduling import ProjectLane, lane_of
-from app.domain.workbench.source_tasks import PACK_SOURCE, SourceTask
+from app.domain.workbench.source_tasks import PROGRAM_TASKS, PROGRAM_TRIAL, SourceTask
 from app.domain.workbench.states import (
     ATTEMPT_TERMINAL,
     PLATFORM_FAILURE,
@@ -308,10 +308,12 @@ class Ledger:
                     "state": prior["state"],
                     "created": False,
                 }
-            if req.profile_id == PACK_SOURCE or isinstance(snapshot, SourceTask):
+            if req.profile_id in PROGRAM_TASKS or isinstance(snapshot, SourceTask):
                 if (
                     not isinstance(snapshot, SourceTask)
-                    or req.profile_id != PACK_SOURCE
+                    or req.profile_id != PROGRAM_TRIAL
+                    or snapshot.trial is None
+                    or req.idempotency_key != str(snapshot.trial.trial_id)
                     or snapshot.source.kind != "script"
                     or snapshot.source.program_contract is None
                     or str(snapshot.owner) != owner_actor_id
@@ -328,8 +330,24 @@ class Ledger:
             session = await self.repo.get_session(
                 req.session_id, owner_actor_id=owner_actor_id, for_update=True
             )
-            bounded = isinstance(snapshot, BoundedTurn)
-            if bounded and (
+            bounded = isinstance(snapshot, (BoundedTurn, SourceTask))
+            if isinstance(snapshot, SourceTask) and (
+                session.get("origin") != PROGRAM_TRIAL
+                or not snapshot.trial
+                or str(session["sandbox_id"]) != str(snapshot.trial.sandbox)
+                or snapshot.budget_limit != Decimal(snapshot.quote["maximum"])
+                or req.client_context
+                or req.attachments
+                or pins
+                or resolution
+                or continuation_of
+                or revision_of
+                or task_requirements
+            ):
+                raise ConversationChangeRefused(
+                    "Program trial authority does not match"
+                )
+            if isinstance(snapshot, BoundedTurn) and (
                 session.get("origin") != snapshot.origin
                 or str(snapshot.owner) != owner_actor_id
                 or str(snapshot.sandbox) != str(session["sandbox_id"])

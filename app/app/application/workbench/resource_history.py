@@ -278,6 +278,7 @@ async def detail(repo, owner, record_id):
             preview = ConnectorApproval.model_validate(raw)
     return UsageDetail(
         **_item(row),
+        trial_id=row.get("trial_id"),
         skill_read_id=row["skill_read_id"],
         approval=preview,
         read_withdrawn=bool(row["revoked"]),

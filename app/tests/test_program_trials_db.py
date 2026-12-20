@@ -1,0 +1,266 @@
+"""Sample approvals survive lost replies without exposing task internals."""
+
+import asyncio
+from uuid import uuid4
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import text
+from test_formal_method_use_routes_db import application
+from test_registry_source_tasks_db import setup
+from test_workbench_ledger_db import OTHER, OWNER
+from test_workbench_ledger_db import db as db
+from test_workbench_routes import principal
+
+from app.application.workbench.source_tasks import drive_script
+from app.domain.workbench.errors import NotFound
+from app.infrastructure.workbench.repository import WorkbenchRepository
+from app.interfaces.http.middleware import auth
+
+PATH = "/api/workbench/method-skill-center/program-trials"
+
+
+async def review(web, body):
+    quote = await web.post(PATH + "/review", json=body)
+    assert quote.status_code == 200, quote.text
+    assert "no-store" in quote.headers["cache-control"]
+    assert "relay_user" not in quote.text and "provisioner_url" not in quote.text
+    return dict(body, basis=quote.json()["basis"])
+
+
+async def test_concurrent_trial_recovery_and_owner_scope(db):
+    sid, req, service, executor = await setup(db, "script")
+    app = application(db, service)
+    pin = req.model_dump(mode="json", include={"source_id", "version", "digest"})
+    sample = dict(req.model_dump(mode="json"), expected={"receipt": "unseen"})
+    async with AsyncClient(
+        transport=ASGITransport(app), base_url="http://testserver"
+    ) as web:
+        assert (await web.get(PATH, params=pin)).json() is None
+        bad = await web.post(
+            PATH + "/review", json=dict(sample, expected={"receipt": True})
+        )
+        assert (
+            bad.status_code >= 400
+            and bad.json()["code"] == "program_trial_expected_invalid"
+        )
+        body = await review(web, sample)
+        change = dict(body, expected={"receipt": "office"})
+        assert (await web.post(PATH, json=change)).status_code == 409
+        assert (await web.get(PATH, params=pin)).json() is None
+        first, duplicate = await asyncio.gather(
+            *(web.post(PATH, json=body) for _ in range(2))
+        )
+        assert first.status_code == duplicate.status_code == 200, (
+            first.text,
+            duplicate.text,
+        )
+        assert first.json() == duplicate.json()
+        queued = first.json()
+        assert queued["state"] == "queued" and queued["comparison"] == "pending"
+        assert (await web.post(PATH, json=change)).status_code == 409
+        tid = queued["task_id"]
+        key = dict(pin, trial_id=body["trial_id"])
+        async with db() as s:
+            repo = WorkbenchRepository(s)
+            task = await repo.get_task(tid)
+            assert task["session_id"] != sid and task["project_id"] is None
+            assert task["environment_id"] is None and task["thread_id"] is None
+            assert (await repo.get_session(sid))["active_task_id"] is None
+            assert (
+                await s.scalar(
+                    text(
+                        "SELECT count(*) FROM workbench_sessions WHERE origin='program-trial'"
+                    )
+                )
+                == 1
+            )
+            view = WorkbenchRepository(s, browser_view=True)
+            with pytest.raises(NotFound):
+                await view.get_task(tid, owner_actor_id=OWNER)
+            with pytest.raises(NotFound):
+                await view.get_session(str(task["session_id"]), owner_actor_id=OWNER)
+            await drive_script(service(repo), tid)
+        active = (await web.get(PATH, params=key)).json()
+        assert (
+            active["state"] == "running" and active["attempt_id"] and active["event_id"]
+        )
+        stop = PATH + "/" + body["trial_id"] + "/stop"
+        assert (
+            await web.post(stop, params=pin, json={"attempt_id": None})
+        ).status_code == 409
+        assert (await web.get(PATH, params=dict(key, version=2))).status_code == 404
+        assert (
+            await web.get(PATH, params=dict(key, before=body["trial_id"]))
+        ).status_code == 422
+        app.dependency_overrides[auth.get_web_current_user] = lambda: principal(OTHER)
+        assert (await web.get(PATH, params=pin)).json() is None
+        assert (await web.get(PATH, params=key)).status_code == 404
+        assert (
+            await web.post(stop, params=pin, json={"attempt_id": active["attempt_id"]})
+        ).status_code == 404
+        app.dependency_overrides[auth.get_web_current_user] = lambda: principal(OWNER)
+        later = await review(
+            web,
+            dict(
+                sample,
+                trial_id=str(uuid4()),
+                arguments={"to": "changed"},
+                expected=None,
+            ),
+        )
+        newer = (await web.post(PATH, json=later)).json()
+        assert newer["has_older"] and newer["comparison"] == "none"
+        cancel = PATH + "/" + later["trial_id"] + "/stop"
+        for _ in range(2):
+            stopped = await web.post(cancel, params=pin, json={"attempt_id": None})
+            assert (
+                stopped.status_code == 200 and stopped.json()["state"] == "stopped"
+            ), stopped.text
+        async with db() as s:
+            svc = service(WorkbenchRepository(s))
+            await drive_script(svc, newer["task_id"])
+            await svc.reconcile_scripts()
+            await drive_script(svc, tid)
+            assert len(await svc.repo.list_task_calls(OWNER, tid)) == 1
+        assert (await web.get(PATH, params=pin)).json() == stopped.json()
+        old = await web.get(PATH, params=dict(pin, before=later["trial_id"]))
+        assert old.status_code == 200 and "no-store" in old.headers["cache-control"]
+        assert (
+            old.json()
+            == (await web.get(PATH, params=key)).json()
+            == (await web.post(PATH, json=body)).json()
+        )
+        assert not old.json()["has_older"] and not old.json()["can_stop"]
+        assert (
+            old.json()["state"] == "succeeded"
+            and old.json()["comparison"] == "different"
+        )
+        assert (
+            old.json()["actual"] == {"receipt": "office"}
+            and old.json()["expected"] == sample["expected"]
+        )
+        assert old.json()["seconds"] == "4" and old.json()["amount"] == "0.040000"
+        assert old.json()["exit_code"] == 0 and not any(
+            x in old.text for x in ("diagnostic", "print(1)", "data_base64")
+        )
+        assert (
+            await web.get(PATH, params=dict(pin, before=body["trial_id"]))
+        ).json() is None
+        assert (
+            await web.get(PATH, params=dict(pin, before=str(uuid4())))
+        ).status_code == 404
+        assert len(executor.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("expected", "comparison"), [(None, "none"), ({"receipt": "office"}, "matched")]
+)
+async def test_trial_reports_only_verified_outputs(db, expected, comparison):
+    _, req, service, executor = await setup(db, "script")
+    sample = dict(req.model_dump(mode="json"), expected=expected)
+    app = application(db, service)
+    async with AsyncClient(
+        transport=ASGITransport(app), base_url="http://testserver"
+    ) as web:
+        body = await review(web, sample)
+        accepted = (await web.post(PATH, json=body)).json()
+        tid = accepted["task_id"]
+        async with db() as s:
+            svc = service(WorkbenchRepository(s))
+            await drive_script(svc, tid)
+            await svc.reconcile_scripts()
+            await drive_script(svc, tid)
+        key = dict(accepted["source"], trial_id=accepted["trial_id"])
+        result = (await web.get(PATH, params=key)).json()
+        assert result["state"] == "succeeded" and result["comparison"] == comparison
+        assert result["actual"] == {"receipt": "office"} and len(executor.calls) == 1
+        async with db() as s:
+            async with s.begin():
+                await s.execute(
+                    text(
+                        "UPDATE workbench_artifacts SET content='{}' WHERE task_id=:tid"
+                    ),
+                    dict(tid=tid),
+                )
+        unclear = (await web.get(PATH, params=key)).json()
+        assert unclear["state"] == "unknown" and unclear["actual"] is None
+        assert unclear["comparison"] == ("unavailable" if expected else "none")
+        assert len(executor.calls) == 1
+
+
+async def test_stop_stays_pending_until_original_meter_and_cannot_publish_late_result(
+    db,
+):
+    from unittest.mock import AsyncMock
+
+    _, req, service, executor = await setup(db, "script")
+    app = application(db, service)
+    async with AsyncClient(
+        transport=ASGITransport(app), base_url="http://testserver"
+    ) as web:
+        sample = dict(req.model_dump(mode="json"), expected={"receipt": "office"})
+        body = await review(web, sample)
+        accepted = (await web.post(PATH, json=body)).json()
+        tid = accepted["task_id"]
+        pin = accepted["source"]
+        key = dict(pin, trial_id=accepted["trial_id"])
+        async with db() as s:
+            await drive_script(service(WorkbenchRepository(s)), tid)
+        [call] = executor.calls
+        saved = executor.receipts[call]
+        executor.receipts[call] = {"state": "running"}
+        executor.stop_metered = AsyncMock()
+        active = (await web.get(PATH, params=key)).json()
+        stop = PATH + "/" + body["trial_id"] + "/stop"
+        for _ in range(2):
+            interrupted = await web.post(
+                stop, params=pin, json={"attempt_id": active["attempt_id"]}
+            )
+            assert interrupted.status_code == 200, interrupted.text
+            assert interrupted.json()["state"] == "stopping"
+            assert (
+                interrupted.json()["amount"] is None
+                and not interrupted.json()["can_stop"]
+            )
+        async with db() as s:
+            await service(WorkbenchRepository(s)).reconcile_scripts()
+        executor.stop_metered.assert_awaited_once_with(OWNER, call)
+        assert (await web.get(PATH, params=key)).json()["state"] == "stopping"
+        executor.receipts[call] = saved
+        async with db() as s:
+            svc = service(WorkbenchRepository(s))
+            await svc.reconcile_scripts()
+            await drive_script(svc, tid)
+        old = (await web.get(PATH, params=key)).json()
+        assert old["state"] == "stopped" and old["actual"] is None
+        assert old["amount"] == "0.040000" and old["comparison"] == "unavailable"
+        assert executor.calls == [call]
+
+
+async def test_lost_sandbox_is_rejected_before_confirmation_and_never_delivered(db):
+    _, req, service, executor = await setup(db, "script")
+    app = application(db, service)
+    async with AsyncClient(
+        transport=ASGITransport(app), base_url="http://testserver"
+    ) as web:
+        body = await review(web, req.model_dump(mode="json"))
+        async with db() as s, s.begin():
+            await s.execute(
+                text(
+                    "UPDATE workbench_sandboxes SET status='deleted' WHERE owner_actor_id=:owner"
+                ),
+                dict(owner=OWNER),
+            )
+        refused = await web.post(PATH, json=body)
+        assert (
+            refused.status_code == 409
+            and refused.json()["code"] == "stale_state_version"
+        )
+        async with db() as s:
+            assert not await s.scalar(
+                text(
+                    "SELECT count(*) FROM workbench_sessions WHERE origin='program-trial'"
+                )
+            )
+        assert not executor.calls

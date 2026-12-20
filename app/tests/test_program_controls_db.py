@@ -15,10 +15,9 @@ from test_workbench_ledger_db import db as db
 
 from app.application.workbench import program_controls as controls
 from app.application.workbench.source_tasks import drive_script, preview, submit
-from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
 from app.domain.workbench.program_controls import ProgramTarget
-from app.domain.workbench.source_tasks import SourceTaskConfirmation
+from app.domain.workbench.source_tasks import TrialApproval
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
 
@@ -60,12 +59,9 @@ async def test_disable_resume_never_reauthorizes_queued_or_previously_previewed_
     async with db() as session:
         repo = WorkbenchRepository(session)
         svc = service(repo)
-        draft = await preview(svc, OWNER, sid, req)
-        old = SourceTaskConfirmation(
-            **req.model_dump(),
-            approval_digest=draft.task_columns()["pack_digest"],
-            idempotency_key="obsolete-approval",
-        )
+        sample = req.model_copy(update={"trial_id": uuid4()})
+        draft = await preview(svc, OWNER, sample)
+        old = TrialApproval(**sample.model_dump(), basis=draft.basis)
         stale = await command_for(repo, OWNER, pin, "disable")
         tid = await confirm(svc, sid, req)
         with pytest.raises(StaleStateVersion):
@@ -78,7 +74,7 @@ async def test_disable_resume_never_reauthorizes_queued_or_previously_previewed_
         assert saved.state == "disabled" and saved.revision == 1
         assert not await repo.direct_registrations(OWNER)
         with pytest.raises(NotFound):
-            await preview(svc, OWNER, sid, req)
+            await preview(svc, OWNER, req)
         resume = await command_for(repo, OWNER, pin, "resume")
         offers = AsyncMock(return_value=False)
         monkeypatch.setattr(executor, "offers", offers, raising=False)
@@ -98,13 +94,13 @@ async def test_disable_resume_never_reauthorizes_queued_or_previously_previewed_
             == restored
         )
         assert not (await controls.preview(repo, OWNER, pin)).unread
-        with pytest.raises(CapabilityError):
-            await submit(svc, OWNER, sid, old)
+        with pytest.raises(StaleStateVersion):
+            await submit(svc, OWNER, old)
         await drive_script(svc, tid)
         task = await repo.get_task(tid)
         assert task["state"] in ("FAILED", "REJECTED")
         assert executor.calls == []
-        assert (await preview(svc, OWNER, sid, req)).program_epoch == 2
+        assert (await preview(svc, OWNER, req)).program_epoch == 2
 
 
 async def test_concurrent_decisions_serialize_and_receipts_survive_later_decisions(db):

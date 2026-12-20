@@ -9,7 +9,7 @@ from app.application.workbench.ledger import Ledger
 from app.domain.workbench.models import HandoverRequest
 
 
-async def accepted_instruction(repo, snap, key):
+async def accepted_source(repo, snap, key):
     """Install a pre-retirement snapshot only in the disposable test database."""
     columns = snap.task_columns()
     req = HandoverRequest(
@@ -43,6 +43,7 @@ async def accepted_instruction(repo, snap, key):
                 "task": task["task_id"],
             },
         )
+        return task["task_id"]
 
 
 async def instruction_row(repo, owner, source_id, version, name, content):

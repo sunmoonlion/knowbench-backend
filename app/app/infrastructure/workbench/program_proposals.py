@@ -9,7 +9,7 @@ from app.domain.workbench.errors import IdempotencyConflict, NotFound
 class ProgramProposals:
     session: AsyncSession
 
-    async def lock_program_request(self, owner, operation):
+    async def lock_program_operation(self, owner, operation):
         await self.session.execute(
             text("SELECT pg_advisory_xact_lock(hashtextextended(:key,147))"),
             dict(key=f"{owner}:{operation}"),

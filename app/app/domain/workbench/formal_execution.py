@@ -33,9 +33,9 @@ from app.domain.workbench.ordinary_expert import (
     ConsumerMethod,
     ConsumerPlan,
 )
-from app.domain.workbench.source_tasks import PACK_SOURCE
+from app.domain.workbench.source_tasks import PROGRAM_TASKS
 
-DIRECT_TASK_SOURCES = (PACK_SOURCE, *BOUNDED_TURNS)
+DIRECT_TASK_SOURCES = (*PROGRAM_TASKS, *BOUNDED_TURNS)
 FORMAL_RUNTIME = "knowlab/formal-method-execution/v1"
 FORMAL_SOURCE = "formal-test"
 

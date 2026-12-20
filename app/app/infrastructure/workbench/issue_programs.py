@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID
 
+from sqlalchemy import text
+
 from app.application.dto.runtime_issue import ProgramCheck, ReportedProgram
 from app.application.workbench import program_interventions
 from app.application.workbench.formal_methods import FormalMethods
@@ -24,6 +26,7 @@ from app.domain.workbench.script_contract_generated import (
     ResolvedScriptEnvironment,
     program_baseline,
 )
+from app.infrastructure.workbench.owner_visibility import program_trial_scope
 from app.infrastructure.workbench.repository import WorkbenchRepository
 from core.config import get_settings
 
@@ -75,8 +78,20 @@ def _outcome(status, result, fingerprint):
     return "unverified", None
 
 
+async def evidence_repository(db, actor, task_id):
+    """Limit internal session access to an owner's program trial being reported."""
+    trial = task_id and await db.scalar(
+        text(f"""
+        SELECT 1 FROM workbench_tasks t JOIN workbench_sessions s ON s.id=t.session_id
+        WHERE t.owner_actor_id=:actor AND t.id=:tid AND {program_trial_scope("t", "s")}
+        """),
+        dict(actor=actor, tid=task_id),
+    )
+    return WorkbenchRepository(db, browser_view=not trial)
+
+
 async def observe_program(db, actor, task_id, attempt_id, *, expected_status=None):
-    repo = WorkbenchRepository(db, browser_view=True)
+    repo = await evidence_repository(db, actor, task_id)
     args = str(actor), str(task_id), str(attempt_id)
     call = await repo.attempt_operation(*args)
     if (

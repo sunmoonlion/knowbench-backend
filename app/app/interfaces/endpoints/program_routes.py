@@ -10,6 +10,8 @@ from app.application.workbench import (
     program_controls,
     program_drafts,
     program_environment_requests,
+    program_trials,
+    source_tasks,
 )
 from app.domain.security import Principal
 from app.domain.workbench.errors import WorkbenchError
@@ -46,7 +48,13 @@ from app.domain.workbench.registry_sources import (
     SelectEnvironment,
     SourceRevision,
 )
-from app.domain.workbench.source_tasks import SourceTaskConfirmation, SourceTaskInput
+from app.domain.workbench.source_tasks import (
+    TrialApproval,
+    TrialOffer,
+    TrialReceipt,
+    TrialSample,
+    TrialStop,
+)
 from app.interfaces.endpoints.capability_dependencies import (
     method_read_service,
     service,
@@ -392,40 +400,87 @@ async def select_program_environment(
         raise _http(exc) from exc
 
 
-@router.post(
-    "/workbench/sessions/{session_id}/method-skill-center/source-tasks/preview"
-)
-async def preview_source_task(
-    session_id: UUID,
-    body: SourceTaskInput,
-    user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
-):
-    from app.application.workbench.source_tasks import preview
+_TRIALS = "/workbench/method-skill-center/program-trials"
 
+
+def _trial_version(
+    source_id: UUID,
+    version: int = Query(ge=1, le=2147483647),
+    digest: str = Query(pattern=r"^sha256:[a-f0-9]{64}$"),
+):
+    return ProgramTarget(source_id=source_id, version=version, digest=digest)
+
+
+@router.post(_TRIALS + "/review", response_model=TrialOffer)
+async def review_trial(
+    body: TrialSample,
+    response: Response,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(method_read_service),
+):
+    """Quote the version page's isolated sample without creating a run."""
+    response.headers["Cache-Control"] = "private, no-store"
     try:
-        snap = await preview(svc, _actor(user), session_id, body)
-        return {
-            "source": snap.source,
-            "arguments": snap.arguments,
-            "quote": {k: v for k, v in snap.quote.items() if k != "credential_id"},
-            "budget_limit": snap.budget_limit,
-            "approval_digest": snap.task_columns()["pack_digest"],
-        }
+        return await source_tasks.preview(svc, _actor(user), body)
     except WorkbenchError as exc:
         raise _http(exc) from exc
 
 
-@router.post("/workbench/sessions/{session_id}/method-skill-center/source-tasks")
-async def execute_source_task(
-    session_id: UUID,
-    body: SourceTaskConfirmation,
+@router.post(_TRIALS, response_model=TrialReceipt)
+async def start_trial(
+    body: TrialApproval,
+    response: Response,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc=Depends(method_read_service),
 ):
-    from app.application.workbench.source_tasks import submit
-
+    """Accept one explicit approval and return its original receipt on retry."""
+    response.headers["Cache-Control"] = "private, no-store"
+    owner = _actor(user)
     try:
-        return await submit(svc, _actor(user), session_id, body)
+        await source_tasks.submit(svc, owner, body)
+        pin = ProgramTarget(
+            source_id=body.source_id, version=body.version, digest=body.digest
+        )
+        return await program_trials.history(
+            svc.repo, owner, pin, trial_id=body.trial_id
+        )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.get(_TRIALS, response_model=TrialReceipt | None)
+async def trial_receipt(
+    response: Response,
+    pin: ProgramTarget = Depends(_trial_version),
+    trial_id: UUID | None = None,
+    before: UUID | None = None,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(method_read_service),
+):
+    """Recover a lost response or page through the author's pinned version."""
+    response.headers["Cache-Control"] = "private, no-store"
+    if trial_id and before:
+        raise HTTPException(422, "Choose a receipt or a previous page")
+    try:
+        return await program_trials.history(
+            svc.repo, _actor(user), pin, trial_id=trial_id, before=before
+        )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.post(_TRIALS + "/{trial_id}/stop", response_model=TrialReceipt)
+async def stop_trial(
+    trial_id: UUID,
+    body: TrialStop,
+    response: Response,
+    pin: ProgramTarget = Depends(_trial_version),
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(method_read_service),
+):
+    """Request cancellation of the attempt currently shown by the version page."""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await program_trials.stop(svc, _actor(user), pin, trial_id, body)
     except WorkbenchError as exc:
         raise _http(exc) from exc

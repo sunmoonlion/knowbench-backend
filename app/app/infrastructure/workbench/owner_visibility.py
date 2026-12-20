@@ -7,9 +7,10 @@ by the calling query.
 from typing import Any
 
 from app.domain.workbench.bounded_turn import BOUNDED_TURNS
+from app.domain.workbench.source_tasks import PROGRAM_TRIAL
 
 _BOUNDED_ORIGINS = ", ".join(
-    "'" + origin.replace("'", "''") + "'" for origin in BOUNDED_TURNS
+    "'" + origin.replace("'", "''") + "'" for origin in (*BOUNDED_TURNS, PROGRAM_TRIAL)
 )
 
 
@@ -62,6 +63,15 @@ def internal_or_retired_session(alias: str) -> str:
 
 def hidden_session(alias: str) -> str:
     return f"({trial_session(alias)} or {internal_or_retired_session(alias)})"
+
+
+def program_trial_scope(task: str, session: str) -> str:
+    """Only the program receipt and its usage can open this internal scope."""
+    return f"""({task}.pack_source='{PROGRAM_TRIAL}' AND {task}.profile_id='{PROGRAM_TRIAL}'
+        AND {session}.origin='{PROGRAM_TRIAL}' AND {task}.project_id IS NULL
+        AND {session}.project_id IS NULL AND {session}.id={task}.session_id
+        AND {task}.owner_actor_id={session}.owner_actor_id
+        AND NOT {trial_task(task)} AND NOT {trial_session(session)})"""
 
 
 def session_view(row: Any) -> dict[str, Any]:

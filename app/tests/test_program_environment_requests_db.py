@@ -338,3 +338,43 @@ async def test_bad_source_digest_or_withdrawal_cannot_create_a_request(db):
             """),
                 dict(key=key),
             )
+
+
+async def test_withdrawal_holds_environment_decision_before_rechecking_impact(
+    db, monkeypatch
+):
+    from app.application.workbench import program_controls as controls
+
+    key = uuid4()
+    form = draft()
+    command = ProgramEnvironmentRequestCommand(
+        operation_id=uuid4(), source_id=key, version=1, digest=form.content_digest()
+    )
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        async with repo.transaction():
+            await repo.register_direct_revision(OWNER, key, 1, form)
+            await submit(SimpleNamespace(repo=repo), OWNER, command)
+
+        async def available():
+            async with db() as other:
+                return await other.scalar(
+                    text("""
+                 SELECT true FROM workbench_program_environment_requests
+                 WHERE owner_actor_id=:owner AND source_id=:key FOR UPDATE SKIP LOCKED
+                """),
+                    dict(owner=OWNER, key=key),
+                )
+
+        assert await available() is True
+        original = controls.review_version
+        observed = []
+
+        async def inspect(*args, lock=False):
+            if lock:
+                observed.append(await available())
+            return await original(*args, lock=lock)
+
+        monkeypatch.setattr(controls, "review_version", inspect)
+        await withdraw(repo, OWNER, key, 1, command.digest)
+        assert observed == [None]

@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.application.workbench.script_budget import cost_proof
 from app.domain.workbench.errors import WorkbenchError
-from app.domain.workbench.source_tasks import PACK_SOURCE, SourceTask
+from app.domain.workbench.source_tasks import PROGRAM_TASKS, SourceTask
 
 
 class ScriptUsage(BaseModel):
@@ -35,7 +35,7 @@ class MeterReading:
 
 
 async def _subject(repo, task, attempt, call):
-    if task["pack_source"] == PACK_SOURCE:
+    if task["pack_source"] in PROGRAM_TASKS:
         return {"script_quote": SourceTask.load(task).quote}
     if (
         not call.get("interaction_id")

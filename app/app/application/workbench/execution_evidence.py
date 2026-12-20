@@ -405,6 +405,24 @@ async def _review_families(
     )
 
 
+async def read_operation(repo, owner, task, attempt, result):
+    entries = await repo.ledger_list(str(task["id"]))
+    call = None
+    if (attempt.get("refs") or {}).get("capability_call_id"):
+        call = await repo.attempt_operation(owner, str(task["id"]), str(attempt["id"]))
+        proof = operation_evidence(task, attempt, call)
+        result.operation_status = proof.status if proof else None
+    checked = call if result.operation_status else None
+    meter = await script_reading(repo, task, attempt, checked)
+    if meter:
+        result.script_usage = meter.usage
+    total = _attempt_debit(meter, attempt, checked, entries)
+    if total is not None:
+        result.ledger_amount = format(total, "f")
+        result.ledger_currency = task["budget"]["currency"]
+    return checked, entries
+
+
 async def _attempt(
     repo: WorkbenchStore, owner: str, source: dict, result: ExecutionEvidence
 ):
@@ -439,20 +457,7 @@ async def _attempt(
         result.member = member
         result.path = "agent"
         result.planned = assigned.planned_model
-    entries = await repo.ledger_list(task_id)
-    call = None
-    if refs.get("capability_call_id"):
-        call = await repo.attempt_operation(owner, task_id, attempt_id)
-        proof = operation_evidence(task, attempt, call)
-        result.operation_status = proof.status if proof else None
-    checked = call if result.operation_status else None
-    meter = await script_reading(repo, task, attempt, checked)
-    if meter:
-        result.script_usage = meter.usage
-    total = _attempt_debit(meter, attempt, checked, entries)
-    if total is not None:
-        result.ledger_amount = format(total, "f")
-        result.ledger_currency = task["budget"]["currency"]
+    _, entries = await read_operation(repo, owner, task, attempt, result)
     if result.path == "program":
         return
     result.enabled_tools = tool_names(refs.get("execution_tools"))

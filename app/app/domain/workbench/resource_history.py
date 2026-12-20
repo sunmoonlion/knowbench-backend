@@ -17,7 +17,7 @@ class UsageFilters(Strict):
     term: str = Field(default="", max_length=160)
     resource: Literal["mcp", "skill", "program"] | None = None
     mode: Literal["codex", "direct"] | None = None
-    scene: Literal["expert", "work", "chat"] | None = None
+    scene: Literal["expert", "work", "chat", "trial"] | None = None
     status: (
         Literal[
             "pending",
@@ -105,6 +105,7 @@ class UsagePage(Strict):
 
 
 class UsageDetail(UsageItem):
+    trial_id: UUID | None = Field(default=None, exclude_if=lambda v: v is None)
     skill_read_id: UUID | None
     approval: ConnectorApproval | None
     read_withdrawn: bool

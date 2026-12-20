@@ -30,6 +30,7 @@ from app.domain.workbench.execution_plan import (
 from app.domain.workbench.fixed_plan import fixed_pack_digest
 from app.domain.workbench.formal_execution import is_formal
 from app.domain.workbench.method_plan import FixedMethodPlan
+from app.domain.workbench.source_tasks import PROGRAM_TASKS
 from app.domain.workbench.states import ATTEMPT_TERMINAL, AttemptState, TaskState, Wheel
 
 if TYPE_CHECKING:
@@ -37,7 +38,7 @@ if TYPE_CHECKING:
 
 
 def is_dynamic(task: dict[str, Any]) -> bool:
-    if is_formal(task) or task.get("pack_source") == "registry-source":
+    if is_formal(task) or task.get("pack_source") in PROGRAM_TASKS:
         return False
     snapshot = task.get("pack_snapshot")
     # Unknown future runtimes must also fail closed rather than fall back to a

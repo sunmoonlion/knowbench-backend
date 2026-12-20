@@ -30,12 +30,16 @@ from app.application.errors.exceptions import (
 from app.application.workbench.commission_view import task_location
 from app.application.workbench.execution_evidence import execution_evidence
 from app.application.workbench.file_versions import inspect_file_versions
+from app.application.workbench.program_trials import evidence as trial_evidence
 from app.application.workbench.session_service import SessionService
 from app.domain.security import Principal
 from app.domain.workbench.errors import NotFound, StaleStateVersion
 from app.infrastructure.workbench import runtime_issues as issues
 from app.infrastructure.workbench.issue_approvals import approval_statuses
-from app.infrastructure.workbench.issue_programs import observe_program
+from app.infrastructure.workbench.issue_programs import (
+    evidence_repository,
+    observe_program,
+)
 from app.infrastructure.workbench.issue_step import step_facts, step_number
 from app.infrastructure.workbench.owner_visibility import hidden_session
 from app.infrastructure.workbench.repository import WorkbenchRepository
@@ -80,12 +84,18 @@ async def _reported_execution(db, owner, task, request, attempt, session, select
     if selected and source.id != selected.id:
         return None
     try:
-        record = await execution_evidence(
-            WorkbenchRepository(db, browser_view=True),
-            str(source.session_id),
-            str(source.id),
-            str(owner),
-        )
+        repo = await evidence_repository(db, owner, task)
+        if repo.browser_view:
+            record = await execution_evidence(
+                repo, str(source.session_id), str(source.id), str(owner)
+            )
+        else:
+            original = await repo.get_task(str(task), owner_actor_id=str(owner))
+            if str(original["session_id"]) != str(source.session_id):
+                return None
+            record, _ = await trial_evidence(
+                repo, str(owner), original, await repo.get_attempt(str(attempt))
+            )
     except (NotFound, StaleStateVersion):
         return None
     if record.path == "unknown":

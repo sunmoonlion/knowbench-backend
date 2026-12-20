@@ -246,7 +246,7 @@ async def test_new_work_blocks_delete_until_settled_and_keeps_the_old_result(db)
         assert not (await controls.preview(repo, OWNER, pin)).deletion_blocks
         await controls.change(svc, OWNER, await command_for(repo, OWNER, pin, "delete"))
         with pytest.raises(NotFound):
-            await preview(svc, OWNER, sid, req)
+            await preview(svc, OWNER, req)
     await controls.clean_programs(workbench_stores(db))
     async with db() as session:
         repo = WorkbenchRepository(session)

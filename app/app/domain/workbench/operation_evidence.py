@@ -11,7 +11,7 @@ from app.domain.workbench.formal_adapter import matches_retained_tool
 from app.domain.workbench.formal_host import validate_host_call
 from app.domain.workbench.formal_method_admission_generated import FormalMethodSource
 from app.domain.workbench.registry_sources import RegisteredSource
-from app.domain.workbench.source_tasks import PACK_SOURCE, SourceTask
+from app.domain.workbench.source_tasks import PROGRAM_TASKS, SourceTask
 
 OperationStatus = Literal[
     "awaiting_approval",
@@ -43,7 +43,7 @@ def operation_evidence(
         tid = str(task["id"])
         if not call or call["id"] != refs.get("capability_call_id"):
             return None
-        if task["pack_source"] == PACK_SOURCE:
+        if task["pack_source"] in PROGRAM_TASKS:
             snapshot = SourceTask.load(task)
             source = snapshot.source
             if (
@@ -56,7 +56,11 @@ def operation_evidence(
                 != snapshot.source.digest.removeprefix("sha256:")
                 or call["registration_id"] != str(snapshot.source.source_id)
                 or call["registration_digest"] != snapshot.source.digest
-                or call["call_key"] != "registry-source:" + tid
+                or call["call_key"] != snapshot.origin + ":" + tid
+                or (
+                    snapshot.trial
+                    and refs.get("program_trial_id") != str(snapshot.trial.trial_id)
+                )
                 or not snapshot.matches_script_call(task, call)
             ):
                 return None

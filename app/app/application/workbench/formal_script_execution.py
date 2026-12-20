@@ -283,6 +283,11 @@ async def _collect(svc, call):
                 result = {
                     **_stop_marker(intent),
                     "isError": True,
+                    "failure_kind": "delivery"
+                    if contract_error
+                    else "execution"
+                    if receipt.get("error")
+                    else "authority",
                     "message": (
                         "Program result did not satisfy its pinned return contract"
                         if contract_error
