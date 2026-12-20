@@ -37,9 +37,9 @@ runpy.run_path("fulfillment.py", run_name="__main__")
     }
     return Example(
         source=ArchiveInput(kind="zip", archive_base64=archive(files)),
-        name="shipments",
+        name="多仓订单履约核对",
         description="多仓履约核对",
-        version="1",
+        version="3.2",
     )
 
 

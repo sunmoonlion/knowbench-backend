@@ -8,12 +8,12 @@ import httpx
 import pytest
 from formal_plan_support import advance, freeze, setup_plan
 from formal_recursive_support import accept_request, parent_request, register_completed
-from skill_import_fixture import install_example
+from skill_import_fixture import decide_example, install_example
 from test_capabilities_db import body, service
 from test_formal_execution_db import approve
 from test_source_licenses import license_record
 from test_workbench_knowmart_client import _client as market_client
-from test_workbench_ledger_db import OTHER, seed
+from test_workbench_ledger_db import OTHER, OWNER, seed
 from test_workbench_ledger_db import db as db
 
 from app.application.workbench.formal_test_runs import FormalExecutions
@@ -229,9 +229,11 @@ async def test_shared_script_uses_consumers_verified_package_and_meter(db):
     from formal_plan_support import plan_request
     from test_formal_execution_db import settle, status
     from test_formal_script_execution_db import SOURCE, collect_script, script_setup
+    from test_skill_frozen_impact_db import replace_current
     from test_skill_package import archive
     from test_skill_package_db import package
 
+    from app.domain.workbench.errors import NotFound
     from app.domain.workbench.formal_method_admission_generated import (
         FrozenFormalMethod,
     )
@@ -245,6 +247,7 @@ async def test_shared_script_uses_consumers_verified_package_and_meter(db):
     pub = FrozenFormalMethod.model_validate(
         {**leaf.model_dump(mode="json", by_alias=True), "visibility": "public"}
     )
+    assert pub.draft.source is not None and pub.draft.source.asset_id is not None
     grant = IncubationGrant(
         owner_subject="author",
         listing_id=uuid4(),
@@ -336,3 +339,39 @@ async def test_shared_script_uses_consumers_verified_package_and_meter(db):
         from app.application.workbench.script_budget import task_script_cost
 
         assert await task_script_cost(repo, task) == Decimal("0.08")
+        before = list(executor.calls)
+        published = str(pub.draft.source.asset_id)
+        assert published != asset["id"]
+        for actor, private in ((OWNER, asset["id"]), (OTHER, published)):
+            with pytest.raises(NotFound):
+                await repo.skill_file(actor, private, "calculate.py")
+        newer = await replace_current(original(repo), published)
+        methods = factory(repo).formal_sources
+        assert (await methods.shared_tools("other"))["items"][0][
+            "reference"
+        ] == pub.reference.model_dump(mode="json")
+
+        await decide_example(original(repo), OWNER, newer, "remove")
+        assert not (await methods.shared_tools("other"))["items"]
+        replaced = await install_example(
+            original(repo),
+            OWNER,
+            package(archive({"SKILL.md": "Run", "calculate.py": SOURCE})),
+        )
+        assert replaced["id"] not in {published, newer, asset["id"]}
+        assert not (await methods.shared_tools("other"))["items"]
+        async with repo.transaction():
+            assert (await repo.capability_asset(OTHER, asset["id"]))[
+                "status"
+            ] == "active"
+            assert (
+                await repo.skill_file(OTHER, asset["id"], "calculate.py")
+                == SOURCE.encode()
+            )
+            assert await repo.list_task_calls(OTHER, task) == calls
+            assert await task_script_cost(repo, task) == Decimal("0.08")
+            with pytest.raises(NotFound):
+                await repo.skill_file(OWNER, published, "calculate.py")
+            with pytest.raises(NotFound):
+                await repo.skill_file(OTHER, replaced["id"], "calculate.py")
+        assert executor.calls == before

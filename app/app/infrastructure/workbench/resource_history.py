@@ -80,10 +80,13 @@ _USAGE = """WITH source_rows AS (
            COALESCE(reference->>'method_id',d#>>'{{formal_host,method_id}}') AS method_id,
            COALESCE(d#>>'{{formal_host,slot}}',step_id) AS step,
            CASE WHEN x.id IS NOT NULL THEN nullif(d->>'account_label','') END AS account,
-           CASE WHEN x.id IS NOT NULL THEN d->>'connection_name' WHEN reg.source_id IS NOT NULL THEN reg.name
+           -- x is the owner's immutable edition, including after an uninstall. Its revision only tracks authorization.
+           CASE WHEN x.kind='skill' THEN coalesce(nullif(x.detail->>'display_name',''),d->>'connection_name')
+                WHEN x.kind='connection' THEN d->>'connection_name' WHEN reg.source_id IS NOT NULL THEN reg.name
                 WHEN scene='trial' AND src ? 'draft_id' THEN src->>'name' END AS name,
            COALESCE(d->>'version',CASE WHEN reg.source_id IS NOT NULL OR origin='platform' OR execution='formal_function'
-             THEN src->>'version' END,CASE WHEN x.id IS NOT NULL THEN d->>'revision' END, reference->>'version') AS version,
+             THEN src->>'version' END,CASE WHEN x.kind='skill' THEN x.detail->>'version'
+                  WHEN x.kind='connection' THEN d->>'revision' END, reference->>'version') AS version,
            CASE WHEN scene='trial' AND src ? 'draft_id' THEN 'draft_trial'
                 WHEN origin='skill' THEN 'skill_read' WHEN reg.source_id IS NOT NULL THEN reg.name
                 WHEN (asset_key IS NOT NULL AND x.id IS NULL) OR src->>'kind' IN ('registered_script','registered_instruction')
