@@ -99,14 +99,7 @@ async def history(repo, owner, filters: UsageFilters):
 
 def _current(row):
     d = row["d"]
-    if row["asset_state"] and row["asset_state"] != "active" or row["withdrawn_at"]:
-        return "withdrawn"
-    if row["disabled_at"] or (
-        row["control_changed_at"] and row["control_changed_at"] > row["at"]
-    ):
-        return "changed"
-    if row["asset_revision"] is not None and d.get("revision") != row["asset_revision"]:
-        return "changed"
+    # A revoked grant remains revoked even when its account also needs repair.
     if row["read_key"]:
         if not row["read_id"]:
             return "unknown"
@@ -132,6 +125,16 @@ def _current(row):
             return "expired"
         if row["auth_rev"] != d["authorization"].get("revision"):
             return "changed"
+    if row["asset_state"] == "reauth_required":
+        return "reauth_required"
+    if row["asset_state"] and row["asset_state"] != "active" or row["withdrawn_at"]:
+        return "withdrawn"
+    if row["disabled_at"] or (
+        row["control_changed_at"] and row["control_changed_at"] > row["at"]
+    ):
+        return "changed"
+    if row["asset_revision"] is not None and d.get("revision") != row["asset_revision"]:
+        return "changed"
     if row["task_state"] in ("CANCELLED", "REJECTED", "FAILED", "SUCCEEDED"):
         return "ended"
     if row["origin"] == "skill":

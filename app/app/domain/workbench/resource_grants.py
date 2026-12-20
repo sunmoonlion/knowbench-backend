@@ -72,6 +72,7 @@ class GrantGap(Strict):
     context: str | None = Field(default=None, exclude=True)
     name: str
     state: str
+    account: str | None = None
     task_id: UUID | None = None
     asset_id: UUID | None = None
 

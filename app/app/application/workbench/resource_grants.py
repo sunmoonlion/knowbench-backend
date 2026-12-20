@@ -20,7 +20,7 @@ from app.domain.workbench.states import TASK_TERMINAL
 
 def _installation(svc, asset, reviewed: SkillOperations):
     data = asset["detail"]
-    live = asset["status"] == "active"
+    status = asset["status"]
     common: dict = dict(
         name=asset["name"],
         asset_id=asset["id"],
@@ -29,27 +29,31 @@ def _installation(svc, asset, reviewed: SkillOperations):
     )
     paths = []
     if asset["kind"] == "connection":
+        # An unusable operation must not mask the account action required to repair it.
+        unavailable = "unavailable" if status == "active" else status
         for tool in data.get("tools", []):
             try:
                 op = svc.operation(asset, tool)
             except CapabilityError:
-                paths.append(
-                    GrantPath(**common, state="unavailable", entry=tool["name"])
-                )
+                paths.append(GrantPath(**common, state=unavailable, entry=tool["name"]))
                 continue
             paths.append(
                 GrantPath(
                     **common,
                     entry=tool["name"],
-                    state="active" if live else "disabled",
+                    state=status,
                     effect=op.effect,
                     verified_zero=op.formal_execution_cost is not None,
                 )
             )
+        if not paths:
+            paths.append(GrantPath(**common, state=unavailable))
     elif asset["kind"] == "skill":
         deps = reviewed.dependencies(asset)
         missing = [d["tool_name"] for d in deps if d["status"] != "available"]
-        state = "disabled" if not live else "dependency" if missing else "active"
+        state = (
+            "disabled" if status != "active" else "dependency" if missing else "active"
+        )
         paths.append(
             GrantPath(
                 **common,
@@ -74,7 +78,7 @@ def _installation(svc, asset, reviewed: SkillOperations):
         basis="installation",
         revision=str(asset["revision"]),
         decided_at=asset["updated_at"],
-        paths=paths or [GrantPath(**common, state="unavailable")],
+        paths=paths,
     )
 
 
@@ -653,12 +657,15 @@ async def search(svc, owner, subject, filters):
                 in (
                     "dependency",
                     "disabled",
+                    "reauth_required",
+                    "disconnected",
                     "unavailable",
                 )
             ):
                 gaps.append(
                     GrantGap(
                         name=g.paths[0].name,
+                        account=g.paths[0].account,
                         state=g.paths[0].state,
                         asset_id=g.grant_id,
                     )

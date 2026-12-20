@@ -4,6 +4,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import text
+from test_connection_oauth_db import Provider
 from test_runtime_issues_db import OWNER, call, setup
 from test_workbench_ledger_db import db as db
 from test_workbench_native_waits_db import ask, digest_for
@@ -12,7 +13,9 @@ from app.application.dto.runtime_issue import Claim, OriginalReport
 from app.application.errors.exceptions import AppException
 from app.application.workbench.interactions import answer_interaction
 from app.application.workbench.ledger import Ledger
+from app.application.workbench.resource_history import current_authority
 from app.domain.workbench.ai_roles import EXECUTOR
+from app.domain.workbench.capabilities import CapabilityReauthRequired
 from app.domain.workbench.states import AttemptState, TaskState
 from app.infrastructure.workbench import issue_evidence as evidence
 from app.infrastructure.workbench import runtime_issues as desk
@@ -199,6 +202,9 @@ async def test_approved_business_read_withdrawal_keeps_late_receipt_separate(
     from app.domain.workbench.states import WaitingReason
 
     staff, _, task, attempt, _ = await prepared(db, monkeypatch)
+    provider = Provider(db, monkeypatch)
+    provider.issue_refresh = False
+    account = await provider.connect()
     tid, cid, identity = str(task), str(uuid4()), "c" * 64
     prompt = InteractionPrompt(
         title="读取",
@@ -231,7 +237,10 @@ async def test_approved_business_read_withdrawal_keeps_late_receipt_separate(
                 {"id": task},
             )
         )
-        intent = {"operation": {"resources": ["probe"]}}
+        intent = {
+            "operation": {"resources": ["probe"]},
+            "revision": account["revision"],
+        }
         await WorkbenchRepository(session).add_call(
             dict(
                 id=cid,
@@ -242,6 +251,7 @@ async def test_approved_business_read_withdrawal_keeps_late_receipt_separate(
                 kind="tool",
                 origin="managed",
                 call_key=cid,
+                source_asset_id=account["id"],
                 interaction_id=iid,
                 digest=identity,
                 status="awaiting_approval",
@@ -267,10 +277,21 @@ async def test_approved_business_read_withdrawal_keeps_late_receipt_separate(
         repo = WorkbenchRepository(session)
         grant = await repo.capability_call(OWNER, cid)
         await record_dispatch(repo, OWNER, grant, "dispatching")
+    provider.expire()
+    with pytest.raises(CapabilityReauthRequired):
+        await provider.lease(account)
+    stale = await call(db, desk.inspect_issue, staff, issue)
+    assert stale.approval_check.items[1].access == "changed"
+    assert all(
+        k not in stale.model_dump_json()
+        for k in (account["id"], "external-one", "reauth_required")
+    )
     async with db.begin() as session:
         repo = WorkbenchRepository(session)
         assert await repo.withdraw_read_approval(OWNER, grant, uuid4())
         await repo.update_call(OWNER, cid, "unknown", intent)
+        usage = await repo.usage_evidence(OWNER, cid)
+        assert await current_authority(repo, OWNER, usage) == "withdrawn"
     before = await counters(db)
     inspection = await call(db, desk.inspect_issue, staff, issue)
     native, business = inspection.approval_check.items

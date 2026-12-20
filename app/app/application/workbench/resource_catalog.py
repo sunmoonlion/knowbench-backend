@@ -56,17 +56,17 @@ def _item(row, reviewed: SkillOperations, enabled, locale):
     kind = row["kind"]
     detail = row["detail"]
     status = row["status"]
-    account = version = None
+    account = version = origin = None
     purpose = ""
     if kind == "connection":
         kind = "mcp"
         account = detail["account_label"]
-        tools = detail.get("tools", [])
+        origin = row.get("service_name")
+        purpose = row.get("service_purpose", "")
         if status == "active" and row["id"] not in enabled:
             status = "no_operations"
-        if tools:
-            purpose = tools[0].get("description", "")[:240]
     elif kind == "skill":
+        origin = _origin(detail, locale)
         purpose = detail["description"][:240]
         version = detail["version"]
         if status == "active" and any(
@@ -83,7 +83,7 @@ def _item(row, reviewed: SkillOperations, enabled, locale):
         if kind == "skill"
         else row["name"],
         purpose=purpose,
-        origin=_origin(detail, locale) if kind == "skill" else None,
+        origin=origin,
         account=account,
         revision=row["revision"],
         version=version,
@@ -100,6 +100,7 @@ def _item(row, reviewed: SkillOperations, enabled, locale):
         )
         or status in ("disabled", "withdrawn", "deleting")
         and kind == "program"
+        or detail.get("service_unavailable", False)
         or detail.get("program_notice", False)
         or status
         in (

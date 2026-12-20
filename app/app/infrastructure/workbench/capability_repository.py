@@ -182,9 +182,11 @@ class CapabilityRepositoryMixin(
             ),
             {"owner": owner},
         )
-        return await self._visible(owner, [dict(r) for r in rows.mappings()])
+        return await self._visible(
+            owner, [dict(r) for r in rows.mappings()], catalog=True
+        )
 
-    async def _visible(self, owner, items, *, lock=False):
+    async def _visible(self, owner, items, *, lock=False, catalog=False):
         from app.domain.workbench.capabilities import external_account
         from app.domain.workbench.mcp_services import current_service
 
@@ -193,7 +195,7 @@ class CapabilityRepositoryMixin(
             for v in items
             if v["kind"] == "connection"
             and not external_account(v)
-            and v["status"] != "disconnected"
+            and (catalog or v["status"] != "disconnected")
         ]
         if connections:
             directory = await self.personal_mcp_services(owner, lock=lock)
@@ -206,7 +208,10 @@ class CapabilityRepositoryMixin(
                     == v["revision"]
                 ):
                     v["mcp_sync"] = sync
-                if not current_service(directory, v["detail"]):
+                service = current_service(directory, v["detail"])
+                if service and catalog:
+                    v.update(service_name=service.name, service_purpose=service.purpose)
+                if not service and v["status"] != "disconnected":
                     v["status"] = "disabled"
                     v["detail"] = {**v["detail"], "service_unavailable": True}
         return items

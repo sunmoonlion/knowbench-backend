@@ -188,7 +188,10 @@ async def _business(db, repo, owner, row, item):
     except (WorkbenchError, ValueError, TypeError, KeyError):
         # Preserve the evidence even when the current authority cannot be verified.
         return
-    if current in ("recorded", "changed", "expired", "withdrawn", "ended"):
+    # The shared approval timeline reports a changed basis. Account repair is private.
+    if current == "reauth_required":
+        item.access = "changed"
+    elif current in ("recorded", "changed", "expired", "withdrawn", "ended"):
         item.access = current
 
 
