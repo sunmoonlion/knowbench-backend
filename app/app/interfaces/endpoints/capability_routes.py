@@ -20,7 +20,7 @@ from fastapi.responses import (
     Response,
     StreamingResponse,
 )
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from app.application.workbench import (
     connection_changes,
@@ -33,7 +33,6 @@ from app.application.workbench import (
     resource_history,
     resource_returns,
     skill_changes,
-    skill_imports,
     skill_use,
 )
 from app.application.workbench.artifact_read_authority import (
@@ -152,11 +151,6 @@ from app.domain.workbench.skill_changes import (
     SkillReceipt,
 )
 from app.domain.workbench.skill_execution import observed_status, public_result
-from app.domain.workbench.skill_installation import (
-    SkillConfirmation,
-    SkillPage,
-    SkillPreview,
-)
 from app.domain.workbench.wording_turn import (
     Approval as WordingApproval,
 )
@@ -174,6 +168,7 @@ from app.interfaces.endpoints.capability_dependencies import (
     service,
 )
 from app.interfaces.endpoints.program_routes import router as program_router
+from app.interfaces.endpoints.skill_import_routes import router as skill_import_router
 from app.interfaces.endpoints.workbench_routes import (
     _actor,
     _http,
@@ -196,6 +191,7 @@ def formal_service(svc=Depends(service)):
 
 
 router.include_router(program_router)
+router.include_router(skill_import_router)
 
 
 @router.post("/workbench/planning/methods/browse")
@@ -1012,121 +1008,6 @@ async def create_connection(
 ):
     try:
         return await svc.create_connection(_actor(user), body, handoff=handoff)
-    except WorkbenchError as exc:
-        raise _http(exc) from exc
-
-
-_SKILL_IMPORTS = "/workbench/method-skill-center/skill-imports"
-
-
-@router.post(
-    _SKILL_IMPORTS,
-    response_model=SkillPage,
-    openapi_extra={
-        "requestBody": {
-            "required": True,
-            "content": {
-                "application/json": {
-                    "schema": {
-                        "$id": "urn:sunmoon:knowbench:skill-preview",
-                        **SkillPreview.model_json_schema(),
-                    }
-                }
-            },
-        }
-    },
-)
-async def preview_skill_import(
-    request: Request,
-    user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
-):
-    raw = bytearray()
-    async for chunk in request.stream():
-        if len(raw) + len(chunk) > 3 * 1024 * 1024:
-            return Response(status_code=413)
-        raw.extend(chunk)
-    try:
-        body = SkillPreview.model_validate_json(raw)
-    except ValidationError:
-        return JSONResponse(
-            {"detail": "Invalid Skill preview request"}, status_code=422
-        )
-    try:
-        return await skill_imports.preview(svc, _actor(user), body)
-    except WorkbenchError as exc:
-        raise _http(exc) from exc
-
-
-@router.get(_SKILL_IMPORTS + "/{preview_id}", response_model=SkillPage)
-async def skill_import_page(
-    preview_id: UUID,
-    response: Response,
-    search: str = Query("", max_length=100),
-    offset: int = Query(0, ge=0, le=50),
-    user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
-):
-    response.headers["Cache-Control"] = "private, no-store"
-    try:
-        async with svc.repo.transaction():
-            return skill_imports.page(
-                await svc.repo.skill_import(_actor(user), preview_id), search, offset
-            )
-    except WorkbenchError as exc:
-        raise _http(exc) from exc
-
-
-@router.delete(_SKILL_IMPORTS + "/{preview_id}", status_code=204)
-async def cancel_skill_import(
-    preview_id: UUID,
-    user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
-):
-    try:
-        async with svc.repo.transaction():
-            await svc.repo.stage_skill_import(_actor(user), preview_id, None, None)
-        return Response(status_code=204)
-    except WorkbenchError as exc:
-        raise _http(exc) from exc
-
-
-@router.post(
-    _SKILL_IMPORTS + "/{preview_id}/confirm",
-    status_code=201,
-    response_model=Asset,
-    response_model_exclude_unset=True,
-)
-async def confirm_skill_import(
-    preview_id: UUID,
-    body: SkillConfirmation,
-    handoff: UUID | None = None,
-    user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
-):
-    try:
-        return await skill_imports.install(
-            svc, _actor(user), preview_id, body, handoff=handoff
-        )
-    except WorkbenchError as exc:
-        raise _http(exc) from exc
-
-
-@router.get(
-    _SKILL_IMPORTS + "/results/{operation_id}",
-    response_model=Asset,
-    response_model_exclude_unset=True,
-)
-async def skill_import_receipt(
-    operation_id: UUID,
-    response: Response,
-    user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
-):
-    response.headers["Cache-Control"] = "private, no-store"
-    try:
-        async with svc.repo.transaction():
-            return await skill_imports.receipt(svc, _actor(user), operation_id)
     except WorkbenchError as exc:
         raise _http(exc) from exc
 

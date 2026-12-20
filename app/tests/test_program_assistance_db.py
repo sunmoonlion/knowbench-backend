@@ -361,7 +361,7 @@ async def test_existing_description_never_starts_inference(
         pytest.fail("A known purpose must skip even the rate lookup")
 
     monkeypatch.setattr(
-        "app.application.workbench.program_assistance.executor_quote", unexpected_quote
+        "app.application.workbench.bounded_turns.executor_quote", unexpected_quote
     )
     path = f"{DRAFTS}/{uuid4()}"
     url = path + "/assistance"

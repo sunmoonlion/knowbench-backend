@@ -255,6 +255,15 @@ class WorkbenchStore(Protocol):
     async def skill_import(
         self, owner: str, preview_id: UUID, *, lock: bool = False
     ) -> Mapping | None: ...
+    async def skill_suggestion(
+        self,
+        owner: str,
+        preview_id: UUID | None,
+        *,
+        operation: UUID | None = None,
+        basis: str | None = None,
+        before: UUID | None = None,
+    ) -> dict[str, Any] | None: ...
     async def stage_skill_import(
         self, owner: str, preview_id: UUID, source_digest: str | None, data: dict | None
     ) -> Mapping | None: ...

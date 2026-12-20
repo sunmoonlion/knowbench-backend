@@ -13,6 +13,7 @@ from app.domain.workbench.capabilities import (
 )
 from app.domain.workbench.method_capabilities import McpRequirement
 from app.domain.workbench.operation_defaults import reviewed_operation
+from app.domain.workbench.skill_suggestions import SuggestionEvidence
 from app.domain.workbench.tool_operations import McpOperation, OperationCatalog
 
 
@@ -41,6 +42,9 @@ Origin = Literal["declared", "confirmed", "unverified"]
 
 class EditionRequirement(SkillOperationRequirement):
     origin: Origin
+    suggestion: SuggestionEvidence | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class DependencyCandidate(Strict):

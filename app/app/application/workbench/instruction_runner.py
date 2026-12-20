@@ -26,6 +26,7 @@ from app.domain.workbench.bounded_turn import (
     MCP_WORDING,
     PROGRAM_ASSISTANCE,
     SERVICE_ANSWER,
+    SKILL_SUGGESTIONS,
 )
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.errors import BudgetExhausted, IdempotencyConflict, NotFound
@@ -356,6 +357,12 @@ class InstructionRunner:
                         from app.domain.workbench.program_assistance import ProgramTurn
 
                         ProgramTurn.load(task).validate_output(outputs)
+                    elif task.get("pack_source") == SKILL_SUGGESTIONS:
+                        from app.domain.workbench.skill_suggestions import (
+                            SuggestionTurn,
+                        )
+
+                        SuggestionTurn.load(task).validate_output(outputs)
                     elif task.get("pack_source") == SERVICE_ANSWER:
                         from app.domain.workbench.service_answer import ServiceAnswer
 

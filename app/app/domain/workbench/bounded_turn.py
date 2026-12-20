@@ -11,7 +11,8 @@ from app.domain.workbench.capabilities import CapabilityError, digest
 SERVICE_ANSWER = "service-answer"
 MCP_WORDING = "mcp-wording"
 PROGRAM_ASSISTANCE = "program-assist"
-BOUNDED_TURNS = (SERVICE_ANSWER, MCP_WORDING, PROGRAM_ASSISTANCE)
+SKILL_SUGGESTIONS = "skill-suggest"
+BOUNDED_TURNS = (SERVICE_ANSWER, MCP_WORDING, PROGRAM_ASSISTANCE, SKILL_SUGGESTIONS)
 
 
 def same_turn(first, second):

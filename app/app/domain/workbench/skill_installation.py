@@ -28,6 +28,7 @@ from app.domain.workbench.skill_package import (
     canonical_path,
     unpack_skill,
 )
+from app.domain.workbench.skill_suggestions import SuggestionChoice
 
 
 def repository_parts(url: str) -> tuple[str, str, str | None, str]:
@@ -192,6 +193,9 @@ class SkillConfirmation(Strict):
     name: str | None = Field(default=None, min_length=1, max_length=100)
     description: str | None = Field(default=None, min_length=1, max_length=1000)
     version: str | None = Field(default=None, min_length=1, max_length=50)
+    adoptions: list[SuggestionChoice] = Field(
+        default_factory=list, max_length=30, exclude_if=lambda v: not v
+    )
     tool_requirements: list[SkillOperationRequirement] = Field(
         default_factory=list, max_length=30
     )
@@ -203,6 +207,13 @@ class SkillConfirmation(Strict):
         for value in (self.name, self.description, self.version):
             if value is not None and (not value.strip() or "\x00" in value):
                 raise ValueError("Enter nonempty Skill metadata")
+        if (
+            len({(r.operation_id, r.index) for r in self.adoptions})
+            != len(self.adoptions)
+            or len({r.requirement for r in self.adoptions}) != len(self.adoptions)
+            or any(r.requirement >= len(self.tool_requirements) for r in self.adoptions)
+        ):
+            raise ValueError("Review each suggestion and matching requirement once")
         if len({(r.url, r.name) for r in self.tool_requirements}) != len(
             self.tool_requirements
         ):

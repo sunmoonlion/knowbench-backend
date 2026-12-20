@@ -11,6 +11,7 @@ from app.domain.workbench.bounded_turn import (
     MCP_WORDING,
     PROGRAM_ASSISTANCE,
     SERVICE_ANSWER,
+    SKILL_SUGGESTIONS,
 )
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.formal_slot_schema import slot_object_schema
@@ -20,6 +21,10 @@ from app.domain.workbench.provider_url import validate_provider_base_url
 
 def instruction_guidance(job):
     role = instruction_role(job["input"].get("phase"), purpose=job.get("purpose"))
+    if job.get("purpose") == SKILL_SUGGESTIONS:
+        from app.domain.workbench.skill_suggestions import GUIDANCE
+
+        return role.instruction + GUIDANCE
     if job.get("purpose") == PROGRAM_ASSISTANCE:
         from app.domain.workbench.program_assistance import guidance
 

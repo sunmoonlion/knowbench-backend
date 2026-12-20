@@ -9,10 +9,10 @@ from app.application.workbench import program_drafts
 from app.application.workbench.bounded_turns import (
     approved_quote,
     enqueue,
-    executor_quote,
     measured_turn,
+    release_basis,
+    release_offer,
 )
-from app.application.workbench.collaboration_runtime import runtime
 from app.domain.workbench.ai_roles import EXECUTOR
 from app.domain.workbench.bounded_turn import PROGRAM_ASSISTANCE
 from app.domain.workbench.capabilities import CapabilityError, digest
@@ -65,26 +65,6 @@ async def _released(repo, owner, row, request: AssistanceRequest):
     return material
 
 
-def _basis(owner, draft, request: AssistanceRequest, material, route, sandbox):
-    definition = runtime.select()
-    return digest(
-        [
-            PROGRAM_ASSISTANCE,
-            str(owner),
-            str(draft),
-            request.model_dump(mode="json"),
-            material,
-            str(sandbox["id"]),
-            str(sandbox["provision_revision"]),
-            definition.definition_id,
-            definition.version,
-            EXECUTOR.id,
-            EXECUTOR.version,
-            route,
-        ]
-    )
-
-
 async def receipt_for(repo, owner, row, task, decision=None):
     snap = ProgramTurn.load(task)
     if snap.draft_id != row.draft_id or str(snap.owner) != owner:
@@ -130,20 +110,9 @@ async def price(svc, owner, row, request):
     draft = row.draft_id
     repo = svc.repo
     material = await _released(repo, owner, row, request)
-    route, sandbox, name = await executor_quote(svc, owner)
-    basis = _basis(owner, draft, request, material, route, sandbox)
-    offer = AssistanceQuote(
-        basis=basis,
-        material=material,
-        role="executor",
-        version=EXECUTOR.version,
-        connection=name,
-        destination=route["base_url"] + "/responses",
-        price_as_of=route["as_of"],
-        payer="personal_external",
-        **{k: route[k] for k in ("provider", "model", "currency", "maximum")},
+    return await release_offer(
+        svc, owner, PROGRAM_ASSISTANCE, draft, request, material, AssistanceQuote
     )
-    return offer, route, sandbox
 
 
 async def start(repo, owner, draft, body, offer, route, sandbox):
@@ -227,8 +196,14 @@ async def approved_job(engine, owner, task, caller):
     except StaleStateVersion:
         raise CapabilityError("The approved draft has changed") from None
     sandbox = await repo.current_sandbox(owner, for_update=True)
-    if not sandbox or snap.request.basis != _basis(
-        owner, snap.draft_id, snap.request.request(), material, snap.quote, sandbox
+    if not sandbox or snap.request.basis != release_basis(
+        PROGRAM_ASSISTANCE,
+        owner,
+        snap.draft_id,
+        snap.request.request(),
+        material,
+        snap.quote,
+        sandbox,
     ):
         raise CapabilityError("The approved release changed")
     route = await approved_quote(engine, owner, task, caller, snap, EXECUTOR)

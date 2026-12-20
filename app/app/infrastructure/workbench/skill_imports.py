@@ -30,6 +30,45 @@ class SkillImports(SkillVersions):
         )
         return result.mappings().one_or_none()
 
+    async def skill_suggestion(
+        self, owner, preview_id, *, operation=None, basis=None, before=None
+    ):
+        # The personal ledger remains readable even if the preview has expired.
+        args = {"owner": owner}
+        clause = ""
+        if preview_id:
+            args["preview"] = str(preview_id)
+            clause = " AND pack_snapshot->>'preview_id'=:preview"
+        if operation:
+            args["operation"] = str(operation)
+            clause += " AND idempotency_key=:operation"
+        elif basis:
+            args["basis"] = basis
+            clause += " AND pack_snapshot#>>'{request,basis}'=:basis"
+        elif before:
+            args["before"] = str(before)
+            clause += """ AND (created_at,id)<(
+                SELECT created_at,id FROM workbench_tasks WHERE owner_actor_id=:owner
+                AND pack_source='skill-suggest' AND idempotency_key=:before)"""
+        row = (
+            (
+                await self.session.execute(
+                    text(
+                        """
+            SELECT * FROM workbench_tasks WHERE owner_actor_id=:owner
+              AND pack_source='skill-suggest'
+        """
+                        + clause
+                        + " ORDER BY created_at DESC,id DESC LIMIT 1"
+                    ),
+                    args,
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        return dict(row) if row else None
+
     async def stage_skill_import(self, owner, preview_id, source_digest, data):
         params = {"owner": owner, "preview": preview_id}
         # A cancellation may arrive before a slow repository download finishes.

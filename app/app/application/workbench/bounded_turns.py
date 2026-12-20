@@ -6,7 +6,7 @@ from app.application.workbench.collaboration_runtime import runtime
 from app.application.workbench.ledger import Ledger
 from app.domain.workbench.ai_roles import EXECUTOR
 from app.domain.workbench.bounded_turn import BoundedTurn
-from app.domain.workbench.capabilities import CapabilityError
+from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.models import HandoverRequest
 from app.domain.workbench.states import TASK_TERMINAL, TaskState
 
@@ -78,6 +78,43 @@ async def executor_quote(svc, owner, *, pin=None):
         raise CapabilityError("Check the current tariff")
     account = engine.credentials[route["credential_id"]]
     return route, sandbox, account["connection_name"] or route["provider"]
+
+
+def release_basis(origin, owner, target, request, material, route, sandbox):
+    definition = runtime.select()
+    return digest(
+        [
+            origin,
+            str(owner),
+            str(target),
+            request.model_dump(mode="json"),
+            material,
+            str(sandbox["id"]),
+            str(sandbox["provision_revision"]),
+            definition.definition_id,
+            definition.version,
+            EXECUTOR.id,
+            EXECUTOR.version,
+            route,
+        ]
+    )
+
+
+async def release_offer(svc, owner, origin, target, request, material, offer_type):
+    route, sandbox, name = await executor_quote(svc, owner)
+    basis = release_basis(origin, owner, target, request, material, route, sandbox)
+    offer = offer_type(
+        basis=basis,
+        material=material,
+        role="executor",
+        version=EXECUTOR.version,
+        connection=name,
+        destination=route["base_url"] + "/responses",
+        price_as_of=route["as_of"],
+        payer="personal_external",
+        **{k: route[k] for k in ("provider", "model", "currency", "maximum")},
+    )
+    return offer, route, sandbox
 
 
 async def measured_turn(repo, task, snap):

@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from app.application.workbench import skill_versions as versions
 from app.application.workbench.resource_handoffs import require_open
+from app.application.workbench.skill_suggestions import attach_evidence
 from app.domain.workbench.capabilities import CapabilityError, digest, public_asset
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
 from app.domain.workbench.platform_skills import PlatformInput, published
@@ -235,6 +236,9 @@ async def install(svc, owner, preview_id, body, *, handoff=None):
         if active(current) != data:
             raise StaleStateVersion("Review the new Skill preview")
         await require_open(svc, owner, handoff, "skill")
+        await attach_evidence(
+            svc.repo, owner, preview_id, body, fields["tool_requirements"]
+        )
         head, rows = await versions.change_target(svc.repo, owner, data, item, body)
         if head and handoff is not None:
             raise StaleStateVersion("Switch the version separately before choosing it")

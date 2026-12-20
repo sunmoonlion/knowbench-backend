@@ -20,6 +20,7 @@ from app.domain.workbench.bounded_turn import (
     MCP_WORDING,
     PROGRAM_ASSISTANCE,
     SERVICE_ANSWER,
+    SKILL_SUGGESTIONS,
 )
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.errors import Forbidden, IdempotencyConflict
@@ -160,6 +161,12 @@ class InstructionRequests:
         return options
 
     async def authority(self, owner, task, caller, *, grants=None):
+        if task.get("pack_source") == SKILL_SUGGESTIONS:
+            from app.application.workbench.skill_suggestions import (
+                approved_job as suggestion_job,
+            )
+
+            return await suggestion_job(self, owner, task, caller)
         if task.get("pack_source") == PROGRAM_ASSISTANCE:
             from app.application.workbench.program_assistance import (
                 approved_job as program_job,

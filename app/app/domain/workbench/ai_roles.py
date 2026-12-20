@@ -8,6 +8,7 @@ from app.domain.workbench.bounded_turn import (
     MCP_WORDING,
     PROGRAM_ASSISTANCE,
     SERVICE_ANSWER,
+    SKILL_SUGGESTIONS,
 )
 from app.domain.workbench.errors import RuntimeCapabilityGap
 from app.domain.workbench.review_routes import RouteKey
@@ -93,7 +94,7 @@ def role_models() -> list[dict[str, str]]:
 
 
 def instruction_role(phase: str | None, *, purpose: str | None = None) -> Role:
-    if purpose in (MCP_WORDING, PROGRAM_ASSISTANCE):
+    if purpose in (MCP_WORDING, PROGRAM_ASSISTANCE, SKILL_SUGGESTIONS):
         if phase is not None:
             raise RoleUnavailable()
         return EXECUTOR
