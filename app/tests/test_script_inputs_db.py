@@ -21,9 +21,9 @@ from app.infrastructure.workbench.service_functions import register_revision
 
 
 class Materials:
-    def __init__(self, material, ref, *, method=False):
+    def __init__(self, material, ref):
         self.material = material
-        self.scope = {"run" if method else "session": ref}
+        self.scope = {"session": ref}
         self.page_chars = 60000
         self.allowed = True
         self.content = "经批准的正文" * 14000
@@ -69,16 +69,15 @@ class Materials:
         }
 
 
-@pytest.mark.parametrize("method", [False, True])
 @pytest.mark.parametrize(
     "change", ["none", "revoked", "replaced", "too_big", "lost_call", "unregistered"]
 )
 async def test_material_is_resolved_only_after_approval_and_rechecked_before_input(
-    db, change, method
+    db, change
 ):
-    sid, executor, _, key, token = await setup(db, method=method)
+    sid, executor, _, key, token = await setup(db)
     kb_session, material = str(uuid4()), str(uuid4())
-    data = Materials(material, kb_session, method=method)
+    data = Materials(material, kb_session)
     async with db() as session:
         await register_revision(session, material_read_revision())
     args = {
@@ -101,24 +100,9 @@ async def test_material_is_resolved_only_after_approval_and_rechecked_before_inp
                 VALUES (:id,'test','script-reader','[]','[]')"""),
                 {"id": OWNER},
             )
-            if method:
-                state = await repo.get_session(sid)
-                task_id = str(state["active_task_id"])
-                await repo.insert_task_resolution(
-                    {
-                        "task_id": task_id,
-                        "resolution_id": task_id,
-                        "revision": 1,
-                        "consumer": "expert:fixture@1",
-                        "params": {},
-                        "grant_ref": kb_session,
-                        "status": "ready",
-                    }
-                )
-            else:
-                await repo.set_knowbase_session(
-                    sid, kb_session, datetime.now(UTC) + timedelta(minutes=10)
-                )
+            await repo.set_knowbase_session(
+                sid, kb_session, datetime.now(UTC) + timedelta(minutes=10)
+            )
         svc = service(repo)
         svc.script_executor = executor
         svc.script_material_source = (data, data)
@@ -128,6 +112,8 @@ async def test_material_is_resolved_only_after_approval_and_rechecked_before_inp
         original = data.content
         if change == "too_big":
             data.content = "界" * 180000
+
+        original_prepare = executor.prepare
 
         async def prepare(owner, run, body):
             if change == "unregistered":
@@ -143,6 +129,8 @@ async def test_material_is_resolved_only_after_approval_and_rechecked_before_inp
                 data.content = "替换后的正文"
             if change == "lost_call":
                 await svc.cancel_script(OWNER, run)
+
+            return await original_prepare(owner, run, body)
 
         executor.prepare = prepare
         receipt = await svc.decide(OWNER, call["id"], approval(call))
@@ -185,22 +173,35 @@ async def test_material_is_resolved_only_after_approval_and_rechecked_before_inp
         assert "经批准的正文" not in str(stored) and "data_base64" not in str(stored)
 
 
-@pytest.mark.parametrize("bound", [True, False])
-async def test_real_method_attempt_accepts_only_bound_producer_field(db, bound):
-    sid, executor, _, key, token = await setup(db, method=True)
+@pytest.mark.parametrize("outcome", ["delivered", "cancelled", "unlisted"])
+async def test_package_reads_only_a_completed_session_result(db, outcome):
+    from test_workbench_ledger_db import handover
+
+    from app.application.workbench.ledger import Ledger
+    from app.domain.workbench.ai_roles import NO_AI
+    from app.domain.workbench.projects import ExecutionScene
+    from app.domain.workbench.states import AttemptState, TaskState
+
+    sid, executor, _, key, _ = await setup(db)
     async with db() as session:
         repo = WorkbenchRepository(session)
         svc = service(repo)
         svc.script_executor = executor
-        state = await repo.get_session(sid, owner_actor_id=OWNER)
-        task = await repo.get_task(str(state["active_task_id"]))
-        task_id = str(task["id"])
-        consumer = await repo.get_attempt(str(task["active_attempt_id"]))
-        prev = str(uuid4())
-        async with repo.transaction():
-            await repo.insert_attempt(
-                {**consumer, "id": prev, "status": "COMPLETED", "step_id": "previous"}
+        led = Ledger(repo)
+        task_id = (await led.handover(handover(sid), owner_actor_id=OWNER))["task_id"]
+        await led.transition(task_id, TaskState.VALIDATING)
+        await led.transition(task_id, TaskState.QUEUED)
+        prev = (
+            await led.open_attempt(
+                task_id,
+                human_role="not_required",
+                ai_role=NO_AI,
+                step_id="summary",
+                step_version="1",
             )
+        )["attempt_id"]
+        await led.attempt_transition(prev, AttemptState.RUNNING)
+        async with repo.transaction():
             art = await repo.put_artifact(
                 task_id=task_id,
                 attempt_id=prev,
@@ -208,15 +209,18 @@ async def test_real_method_attempt_accepts_only_bound_producer_field(db, bound):
                 kind="step",
                 content={"answer": 21, "private": "not selected"},
             )
-            pinned = {k: art[k] for k in ("name", "version", "id")}
-            await repo.update_attempt(prev, output_artifacts=[pinned])
-            if bound:
-                await session.execute(
-                    text(
-                        "UPDATE workbench_attempts SET input_artifact_versions=cast(:v as jsonb) WHERE id=:id"
-                    ),
-                    {"v": json.dumps([pinned]), "id": consumer["id"]},
-                )
+            if outcome != "unlisted":
+                pinned = {k: art[k] for k in ("name", "version", "id", "digest")}
+                await repo.update_attempt(prev, output_artifacts=[pinned])
+        await led.attempt_transition(prev, AttemptState.COMPLETED)
+        await led.transition(
+            task_id,
+            TaskState.CANCELLED if outcome == "cancelled" else TaskState.SUCCEEDED,
+        )
+        prepared = await svc.prepare(OWNER, sid, scene=ExecutionScene.CONVERSATION)
+        token = prepared["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
+            "Authorization"
+        ].split()[1]
         args = {
             "path": "scripts/calculate.py",
             "inputs": [
@@ -233,12 +237,21 @@ async def test_real_method_attempt_accepts_only_bound_producer_field(db, bound):
         staged = await request_call(svc, sid, token, key, args)
         call = await repo.capability_call(OWNER, staged["call_id"])
         receipt = await svc.decide(OWNER, call["id"], approval(call))
-        if bound:
+        if outcome == "delivered":
             assert receipt["status"] == "dispatching"
             (delivered,) = executor.started[0][2]["inputs"]
             assert base64.b64decode(delivered["data_base64"]) == b"21"
         else:
             assert receipt["status"] == "failed" and not executor.started
+
+
+async def test_obsolete_method_binding_cannot_read_script_inputs():
+    from app.application.workbench.script_inputs import resolve_inputs
+
+    with pytest.raises(CapabilityError, match="method cannot inherit"):
+        await resolve_inputs(
+            None, OWNER, {"detail": {"method": {"task_id": str(uuid4())}}}, None
+        )
 
 
 async def test_smaller_material_pages_use_character_offsets_and_return_complete_utf8():

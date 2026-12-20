@@ -183,16 +183,45 @@ class SkillVersions(SkillChecks):
             ),
             params,
         )
+        formal = await self.session.execute(
+            text(
+                editions
+                + """
+            SELECT t.id,t.session_id,t.pack_source,t.pack_digest,t.pack_snapshot,
+                   t.current_step,t.execution_policy,t.active_attempt_id
+            FROM workbench_tasks t
+            JOIN workbench_sessions s ON s.id=t.session_id AND s.owner_actor_id=t.owner_actor_id
+                AND s.project_id IS NOT DISTINCT FROM t.project_id
+            WHERE t.owner_actor_id=:owner AND t.state<>ALL(CAST(:terminal AS text[]))
+              AND t.cancel_requested_at IS NULL
+              AND (t.pack_source='formal-expert' OR (t.pack_source='formal-test' AND EXISTS (
+                SELECT FROM workbench_test_cases c JOIN workbench_test_runs r ON r.run_id=c.run_id
+                JOIN auth_user u ON u.subject=r.owner_subject AND u.id=t.owner_actor_id
+                WHERE c.task_id=t.id AND c.session_id=t.session_id AND r.caller='knowlab'
+                  AND r.run_id::text=t.pack_snapshot->>'run_id'
+              )))
+              AND EXISTS (
+                SELECT FROM editions e WHERE t.pack_snapshot#>>'{draft,source,asset_id}'=e.id::text
+                    OR jsonb_exists(jsonb_path_query_array(t.pack_snapshot,'$.dependencies[*].draft.source.asset_id'),e.id::text)
+                    OR jsonb_exists(jsonb_path_query_array(t.pack_snapshot,'$.bindings[*].source.asset_id'),e.id::text)
+                    OR jsonb_exists(jsonb_path_query_array(t.pack_snapshot,'$.slot_sources.*.asset_id'),e.id::text)
+              )
+            ORDER BY t.id
+        """
+            ),
+            params,
+        )
         return {
             name: [dict(r) for r in result.mappings()]
             for name, result in (
                 ("sessions", sessions),
                 ("methods", methods),
                 ("uses", pending),
+                ("formal", formal),
             )
         }
 
-    async def skill_calls(self, owner, installation, ids=None):
+    async def skill_calls(self, owner, installation, ids=None, *, active_attempts=()):
         rows = await self.session.execute(
             text(
                 """
@@ -206,13 +235,19 @@ class SkillVersions(SkillChecks):
             WHERE c.owner_actor_id=:owner AND a.owner_actor_id=:owner AND v.installation_id=:installation
         """
                 + (
-                    " AND c.status IN ('awaiting_approval','pending_dispatch','dispatching','unknown')"
+                    """ AND (c.status IN ('awaiting_approval','pending_dispatch','dispatching','unknown')
+                        OR (c.kind='tool' AND p.task_id=c.task_id AND p.id=ANY(CAST(:active AS uuid[]))))"""
                     if ids is None
                     else " AND c.id=ANY(CAST(:ids AS uuid[]))"
                 )
                 + " ORDER BY c.id"
             ),
-            {"owner": owner, "installation": installation, "ids": ids},
+            {
+                "owner": owner,
+                "installation": installation,
+                "ids": ids,
+                "active": list(active_attempts),
+            },
         )
         return [dict(r) for r in rows.mappings()]
 

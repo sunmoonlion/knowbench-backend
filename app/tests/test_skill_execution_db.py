@@ -8,7 +8,6 @@ import json
 import zipfile
 
 import pytest
-from resource_support import decide_current
 from skill_import_fixture import Example, decide_example, install_example
 from sqlalchemy import text
 from test_capabilities_db import service
@@ -16,7 +15,6 @@ from test_workbench_ledger_db import OWNER, seed
 from test_workbench_ledger_db import db as db
 from tool_invocation_support import ObservedCapabilityTransport, request_call
 
-from app.domain.workbench.ai_roles import NO_AI
 from app.domain.workbench.capabilities import (
     ActionDecision,
     CapabilityError,
@@ -45,7 +43,7 @@ class Executor:
         self.cancelled.append((owner, run))
 
 
-async def setup(db, *, method=False):
+async def setup(db):
     _, _, sid = await seed(db, kind="expert")
     archive = io.BytesIO()
     with zipfile.ZipFile(archive, "w") as z:
@@ -69,55 +67,12 @@ async def setup(db, *, method=False):
                 version="1",
             ),
         )
-        if method:
-            from test_workbench_ledger_db import handover
+        from test_skill_package_db import select_skill
 
-            from app.application.workbench.ledger import Ledger
-            from app.domain.workbench.packs import BUILTIN_PACKS, SMOKE
-            from app.domain.workbench.states import TaskState
-
-            repo = svc.repo
-            led = Ledger(repo)
-            task_id = (await led.handover(handover(sid), owner_actor_id=OWNER))[
-                "task_id"
-            ]
-            pack = SMOKE.model_dump(mode="json")
-            pack["workflow"][0]["managed_capabilities"] = {
-                "tools": [],
-                "skills": [
-                    {
-                        "name": asset["name"],
-                        "version": "1",
-                        "digest": asset["detail"]["digest"],
-                    }
-                ],
-            }
-            profile = (await repo.get_task(task_id))["profile_id"]
-            BUILTIN_PACKS[profile] = type(SMOKE).model_validate(
-                {**pack, "profile_id": profile, "version": "1"}
-            )
-            selection = await svc.selection(OWNER, sid)
-            await decide_current(svc, OWNER, selection, "grant", skills=[asset["id"]])
-            await led.transition(task_id, TaskState.VALIDATING)
-            await led.transition(task_id, TaskState.QUEUED)
-            await led.open_attempt(
-                task_id,
-                human_role="not_required",
-                ai_role=NO_AI,
-                step_id=pack["workflow"][0]["step_id"],
-                step_version="1",
-            )
-        else:
-            from test_skill_package_db import select_skill
-
-            await select_skill(svc, sid, asset)
         from app.domain.workbench.projects import ExecutionScene
 
-        prepared = await svc.prepare(
-            OWNER,
-            sid,
-            scene=ExecutionScene.METHOD if method else ExecutionScene.CONVERSATION,
-        )
+        await select_skill(svc, sid, asset)
+        prepared = await svc.prepare(OWNER, sid, scene=ExecutionScene.CONVERSATION)
         cfg = prepared["config"]["mcp_servers.sunmoon_capabilities"]
         token = cfg["http_headers"]["Authorization"].removeprefix("Bearer ")
         key = tool_key(asset["id"], "skill_run")
@@ -138,9 +93,8 @@ async def approve(svc, sid, key, token):
     return await svc.decide(OWNER, call["id"], decision), decision
 
 
-@pytest.mark.parametrize("method", [False, True])
-async def test_script_approval_receipt_and_artifact_redaction(db, method):
-    sid, executor, asset, key, token = await setup(db, method=method)
+async def test_script_approval_receipt_and_artifact_redaction(db):
+    sid, executor, asset, key, token = await setup(db)
     async with db() as s:
         svc = service(WorkbenchRepository(s))
         svc.script_executor = executor
@@ -194,9 +148,8 @@ async def test_script_approval_receipt_and_artifact_redaction(db, method):
         assert executor.cancelled == [(OWNER, call["id"])]
 
 
-@pytest.mark.parametrize("method", [False, True])
-async def test_disabled_skill_stops_running_script(db, method):
-    sid, executor, asset, key, token = await setup(db, method=method)
+async def test_disabled_skill_stops_running_script(db):
+    sid, executor, asset, key, token = await setup(db)
     async with db() as s:
         svc = service(WorkbenchRepository(s))
         svc.script_executor = executor

@@ -3,7 +3,8 @@
 from app.application.workbench.skill_versions import current, edition, pin
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
-from app.domain.workbench.skill_changes import SkillImpact, SkillReceipt
+from app.domain.workbench.skill_changes import SkillImpact, SkillReceipt, SkillUse
+from app.domain.workbench.skill_impact import frozen_uses
 from app.domain.workbench.skill_package import delivery_files
 
 
@@ -36,7 +37,16 @@ async def preview(svc, owner, asset_id, action, target=None, *, lock=False):
         raise StaleStateVersion("Review the installation state")
     installation = head["installation_id"]
     affected = await repo.skill_references(owner, installation)
-    affected["uses"].extend(await repo.skill_calls(owner, installation))
+    tasks = affected.pop("formal")
+    # A call can finish before its step advances. Keep the receipt in that interval.
+    calls = await repo.skill_calls(
+        owner,
+        installation,
+        active_attempts=tuple(
+            task["active_attempt_id"] for task in tasks if task["active_attempt_id"]
+        ),
+    )
+    affected["uses"].extend(frozen_uses(tasks, rows, calls))
     result = SkillImpact.model_validate(
         dict(pin=pin(head), target=target, action=action, basis="", **affected)
     )
@@ -59,7 +69,7 @@ async def receipt(repo, owner, operation, proof=None):
     if proof is not None and proof != saved["proof"]:
         raise IdempotencyConflict("Review the original Skill decision")
     uses = saved["evidence"].get("uses", [])
-    calls = [u["call_id"] for u in uses if u["call_id"]]
+    steps = {u["call_id"]: u["step"] for u in uses if u["call_id"]}
     return SkillReceipt(
         **{
             k: saved[k]
@@ -74,8 +84,13 @@ async def receipt(repo, owner, operation, proof=None):
             )
         },
         uses=uses,
-        current_uses=await repo.skill_calls(owner, saved["installation_id"], calls)
-        if calls
+        current_uses=[
+            SkillUse.model_validate({**row, "step": steps[str(row["call_id"])]})
+            for row in await repo.skill_calls(
+                owner, saved["installation_id"], list(steps)
+            )
+        ]
+        if steps
         else [],
     )
 

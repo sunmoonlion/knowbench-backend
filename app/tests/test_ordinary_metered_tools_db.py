@@ -16,6 +16,7 @@ from test_formal_instruction_trial_db import fixed_instruction_plan
 from test_formal_script_execution_db import (
     Executor,
     RecordedExecutor,
+    check_script_charge,
     collect_script,
     mixed_expert,
 )
@@ -207,6 +208,21 @@ async def test_confirmed_metered_leaf(
         response = await client.put(path + "/execution", json=body)
         assert response.status_code == 200, response.text
         task = response.json()["task_id"]
+        if not registered:
+            from app.application.workbench.skill_changes import preview
+
+            source = leaves[0 if instruction else 1].draft.source
+            async with db() as session:
+                caps = scoped_factory(WorkbenchRepository(session))
+                impact, _, _ = await preview(
+                    caps, OWNER, str(source.asset_id), "disable"
+                )
+            assert [use.step for use in impact.uses] == (
+                ["first", "second"] if instruction else ["calculate"]
+            )
+            for use in impact.uses:
+                assert str(use.task_id) == task and use.call_id is None
+                assert use.asset_id == source.asset_id and use.status == "pinned"
         if instruction:
             stack.units.task = task
             already_sent = len(stack.provider_requests)
@@ -447,13 +463,8 @@ async def test_confirmed_metered_leaf(
                 charge = (await repo.script_budget_entries(call_id))["consume"]
                 evidence = charge["script_evidence"]
                 assert evidence["meter"]["run_id"] == call_id
-                assert (
-                    Decimal(budget["used"])
-                    == charge["amount"]
-                    == Decimal(evidence["seconds"])
-                    * Decimal(quote["per_container_second"])
-                )
-                assert charge["amount"] > 0
+                check_script_charge(charge)
+                assert Decimal(budget["used"]) == charge["amount"] > 0
 
         if not instruction:
             [bill] = bills

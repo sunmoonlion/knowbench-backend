@@ -225,7 +225,12 @@ class WorkbenchStore(Protocol):
     ) -> dict[str, Any]: ...
     async def skill_references(self, owner: str, installation: str) -> dict: ...
     async def skill_calls(
-        self, owner: str, installation: str, ids: list[str] | None = None
+        self,
+        owner: str,
+        installation: str,
+        ids: list[str] | None = None,
+        *,
+        active_attempts: tuple[UUID, ...] = (),
     ) -> list[dict]: ...
     async def skill_decision(self, owner: str, operation: UUID) -> Mapping | None: ...
     async def change_skill_status(

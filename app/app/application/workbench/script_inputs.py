@@ -63,11 +63,9 @@ async def material_text(read_page, ref, *, recheck=False):
 async def step_field(repo, owner, call, ref):
     task_id = str(ref.task_id)
     task = await repo.get_task(task_id, owner_actor_id=owner)
-    binding = call["detail"].get("method")
-    if str(task["session_id"]) != str(call["session_id"]) or (
-        (task_id != binding["task_id"] or task["state"] != TaskState.RUNNING)
-        if binding
-        else task["state"] != TaskState.SUCCEEDED
+    if (
+        str(task["session_id"]) != str(call["session_id"])
+        or task["state"] != TaskState.SUCCEEDED
     ):
         raise CapabilityError("Step output is outside the approved execution")
     item = await repo.get_artifact(
@@ -89,20 +87,9 @@ async def step_field(repo, owner, call, ref):
             and entry.get("digest", pinned["digest"]) == pinned["digest"]
         )
 
-    if binding:
-        consumer = await repo.get_attempt(binding["attempt_id"])
-        if str(consumer["task_id"]) != task_id or not any(
-            entry.get("name") == ref.artifact
-            and entry.get("version") == ref.version
-            and entry.get("id", pinned["id"]) == pinned["id"]
-            and entry.get("digest", pinned["digest"]) == pinned["digest"]
-            for entry in consumer.get("input_artifact_versions") or []
-        ):
-            raise CapabilityError("Step output was not bound to the consuming attempt")
     if (
         attempt["status"] != AttemptState.COMPLETED
         or str(attempt["task_id"]) != task_id
-        or (binding and str(attempt["id"]) == binding["attempt_id"])
         or not any(matches(entry) for entry in (attempt.get("output_artifacts") or []))
         or not isinstance(item["content"], dict)
         or ref.field not in item["content"]
@@ -118,15 +105,11 @@ async def step_field(repo, owner, call, ref):
 
 
 async def resolve_inputs(repo, owner, call, source, *, recheck=False):
+    if call["detail"].get("method") is not None:
+        raise CapabilityError("A method cannot inherit the package script input scope")
     refs = ScriptArguments.model_validate(call["detail"]["arguments"]).inputs
     if not refs:
         return []
-    binding = call["detail"].get("method")
-    scope = (
-        {"task": binding["task_id"]}
-        if binding
-        else {"conversation": call["session_id"]}
-    )
     records = ProjectRecords(repo, owner_actor_id=owner)
     reader = DataFunction(*source) if source else None
 
@@ -134,14 +117,10 @@ async def resolve_inputs(repo, owner, call, source, *, recheck=False):
         if reader is None:
             raise CapabilityError("The authorized material reader is unavailable")
         task, forwarded = await forward_arguments(
-            records, "read_input", {**scope, **arguments}
+            records, "read_input", {"conversation": call["session_id"], **arguments}
         )
-        if binding and (
-            task is None or str(task["active_attempt_id"]) != str(binding["attempt_id"])
-        ):
-            raise CapabilityError(
-                "The consuming attempt changed before its material read"
-            )
+        if task is not None:
+            raise CapabilityError("Material must come from the approved session")
         parent = await repo.capability_call(owner, call["id"])
         if not parent or parent["status"] != "dispatching":
             raise CapabilityError("The script call is no longer active")
