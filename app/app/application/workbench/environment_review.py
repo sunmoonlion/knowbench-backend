@@ -9,7 +9,7 @@ from app.application.errors.exceptions import (
     NotFoundError,
 )
 from app.domain.workbench.capabilities import digest
-from app.domain.workbench.environment_checks import satisfies
+from app.domain.workbench.environment_checks import verified_image
 from app.domain.workbench.environment_review import (
     BASELINE,
     MANAGER,
@@ -21,21 +21,12 @@ from app.domain.workbench.registry_sources import ProgramEnvironment
 
 
 def result(row):
-    if not row.check_id or row.base_revision != BASELINE.fingerprint():
+    image = verified_image(row)
+    if not image:
         return None
-    check = dto.PassedCheck(
-        check_id=row.check_id, image=row.image, completed_at=row.completed_at
+    return dto.PassedCheck(
+        check_id=row.check_id, image=image, completed_at=row.completed_at
     )
-    expected = ProgramEnvironment.model_validate(
-        row.environment
-    ).canonical_requirements()
-    if (
-        expected != row.requirements
-        or digest(expected) != row.requirements_digest
-        or not satisfies(check.image, expected)
-    ):
-        return None
-    return check
 
 
 class EnvironmentDesk:

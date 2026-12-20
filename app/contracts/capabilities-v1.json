@@ -6040,6 +6040,69 @@
   },
   "ProgramEnvironmentStatus": {
     "$defs": {
+      "EnvironmentChoice": {
+        "additionalProperties": false,
+        "properties": {
+          "resolved": {
+            "$ref": "#/$defs/ProgramEnvironment"
+          },
+          "fingerprint": {
+            "title": "Fingerprint",
+            "type": "string"
+          },
+          "latest_version": {
+            "title": "Latest Version",
+            "type": "integer"
+          },
+          "latest_digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Latest Digest",
+            "type": "string"
+          },
+          "changed": {
+            "items": {
+              "enum": [
+                "name",
+                "content",
+                "purpose",
+                "entrypoint",
+                "input_schema",
+                "output_schema",
+                "environment"
+              ],
+              "type": "string"
+            },
+            "title": "Changed",
+            "type": "array"
+          },
+          "selected_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selected Version"
+          },
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "resolved",
+          "fingerprint",
+          "latest_version",
+          "latest_digest",
+          "changed",
+          "selected_version",
+          "available"
+        ],
+        "title": "EnvironmentChoice",
+        "type": "object"
+      },
       "ProgramEnvironment": {
         "additionalProperties": false,
         "properties": {
@@ -6166,13 +6229,90 @@
             "type": "null"
           }
         ]
+      },
+      "choice": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/EnvironmentChoice"
+          },
+          {
+            "type": "null"
+          }
+        ]
       }
     },
     "required": [
       "supported",
-      "request"
+      "request",
+      "choice"
     ],
     "title": "ProgramEnvironmentStatus",
+    "type": "object"
+  },
+  "SelectEnvironment": {
+    "additionalProperties": false,
+    "properties": {
+      "operation_id": {
+        "format": "uuid",
+        "title": "Operation Id",
+        "type": "string"
+      },
+      "source_id": {
+        "format": "uuid",
+        "title": "Source Id",
+        "type": "string"
+      },
+      "version": {
+        "maximum": 2147483647,
+        "minimum": 1,
+        "title": "Version",
+        "type": "integer"
+      },
+      "digest": {
+        "pattern": "^sha256:[a-f0-9]{64}$",
+        "title": "Digest",
+        "type": "string"
+      },
+      "request_id": {
+        "format": "uuid",
+        "title": "Request Id",
+        "type": "string"
+      },
+      "request_revision": {
+        "maximum": 2147483647,
+        "minimum": 1,
+        "title": "Request Revision",
+        "type": "integer"
+      },
+      "latest_version": {
+        "maximum": 2147483646,
+        "minimum": 1,
+        "title": "Latest Version",
+        "type": "integer"
+      },
+      "latest_digest": {
+        "pattern": "^sha256:[a-f0-9]{64}$",
+        "title": "Latest Digest",
+        "type": "string"
+      },
+      "fingerprint": {
+        "pattern": "^[a-f0-9]{64}$",
+        "title": "Fingerprint",
+        "type": "string"
+      }
+    },
+    "required": [
+      "operation_id",
+      "source_id",
+      "version",
+      "digest",
+      "request_id",
+      "request_revision",
+      "latest_version",
+      "latest_digest",
+      "fingerprint"
+    ],
+    "title": "SelectEnvironment",
     "type": "object"
   },
   "ResourcePage": {

@@ -38,16 +38,30 @@ class SkillExecutor:
     def __init__(self, url: str, token: str, *, transport=None):
         self.url, self.token, self.transport = url, token, transport
 
-    async def request(self, method: str, owner: str, run: str, body=None, *, suffix=""):
-        path = f"/v1/script-executions/{UUID(owner)}/{UUID(run)}{suffix}"
-        async with httpx.AsyncClient(
+    def client(self, timeout):
+        return httpx.AsyncClient(
             base_url=self.url,
             headers={"Authorization": "Bearer " + self.token},
-            timeout=httpx.Timeout(60 if suffix == "/prepare" else 20, connect=3),
+            timeout=httpx.Timeout(timeout, connect=3),
             transport=self.transport,
             trust_env=False,
             follow_redirects=False,
-        ) as client:
+        )
+
+    async def offers(self, image):
+        fingerprint = image.fingerprint()
+        try:
+            async with self.client(4) as client:
+                reply = await client.get("/v1/program-environments/" + fingerprint)
+                return reply.status_code == 200 and reply.json() == {
+                    "fingerprint": fingerprint
+                }
+        except (httpx.HTTPError, ValueError):
+            return False
+
+    async def request(self, method: str, owner: str, run: str, body=None, *, suffix=""):
+        path = f"/v1/script-executions/{UUID(owner)}/{UUID(run)}{suffix}"
+        async with self.client(60 if suffix == "/prepare" else 20) as client:
             response = await client.request(method, path, json=body)
             if suffix == "/prepare" and response.status_code == 409:
                 detail = response.json().get("detail")

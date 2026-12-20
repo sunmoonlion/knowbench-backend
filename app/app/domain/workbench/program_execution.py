@@ -4,12 +4,14 @@ import base64
 
 from pydantic import ValidationError
 
+from app.domain.workbench.environment_checks import satisfies
 from app.domain.workbench.registry_sources import (
     ProgramEnvironment,
     RegisteredSource,
     SourceRevision,
 )
 from app.domain.workbench.script_contract_generated import (
+    ProgramImage,
     ResolvedScriptEnvironment,
     ScriptEnvironment,
     ScriptExecution,
@@ -18,27 +20,32 @@ from app.domain.workbench.script_io import arguments_file, script_outputs
 from app.domain.workbench.tool_schema import schema_validator
 
 
-def validate_program_input(source: RegisteredSource, arguments: dict):
+def program_environment(environment: ProgramEnvironment, image: ProgramImage | None):
+    if image is None and environment.is_baseline():
+        return ScriptEnvironment.model_validate(environment.model_dump())
+    if image and satisfies(image, environment.model_dump()):
+        return image
+    raise ValueError("The isolated executor cannot provide this program environment")
+
+
+def validate_program_input(source: RegisteredSource, arguments: dict, image=None):
     contract = source.program_contract
     if source.kind != "script" or contract is None:
         raise ValueError("Program contract is unavailable")
-    if not contract.environment.is_baseline():
-        raise ValueError(
-            "The isolated executor cannot provide this program environment"
-        )
+    environment = program_environment(contract.environment, image)
     schema_validator(contract.input_schema, program=True).validate(arguments)
-    return contract
+    return contract, environment
 
 
-def program_input(revision: SourceRevision, arguments: dict) -> dict:
-    contract = validate_program_input(revision, arguments)
+def program_input(revision: SourceRevision, arguments: dict, image=None) -> dict:
+    contract, environment = validate_program_input(revision, arguments, image)
     entry = contract.entrypoint.path
     # The provider contract verifies the attached bytes against the original
     # registration digest, never against a digest supplied by the caller.
     return ScriptExecution.model_validate(
         {
             "path": entry,
-            "environment": contract.environment.model_dump(mode="json"),
+            "environment": environment.model_dump(mode="json"),
             "files": [
                 {
                     "path": entry,
@@ -53,11 +60,11 @@ def program_input(revision: SourceRevision, arguments: dict) -> dict:
     ).model_dump(mode="json")
 
 
-def program_environment_fingerprint(environment: ProgramEnvironment) -> str:
-    return ScriptEnvironment.model_validate(environment.model_dump()).fingerprint()
+def program_environment_fingerprint(environment: ProgramEnvironment, image=None) -> str:
+    return program_environment(environment, image).fingerprint()
 
 
-def validate_program_environment(receipt, source):
+def validate_program_environment(receipt, source, image=None):
     if source.program_contract is None:
         raise ValueError("Program contract is unavailable")
     expected = source.program_contract.environment
@@ -69,15 +76,15 @@ def validate_program_environment(receipt, source):
         resolved = ResolvedScriptEnvironment.model_validate(actual)
     except ValidationError as exc:
         raise ValueError(mismatch) from exc
-    if resolved.fingerprint != program_environment_fingerprint(expected):
+    if resolved.fingerprint != program_environment_fingerprint(expected, image):
         raise ValueError(mismatch)
 
 
-def program_outputs(receipt: dict, source: RegisteredSource) -> dict:
+def program_outputs(receipt: dict, source: RegisteredSource, image=None) -> dict:
     """Validate the same evidence before publishing a call and delivering its output."""
     if source.program_contract is None:
         raise ValueError("Program contract is unavailable")
-    validate_program_environment(receipt, source)
+    validate_program_environment(receipt, source, image)
     outputs = script_outputs(receipt)
     schema_validator(source.program_contract.output_schema, program=True).validate(
         outputs

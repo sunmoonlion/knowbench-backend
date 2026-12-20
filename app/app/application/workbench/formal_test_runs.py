@@ -18,6 +18,7 @@ from app.application.workbench.formal_partial_delivery import (
     verified_case_delivery,
 )
 from app.application.workbench.ledger import Ledger
+from app.application.workbench.program_environment_requests import pinned_image
 from app.application.workbench.session_service import SessionService
 from app.domain.workbench.capabilities import CapabilityError, require_open_protocol
 from app.domain.workbench.errors import (
@@ -109,6 +110,8 @@ class FormalExecutions:
             )
         require_open_protocol(source.kind)
         asset = await self.formal.registry.execution_asset(owner, source)
+        if source.kind == "registered_script":
+            await pinned_image(self.capabilities, owner, owner, asset["program"])
         if source.kind == "service_function" and (
             self.capabilities.data_function is None
             or (

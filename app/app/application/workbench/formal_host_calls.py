@@ -12,6 +12,7 @@ from typing import Any
 from app.application.workbench.call_policy import authorize_operation
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.method_calls import root_call
+from app.application.workbench.program_environment_requests import pinned_image
 from app.application.workbench.task_output_reader import TOOL as TASK_OUTPUT_TOOL
 from app.domain.workbench.capabilities import (
     CapabilityError,
@@ -462,6 +463,12 @@ class FormalHostCalls:
                     "Read arguments differ from the confirmed material version"
                 )
             intent["material_sha256"] = pin.sha256
+        if source.kind == "registered_script":
+            image = await pinned_image(
+                self.capabilities, owner, source_owner, asset["program"]
+            )
+            if image:
+                intent["program_image"] = image.model_dump(mode="json")
         if source.kind in ("skill_script", "registered_script"):
             intent["script_quote"] = decision.operation["script_quote"]
         if source.kind == "service_function":

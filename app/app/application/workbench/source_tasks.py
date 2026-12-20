@@ -7,6 +7,7 @@ from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 
 from app.application.workbench.formal_orchestration_execution import save_step_output
 from app.application.workbench.ledger import Ledger
+from app.application.workbench.program_environment_requests import pinned_image
 from app.application.workbench.script_budget import reserve, settle
 from app.domain.workbench.ai_roles import NO_AI
 from app.domain.workbench.capabilities import (
@@ -59,13 +60,10 @@ async def preview(svc, owner, session_id, body):
     source = await resolve(repo, owner, body)
     if source.kind != "script":
         raise CapabilityError("Only an active program can start a new source task")
-    if source.program_contract is None:
-        raise CapabilityError("This archived program has no executable contract")
-    if not source.program_contract.environment.is_baseline():
-        raise CapabilityError("The requested program environment is unavailable")
+    image = await pinned_image(svc, owner, owner, source)
     quote = script_quote(svc)
     try:
-        validate_program_input(source, body.arguments)
+        validate_program_input(source, body.arguments, image)
     except (ValueError, JsonSchemaValidationError) as exc:
         raise CapabilityError(
             "Program arguments do not satisfy the fixed input contract"
@@ -76,6 +74,7 @@ async def preview(svc, owner, session_id, body):
         owner=owner,
         session_id=session_id,
         source=source,
+        program_image=image,
         arguments=body.arguments,
         budget_limit=body.budget_limit,
         quote=quote,
@@ -143,7 +142,8 @@ async def _hand_over_program(repo, owner, snap, idempotency_key):
     return made
 
 
-async def active_source(repo, owner, task):
+async def active_source(svc, owner, task):
+    repo = svc.repo
     snap = SourceTask.load(task)
     if snap.source.kind != "script" or snap.source.program_contract is None:
         raise CapabilityError("Source has no active program contract")
@@ -158,6 +158,8 @@ async def active_source(repo, owner, task):
     ):
         raise CapabilityError("Registered source task approval is no longer active")
     source = await resolve(repo, owner, snap.source)
+    if await pinned_image(svc, owner, owner, source) != snap.program_image:
+        raise CapabilityError("Approved program environment changed")
     if digest(source.model_dump(mode="json")) != digest(
         snap.source.model_dump(mode="json")
     ):
@@ -171,7 +173,7 @@ async def check_script_call(svc, owner, call):
         str(call["task_id"]), owner_actor_id=owner, for_update=True
     )
     attempt = await repo.get_attempt(str(call["attempt_id"]), for_update=True)
-    snap = await active_source(repo, owner, task)
+    snap = await active_source(svc, owner, task)
     approved = snap.script_intent(task["pack_digest"])
     if (
         call["digest"] != digest([str(task["id"]), approved])
@@ -198,7 +200,8 @@ async def finish_script(repo, task, attempt, call):
     outputs = None
     if call["status"] == "succeeded":
         try:
-            outputs = program_outputs(result, SourceTask.load(task).source)
+            snap = SourceTask.load(task)
+            outputs = program_outputs(result, snap.source, snap.program_image)
         except (WorkbenchError, ValueError, JsonSchemaValidationError):
             outputs = None
     artifacts = []
@@ -256,7 +259,7 @@ async def drive_script(svc, task_id):
         if task["state"] == TaskState.RECEIVED:
             await ledger.transition(task_id, TaskState.VALIDATING)
         try:
-            snap = await active_source(repo, owner, task)
+            snap = await active_source(svc, owner, task)
             if script_quote(svc) != snap.quote:
                 raise CapabilityError(
                     "Script executor or quote changed before dispatch"
@@ -341,7 +344,7 @@ async def dispatch_script(svc, owner, peek):
                     owner, source.source_id, source.version, source.digest
                 )
             )
-            payload = program_input(revision, snap.arguments)
+            payload = program_input(revision, snap.arguments, snap.program_image)
         prepared = True
         await svc.script_executor.prepare(owner, cid, payload)
         async with repo.transaction():

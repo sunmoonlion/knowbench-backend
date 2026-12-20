@@ -42,6 +42,24 @@ out = {'challenge': args['challenge'], 'python': platform.python_version(), 'iso
 """
 
 
+class EnvironmentAccess(BaseModel):
+    """Personal use rights are separate from the right to check a build."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    actor_id: UUID
+    scope: Literal["cloud"]
+    fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+    expires_at: AwareDatetime
+
+    def active(self, actor, fingerprint):
+        return (
+            self.scope == CLOUD_SCOPE
+            and self.fingerprint == fingerprint
+            and str(self.actor_id) == str(actor)
+            and self.expires_at > datetime.now(UTC)
+        )
+
+
 class BuildGrant(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -81,6 +99,22 @@ def satisfies(image: ProgramImage, requirements: dict) -> bool:
         and wanted.version in (image.version, image.version.rsplit(".", 1)[0])
         and wanted.canonical_requirements()["dependencies"] == image.dependencies
     )
+
+
+def verified_image(row) -> ProgramImage | None:
+    if not row or not row.image or row.base_revision != BASELINE.fingerprint():
+        return None
+    image = ProgramImage.model_validate(row.image)
+    expected = ProgramEnvironment.model_validate(
+        row.environment
+    ).canonical_requirements()
+    if (
+        expected != row.requirements
+        or digest(expected) != row.requirements_digest
+        or not satisfies(image, expected)
+    ):
+        return None
+    return image
 
 
 def probe(image: ProgramImage, challenge: str):

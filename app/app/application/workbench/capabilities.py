@@ -120,6 +120,7 @@ class Capabilities:
         skill_source: Any = None,
         platform_skills=None,
         script_executor: Any = None,
+        program_access=(),
         browser_executor: Any = None,
         link_service: Any = None,
         script_material_source=None,
@@ -153,6 +154,7 @@ class Capabilities:
         self.platform_skills = platform_skills or {}
         self.instruction_service = instruction_service
         self.script_executor = script_executor
+        self.program_access = program_access
         self.browser_executor = browser_executor
         self.link_service = link_service
         self.script_material_source = script_material_source

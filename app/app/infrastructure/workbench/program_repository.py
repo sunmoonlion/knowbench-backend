@@ -3,7 +3,6 @@
 import json
 
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
@@ -12,6 +11,7 @@ from app.domain.workbench.registry_sources import (
     ProgramEnvironmentRequestCommand,
     RegisteredSource,
 )
+from app.infrastructure.workbench.program_selections import ProgramSelections
 
 _ACTIVE_REVISION = """
     s.owner_actor_id=:owner AND s.source_id=:source_id
@@ -29,9 +29,7 @@ _RECEIPT = """
 """
 
 
-class ProgramRepositoryMixin:
-    session: AsyncSession
-
+class ProgramRepositoryMixin(ProgramSelections):
     async def direct_registrations(self, owner):
         rows = await self.session.execute(
             text("""
@@ -165,8 +163,12 @@ class ProgramRepositoryMixin:
                 await self.session.execute(
                     text("""
             SELECT source_id,version,kind,name,digest,program_contract,withdrawn_at,
-                   program_contract = CAST(:program_contract_json AS jsonb) AS same_contract
-            FROM workbench_registry_sources
+                   program_contract = CAST(:program_contract_json AS jsonb) AND NOT EXISTS (
+                      SELECT FROM workbench_program_environment_selections x
+                      WHERE x.owner_actor_id=s.owner_actor_id AND x.source_id=s.source_id
+                        AND x.version=s.version
+                   ) AS same_contract
+            FROM workbench_registry_sources s
             WHERE owner_actor_id=:owner AND source_id=:id AND version<=:version
             ORDER BY version DESC LIMIT 1
         """),

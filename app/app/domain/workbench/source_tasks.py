@@ -12,6 +12,7 @@ from app.domain.workbench.formal_method_execution_generated import (
 )
 from app.domain.workbench.formal_method_generated import Digest, Strict
 from app.domain.workbench.registry_sources import RegisteredSource
+from app.domain.workbench.script_contract_generated import ProgramImage
 
 PACK_SOURCE = "registry-source"
 
@@ -40,6 +41,9 @@ class SourceTask(Strict):
         "knowbench/registry-source-task/v1"
     )
     source: RegisteredSource
+    program_image: ProgramImage | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     arguments: dict[str, Any]
     budget_limit: Decimal
     quote: dict[str, Any]
@@ -59,6 +63,11 @@ class SourceTask(Strict):
     def script_intent(self, approval_digest: str) -> dict:
         return {
             "execution_kind": "registry_script",
+            **(
+                {"program_image": self.program_image.model_dump(mode="json")}
+                if self.program_image
+                else {}
+            ),
             "script_quote": self.quote,
             "source": self.source.model_dump(mode="json"),
             "approval_digest": approval_digest,

@@ -64,6 +64,7 @@ from app.domain.workbench.registry_sources import (
     ProgramEnvironmentRequest,
     ProgramEnvironmentRequestCommand,
     ProgramEnvironmentStatus,
+    SelectEnvironment,
 )
 from app.domain.workbench.resource_handoffs import (
     HandoffChoice,
@@ -137,6 +138,7 @@ MODELS = (
     ProgramEnvironmentRequestCommand,
     ProgramEnvironmentRequest,
     ProgramEnvironmentStatus,
+    SelectEnvironment,
     ResourcePage,
     ResourceDecision,
     ResourceReceipt,

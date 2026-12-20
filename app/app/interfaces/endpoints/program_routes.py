@@ -12,6 +12,7 @@ from app.domain.workbench.registry_sources import (
     ProgramEnvironmentRequestCommand,
     ProgramEnvironmentStatus,
     RegisteredSource,
+    SelectEnvironment,
     SourceDraft,
     SourceRevision,
 )
@@ -140,6 +141,24 @@ async def program_environment_request_for_revision(
         return await program_environment_requests.get_for_revision(
             svc, _actor(user), source_id, version, digest
         )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.post(
+    "/workbench/method-skill-center/environment-selections",
+    response_model=RegisteredSource,
+)
+async def select_program_environment(
+    body: SelectEnvironment,
+    response: Response,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    """Only the maintainer's explicit confirmation creates a new pinned revision."""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await program_environment_requests.select(svc, _actor(user), body)
     except WorkbenchError as exc:
         raise _http(exc) from exc
 

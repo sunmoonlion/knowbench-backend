@@ -97,6 +97,7 @@ def public_call(call: dict) -> dict:
         copy.pop(key, None)
     for key in (
         "skill_basis",
+        "program_image",
         "business_approval_ref",
         "script_cleanup_pending",
         "read_offer_key",

@@ -101,7 +101,10 @@ class SceneRegistry:
             }
         if source.is_registered:
             revision = await self.check_direct_source(owner, source)
-            return self.registered_asset(source, revision)
+            asset = self.registered_asset(source, revision)
+            if source.kind == "registered_script":
+                asset["program"] = revision
+            return asset
         if source.asset_id is None:
             raise CapabilityError("This run has no selected installation")
         return await self.repo.capability_asset(owner, str(source.asset_id), lock=True)

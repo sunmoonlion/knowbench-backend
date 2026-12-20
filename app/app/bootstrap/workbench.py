@@ -597,6 +597,7 @@ def capability_service(repo, *, maintenance=False):
         operations=settings.workbench_capability_operations,
         script_tariff=settings.workbench_script_tariff,
         source_licenses=settings.workbench_source_licenses,
+        program_access=settings.workbench_program_access,
         business_reviews=settings.workbench_business_coverage_reviews,
         resource_delegations=settings.workbench_resource_delegations,
         skill_source=GitHubSkills(),

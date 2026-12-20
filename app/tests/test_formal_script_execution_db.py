@@ -172,38 +172,47 @@ class Executor:
 
 
 async def script_setup(
-    db, executor=None, *, limit="1", public_review=False, registered=False
+    db,
+    executor=None,
+    *,
+    limit="1",
+    public_review=False,
+    registered=False,
+    prepare_program=None,
 ):
     await admission_setup(db)
     env, _, _ = await seed(db)
     executor = executor or Executor()
+    program_access = ()
     async with db() as session:
         repo = WorkbenchRepository(session)
         svc = service(repo)
-        if registered:
+        if registered or prepare_program:
             from app.domain.workbench.registry_sources import SourceDraft
 
             source_id = uuid4()
-            async with repo.transaction():
-                await repo.register_direct_revision(
-                    OWNER,
-                    source_id,
-                    1,
-                    SourceDraft(
-                        kind="script",
-                        name="业务计算",
-                        content=SOURCE,
-                        program_contract=program_contract(
-                            {"to": {"type": "string"}},
-                            {"receipt": {"type": "string"}},
-                            entry="calculate.py",
-                        ),
-                    ),
-                )
+            program = SourceDraft(
+                kind="script",
+                name="业务计算",
+                content=SOURCE,
+                program_contract=program_contract(
+                    {"to": {"type": "string"}},
+                    {"receipt": {"type": "string"}},
+                    entry="calculate.py",
+                ),
+            )
+            version = 1
+            if prepare_program:
+                version, program_access = await prepare_program(source_id, program)
+            else:
+                async with repo.transaction():
+                    await repo.register_direct_revision(
+                        OWNER, source_id, version, program
+                    )
             source = next(
                 x
                 for x in (await svc.formal_sources.sources("author"))["items"]
-                if x["kind"] == "registered_script"
+                if x["kind"] == "registered_script" and x["version"] == str(version)
             )
             assert source["entry"] == "calculate.py"
             record = None
@@ -303,6 +312,7 @@ async def script_setup(
             CIPHER,
             operations=(OPERATION,),
             script_executor=executor,
+            program_access=program_access,
             script_tariff=TARIFF.model_copy(update={"provisioner_url": executor.url})
             if isinstance(executor, SkillExecutor)
             else TARIFF,

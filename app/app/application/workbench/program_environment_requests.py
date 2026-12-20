@@ -1,7 +1,48 @@
 """Submit or recheck a preparation request for a fixed program environment."""
 
-from app.domain.workbench.capabilities import CapabilityError
-from app.domain.workbench.registry_sources import ProgramEnvironmentRequestCommand
+from app.domain.workbench.capabilities import CapabilityError, digest
+from app.domain.workbench.environment_checks import verified_image
+from app.domain.workbench.errors import Forbidden, NotFound, StaleStateVersion
+from app.domain.workbench.registry_sources import (
+    EnvironmentChoice,
+    ProgramEnvironment,
+    ProgramEnvironmentRequestCommand,
+    RegisteredSource,
+    SelectEnvironment,
+)
+
+
+def access(svc, actor, row, image):
+    if row.state != "ready" or row.revision != row.verified_revision:
+        return None
+    fingerprint = image.fingerprint()
+    if row.selected_version is not None and row.fingerprint != fingerprint:
+        return None
+    return next(
+        (grant for grant in svc.program_access if grant.active(actor, fingerprint)),
+        None,
+    )
+
+
+async def pinned_image(svc, actor, owner, source: RegisteredSource):
+    """Resolve a binding at dispatch time. Source and execution rights are separate."""
+    contract = source.program_contract
+    if source.kind != "script" or contract is None:
+        raise CapabilityError("This archived program has no executable contract")
+    if contract.environment.is_baseline():
+        return None
+    row = await svc.repo.accepted_environment(
+        owner, source.source_id, source.version, selected=True, lock=True
+    )
+    image = verified_image(row)
+    if (
+        not image
+        or row.original_digest != source.digest
+        or row.environment != contract.environment.model_dump(mode="json")
+        or not access(svc, actor, row, image)
+    ):
+        raise CapabilityError("The requested program environment is unavailable")
+    return image
 
 
 async def submit(svc, owner, command: ProgramEnvironmentRequestCommand):
@@ -15,6 +56,10 @@ async def submit(svc, owner, command: ProgramEnvironmentRequestCommand):
         )
         if required.is_baseline():
             raise CapabilityError("This program already uses the available environment")
+        if await svc.repo.accepted_environment(
+            owner, command.source_id, command.version, selected=True
+        ):
+            raise StaleStateVersion("This program already has a selected environment")
         return await svc.repo.submit_program_environment_request(
             owner, command, required
         )
@@ -24,4 +69,80 @@ async def get_for_revision(svc, owner, source_id, version, source_digest):
     required, request = await svc.repo.program_environment(
         owner, source_id, version, source_digest
     )
-    return {"supported": required.is_baseline(), "request": request}
+    supported = required.is_baseline()
+    choice = None
+    if not supported:
+        row = await svc.repo.accepted_environment(
+            owner, source_id, version, selected=request is None
+        )
+        image = verified_image(row)
+        if row and image:
+            latest = await svc.repo.compare_program_versions(owner, source_id, version)
+            grant = access(svc, owner, row, image)
+            available = bool(
+                grant
+                and svc.script_executor
+                and await svc.script_executor.offers(image)
+                and grant.active(owner, image.fingerprint())
+            )
+            choice = EnvironmentChoice(
+                resolved=ProgramEnvironment.model_validate(
+                    image.model_dump(exclude={"image_digest"})
+                ),
+                fingerprint=image.fingerprint(),
+                latest_version=latest.version,
+                latest_digest=latest.digest,
+                changed=latest.changed,
+                selected_version=row.selected_version,
+                available=available,
+            )
+            supported = available and row.selected_version == version
+    return {"supported": supported, "request": request, "choice": choice}
+
+
+async def select(svc, owner, cmd: SelectEnvironment):
+    repo = svc.repo
+    proof = digest(cmd.model_dump(mode="json"))
+    # Check the provider outside the source lock. It cannot allocate a container.
+    async with repo.transaction():
+        saved = await repo.selection_receipt(owner, cmd.operation_id, proof)
+        if saved:
+            return saved
+        row = await repo.accepted_environment(owner, cmd.source_id, cmd.version)
+        if not row or row.request_id != cmd.request_id:
+            raise NotFound("No accepted environment for this revision")
+        image = verified_image(row)
+        if not image or not access(svc, owner, row, image):
+            raise Forbidden("This environment is not authorized")
+    if not svc.script_executor or not await svc.script_executor.offers(image):
+        raise StaleStateVersion("This environment is not currently offered")
+    async with repo.transaction():
+        await repo.lock_selection(owner, cmd.operation_id)
+        saved = await repo.selection_receipt(owner, cmd.operation_id, proof)
+        if saved:
+            return saved
+        await repo.lock_direct_source(owner, cmd.source_id)
+        current = await repo.accepted_environment(
+            owner, cmd.source_id, cmd.version, lock=True
+        )
+        latest = await repo.compare_program_versions(owner, cmd.source_id, cmd.version)
+        if (
+            not current
+            or current.request_id != cmd.request_id
+            or current.selected_version is not None
+            or current.original_digest != cmd.digest
+            or current.revision != cmd.request_revision
+            or verified_image(current) != image
+            or image.fingerprint() != cmd.fingerprint
+            or latest.version != cmd.latest_version
+            or latest.digest != cmd.latest_digest
+        ):
+            raise StaleStateVersion(
+                "Compare the latest program and environment before selecting"
+            )
+        grant = access(svc, owner, current, image)
+        if not grant:
+            raise Forbidden("This environment is not authorized")
+        return await repo.save_selection(
+            owner, cmd, proof, digest(grant.model_dump(mode="json"))
+        )

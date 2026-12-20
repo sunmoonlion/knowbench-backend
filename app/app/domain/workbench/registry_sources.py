@@ -164,6 +164,35 @@ class ProgramEnvironmentRequest(Strict):
     updated_at: datetime
 
 
+class SelectEnvironment(ProgramEnvironmentRequestCommand):
+    request_id: UUID
+    request_revision: int = Field(strict=True, ge=1, le=2147483647)
+    latest_version: int = Field(strict=True, ge=1, le=2147483646)
+    latest_digest: Digest
+    fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class EnvironmentChoice(Strict):
+    resolved: ProgramEnvironment
+    fingerprint: str
+    latest_version: int
+    latest_digest: Digest
+    changed: list[
+        Literal[
+            "name",
+            "content",
+            "purpose",
+            "entrypoint",
+            "input_schema",
+            "output_schema",
+            "environment",
+        ]
+    ]
+    selected_version: int | None
+    available: bool
+
+
 class ProgramEnvironmentStatus(Strict):
     supported: bool
     request: ProgramEnvironmentRequest | None
+    choice: EnvironmentChoice | None
