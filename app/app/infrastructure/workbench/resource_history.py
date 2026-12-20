@@ -35,7 +35,19 @@ _USAGE = """WITH source_rows AS (
     SELECT r.*,CASE WHEN t.pack_source='program-trial' THEN 'trial' ELSE s.kind END scene,
            CASE WHEN t.pack_source='program-trial' THEN t.idempotency_key END trial_id,
            s.project_id,s.environment_id,t.profile_id,t.state AS task_state,
-           t.cancel_requested_at,t.budget->>'currency' AS task_currency,a.step_id,a.role,a.model,
+           t.cancel_requested_at,t.budget->>'currency' AS task_currency,a.step_id,a.role,
+           CASE WHEN d->>'execution_kind'='formal_instruction'
+                THEN NULLIF(a.refs#>>'{{instruction_usage,model}}','') ELSE a.model END AS model,
+           -- A formal instruction starts its own Codex turn outside the invoking tool channel.
+           CASE WHEN d->>'execution_kind'='formal_instruction' THEN
+                 CASE WHEN a.refs->>'capability_call_id'=r.record_id::text
+                        AND a.refs->>'runtime_turn_id'=a.refs#>>'{{instruction_request,turn_id}}'
+                        AND (a.refs->>'runtime_turn_id'=a.refs#>>'{{instruction_usage,turn_id}}'
+                             OR (r.raw_status='dispatching' AND NOT (a.refs ? 'instruction_usage')))
+                        AND (a.turn_ids=jsonb_build_array(a.refs->>'runtime_turn_id')
+                             OR (r.raw_status='dispatching' AND a.turn_ids='[]'::jsonb))
+                      THEN NULLIF(a.refs->>'runtime_turn_id','') END
+                ELSE NULLIF(d#>>'{{invocation,turn_id}}','') END AS turn_id,
            i.status AS question,i.expires_at AS question_until,
            COALESCE(d#>'{{formal_method,reference}}',d#>'{{formal_host,reference}}',d#>'{{frozen,reference}}') AS reference,
            COALESCE(d->>'execution_kind','') AS execution,
@@ -55,8 +67,7 @@ _USAGE = """WITH source_rows AS (
         AND r.at<=:as_of
 ), applied AS (
     SELECT DISTINCT session_id, d#>>'{{skill_basis,read_id}}' AS read_id,
-           d#>>'{{skill_basis,skill_id}}' AS skill_id, d#>>'{{skill_basis,digest}}' AS digest,
-           d#>>'{{invocation,turn_id}}' AS turn_id
+           d#>>'{{skill_basis,skill_id}}' AS skill_id, d#>>'{{skill_basis,digest}}' AS digest, turn_id
     FROM scoped
     WHERE origin='managed' AND d ? 'skill_basis' AND raw_status='succeeded'
       AND receipt_at<=:as_of AND jsonb_typeof(d->'result')='object' AND d#>>'{{result,isError}}' IS DISTINCT FROM 'true'
@@ -68,7 +79,8 @@ _USAGE = """WITH source_rows AS (
            CASE WHEN origin='skill' OR execution='formal_instruction' OR src->>'kind'='instruction' THEN 'skill'
                 WHEN execution IN ('registry_script','skill_script','formal_script') OR src->>'kind' IN ('script','registered_script') THEN 'program'
                 ELSE 'mcp' END AS resource,
-           CASE WHEN d ? 'invocation' OR origin='skill' THEN 'codex' ELSE 'direct' END AS mode,
+           CASE WHEN execution='formal_instruction' OR q.turn_id IS NOT NULL OR origin='skill'
+                THEN 'codex' ELSE 'direct' END AS mode,
            CASE WHEN used.read_id IS NOT NULL THEN 'used' WHEN raw_status='read' THEN 'read'
                 WHEN raw_status='awaiting_approval' AND (question IN ('cancelled','expired') OR question_until<=statement_timestamp()) THEN 'blocked'
                 WHEN raw_status IN ('awaiting_approval','pending_dispatch','WAITING','QUEUED','CREATED','READY') THEN 'pending'
@@ -97,7 +109,7 @@ _USAGE = """WITH source_rows AS (
     FROM scoped q
     LEFT JOIN applied used ON q.origin='skill' AND used.session_id=q.session_id
           AND used.read_id=q.record_id::text AND used.skill_id=q.asset_key
-          AND used.digest=q.d->>'digest' AND used.turn_id=q.d#>>'{{invocation,turn_id}}'
+          AND used.digest=q.d->>'digest' AND used.turn_id=q.turn_id
     LEFT JOIN workbench_capability_assets x ON x.id::text=q.asset_key AND x.owner_actor_id=:owner
     LEFT JOIN workbench_registry_sources reg ON reg.owner_actor_id=:owner
          AND reg.source_id::text=coalesce(src->>'source_id',src->>'source') AND reg.version::text=src->>'version'
@@ -174,7 +186,7 @@ LEFT JOIN LATERAL(
     FROM workbench_budget_ledger b
     WHERE b.task_id=z.task_id AND b.entry='consume'
      AND ((b.script_call_id=z.record_id AND b.attempt_id=z.attempt_id)
-      OR (b.script_call_id IS NULL AND b.attempt_id=z.attempt_id AND z.mode='codex'))
+      OR (b.script_call_id IS NULL AND b.attempt_id=z.attempt_id AND z.mode='codex' AND z.turn_id IS NOT NULL))
 ) fee ON TRUE"""
 
 

@@ -225,6 +225,8 @@ async def test_confirmed_metered_leaf(
                 assert use.asset_id == source.asset_id and use.status == "pinned"
         if instruction:
             stack.units.task = task
+            if not registered:
+                stack.units.reported_model = "provider-snapshot-1"
             already_sent = len(stack.provider_requests)
         executor.calls.clear()
         private_files = {}
@@ -429,6 +431,9 @@ async def test_confirmed_metered_leaf(
         async with db() as session:
             repo = WorkbenchRepository(session)
             budget = (await repo.get_task(task))["budget"]
+            await check_step_receipts(
+                repo, task, expect_reported=instruction and not registered
+            )
             rows = (
                 await session.execute(
                     text("""
@@ -491,6 +496,77 @@ async def test_confirmed_metered_leaf(
             assert detail["execution"]["source_id"] == early["execution"]["source_id"]
             assert detail["execution"]["receipts"] == [receipt]
             assert executor.calls == [str(bill.reference)]
+
+
+async def check_step_receipts(repo, task_id, *, expect_reported):
+    from app.application.workbench.resource_history import detail, history
+    from app.domain.workbench.resource_history import UsageFilters
+
+    records = (
+        await history(repo, OWNER, UsageFilters.model_validate({"task_id": task_id}))
+    ).items
+    calls = {
+        str(c["id"]): c
+        for c in await repo.list_task_calls(OWNER, task_id)
+        if c["kind"] == "tool"
+    }
+    assert calls and {str(r.record_id) for r in records} == set(calls)
+    charges = {
+        row["attempt_id"]: row["id"]
+        for row in await repo.ledger_list(task_id)
+        if row["entry"] == "consume"
+    }
+    for record in records:
+        evidence = await detail(repo, OWNER, record.record_id)
+        call = calls[str(record.record_id)]
+        kind = call["detail"]["execution_kind"]
+        assert str(record.attempt_id) == call["attempt_id"]
+        assert record.scene == evidence.scene == "expert"
+        assert record.status == evidence.status == "succeeded"
+        if kind == "formal_instruction":
+            attempt = await repo.get_attempt(str(call["attempt_id"]))
+            assert record.resource == "skill"
+            assert record.mode == evidence.mode == "codex"
+            assert evidence.turn_id == attempt["refs"]["instruction_usage"]["turn_id"]
+            refs = attempt["refs"]
+            assert evidence.model == refs["instruction_usage"].get("model")
+            if expect_reported:
+                assert evidence.model == "provider-snapshot-1" != attempt["model"]
+            assert evidence.fee == record.fee == "task"
+            assert evidence.cost_receipts == [charges[record.attempt_id]]
+            # Mismatched call or provider turn cannot borrow a sibling's receipt.
+            for broken in (
+                {**refs, "capability_call_id": str(uuid4())},
+                {
+                    **refs,
+                    "instruction_usage": {
+                        **refs["instruction_usage"],
+                        "turn_id": "different-turn",
+                    },
+                },
+                {k: v for k, v in refs.items() if k != "instruction_usage"},
+            ):
+                async with repo.session.begin_nested() as savepoint:
+                    await repo.session.execute(
+                        text(
+                            "UPDATE workbench_attempts SET refs=CAST(:refs AS jsonb) WHERE id=:attempt"
+                        ),
+                        {"refs": json.dumps(broken), "attempt": record.attempt_id},
+                    )
+                    unmatched = await detail(repo, OWNER, record.record_id)
+                    assert unmatched.mode == "codex"
+                    assert unmatched.turn_id is None and unmatched.model is None
+                    assert (
+                        unmatched.fee == "unconfirmed" and not unmatched.cost_receipts
+                    )
+                    await savepoint.rollback()
+        else:
+            assert record.mode == evidence.mode == "direct"
+            assert evidence.turn_id is None and evidence.model is None
+            if kind == "formal_script":
+                assert record.resource == "program"
+                assert evidence.fee == record.fee == "confirmed"
+                assert evidence.cost_receipts == [charges[record.attempt_id]]
 
 
 async def account_before_delivery(db, client, call_id, session_url, prior):
