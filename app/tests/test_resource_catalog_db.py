@@ -215,7 +215,7 @@ async def test_uncontracted_program_remains_visible_for_reauthoring_but_not_use(
         from app.domain.workbench.resource_catalog import ResourceSearch
 
         page = await search(
-            repo, OWNER, ResourceSearch.model_validate({"kind": "program"})
+            service(repo), OWNER, ResourceSearch.model_validate({"kind": "program"})
         )
         [item] = [row for row in page.items if row.id == source_id]
         assert item.status == "missing_contract" and item.attention

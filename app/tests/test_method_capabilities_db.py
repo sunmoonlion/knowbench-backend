@@ -10,7 +10,7 @@ from connection_change_fixture import confirm
 from httpx import AsyncClient
 from method_access_support import ACCESS
 from resource_support import decide_current
-from skill_import_fixture import Example, decide_example, install_example
+from skill_import_fixture import Example, install_example
 from sqlalchemy import text
 from test_capabilities_db import OWNER, URL, Remote, approval, body, service
 from test_capability_routes_db import application
@@ -33,6 +33,7 @@ from app.domain.workbench.capabilities import (
 from app.domain.workbench.errors import Forbidden
 from app.domain.workbench.mcp_refresh import RefreshRequest
 from app.domain.workbench.packs import BUILTIN_PACKS, SMOKE
+from app.domain.workbench.projects import ExecutionScene
 from app.domain.workbench.skill_installation import WrittenInput
 from app.domain.workbench.states import TaskState
 from app.infrastructure.workbench.repository import WorkbenchRepository
@@ -105,7 +106,7 @@ async def setup_method(
         assert selected["issues"][0]["code"] == "method_bindings_required"
         assert [a["id"] for a in selected["available_skills"]] == [skill["id"]]
         with pytest.raises(CapabilityError):
-            await svc.prepare(OWNER, sid, scene="method")
+            await svc.prepare(OWNER, sid, scene=ExecutionScene.METHOD)
         with pytest.raises(CapabilityError):
             await decide_current(
                 svc, OWNER, selected, "grant", tools=[key], skills=[unrelated["id"]]
@@ -126,7 +127,7 @@ async def setup_method(
             step_id=pack["workflow"][0]["step_id"],
             step_version="1",
         )
-        prepared = await svc.prepare(OWNER, sid, scene="method")
+        prepared = await svc.prepare(OWNER, sid, scene=ExecutionScene.METHOD)
         assert "METHOD_SKILL_BODY" not in str(prepared["inputs"])
         assert "NOT_FOR_THIS_STEP" not in str(prepared)
         config = prepared["config"]["mcp_servers.sunmoon_capabilities"]
@@ -159,7 +160,7 @@ async def test_refresh_of_required_connection_still_blocks_method_step(db):
             svc, OWNER, conn["id"], RefreshRequest(operation_id=uuid4(), revision=1)
         )
         with pytest.raises(CapabilityError, match="need attention"):
-            await svc.prepare(OWNER, sid, scene="method")
+            await svc.prepare(OWNER, sid, scene=ExecutionScene.METHOD)
         assert not remote.calls
 
 
@@ -375,7 +376,7 @@ async def test_dynamic_plan_step_inherits_requirements_after_planning_finishes(d
     opened = await open_step(db, tid)
     async with db() as s:
         svc = service(WorkbenchRepository(s))
-        prepared = await svc.prepare(OWNER, sid, scene="method")
+        prepared = await svc.prepare(OWNER, sid, scene=ExecutionScene.METHOD)
         token = prepared["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
             "Authorization"
         ].split()[1]
@@ -389,43 +390,10 @@ async def test_dynamic_plan_step_inherits_requirements_after_planning_finishes(d
         )
 
 
-async def test_author_catalog_is_owned_active_and_excludes_secrets_and_bodies(db):
-    from app.application.workbench.test_runs import KnowbotTestService
-
-    sid, tid, aid, conn, skill, other, key, token, remote = await setup_method(db)
+async def test_unknown_runtime_is_rejected(db):
     async with db() as s:
-        repo = WorkbenchRepository(s)
-        async with repo.transaction():
-            await s.execute(
-                text(
-                    "INSERT INTO auth_user (id, issuer, subject, roles, scopes) VALUES (:id, 'https://identity.test', 'author', '[]', '[]')"
-                ),
-                {"id": OWNER},
-            )
-        catalog = await KnowbotTestService(repo).author_capabilities("author")
-        assert catalog["tools"][0]["name"] == "send"
-        assert len(catalog["skills"]) == 2
-        notice = next(item for item in catalog["skills"] if item["name"] == "notice")
-        assert notice["required_tools"] == [{"url": URL, "name": "send"}]
-        encoded = json.dumps(catalog)
-        assert (
-            "METHOD_SKILL_BODY" not in encoded
-            and "only-server-knows" not in encoded
-            and conn["id"] not in encoded
-        )
-        assert await KnowbotTestService(repo).author_capabilities("other-author") == {
-            "tools": [],
-            "skills": [],
-        }
-        await decide_example(service(repo, remote), OWNER, skill["id"], "disable")
-        assert [
-            v["name"]
-            for v in (await KnowbotTestService(repo).author_capabilities("author"))[
-                "skills"
-            ]
-        ] == ["unrelated"]
         with pytest.raises(Forbidden):
-            await service(repo, remote).runtime(
+            await service(WorkbenchRepository(s)).runtime(
                 "00000000-0000-4000-8000-000000000000", "unknown"
             )
 

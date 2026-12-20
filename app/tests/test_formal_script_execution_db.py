@@ -376,7 +376,7 @@ async def test_formal_script_charges_root_and_freezes_after_a_real_approval(db):
         tool = script_tool(installation)
         assert tool and tool["name"] == "skill_run"
         assert await repo.skill_file(OWNER, str(source.asset_id), "SKILL.md")
-        listing = await search(repo, OWNER, ResourceSearch.model_validate({}))
+        listing = await search(service(repo), OWNER, ResourceSearch.model_validate({}))
         assert [r.kind for r in listing.items if r.kind != "mcp"] == ["skill"]
         got = await FormalMethodCatalog(
             repo, svc.formal_sources, svc.operations

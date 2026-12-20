@@ -183,46 +183,6 @@ class MethodAccess(Requirement):
         return self
 
 
-class AuthorTool(McpRequirement):
-    service_name: str
-    description: str
-
-
-class AuthorSkill(SkillRequirement):
-    description: str
-    unresolved_dependencies: bool = Field(
-        default=False, exclude_if=lambda value: not value
-    )
-
-
-class AuthorServiceFunction(Requirement):
-    provider: Name
-    name: Name
-    version: Name
-    destination: str = Field(min_length=8, max_length=1000)
-    required_permission: Name
-    description: str
-
-
-class AuthorExecutorCapability(Requirement):
-    capability_ref: Literal["isolated-script", "isolated-instruction"]
-    version: Name = "1"
-    operation: Literal["execute"] = "execute"
-    destination: str = Field(min_length=8, max_length=1000)
-    description: str
-
-
-class AuthorCapabilityCatalog(Requirement):
-    tools: list[AuthorTool]
-    skills: list[AuthorSkill]
-    service_functions: list[AuthorServiceFunction] = Field(
-        default_factory=list, exclude_if=lambda value: not value
-    )
-    executors: list[AuthorExecutorCapability] = Field(
-        default_factory=list, exclude_if=lambda value: not value
-    )
-
-
 def matches_tool(requirements: MethodCapabilities, asset: dict, tool: dict) -> bool:
     return any(
         r.url == asset["detail"]["url"] and r.name == tool["name"]
@@ -230,13 +190,11 @@ def matches_tool(requirements: MethodCapabilities, asset: dict, tool: dict) -> b
     )
 
 
-def matches_skill(
-    requirements: MethodCapabilities, asset: dict, assets: list[dict]
-) -> bool:
-    from app.domain.workbench.skill_dependencies import skill_dependencies
-
-    dependencies = skill_dependencies(asset, assets)
-    needed = {(d["service_url"], d["tool_name"]) for d in dependencies}
+def matches_skill(requirements: MethodCapabilities, asset: dict) -> bool:
+    """Compare portable declarations only. Account checks belong to binding."""
+    needed = {
+        (t["url"], t["name"]) for t in asset["detail"].get("tool_requirements", [])
+    }
     declared = {(t.url, t.name) for t in requirements.tools}
     return any(
         r.name == asset["name"]

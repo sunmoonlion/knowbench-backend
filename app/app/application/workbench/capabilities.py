@@ -48,6 +48,7 @@ from app.domain.workbench.capabilities import (
     digest,
     disabled_mcp_config,
     external_account,
+    public_asset,
     require_open_protocol,
     skill_snapshot,
     tool_key,
@@ -65,11 +66,7 @@ from app.domain.workbench.operation_defaults import reviewed_operation
 from app.domain.workbench.operation_needs import HELPER
 from app.domain.workbench.platform_tools import DATA_PLANNING_TOOLS
 from app.domain.workbench.projects import ExecutionScene
-from app.domain.workbench.skill_dependencies import (
-    missing_skill_dependencies,
-    public_skill_asset,
-    skill_dependencies,
-)
+from app.domain.workbench.skill_dependencies import SkillOperations
 from app.domain.workbench.skill_execution import (
     observed_status,
     public_call,
@@ -91,7 +88,6 @@ from app.domain.workbench.tool_operations import McpOperation, OperationCatalog
 from app.domain.workbench.tool_registry import (
     ToolRegistration,
     check_session_entry,
-    operation_held,
 )
 from app.domain.workbench.tool_schema import schema_validator
 
@@ -340,19 +336,18 @@ class Capabilities:
                     raise StaleStateVersion(
                         "Installation changed. Reload the resource list."
                     )
-                asset = public_skill_asset(selected, assets)
+                asset = (
+                    SkillOperations(self.operations, assets).public_asset(selected)
+                    if kind == "skill"
+                    else public_asset(selected)
+                )
             else:
-                for a in assets:
-                    if a["kind"] != "connection" or a["status"] != "active":
-                        continue
+                for a, tool in SkillOperations(self.operations, assets).active_tools():
                     url = a["detail"]["url"]
-                    for tool in a["detail"].get("tools", []):
-                        if operation_held(a, tool["name"]):
-                            continue
-                        options.setdefault(
-                            (url, tool["name"]),
-                            {"url": url, "name": tool["name"], "service": a["name"]},
-                        )
+                    options.setdefault(
+                        (url, tool["name"]),
+                        {"url": url, "name": tool["name"], "service": a["name"]},
+                    )
         history = None
         if selected and kind == "skill" and selected["status"] != "disconnected":
             from app.application.workbench.skill_versions import (
@@ -604,19 +599,16 @@ class Capabilities:
                     owner, formal_methods, eligible=eligible
                 )
             )
-        by_tool = {
-            tool_key(a["id"], t["name"]): (a, t)
-            for a in assets
-            if a["kind"] == "connection"
-            for t in a["detail"].get("tools", [])
-        }
+        reviewed = SkillOperations(self.operations, assets)
+        by_tool = reviewed.by_tool
         by_id = {a["id"]: a for a in assets}
-        operation_unavailable = set()
         labels = await account_labels(self.repo, owner, assets)
         lookup_terms = {}
         for key, (asset, tool) in by_tool.items():
+            policy = reviewed.policies.get(key)
+            if policy is None:
+                continue
             try:
-                policy = self.operation(asset, tool)
                 lookup_terms[key] = policy.lookup_terms()
                 if scope and matches_tool(scope["requirements"], asset, tool):
                     grant = declared_access(scope, policy)
@@ -628,7 +620,8 @@ class Capabilities:
                             {"ref": key, "code": "method_permission_unconfirmed"}
                         )
             except CapabilityError:
-                operation_unavailable.add(key)
+                reviewed.policies.pop(key)
+        bound_tools = set()
         bindings = detail.get("bindings", {})
         snapshot = detail.get("skill_snapshot")
         trusted = scope is not None or isinstance(snapshot, dict)
@@ -647,8 +640,10 @@ class Capabilities:
                 personal=not scope,
             ):
                 issues.append({"ref": key, "code": "revision_changed"})
-            elif key in operation_unavailable:
+            elif key not in reviewed.policies:
                 issues.append({"ref": key, "code": "operation_unavailable"})
+            else:
+                bound_tools.add(key)
         for key in skill_ids:
             asset = by_id.get(key)
             if not asset or asset["kind"] != "skill" or asset["status"] != "active":
@@ -657,9 +652,7 @@ class Capabilities:
                 not scope and (snapshot or {}).get(key) != skill_snapshot(asset)
             ):
                 issues.append({"ref": key, "code": "revision_changed"})
-            elif scope and missing_skill_dependencies(
-                asset, assets, detail.get("tools", [])
-            ):
+            elif scope and reviewed.missing(asset, bound_tools):
                 issues.append({"ref": key, "code": "missing_dependencies"})
         if (
             detail.get("tools") or skill_ids or formal_methods
@@ -737,19 +730,18 @@ class Capabilities:
                     **lookup_terms.get(key, {}),
                     **({"label": labels[key]} if key in labels else {}),
                     "status": "operation_unavailable"
-                    if a["status"] == "active" and key in operation_unavailable
+                    if a["status"] == "active" and key not in reviewed.policies
                     else a["status"],
                     **t,
                 }
                 for key, (a, t) in by_tool.items()
-                if not external_account(a)
-                and (not scope or matches_tool(scope["requirements"], a, t))
+                if not scope or matches_tool(scope["requirements"], a, t)
             ],
             "available_skills": [
-                public_skill_asset(a, assets, detail.get("tools", []))
+                reviewed.public_asset(a, bound_tools)
                 for a in assets
                 if a["kind"] == "skill"
-                and (not scope or matches_skill(scope["requirements"], a, assets))
+                and (not scope or matches_skill(scope["requirements"], a))
             ],
         }
 
@@ -1314,6 +1306,7 @@ class Capabilities:
                     "More than 100 enabled Skills; limit this conversation's Skill scope"
                 )
             if packages:
+                reviewed = SkillOperations(self.operations, assets)
                 catalog = [
                     {
                         "skill_id": a["id"],
@@ -1328,7 +1321,7 @@ class Capabilities:
                         ),
                         "unresolved_connection_dependencies": sum(
                             d["status"] != "selected"
-                            for d in skill_dependencies(a, assets, fresh["tools"])
+                            for d in reviewed.dependencies(a, fresh["tools"])
                         ),
                     }
                     for a in assets
@@ -1580,11 +1573,9 @@ class Capabilities:
             result = resource_result(asset["detail"]["version"], file, data, request)
             if result["path"] == "SKILL.md" and request.offset == 0:
                 available = self.runtime_tools(runtime)
-                dependencies = skill_dependencies(
-                    asset,
-                    await self.repo.capability_assets(owner),
-                    available,
-                )
+                dependencies = SkillOperations(
+                    self.operations, await self.repo.capability_assets(owner)
+                ).dependencies(asset, available)
                 result["connection_dependencies"] = [
                     {
                         "service_url": d["service_url"],

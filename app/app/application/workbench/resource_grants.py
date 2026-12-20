@@ -13,12 +13,12 @@ from app.domain.workbench.errors import (
     WorkbenchError,
 )
 from app.domain.workbench.resource_grants import Grant, GrantGap, GrantPath, Grants
-from app.domain.workbench.skill_dependencies import skill_dependencies
+from app.domain.workbench.skill_dependencies import SkillOperations
 from app.domain.workbench.skill_execution import script_tool
 from app.domain.workbench.states import TASK_TERMINAL
 
 
-def _installation(svc, asset, assets):
+def _installation(svc, asset, reviewed: SkillOperations):
     data = asset["detail"]
     live = asset["status"] == "active"
     common: dict = dict(
@@ -47,7 +47,7 @@ def _installation(svc, asset, assets):
                 )
             )
     elif asset["kind"] == "skill":
-        deps = skill_dependencies(asset, assets)
+        deps = reviewed.dependencies(asset)
         missing = [d["tool_name"] for d in deps if d["status"] != "available"]
         state = "disabled" if not live else "dependency" if missing else "active"
         paths.append(
@@ -79,9 +79,10 @@ def _installation(svc, asset, assets):
 
 
 async def _qualifications(svc, owner, subject, now, assets):
+    reviewed = SkillOperations(svc.operations, assets)
     for asset in assets:
         if not external_account(asset) and asset["kind"] in ("connection", "skill"):
-            yield _installation(svc, asset, assets)
+            yield _installation(svc, asset, reviewed)
     for row in await svc.repo.grant_registrations(owner):
         key = row["source_id"]
         v = str(row["version"])

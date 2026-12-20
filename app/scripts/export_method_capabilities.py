@@ -9,7 +9,6 @@ from pathlib import Path
 base = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(base))
 from app.domain.workbench.method_capabilities import (  # noqa: E402
-    AuthorCapabilityCatalog,
     MethodAccess,
     MethodCapabilities,
     ProgramInterface,
@@ -34,7 +33,6 @@ schema = (
         {
             "requirements": MethodCapabilities.model_json_schema(),
             "access": MethodAccess.model_json_schema(),
-            "author_catalog": AuthorCapabilityCatalog.model_json_schema(),
             "program_interface": ProgramInterface.model_json_schema(),
         },
         indent=2,

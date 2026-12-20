@@ -83,7 +83,7 @@ def selection_issues(scope, detail, assets):
                     issues.append({"ref": key, "code": "outside_method_scope"})
                 found_tools.add((asset["detail"]["url"], tool["name"]))
         elif asset["id"] in chosen_skills:
-            if not matches_skill(requirements, asset, assets):
+            if not matches_skill(requirements, asset):
                 issues.append({"ref": asset["id"], "code": "outside_method_scope"})
             found_skills.add(asset["name"])
     if found_tools != {(r.url, r.name) for r in requirements.tools} or found_skills != {

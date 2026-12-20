@@ -11,7 +11,7 @@ from app.domain.workbench.resource_catalog import (
     Resource,
     ResourceSearch,
 )
-from app.domain.workbench.skill_dependencies import skill_dependencies
+from app.domain.workbench.skill_dependencies import SkillOperations
 
 
 def _fold(text):
@@ -52,7 +52,7 @@ def _origin(detail, locale):
     }.get(detail.get("imported_from"), "来源待核" if zh else "Source unverified")
 
 
-def _item(row, connections, locale):
+def _item(row, reviewed: SkillOperations, enabled, locale):
     kind = row["kind"]
     detail = row["detail"]
     status = row["status"]
@@ -62,7 +62,7 @@ def _item(row, connections, locale):
         kind = "mcp"
         account = detail["account_label"]
         tools = detail.get("tools", [])
-        if status == "active" and not tools:
+        if status == "active" and row["id"] not in enabled:
             status = "no_operations"
         if tools:
             purpose = tools[0].get("description", "")[:240]
@@ -70,7 +70,7 @@ def _item(row, connections, locale):
         purpose = detail["description"][:240]
         version = detail["version"]
         if status == "active" and any(
-            d["status"] != "available" for d in skill_dependencies(row, connections)
+            d["status"] != "available" for d in reviewed.dependencies(row)
         ):
             status = "missing_dependency"
     else:
@@ -113,16 +113,15 @@ def _item(row, connections, locale):
     )
 
 
-async def search(
-    repo, owner: str, query: ResourceSearch, *, platform_skills=None
-) -> PersonalResourcePage:
-    rows = await repo.personal_resource_rows(owner)
+async def search(svc, owner: str, query: ResourceSearch) -> PersonalResourcePage:
+    rows = await svc.repo.personal_resource_rows(owner)
     for row in rows:
-        if row["kind"] == "skill" and newer(platform_skills or {}, row["detail"]):
+        if row["kind"] == "skill" and newer(svc.platform_skills, row["detail"]):
             row["has_update"] = True
-    connections = [r for r in rows if r["kind"] == "connection"]
+    reviewed = SkillOperations(svc.operations, rows)
+    enabled = {a["id"] for a, _ in reviewed.active_tools()}
     items = list(_builtins(query.locale))
-    items.extend(_item(row, connections, query.locale) for row in rows)
+    items.extend(_item(row, reviewed, enabled, query.locale) for row in rows)
     term = _fold(query.term)
     ranked = []
     for item in items:

@@ -87,7 +87,25 @@ async def test_policy_removal_is_honored_by_live_mcp_listing_and_skill_dependenc
         read = await read_skill(
             svc, sid, token, {"skill_id": skill["id"], "path": "SKILL.md"}
         )
-        assert read["connection_dependencies"][0]["selected_tools"] == []
+        from app.application.workbench.resource_catalog import search
+        from app.domain.workbench.resource_catalog import ResourceSearch
+
+        [result_need] = read["connection_dependencies"]
+        assert result_need["selected_tools"] == []
+        assert result_need["status"] == "connection_inactive"
+        result = await svc.installation(OWNER, "skill", skill["id"], skill["revision"])
+        [need] = result["asset"]["detail"]["dependency_status"]
+        assert need["status"] == "connection_inactive"
+        assert {c["status"] for c in need["candidates"]} == {"operation_unavailable"}
+        assert not (await svc.installation(OWNER, "skill", None, None))["requirements"]
+        page = await search(svc, OWNER, ResourceSearch.model_validate({}))
+        notice = next(row for row in page.items if str(row.id) == skill["id"])
+        assert notice.status == "missing_dependency" and notice.attention
+        connections = [row for row in page.items if row.kind == "mcp" and row.account]
+        assert connections and all(row.status == "no_operations" for row in connections)
+        assert (await svc.selection(OWNER, sid))["available_skills"][0]["detail"][
+            "dependency_status"
+        ] == [need]
         # Required method capabilities are not silently omitted as in ordinary chat.
         with pytest.raises(CapabilityError, match="need attention"):
             await svc.prepare(OWNER, sid, scene=ExecutionScene.METHOD)

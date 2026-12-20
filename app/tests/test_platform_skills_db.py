@@ -89,10 +89,9 @@ async def test_platform_publication_changed_or_withdrawn_does_not_switch_implici
         )
         catalog[slug] = PublishedSkill(offer, content)
         listing = await resource_catalog.search(
-            repo,
+            svc,
             OWNER,
             ResourceSearch.model_validate({"kind": "skill"}),
-            platform_skills=catalog,
         )
         [row] = listing.items
         assert row.has_update and row.version == original.offer.version

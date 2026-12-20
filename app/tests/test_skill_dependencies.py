@@ -1,9 +1,12 @@
 from copy import deepcopy
 
-from app.domain.workbench.capabilities import tool_key
-from app.domain.workbench.skill_dependencies import skill_dependencies
+from test_capabilities_db import OPERATION, TOOLS, URL
 
-URL = "https://mail.example.test/mcp"
+from app.domain.workbench.capabilities import tool_key
+from app.domain.workbench.skill_dependencies import SkillOperations
+from app.domain.workbench.tool_operations import OperationCatalog
+
+CATALOG = OperationCatalog((OPERATION,))
 
 
 def account(identity, status="active"):
@@ -15,22 +18,26 @@ def account(identity, status="active"):
         "detail": {
             "url": URL,
             "account_label": identity + "@example.test",
-            "tools": [{"name": "send"}],
+            "tools": deepcopy(TOOLS),
         },
     }
 
 
 def test_portable_requirements_do_not_bind_accounts_or_select_tools():
     skill = {"detail": {"tool_requirements": [{"url": URL, "name": "send"}]}}
-    assert skill_dependencies(skill, [])[0]["status"] == "connection_required"
+    assert (
+        SkillOperations(CATALOG, []).dependencies(skill)[0]["status"]
+        == "connection_required"
+    )
     assets = [account("work", "disabled"), account("personal")]
     before = deepcopy(assets)
-    assert skill_dependencies(skill, assets)[0]["status"] == "available"
+    index = SkillOperations(CATALOG, assets)
+    assert index.dependencies(skill)[0]["status"] == "available"
     assert (
-        skill_dependencies(skill, assets, [tool_key("work", "send")])[0]["status"]
+        index.dependencies(skill, [tool_key("work", "send")])[0]["status"]
         == "selection_required"
     )
-    result = skill_dependencies(skill, assets, [tool_key("personal", "send")])[0]
+    result = index.dependencies(skill, [tool_key("personal", "send")])[0]
     assert result["status"] == "selected" and len(result["candidates"]) == 2
     assert assets == before
 
@@ -42,10 +49,42 @@ def test_bound_dependency_never_switches_accounts_on_disconnect():
         }
     }
     assets = [account("work", "disconnected"), account("personal")]
-    dependency = skill_dependencies(skill, assets, [tool_key("personal", "send")])[0]
+    dependency = SkillOperations(CATALOG, assets).dependencies(
+        skill, [tool_key("personal", "send")]
+    )[0]
     assert dependency["status"] == "connection_inactive"
     assert [c["connection_id"] for c in dependency["candidates"]] == ["work"]
-    assert skill_dependencies(skill, assets[1:])[0]["status"] == "connection_required"
+    assert (
+        SkillOperations(CATALOG, assets[1:]).dependencies(skill)[0]["status"]
+        == "connection_required"
+    )
+
+
+def test_only_reviewed_owned_operations_at_the_current_location_can_match():
+    skill = {"detail": {"tool_requirements": [{"url": URL, "name": "send"}]}}
+    altered, held, paired, external, valid = [
+        account(name) for name in ("altered", "held", "paired", "external", "valid")
+    ]
+    altered["detail"]["tools"][0]["inputSchema"]["required"] = []
+    held["mcp_sync"] = {"held": ["send"]}
+    paired["detail"]["paired"] = {"location": "desktop"}
+    external["detail"]["oauth"] = {"protocol": "a2a"}
+    invalid = [altered, held, paired, external]
+    stale = [tool_key(row["id"], "send") for row in invalid]
+    unavailable = SkillOperations(CATALOG, invalid)
+    [need] = unavailable.dependencies(skill, stale)
+    assert need["status"] == "connection_inactive"
+    assert [c["connection_id"] for c in need["candidates"]] == [
+        "altered",
+        "held",
+        "paired",
+    ]
+    assert {c["status"] for c in need["candidates"]} == {"operation_unavailable"}
+    assert unavailable.missing(skill, stale)
+    index = SkillOperations(CATALOG, [*invalid, valid])
+    assert [a["id"] for a, _ in index.active_tools()] == ["valid"]
+    assert index.dependencies(skill, stale)[0]["status"] == "selection_required"
+    assert not index.missing(skill, [tool_key(valid["id"], "send")])
 
 
 def test_method_scope_covers_installation_dependencies_without_granting_permissions():
@@ -60,20 +99,24 @@ def test_method_scope_covers_installation_dependencies_without_granting_permissi
     need = {"url": URL, "name": "send"}
     requirement = {"name": "notice", "version": "1", "digest": "a" * 64}
     with pytest.raises(ValidationError, match="requirement_id"):
-        MethodCapabilities(tools=[need], skills=[requirement])
+        MethodCapabilities.model_validate({"tools": [need], "skills": [requirement]})
     binding = {**need, "requirement_id": "deliver-notice"}
-    implicit = MethodCapabilities(tools=[binding], skills=[requirement])
+    implicit = MethodCapabilities.model_validate(
+        {"tools": [binding], "skills": [requirement]}
+    )
     assert implicit.model_dump(mode="json")["skills"] == [requirement]
     with pytest.raises(ValidationError, match="method tool scope"):
-        MethodCapabilities(tools=[], skills=[{**requirement, "required_tools": [need]}])
-    scope = MethodCapabilities(
-        tools=[binding], skills=[{**requirement, "required_tools": [need]}]
+        MethodCapabilities.model_validate(
+            {"tools": [], "skills": [{**requirement, "required_tools": [need]}]}
+        )
+    scope = MethodCapabilities.model_validate(
+        {"tools": [binding], "skills": [{**requirement, "required_tools": [need]}]}
     )
     skill = {
         "name": "notice",
         "detail": {"version": "1", "digest": "a" * 64, "tool_requirements": [need]},
     }
-    assert matches_skill(scope, skill, [])
+    assert matches_skill(scope, skill)
     skill["detail"]["tool_requirements"].append({"url": URL, "name": "delete"})
-    assert not matches_skill(scope, skill, [])
-    assert not matches_skill(implicit, skill, [])
+    assert not matches_skill(scope, skill)
+    assert not matches_skill(implicit, skill)

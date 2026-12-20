@@ -259,9 +259,11 @@ async def test_migration_keeps_original_account_scope_and_fails_closed_on_missin
     from alembic.operations import Operations
     from alembic.runtime.migration import MigrationContext
     from sqlalchemy.exc import DBAPIError
+    from test_capabilities_db import OPERATION, TOOLS, URL
 
     from app.domain.workbench.capabilities import tool_key
-    from app.domain.workbench.skill_dependencies import skill_dependencies
+    from app.domain.workbench.skill_dependencies import SkillOperations
+    from app.domain.workbench.tool_operations import OperationCatalog
 
     migration = runpy.run_path(
         str(
@@ -278,7 +280,7 @@ async def test_migration_keeps_original_account_scope_and_fails_closed_on_missin
     first, second, skill = map(str, (uuid4(), uuid4(), uuid4()))
     async with db() as session:
         await session.run_sync(run, "downgrade")
-        url = "https://example.test/mail"
+        url = URL
 
         async def add(identity, kind, detail):
             await session.execute(
@@ -296,7 +298,7 @@ async def test_migration_keeps_original_account_scope_and_fails_closed_on_missin
 
         original = [tool_key(first, "send")]
         await add(skill, "skill", dict(dependencies=original))
-        link = dict(url=url, tools=[dict(name="send")], account_label="test")
+        link = dict(url=url, tools=TOOLS, account_label="test")
         await add(second, "connection", link)
         await session.commit()
         with pytest.raises(DBAPIError, match="unresolved private Skill"):
@@ -322,8 +324,8 @@ async def test_migration_keeps_original_account_scope_and_fails_closed_on_missin
             dict(kind="connection", id=k, name=k, detail=link, status="active")
             for k in (first, second)
         ]
-        [need] = skill_dependencies(
-            dict(detail=detail), options, [tool_key(second, "send")]
+        [need] = SkillOperations(OperationCatalog((OPERATION,)), options).dependencies(
+            dict(detail=detail), [tool_key(second, "send")]
         )
         assert need["status"] == "selection_required"
         assert [c["connection_id"] for c in need["candidates"]] == [first]

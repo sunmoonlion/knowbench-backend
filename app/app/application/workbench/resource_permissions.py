@@ -33,7 +33,7 @@ from app.domain.workbench.resource_permissions import (
     ResourceReceipt,
     ResourceRequest,
 )
-from app.domain.workbench.skill_dependencies import missing_skill_dependencies
+from app.domain.workbench.skill_dependencies import SkillOperations
 from app.domain.workbench.states import TASK_TERMINAL
 
 
@@ -51,10 +51,11 @@ def task_choice(entry):
 
 def _available(service, scope, assets):
     requirements = scope["requirements"]
+    reviewed = SkillOperations(service.operations, assets)
     by_tool = {}
     options = []
     for asset in assets:
-        if asset["kind"] == "skill" and matches_skill(requirements, asset, assets):
+        if asset["kind"] == "skill" and matches_skill(requirements, asset):
             options.append(
                 ResourceOption(
                     key=asset["id"],
@@ -72,11 +73,13 @@ def _available(service, scope, assets):
             if not matches_tool(requirements, asset, tool):
                 continue
             key = tool_key(asset["id"], tool["name"])
-            permitted = asset["status"] == "active"
-            try:
-                declared_access(scope, service.operation(asset, tool))
-            except CapabilityError:
-                permitted = False
+            policy = reviewed.policies.get(key)
+            permitted = policy is not None
+            if policy is not None:
+                try:
+                    declared_access(scope, policy)
+                except CapabilityError:
+                    permitted = False
             options.append(
                 ResourceOption(
                     key=key,
@@ -94,11 +97,11 @@ def _available(service, scope, assets):
                 )
             )
             by_tool[key] = (asset, tool)
-    return options, by_tool
+    return options, by_tool, reviewed
 
 
 def _bindings(service, scope, assets, choice):
-    options, by_tool = _available(service, scope, assets)
+    options, by_tool, reviewed = _available(service, scope, assets)
     issues = selection_issues(scope, choice.model_dump(), assets)
     if issues or not set(choice.tools + choice.skills) <= {
         o.key for o in options if o.available
@@ -108,9 +111,9 @@ def _bindings(service, scope, assets, choice):
         )
     tools = {key: by_tool[key][0] for key in choice.tools}
     skills = [a for a in assets if a["id"] in choice.skills]
-    if any(missing_skill_dependencies(a, assets, choice.tools) for a in skills):
+    if any(reviewed.missing(a, choice.tools) for a in skills):
         raise CapabilityError("Skill prerequisites are unavailable")
-    policies = {key: service.operation(*by_tool[key]) for key in choice.tools}
+    policies = {key: reviewed.policies[key] for key in choice.tools}
     access = {key: declared_access(scope, policy) for key, policy in policies.items()}
     return {
         **choice.model_dump(mode="json"),
@@ -244,11 +247,11 @@ async def inspect_resources(service, owner, task, session, rows, assets):
         scopes[context] = scope
         entry = selected.get(context)
         prior = last.get(context)
-        options, by_tool = _available(service, scope, assets)
+        options, by_tool, reviewed = _available(service, scope, assets)
         signature = resource_request_id(task, scope)
         if signature not in grouped:
             policies[signature] = {
-                option.key: service.operation(*by_tool[option.key]).policy_digest
+                option.key: reviewed.policies[option.key].policy_digest
                 for option in options
                 if option.available and option.kind == "tool"
             }

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -13,6 +14,7 @@ from test_workbench_ledger_db import OWNER
 from test_workbench_ledger_db import db as db
 
 from app.bootstrap.api import create_app
+from app.domain.security import Principal
 from app.infrastructure.security.relation_auth import (
     ServiceCaller,
     require_testrun_service,
@@ -26,18 +28,33 @@ ENV = "7a1f0c2e-5b6d-4e8f-9a0b-1c2d3e4f5a6b"  # 作者接入的那台电脑
 ROOT = "/home/me/work"
 
 
+def knowlab_caller() -> ServiceCaller:
+    now = datetime.now(UTC)
+    return ServiceCaller(
+        caller="knowlab",
+        principal=Principal(
+            actor_type="service",
+            subject="knowlab-test",
+            issuer="https://identity.test",
+            app="knowbench",
+            surface="internal",
+            audience="test-runs",
+            authenticated_at=now,
+            expires_at=now + timedelta(minutes=5),
+            policy_version="service-v1",
+        ),
+    )
+
+
 @pytest.mark.parametrize("allowed", [False, True])
 async def test_dynamic_intake_uses_deployment_owner_list(
     client, db, monkeypatch, allowed
 ):
     from app.bootstrap import workbench
 
-    client.dependency_overrides[require_testrun_service] = lambda: ServiceCaller(
-        caller="knowlab",
-        principal=None,  # type: ignore[arg-type]
-    )
-    config = Settings(
-        KNOWBOT_DYNAMIC_TEST_OWNERS=["user-123"] if allowed else ["someone-else"]
+    client.dependency_overrides[require_testrun_service] = knowlab_caller
+    config = Settings.model_validate(
+        {"KNOWBOT_DYNAMIC_TEST_OWNERS": ["user-123"] if allowed else ["someone-else"]}
     )
     monkeypatch.setattr(workbench, "get_settings", lambda: config)
     await authors_computer(db)
@@ -71,14 +88,14 @@ def test_dynamic_owner_configuration_rejects_ambiguous_subjects(owners):
     from pydantic import ValidationError
 
     with pytest.raises(ValidationError):
-        Settings(KNOWBOT_DYNAMIC_TEST_OWNERS=owners)
+        Settings.model_validate({"KNOWBOT_DYNAMIC_TEST_OWNERS": owners})
 
 
 @pytest.fixture
 def owner_test_intake(monkeypatch):
     from app.bootstrap import workbench
 
-    settings = Settings(KNOWBOT_DYNAMIC_TEST_OWNERS=["user-123"])
+    settings = Settings.model_validate({"KNOWBOT_DYNAMIC_TEST_OWNERS": ["user-123"]})
     monkeypatch.setattr(workbench, "get_settings", lambda: settings)
 
 
@@ -157,10 +174,7 @@ async def test_without_the_relation_configured_everything_is_refused(
 
 
 async def test_knowlab_submits_reads_and_answers(client, db, owner_test_intake):  # noqa: F811
-    client.dependency_overrides[require_testrun_service] = lambda: ServiceCaller(
-        caller="knowlab",
-        principal=None,  # type: ignore[arg-type]
-    )
+    client.dependency_overrides[require_testrun_service] = knowlab_caller
     async with AsyncClient(
         transport=ASGITransport(app=client), base_url="http://127.0.0.1"
     ) as h:
@@ -203,10 +217,7 @@ async def test_knowlab_submits_reads_and_answers(client, db, owner_test_intake):
 
 async def test_knowlab_asks_whether_the_user_has_a_model_key(client, db):  # noqa: F811
     """SDD 0046 第三节「没填不能发起」：没登录过、没填、填了各回什么；撤了的不算。"""
-    client.dependency_overrides[require_testrun_service] = lambda: ServiceCaller(
-        caller="knowlab",
-        principal=None,  # type: ignore[arg-type]
-    )
+    client.dependency_overrides[require_testrun_service] = knowlab_caller
     url = "/api/internal/v1/knowbot-runtime/users/user-123/readiness"
     async with AsyncClient(
         transport=ASGITransport(app=client), base_url="http://127.0.0.1"
@@ -244,10 +255,7 @@ async def test_knowlab_cancels_a_test_and_again_gets_the_same(
     client, db, owner_test_intake
 ):  # noqa: F811
     """cancel（10-30 加）：走 testrun 关系；没有这次测试 404；停下记成取消，重复调幂等。"""
-    client.dependency_overrides[require_testrun_service] = lambda: ServiceCaller(
-        caller="knowlab",
-        principal=None,  # type: ignore[arg-type]
-    )
+    client.dependency_overrides[require_testrun_service] = knowlab_caller
     await authors_computer(db)
     async with AsyncClient(
         transport=ASGITransport(app=client), base_url="http://127.0.0.1"
@@ -268,21 +276,14 @@ async def test_knowlab_cancels_a_test_and_again_gets_the_same(
         assert no_token.status_code == 401
 
 
-async def test_capability_catalog_requires_internal_service_identity(client, db):
+async def test_retired_author_catalog_is_absent_even_for_knowlab(client):
     url = "/api/internal/v1/knowbot-runtime/users/user-123/capabilities"
     async with AsyncClient(
         transport=ASGITransport(app=client), base_url="http://127.0.0.1"
     ) as http:
-        assert (await http.get(url)).status_code in (401, 403)
-        client.dependency_overrides[require_testrun_service] = lambda: ServiceCaller(
-            caller="knowlab", principal=None
-        )
-        response = await http.get(url)
-        assert response.status_code == 200 and response.json() == {
-            "tools": [],
-            "skills": [],
-        }
-        assert response.headers["cache-control"] == "no-store"
+        assert (await http.get(url)).status_code == 404
+        client.dependency_overrides[require_testrun_service] = knowlab_caller
+        assert (await http.get(url)).status_code == 404
     async with AsyncClient(
         transport=ASGITransport(app=client), base_url="http://testserver"
     ) as http:
