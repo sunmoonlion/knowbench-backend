@@ -25,6 +25,11 @@ from app.domain.workbench.program_drafts import (
     DraftPage,
     ProgramDraft,
 )
+from app.domain.workbench.program_inspection import (
+    InspectionRequest,
+    ProgramInspection,
+    inspect_candidate,
+)
 from app.domain.workbench.registry_sources import (
     ProgramEnvironmentRequest,
     ProgramEnvironmentRequestCommand,
@@ -61,6 +66,21 @@ async def program_versions(
 
 
 _DRAFTS = "/workbench/method-skill-center/program-drafts"
+
+
+@router.post(
+    "/workbench/method-skill-center/program-inspections",
+    response_model=ProgramInspection,
+)
+def inspect_program(
+    body: InspectionRequest,
+    response: Response,
+    user: Principal = Depends(get_web_current_user),
+):
+    """Preview the current editor text without loading a saved program or executing it."""
+    _actor(user)
+    response.headers["Cache-Control"] = "private, no-store"
+    return inspect_candidate(body)
 
 
 @router.get(_DRAFTS, response_model=DraftPage)

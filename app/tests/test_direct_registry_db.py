@@ -59,6 +59,15 @@ async def test_author_registers_without_skill_or_incubation(author, db):
     ).status_code == 422
     assert (await client.get(ROOT + "/sources")).status_code == 404
     assert (await client.get(ROOT)).status_code == 404
+    previous_fields = {
+        k: v for k, v in fields(program).items() if k not in {"filename", "manual"}
+    }
+    assert (
+        await client.put(
+            path, json={**data, "fields": previous_fields}, headers=headers
+        )
+    ).status_code == 422
+    assert (await client.get(path)).status_code == 404
     for kind in ("instruction", "script"):
         assert (
             await client.put(
@@ -167,6 +176,8 @@ async def test_autosaves_can_be_partial_but_only_valid_content_is_registered(aut
     for revision, fault in enumerate(
         (
             dict(content=""),
+            dict(content="if ("),
+            dict(filename="wrong.sh"),
             dict(purpose=""),
             dict(entrypoint_path="../outside.py"),
             dict(
@@ -205,3 +216,33 @@ async def test_autosaves_can_be_partial_but_only_valid_content_is_registered(aut
     assert [r["draft_id"] for r in more["items"]] == [path.split("/")[-1]] and not more[
         "more"
     ]
+
+
+async def test_inspection_only_reads_supplied_candidate(author, db):
+    from test_program_contracts import DATE_DIFFERENCE_PROGRAM
+
+    client, headers = author
+    url = ROOT + "/program-inspections"
+    data = dict(
+        filename="dates.py",
+        candidate_id=str(uuid4()),
+        revision=3,
+        content=DATE_DIFFERENCE_PROGRAM,
+    )
+    assert (await client.post(url, json=data)).status_code == 403
+    assert (
+        await client.post(url, json={**data, "owner": OTHER}, headers=headers)
+    ).status_code == 422
+    reply = await client.post(url, json=data, headers=headers)
+    assert reply.status_code == 200 and "no-store" in reply.headers["cache-control"]
+    row = reply.json()
+    assert row["candidate_id"] == data["candidate_id"] and row["revision"] == 3
+    assert row["outputs"][0]["name"] == "days"
+    assert "content" not in row
+    async with db() as s:
+        for table in (
+            "workbench_program_drafts",
+            "workbench_registry_sources",
+            "workbench_calls",
+        ):
+            assert not await s.scalar(text(f"SELECT count(*) FROM {table}"))

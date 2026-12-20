@@ -67,6 +67,7 @@ from app.domain.workbench.program_drafts import (
     DraftPage,
     ProgramDraft,
 )
+from app.domain.workbench.program_inspection import InspectionRequest, ProgramInspection
 from app.domain.workbench.read_approvals import (
     ReadApproval,
     ReadWithdrawal,
@@ -154,6 +155,8 @@ MODELS = (
     ResourcePage,
     ResourceDecision,
     ProgramChange,
+    InspectionRequest,
+    ProgramInspection,
     DraftEdit,
     DraftDecision,
     ProgramDraft,

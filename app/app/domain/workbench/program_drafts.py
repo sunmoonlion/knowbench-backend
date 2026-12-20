@@ -1,7 +1,7 @@
 """A private editor snapshot can be incomplete. Only a validated version can run."""
 
 import json
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import AwareDatetime, Field, field_validator
@@ -24,9 +24,33 @@ def _unique(pairs):
     return fields
 
 
-class ProgramFields(Strict):
+EditableDetail = Literal[
+    "name",
+    "purpose",
+    "input_schema",
+    "output_schema",
+    "entrypoint_path",
+    "python_version",
+    "dependencies",
+]
+Filename = Annotated[str, Field(max_length=200, pattern=r"^[^/\\:\x00-\x1f\x7f]+$")]
+
+
+class CandidateText(Strict):
+    filename: Filename | None
+    content: str = Field(max_length=262144, repr=False)
+
+    @field_validator("content")
+    @classmethod
+    def source_text(cls, value):
+        if "\x00" in value or len(value.encode()) > 262144:
+            raise ValueError("Expected UTF-8 text within the editor limit")
+        return value
+
+
+class ProgramFields(CandidateText):
+    manual: list[EditableDetail] = Field(max_length=7)
     name: str = Field(max_length=200)
-    content: str = Field(max_length=262144)
     purpose: str = Field(max_length=1000)
     input_schema: str = Field(max_length=65536)
     output_schema: str = Field(max_length=65536)
@@ -34,12 +58,25 @@ class ProgramFields(Strict):
     python_version: str = Field(max_length=64)
     dependencies: str = Field(max_length=16384)
 
-    @field_validator("*")
+    @field_validator("manual")
+    @classmethod
+    def edited_fields(cls, value):
+        if len(set(value)) != len(value):
+            raise ValueError("Each field must have one origin")
+        return value
+
+    @field_validator(
+        "name",
+        "purpose",
+        "input_schema",
+        "output_schema",
+        "entrypoint_path",
+        "python_version",
+        "dependencies",
+    )
     @classmethod
     def valid_text(cls, value):
-        if "\x00" in value or len(value.encode()) > 262144:
-            raise ValueError("Expected UTF-8 text within the editor limit")
-        return value
+        return cls.source_text(value)
 
     def program(self) -> SourceDraft:
         try:

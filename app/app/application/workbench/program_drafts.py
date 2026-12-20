@@ -1,10 +1,12 @@
 """Edits stay in the author's workspace. Registration and its receipt commit together."""
 
+import asyncio
 from uuid import uuid4
 
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
-from app.domain.workbench.program_drafts import DraftEdit
+from app.domain.workbench.program_drafts import DraftEdit, IncompleteProgram
+from app.domain.workbench.program_inspection import InspectionRequest, inspect_candidate
 
 
 def _stamp(owner, draft, edit):
@@ -62,6 +64,18 @@ async def decide(repo, owner, draft, command):
             if _stamp(owner, draft, edit) != row.stamp:
                 raise StaleStateVersion("Draft no longer matches the checked content")
             program = row.fields.program()
+            # Inspect the locked bytes, never a report supplied by the editor.
+            report = await asyncio.to_thread(
+                inspect_candidate,
+                InspectionRequest(
+                    candidate_id=draft,
+                    revision=row.revision,
+                    content=row.fields.content,
+                    filename=row.fields.filename,
+                ),
+            )
+            if report.status != "parsed":
+                raise IncompleteProgram("Check the Python source before registration")
             if row.origin:
                 await repo.lock_direct_source(owner, row.origin.source_id)
                 await repo.check_draft_origin(owner, row.origin)

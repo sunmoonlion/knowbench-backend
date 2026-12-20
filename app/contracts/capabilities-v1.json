@@ -7344,19 +7344,339 @@
     "title": "ProgramChange",
     "type": "object"
   },
+  "InspectionRequest": {
+    "additionalProperties": false,
+    "properties": {
+      "filename": {
+        "anyOf": [
+          {
+            "maxLength": 200,
+            "pattern": "^[^/\\\\:\\x00-\\x1f\\x7f]+$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Filename"
+      },
+      "content": {
+        "maxLength": 262144,
+        "title": "Content",
+        "type": "string"
+      },
+      "candidate_id": {
+        "format": "uuid",
+        "title": "Candidate Id",
+        "type": "string"
+      },
+      "revision": {
+        "maximum": 2147483647,
+        "minimum": 0,
+        "title": "Revision",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "filename",
+      "content",
+      "candidate_id",
+      "revision"
+    ],
+    "title": "InspectionRequest",
+    "type": "object"
+  },
+  "ProgramInspection": {
+    "$defs": {
+      "Port": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "integer",
+              "number",
+              "string",
+              "boolean",
+              "date",
+              "object",
+              "array",
+              "unknown"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "required": {
+            "title": "Required",
+            "type": "boolean"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Unit"
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "required"
+        ],
+        "title": "Port",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "candidate_id": {
+        "format": "uuid",
+        "title": "Candidate Id",
+        "type": "string"
+      },
+      "revision": {
+        "title": "Revision",
+        "type": "integer"
+      },
+      "digest": {
+        "pattern": "^sha256:[0-9a-f]{64}$",
+        "title": "Digest",
+        "type": "string"
+      },
+      "status": {
+        "enum": [
+          "parsed",
+          "invalid",
+          "unsupported",
+          "limit"
+        ],
+        "title": "Status",
+        "type": "string"
+      },
+      "line": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Line"
+      },
+      "name": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Name"
+      },
+      "purpose": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Purpose"
+      },
+      "description_from": {
+        "anyOf": [
+          {
+            "enum": [
+              "docstring",
+              "comment"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Description From"
+      },
+      "entrypoint": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Entrypoint"
+      },
+      "python_version": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Python Version"
+      },
+      "version_from": {
+        "anyOf": [
+          {
+            "enum": [
+              "declaration",
+              "platform"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Version From"
+      },
+      "dependencies": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Dependencies",
+        "type": "array"
+      },
+      "missing": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Missing",
+        "type": "array"
+      },
+      "inputs": {
+        "items": {
+          "$ref": "#/$defs/Port"
+        },
+        "title": "Inputs",
+        "type": "array"
+      },
+      "outputs": {
+        "items": {
+          "$ref": "#/$defs/Port"
+        },
+        "title": "Outputs",
+        "type": "array"
+      },
+      "cli": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Cli",
+        "type": "array"
+      },
+      "function": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Function"
+      },
+      "notices": {
+        "items": {
+          "enum": [
+            "network",
+            "transfer",
+            "environment",
+            "files",
+            "process",
+            "dynamic",
+            "mapping",
+            "dependency",
+            "runtime",
+            "entry",
+            "result",
+            "unknown_type"
+          ],
+          "type": "string"
+        },
+        "title": "Notices",
+        "type": "array"
+      }
+    },
+    "required": [
+      "candidate_id",
+      "revision",
+      "digest",
+      "status"
+    ],
+    "title": "ProgramInspection",
+    "type": "object"
+  },
   "DraftEdit": {
     "$defs": {
       "ProgramFields": {
         "additionalProperties": false,
         "properties": {
-          "name": {
-            "maxLength": 200,
-            "title": "Name",
-            "type": "string"
+          "filename": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "pattern": "^[^/\\\\:\\x00-\\x1f\\x7f]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filename"
           },
           "content": {
             "maxLength": 262144,
             "title": "Content",
+            "type": "string"
+          },
+          "manual": {
+            "items": {
+              "enum": [
+                "name",
+                "purpose",
+                "input_schema",
+                "output_schema",
+                "entrypoint_path",
+                "python_version",
+                "dependencies"
+              ],
+              "type": "string"
+            },
+            "maxItems": 7,
+            "title": "Manual",
+            "type": "array"
+          },
+          "name": {
+            "maxLength": 200,
+            "title": "Name",
             "type": "string"
           },
           "purpose": {
@@ -7391,8 +7711,10 @@
           }
         },
         "required": [
-          "name",
+          "filename",
           "content",
+          "manual",
+          "name",
           "purpose",
           "input_schema",
           "output_schema",
@@ -7592,14 +7914,44 @@
       "ProgramFields": {
         "additionalProperties": false,
         "properties": {
-          "name": {
-            "maxLength": 200,
-            "title": "Name",
-            "type": "string"
+          "filename": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "pattern": "^[^/\\\\:\\x00-\\x1f\\x7f]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filename"
           },
           "content": {
             "maxLength": 262144,
             "title": "Content",
+            "type": "string"
+          },
+          "manual": {
+            "items": {
+              "enum": [
+                "name",
+                "purpose",
+                "input_schema",
+                "output_schema",
+                "entrypoint_path",
+                "python_version",
+                "dependencies"
+              ],
+              "type": "string"
+            },
+            "maxItems": 7,
+            "title": "Manual",
+            "type": "array"
+          },
+          "name": {
+            "maxLength": 200,
+            "title": "Name",
             "type": "string"
           },
           "purpose": {
@@ -7634,8 +7986,10 @@
           }
         },
         "required": [
-          "name",
+          "filename",
           "content",
+          "manual",
+          "name",
           "purpose",
           "input_schema",
           "output_schema",

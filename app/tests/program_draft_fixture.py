@@ -5,6 +5,16 @@ from uuid import uuid4
 def fields(program):
     contract = program.program_contract
     return dict(
+        filename=None,
+        manual=[
+            "name",
+            "purpose",
+            "input_schema",
+            "output_schema",
+            "dependencies",
+            "entrypoint_path",
+            "python_version",
+        ],
         name=program.name,
         content=program.content,
         purpose=contract.purpose,
