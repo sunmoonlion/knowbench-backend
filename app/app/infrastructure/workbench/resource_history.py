@@ -4,6 +4,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
+from app.infrastructure.workbench.owner_visibility import hidden_session, hidden_task
 
 _USAGE = """WITH source_rows AS (
     SELECT c.id AS record_id,c.session_id,c.task_id,c.attempt_id,c.created_at AS at,
@@ -96,9 +97,8 @@ _USAGE = """WITH source_rows AS (
 
 
 def _evidence():
-    from app.infrastructure.workbench.repository import _test_session, _test_task
 
-    return _USAGE.format(test_task=_test_task("t"), test_session=_test_session("s"))
+    return _USAGE.format(test_task=hidden_task("t"), test_session=hidden_session("s"))
 
 
 def _conditions(filters, args):

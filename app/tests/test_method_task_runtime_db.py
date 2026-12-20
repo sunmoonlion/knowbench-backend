@@ -18,7 +18,7 @@ from app.application.workbench.ledger import Ledger
 from app.application.workbench.method_planner import MethodPlanner
 from app.application.workbench.plan_receipts import read_plan_version
 from app.application.workbench.task_runtime import StepAssessment, TaskRuntime
-from app.application.workbench.turn import TurnResult
+from app.application.workbench.turn import STEP_TIMEOUT_SECONDS, TurnResult
 from app.domain.workbench.method_plan import PLAN_STEP, output_name
 from app.domain.workbench.models import InteractionPrompt
 from app.domain.workbench.states import AttemptState, TaskState, WaitingReason
@@ -38,8 +38,8 @@ class Driver:
         self.prompts = []
         self.results = []
 
-    async def run_turn(self, thread_id, prompt, *, timeout):  # noqa: ASYNC109
-        self.prompts.append(prompt)
+    async def run_turn(self, thread_id, text, *, timeout=STEP_TIMEOUT_SECONDS):  # noqa: ASYNC109
+        self.prompts.append(text)
         assert self.replies, "unexpected extra model turn"
         result = TurnResult(
             f"turn-{len(self.prompts)}", self.replies.pop(0), {}, cost=Decimal("0.01")
@@ -83,6 +83,7 @@ async def test_existing_task_runtime_plans_executes_and_delivers_all_final_outpu
         assert Decimal(row["budget"]["used"]) == Decimal("0.03")
         assert Decimal(row["budget"]["reserved"]) == 0
         hb = await repo.get_artifact(task_id=tid, name="handback")
+        assert hb is not None
         assert str(row["terminal_result_ref"]) == str(hb["id"])
         assert set(hb["content"]["final_outputs"]) == {"inspect", "report"}
         attempts = await repo.list_attempts(tid)
@@ -122,6 +123,7 @@ async def test_dynamic_data_planning_uses_selected_methods_and_cannot_skip_missi
         row = await repo.get_task(tid)
         assert row["accepted_plan_version"] == 1
         resolution = await repo.get_task_resolution(tid)
+        assert resolution is not None
         assert resolution["status"] == ("ready" if records else "planning")
         attempts = await repo.list_attempts(tid)
         assert [a["step_id"] for a in attempts] == (
@@ -151,6 +153,7 @@ async def test_backtracking_binds_new_inputs_and_excludes_old_outputs(db):
     async with db() as session:
         repo = WorkbenchRepository(session)
         hb = await repo.get_artifact(task_id=tid, name="handback")
+        assert hb is not None
         verified = {a["artifact"]: a["version"] for a in hb["content"]["verified"]}
         assert verified == {output_name("inspect_1"): 2, output_name("report_1"): 1}
         attempts = await repo.list_attempts(tid)
@@ -285,7 +288,9 @@ async def test_acceptance_event_fault_rolls_back_result_cost_and_cursor_then_rep
         aid = str(row["active_attempt_id"])
         assert (await repo.get_attempt(aid))["status"] == AttemptState.CREATED
         view = await execution_for_task(repo, row)
+    assert view is not None
     step = view.pack.step(0)
+    assert step is not None
     assessment = StepAssessment(judge(ROWS, step.acceptance))
     for _ in range(2):
         assert (
@@ -348,7 +353,9 @@ async def test_old_completed_reply_cannot_release_a_later_cancelled_turn_hold(db
         await Ledger(WorkbenchRepository(session)).request_cancel(
             tid, control="runtime", owner_actor_id=OWNER
         )
+    assert view is not None
     step = view.pack.step(0)
+    assert step is not None
     assert (
         await task_runtime._settle_step(
             tid,
@@ -396,7 +403,9 @@ async def test_old_reply_cannot_dismiss_later_turn_question(db):
             waiting_reason=WaitingReason.INPUT,
             attempt_id=later["attempt_id"],
         )
+    assert view is not None
     step = view.pack.step(0)
+    assert step is not None
     assessment = await task_runtime._assess_step(
         tid, str(first["id"]), step, driver.results[0], "", None
     )
@@ -538,6 +547,7 @@ async def test_finalization_cannot_substitute_partial_results_for_required_final
         repo = WorkbenchRepository(session)
         row = await repo.get_task(tid)
         view = await execution_for_task(repo, row)
+        assert view is not None
         from app.domain.workbench.errors import MethodPlanInvalid
 
         with pytest.raises(MethodPlanInvalid, match="not all planned"):
@@ -614,8 +624,8 @@ async def test_binding_changed_during_assessment_rejects_result_but_settles_cost
     # Scripted Driver does not itself transition CREATED -> RUNNING.
     # Corrupt the active binding irrespective of that transient status.
     class CorruptDriver(Driver):
-        async def run_turn(self, thread_id, prompt, *, timeout):  # noqa: ASYNC109
-            result = await super().run_turn(thread_id, prompt, timeout=timeout)
+        async def run_turn(self, thread_id, text, *, timeout=STEP_TIMEOUT_SECONDS):  # noqa: ASYNC109
+            result = await super().run_turn(thread_id, text, timeout=timeout)
             if len(self.prompts) == 2:
                 async with db() as session:
                     repo = WorkbenchRepository(session)

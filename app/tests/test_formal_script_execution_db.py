@@ -54,7 +54,7 @@ TARIFF = ScriptTariff(
     destination="https://isolated.example.test",
     provisioner_url="http://localhost",
     currency="CNY",
-    per_container_second="0.01",
+    per_container_second=Decimal("0.01"),
     evidence_reference="test-local",
     evidence_digest="sha256:" + "1" * 64,
 )
@@ -96,6 +96,8 @@ def test_script_cost_rounds_once_at_six_places(micros, expected):
 
 
 class Executor:
+    url = TARIFF.provisioner_url
+
     def __init__(self):
         self.calls = []
         self.receipts = {}
@@ -143,6 +145,9 @@ class Executor:
                 ],
             },
         }
+        self.record_meter(run)
+
+    def record_meter(self, run):
         begin = datetime.now(UTC)
         self.meters[run] = ScriptContainerMeter(
             run_id=run,
@@ -186,7 +191,7 @@ async def script_setup(
                     1,
                     SourceDraft(
                         kind="script",
-                        name="calculate.py",
+                        name="业务计算",
                         content=SOURCE,
                         program_contract=program_contract(
                             {"to": {"type": "string"}},
@@ -200,6 +205,7 @@ async def script_setup(
                 for x in (await svc.formal_sources.sources("author"))["items"]
                 if x["kind"] == "registered_script"
             )
+            assert source["entry"] == "calculate.py"
             record = None
         else:
             await install_example(
@@ -273,6 +279,7 @@ async def script_setup(
 
     from app.domain.workbench.source_licenses import BusinessCoverageReview
 
+    assert req.draft.source is not None
     reviews = (
         (
             BusinessCoverageReview(
@@ -316,8 +323,9 @@ async def test_formal_script_charges_root_and_freezes_after_a_real_approval(
     req, factory, conductor, executor = await script_setup(db)
     await conductor.advance(str(req.run_id))
     action = await status(db, req, factory)
-    from types import SimpleNamespace
     from uuid import UUID
+
+    from test_workbench_routes import principal
 
     from app.domain.workbench.capabilities import ActionDecision
     from app.interfaces.endpoints import capability_routes
@@ -336,7 +344,7 @@ async def test_formal_script_charges_root_and_freezes_after_a_real_approval(
                 token=pending["token"],
                 subject_digest=pending["subject_digest"],
             ),
-            SimpleNamespace(actor_id=OWNER),
+            principal(OWNER),
             factory(WorkbenchRepository(session, browser_view=True)),
         )
     async with db() as session:
@@ -410,6 +418,7 @@ async def mixed_expert(
         if registered:
             from app.domain.workbench.registry_sources import SourceDraft
 
+            assert req.draft.source is not None
             source_id = req.draft.source.source
             # Revising the author's script must not retarget the saved v1 draft.
             async with repo.transaction():
@@ -763,6 +772,7 @@ async def test_registered_script_confirmation_requires_same_bytes(db):
     await conductor.advance(str(req.run_id))
     result = await status(db, req, factory)
     subject = result["actions"][0]["subject"]
+    assert req.draft.source is not None
     assert subject["registered_source"] == req.draft.source.model_dump(mode="json")
     async with db() as session, session.begin():
         await session.execute(
@@ -774,6 +784,28 @@ async def test_registered_script_confirmation_requires_same_bytes(db):
     with pytest.raises(CapabilityError, match="pinned digest"):
         await approve(db, req, factory, result)
     assert not executor.calls
+
+
+@pytest.mark.parametrize("result", [{}, {"result": None}])
+async def test_failed_registered_program_settles_once_without_output(db, result):
+    req, factory, conductor, executor = await script_setup(db, registered=True)
+    await conductor.advance(str(req.run_id))
+    action = await status(db, req, factory)
+    await approve(db, req, factory, action)
+    [cid] = executor.calls
+    executor.receipts[cid] = {"state": "failed", "error": "worker stopped", **result}
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        svc = factory(repo)
+        await svc.reconcile_scripts()
+        await svc.reconcile_scripts()
+        call = await repo.capability_call(OWNER, cid)
+        assert call["status"] == "failed"
+        assert call["detail"]["result"]["message"] == "worker stopped"
+        assert (await repo.script_budget_entries(cid))["consume"]["amount"] == Decimal(
+            "0.04"
+        )
+        assert executor.calls == [cid]
 
 
 async def test_registered_script_in_private_fixed_expert(db):
@@ -835,9 +867,9 @@ async def test_registered_script_in_private_fixed_expert(db):
     run = await status(db, req, factory)
     async with db() as session:
         repo = WorkbenchRepository(session)
-        evidence = (await repo.formal_validation(OWNER, str(req.run_id)))[
-            "execution_evidence"
-        ]["cases"][0]
+        validation = await repo.formal_validation(OWNER, str(req.run_id))
+        assert validation is not None
+        evidence = validation["execution_evidence"]["cases"][0]
         assert run["status"] == "passed", evidence["errors"]
         assert [s["path"] for s in evidence["steps"]] == [
             ["first", n] for n in ("lookup", "calculate", "send")
@@ -1094,9 +1126,9 @@ async def test_successful_script_with_delayed_cleanup(db):
     assert result["status"] == "passed"
     async with db() as session:
         repo = WorkbenchRepository(session)
-        evidence = (await repo.formal_validation(OWNER, str(req.run_id)))[
-            "execution_evidence"
-        ]
+        validation = await repo.formal_validation(OWNER, str(req.run_id))
+        assert validation is not None
+        evidence = validation["execution_evidence"]
         assert evidence["cases"][0]["validated"]
         await factory(repo).reconcile_scripts()
         assert not await repo.pending_metered_scripts()

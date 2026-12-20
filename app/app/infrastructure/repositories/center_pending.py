@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.dto.center_pending import Location, Page, Pending
 from app.application.errors.exceptions import ConcurrencyConflictError, NotFoundError
-from app.infrastructure.workbench.repository import _ACTIONABLE, _owner_wait
+from app.infrastructure.workbench.owner_visibility import ACTIONABLE, owner_wait
 
 _VISIBLE = f"""
     SELECT i.id, i.created_at, i.expires_at, i.kind, i.session_id, s.project_id,
@@ -18,7 +18,7 @@ _VISIBLE = f"""
     LEFT JOIN workbench_projects p ON p.id=s.project_id
     WHERE s.owner_actor_id=:owner AND (p.id IS NULL OR p.purpose='user')
         AND i.status='pending' AND (i.expires_at IS NULL OR i.expires_at>statement_timestamp())
-        AND {_owner_wait("i", True)} AND {_ACTIONABLE}
+        AND {owner_wait("i", True)} AND {ACTIONABLE}
 """
 
 

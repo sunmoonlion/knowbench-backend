@@ -32,6 +32,22 @@ async def test_author_registers_without_skill_or_incubation(
     sid = str(uuid4())
     path = f"{base}/{sid}/1"
     draft = {"name": "reconcile", "kind": kind, "content": content}
+    if kind == "script":
+        draft["program_contract"] = {
+            "purpose": "Verify a registered program revision",
+            "input_schema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": False,
+            },
+            "output_schema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": False,
+            },
+            "entrypoint": {"kind": "script_file", "path": "reconcile.py"},
+            "environment": {"runtime": "python", "version": "3.13", "dependencies": []},
+        }
     digest = "sha256:" + hashlib.sha256(content.encode()).hexdigest()
     async with AsyncClient(
         transport=ASGITransport(app), base_url="http://testserver"
@@ -67,6 +83,7 @@ async def test_author_registers_without_skill_or_incubation(
                 "name": "reconcile",
                 "kind": kind,
                 "digest": digest,
+                "program_contract": draft["program_contract"],
             }
         )
         assert (await client.get(versions)).json() == [r1.json()]

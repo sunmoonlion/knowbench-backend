@@ -87,14 +87,14 @@ async def _qualifications(svc, owner, subject, now, assets):
         v = str(row["version"])
         path = GrantPath(
             name=row["name"],
-            entry=row["name"],
+            entry=row["program_entry"] if row["kind"] == "script" else row["name"],
             asset_id=key,
             version=v,
             effect=row["kind"],
             state="withdrawn"
             if row["withdrawn_at"]
             else "active"
-            if row["kind"] == "script"
+            if row["kind"] == "script" and row["program_entry"]
             else "unavailable",
             changed_at=row["withdrawn_at"] or row["registered_at"],
         )

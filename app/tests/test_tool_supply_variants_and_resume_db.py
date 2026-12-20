@@ -66,9 +66,14 @@ from app.domain.workbench.ordinary_expert import (
     ConsumerPlan,
     ExecutionScope,
 )
-from app.domain.workbench.registry_sources import SourceDraft
+from app.domain.workbench.registry_sources import (
+    ProgramContract,
+    ProgramEnvironment,
+    SourceDraft,
+)
 from app.domain.workbench.script_contract_generated import ScriptContainerMeter
 from app.domain.workbench.source_licenses import BusinessCoverageReview
+from app.domain.workbench.source_tasks import program_environment_fingerprint
 from app.domain.workbench.tool_operations import ResourceBinding
 from app.domain.workbench.tool_registry import ToolRegistration
 from app.infrastructure.workbench.repository import WorkbenchRepository
@@ -209,23 +214,29 @@ class SupplyScriptExecutor:
         else:
             payload = {"roe": "roe_of(" + args["rows"] + ")"}
         raw = json.dumps(payload).encode()
-        self.receipts[run] = {
-            "state": "finished",
-            "result": {
-                "exit_code": 0,
-                "stdout": "ok",
-                "stderr": "",
-                "timed_out": False,
-                "output_truncated": False,
-                "artifacts": [
-                    {
-                        "path": "result.json",
-                        "sha256": hashlib.sha256(raw).hexdigest(),
-                        "data_base64": base64.b64encode(raw).decode(),
-                    }
-                ],
-            },
+        result = {
+            "exit_code": 0,
+            "stdout": "ok",
+            "stderr": "",
+            "timed_out": False,
+            "output_truncated": False,
+            "artifacts": [
+                {
+                    "path": "result.json",
+                    "sha256": hashlib.sha256(raw).hexdigest(),
+                    "data_base64": base64.b64encode(raw).decode(),
+                }
+            ],
         }
+        if body.get("environment"):
+            environment = ProgramEnvironment.model_validate(body["environment"])
+            result["environment"] = {
+                "runtime": environment.runtime,
+                "version": "3.13.15",
+                "dependencies": environment.dependencies,
+                "fingerprint": program_environment_fingerprint(environment),
+            }
+        self.receipts[run] = {"state": "finished", "result": result}
         begin = datetime.now(UTC)
         self.meters[run] = ScriptContainerMeter(
             run_id=run,
@@ -374,10 +385,12 @@ async def _build_supply_ecosystem(db):
                     kind="script",
                     name="standardize.py",
                     content=STANDARDIZE_SRC,
-                    program_contract=program_contract(
-                        {"raw_text": {"type": "string"}},
-                        {"rows": {"type": "string"}},
-                        entry="standardize.py",
+                    program_contract=ProgramContract.model_validate(
+                        program_contract(
+                            {"raw_text": {"type": "string"}},
+                            {"rows": {"type": "string"}},
+                            entry="standardize.py",
+                        )
                     ),
                 ),
             )

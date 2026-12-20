@@ -17,13 +17,13 @@ from app.domain.security import Principal
 from app.domain.workbench.packs import FIND_EXPERT
 from app.infrastructure.repositories.subscription_index import project_duty
 from app.infrastructure.storage.postgres import get_postgres
-from app.infrastructure.workbench.repository import (
-    _ACTIONABLE,
-    WorkbenchRepository,
-    _owner_wait,
-    _test_session,
-    _test_task,
+from app.infrastructure.workbench.owner_visibility import (
+    ACTIONABLE,
+    hidden_session,
+    hidden_task,
+    owner_wait,
 )
+from app.infrastructure.workbench.repository import WorkbenchRepository
 
 ID = r"[0-9a-fA-F-]{36}"
 PAGES = (
@@ -253,7 +253,7 @@ async def _inspect(
     else:
         conditions = [
             "s.owner_actor_id=:owner",
-            f"NOT {_test_session('s')}",
+            f"NOT {hidden_session('s')}",
             """(s.project_id IS NULL OR EXISTS (
                 SELECT FROM workbench_projects p WHERE p.id=s.project_id
                 AND p.owner_actor_id=:owner AND p.purpose='user'))""",
@@ -263,7 +263,7 @@ async def _inspect(
                 JOIN workbench_projects target ON target.id=:project
                 WHERE src.id=:source AND src.owner_actor_id=:owner AND src.kind IN ('chat','work')
                 AND (src.project_id IS NULL OR src.project_id=target.id)
-                AND src.archived_at IS NULL AND NOT {_test_session("src")}
+                AND src.archived_at IS NULL AND NOT {hidden_session("src")}
                 AND target.owner_actor_id=:owner AND target.purpose='user' AND target.archived_at IS NULL)""")
         if "source" in ids and "task" not in ids:
             conditions.append("s.id=:source")
@@ -277,17 +277,17 @@ async def _inspect(
         version = "s.id,s.state_version,s.archived_at"
         if "interaction" in ids:
             joins = "JOIN workbench_interactions i ON i.session_id=s.id"
-            conditions += ["i.id=:interaction", _owner_wait("i", True)]
+            conditions += ["i.id=:interaction", owner_wait("i", True)]
             version += f""",i.id,i.status,i.target_state_version,i.expires_at,
                 (i.expires_at IS NOT NULL AND i.expires_at<=statement_timestamp()),
-                {_ACTIONABLE}"""
+                {ACTIONABLE}"""
         if "task" in ids:
             joins = "JOIN workbench_tasks t ON t.session_id=s.id"
             conditions += [
                 "t.id=:task",
                 "t.owner_actor_id=:owner",
                 "t.project_id IS NOT DISTINCT FROM s.project_id",
-                f"NOT {_test_task('t')}",
+                f"NOT {hidden_task('t')}",
             ]
             if "formalMatch" in selectors:
                 conditions += [

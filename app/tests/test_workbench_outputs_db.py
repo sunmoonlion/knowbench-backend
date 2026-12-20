@@ -13,16 +13,17 @@ import contextlib
 import hashlib
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from unittest.mock import create_autospec
 
 import pytest
 from sqlalchemy import text
-from test_deliverable_check import FakeService, stores_with
 from test_workbench_ledger_db import OWNER
 from test_workbench_ledger_db import db as db  # noqa: F401
 from test_workbench_routes import make_client as make_client  # noqa: F401
 from test_workbench_task_runtime_db import ANSWER, PLAN, ScriptedAppServer, drive, seed
 
 from app.application.errors.exceptions import ServiceUnavailableError
+from app.application.workbench.agent_service import AgentService
 from app.application.workbench.deliverable_check import (
     AgentDeliverableCheck,
     DeliverableTooLarge,
@@ -197,33 +198,29 @@ async def test_a_delivered_draft_is_written_to_the_output_area(db):  # noqa: F81
 
 
 async def test_plan_reply_survives_blocked_capability_turn_record(db, monkeypatch):
-    handle = ScriptedAppServer.handle
+    from app.application.workbench.runner import SandboxLink
 
-    async def delay_first_turn_record(server, ws, msg):
-        if msg["method"] != "turn/start" or server.replies != [PLAN, ANSWER]:
-            return await handle(server, ws, msg)
-        async with db() as session, session.begin():
-            session_id = (
-                await session.execute(
-                    text("""select c.session_id from workbench_capability_selections c
-                        join workbench_sessions s on s.id = c.session_id
-                        where s.thread_id = :thread for update of c"""),
-                    {"thread": msg["params"]["threadId"]},
-                )
-            ).scalar_one()
-            await handle(server, ws, msg)
-            # The usage notification follows the plan text on the same socket.
-            # Keep the write blocked until the receiver has processed that text.
-            async with asyncio.timeout(10):
-                while not await session.scalar(  # noqa: ASYNC110 -- wait for a commit in the other session
-                    text("""select exists(select 1 from workbench_session_events
-                            where session_id = :sid and event_type = 'thread/tokenUsage/updated')"""),
-                    {"sid": session_id},
+    record = SandboxLink.record_capability_turn
+    delayed = []
+
+    async def delay_first_turn_record(link, thread_id, turn_id, scope):
+        if not delayed:
+            delayed.append(turn_id)
+            # Pause before the session lock. Holding a selection row while
+            # waiting for the receiver would block the receiver's session lock.
+            async with db() as session, asyncio.timeout(10):
+                while not await session.scalar(  # noqa: ASYNC110
+                    text("""select exists(select 1 from workbench_session_events e
+                            join workbench_sessions s on s.id=e.session_id
+                            where s.thread_id=:thread and e.event_type='thread/tokenUsage/updated')"""),
+                    {"thread": thread_id},
                 ):
                     await asyncio.sleep(0.01)
+        return await record(link, thread_id, turn_id, scope)
 
-    monkeypatch.setattr(ScriptedAppServer, "handle", delay_first_turn_record)
+    monkeypatch.setattr(SandboxLink, "record_capability_turn", delay_first_turn_record)
     task_id = await delivered(db)
+    assert len(delayed) == 1 and delayed[0]
     async with db() as session:
         repo = WorkbenchRepository(session)
         task = await repo.get_task(task_id)
@@ -267,15 +264,22 @@ async def test_not_written_does_not_block_and_is_tried_again(db):  # noqa: F811
 async def test_partial_read_retries_before_archiving_the_complete_report(db, accepted):  # noqa: F811
     await delivered(db, accepted=accepted)
     now = datetime.now(UTC)
-    service = FakeService(
-        {
-            "content": base64.b64encode(MD[:5]).decode(),
-            "size": len(MD),
-            "mtime": int(now.timestamp() * 1000),
-            "eof": False,
-        }
-    )
-    reader = AgentDeliverableCheck(service, stores_with({"relay_user": "u"}))
+    async with db() as session, session.begin():
+        await WorkbenchRepository(session).put_relay_identity(
+            OWNER,
+            relay_user="u",
+            agent_token_ciphertext="test",
+            sandbox_token_ciphertext="test",
+        )
+    service = create_autospec(AgentService, instance=True, spec_set=True)
+    service.call.return_value = {
+        "content": base64.b64encode(MD[:5]).decode(),
+        "version": "a" * 64,
+        "size": len(MD),
+        "mtime": int(now.timestamp() * 1000),
+        "eof": False,
+    }
+    reader = AgentDeliverableCheck(service, workbench_stores(db))
     area = Area()
     writer = OutputWriter(workbench_stores(db), reader, area, now=lambda: now)
     assert await writer.sweep() == 0
@@ -284,7 +288,7 @@ async def test_partial_read_retries_before_archiving_the_complete_report(db, acc
     assert row["last_error"] == "成稿没读到：agent_service_failed"
     assert area.written == []
 
-    service.result.update(content=base64.b64encode(MD).decode(), eof=True)
+    service.call.return_value.update(content=base64.b64encode(MD).decode(), eof=True)
     writer.now = lambda: now + RETRY[0]
     assert await writer.sweep() == 1
     [written] = area.written

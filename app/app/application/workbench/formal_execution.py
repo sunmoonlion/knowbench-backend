@@ -10,9 +10,10 @@ from dataclasses import asdict
 from app.application.workbench import collaboration_runtime
 from app.application.workbench.ledger import Ledger
 from app.domain.workbench.ai_roles import NO_AI
-from app.domain.workbench.bounded_turn import BOUNDED_TURNS, DIRECT_INSTRUCTIONS
+from app.domain.workbench.bounded_turn import BOUNDED_TURNS
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.formal_execution import (
+    DIRECT_TASK_SOURCES,
     direct_procedure,
     snapshot_for_task,
     structured_outputs,
@@ -45,13 +46,10 @@ class FormalExecution:
                 (task.get("pack_snapshot") or {}).get("draft", {}).get("definition", {})
             )
             procedure = definition.get("procedure", {})
-        if task.get("pack_source") in DIRECT_INSTRUCTIONS:
+        if task.get("pack_source") in DIRECT_TASK_SOURCES:
             from app.application.workbench.source_tasks import drive_script
 
-            if (
-                task["pack_source"] in BOUNDED_TURNS
-                or task["pack_snapshot"]["source"]["kind"] == "instruction"
-            ):
+            if task["pack_source"] in BOUNDED_TURNS:
                 if self.instructions is not None:
                     await self.instructions.drive(task_id)
             elif self.capabilities is not None:

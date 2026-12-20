@@ -435,6 +435,11 @@ class FormalHostCalls:
                 if source.kind in ("registered_script", "service_function")
                 else {}
             ),
+            **(
+                {"registered_source_owner": str(source_owner)}
+                if source.kind == "registered_script"
+                else {}
+            ),
             "connection_id": None
             if source.kind in ("skill_script", "registered_script", "service_function")
             else asset["id"],

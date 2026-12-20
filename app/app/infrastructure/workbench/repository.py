@@ -71,6 +71,25 @@ from app.infrastructure.workbench.model_connections import (
     lock_model_identity,
 )
 from app.infrastructure.workbench.operation_needs import OperationNeedRepository
+from app.infrastructure.workbench.owner_visibility import (
+    ACTIONABLE,
+    business_activity,
+    hidden_session,
+    hidden_task,
+    owner_wait,
+    retired_session,
+    retired_task,
+    task_projection,
+    task_row,
+    trial_session,
+    trial_task,
+    visible_browser_event,
+    visible_delegation,
+    visible_session_entry,
+)
+from app.infrastructure.workbench.program_environment_requests import (
+    ProgramEnvironmentRequestRepositoryMixin,
+)
 from app.infrastructure.workbench.resource_grants import ResourceGrantsRepository
 from app.infrastructure.workbench.resource_handoffs import ResourceHandoffRepository
 from app.infrastructure.workbench.resource_history import ResourceHistoryRepository
@@ -279,49 +298,6 @@ _OCCUPYING = """(
             > now() - make_interval(secs => :hold)))"""
 
 
-def _retired_task(alias: str) -> str:
-    return f"""(({alias}.profile_id = 'FIND_EXPERT' and coalesce({alias}.profile_version,'1') in ('1','2','3','4'))
-        or (coalesce({alias}.pack_source,'') in ('knowlab-test','knowmart')
-            and not jsonb_exists(coalesce({alias}.pack_snapshot, '{{}}'::jsonb), 'runtime_contract')))"""
-
-
-def _retired_session(alias: str) -> str:
-    return f"""(exists (select 1 from workbench_tasks rt where rt.session_id={alias}.id and {_retired_task("rt")})
-        and not exists (select 1 from workbench_tasks ct where ct.session_id={alias}.id and not {_retired_task("ct")}))"""
-
-
-def _visible_session_entry(alias: str) -> str:
-    # In a mixed thread old runtime frames may carry no task id. Only attributed
-    # current entries can be disclosed there. Untouched threads retain all frames.
-    return f"""(not exists (select 1 from workbench_tasks rt where rt.session_id={alias}.session_id and {_retired_task("rt")})
-        or exists (select 1 from workbench_tasks ct where ct.id={alias}.task_id and not {_retired_task("ct")}))"""
-
-
-def _trial_scope(session: str, project: str) -> str:
-    # A missing origin cannot turn an actual trial into a personal conversation.
-    return f"""(exists (select from workbench_test_cases bound where bound.session_id={session})
-        or exists (select from workbench_projects trial where trial.id={project} and trial.purpose='knowlab-test'))"""
-
-
-def _trial_task(alias: str) -> str:
-    return f"""(coalesce({alias}.pack_source, '') in ('knowlab-test', 'formal-test')
-        or {_trial_scope(alias + ".session_id", alias + ".project_id")}
-        or exists(select from workbench_test_cases bound where bound.task_id={alias}.id))"""
-
-
-def _test_task(alias: str) -> str:
-    return f"({_trial_task(alias)} or {_retired_task(alias)} or {alias}.pack_source in ('service-answer','mcp-wording'))"
-
-
-def _trial_session(alias: str) -> str:
-    return f"""(coalesce({alias}.origin, '')='knowlab-test'
-        or {_trial_scope(alias + ".id", alias + ".project_id")})"""
-
-
-def _test_session(alias: str) -> str:
-    return f"({_trial_session(alias)} or {_retired_session(alias)} or coalesce({alias}.origin,'') in ('service-answer','mcp-wording'))"
-
-
 # Match the execution lane used by SessionService at submission. A task
 # admitted while a turn is queued must also stop the later worker claim.
 # Same-session wheel violations are terminal refusals in Runner.handle
@@ -423,125 +399,6 @@ def _lookup_parameters() -> dict:
     }
 
 
-def _owner_wait(alias: str, browser: bool) -> str:
-    """Resolve the recipient and the original session, task and attempt together."""
-    visibility = (
-        f"and not {_test_session('ws')} and {_visible_session_entry(alias)}"
-        if browser
-        else ""
-    )
-    # A review can refer to a completed step. Only a live native turn has
-    # to retain that step as its active attempt while waiting for the reply.
-    current = (
-        f"""and ({alias}.status<>'pending' or (
-        {alias}.kind='resource_permission' and {alias}.target_state_version is null
-        and wt.state in ('RECEIVED','QUEUED','RUNNING','WAITING')
-        and wt.cancel_requested_at is null and ws.archived_at is null and ws.active_task_id=wt.id
-        and ws.wheel<>'user'
-        and ({alias}.prompt->'subject'->>'snapshot') is not distinct from wt.pack_digest
-        and ({alias}.prompt->'subject'->>'plan') is not distinct from wt.accepted_plan_version::text
-        and ({alias}.prompt->'subject'->>'step_index')::int >= wt.current_step
-    ) or (
-        wt.state='WAITING' and (wt.state_version={alias}.target_state_version or
-            ({alias}.target_state_version is null and wt.active_interaction_id={alias}.id))
-        and ({alias}.attempt_id is null or {alias}.attempt_id=wt.active_attempt_id
-             or (wt.active_interaction_id={alias}.id
-                 and {alias}.prompt->'subject'->>'request_id' is null))
-    ))"""
-        if browser
-        else ""
-    )
-    return f"""{alias}.audience = 'owner' and exists (
-        select 1 from workbench_sessions ws
-        where ws.id={alias}.session_id {visibility}
-          and (ws.project_id is null or exists (
-              select 1 from workbench_projects wp where wp.id=ws.project_id
-                and wp.owner_actor_id=ws.owner_actor_id))
-          and ({alias}.task_id is null or exists (
-              select 1 from workbench_tasks wt where wt.id={alias}.task_id
-                and wt.session_id=ws.id and wt.owner_actor_id=ws.owner_actor_id
-                and wt.project_id is not distinct from ws.project_id {current}
-                {("and not " + _test_task("wt")) if browser else ""}))
-          and ({alias}.attempt_id is null or exists (
-              select 1 from workbench_attempts wa
-              where wa.id={alias}.attempt_id and wa.task_id={alias}.task_id
-                and wa.session_id=ws.id))
-    )"""
-
-
-# Readable at its original step even when it cannot currently be answered.
-_ACTIONABLE = """(i.kind IN ('question','resource_permission') OR (i.kind='input' AND coalesce(i.prompt->'options','[]'::jsonb)='[]'::jsonb) OR NOT EXISTS (
-    SELECT FROM workbench_tasks paused WHERE paused.id=i.task_id AND paused.paused_at IS NOT NULL))"""
-
-
-def _task_projection(browser: bool) -> str:
-    if not browser:
-        return "t.*"
-    # The stored pointer is for reconciliation, including requests addressed to
-    # a service. In browser views select only a current request for this owner.
-    return f"""t.*, case when t.state='WAITING' then (
-        select i.id from workbench_interactions i
-        where i.task_id=t.id and i.session_id=t.session_id and i.status='pending'
-          and (i.kind<>'resource_permission' or i.target_state_version is not null)
-          and (i.expires_at is null or i.expires_at>statement_timestamp())
-          and {_owner_wait("i", True)}
-        order by (not {_ACTIONABLE}), i.expires_at nulls last, i.created_at, i.id limit 1
-    ) end as visible_interaction_id"""
-
-
-def _task_row(record: Any) -> dict[str, Any]:
-    row = dict(record)
-    if "visible_interaction_id" in row:
-        row["active_interaction_id"] = row.pop("visible_interaction_id")
-    return row
-
-
-def _visible_delegation(alias: str) -> str:
-    # A source can be an unbound chat. Its event cannot grant access to the
-    # separate task after a project or session leaves the owner's scope.
-    return f"""exists (
-        select 1 from workbench_sessions src
-        join workbench_tasks mt on mt.owner_actor_id=src.owner_actor_id
-        join workbench_sessions ms on ms.id=mt.session_id and ms.owner_actor_id=src.owner_actor_id
-        join workbench_projects mp on mp.id=mt.project_id and mp.owner_actor_id=src.owner_actor_id
-        where src.id={alias}.session_id and mt.id::text={alias}.payload->>'match_task_id'
-          and mt.project_id::text={alias}.payload->>'project_id' and ms.project_id=mt.project_id
-          and ms.kind='expert' and mt.profile_id='FIND_EXPERT'
-          and mt.original_input->'input'->>'source_session'=src.id::text
-          and not {_test_task("mt")} and not {_test_session("ms")} and mp.purpose<>'knowlab-test'
-    )"""
-
-
-def _visible_browser_event() -> str:
-    # The opening event carries the reply token. Guard the stream and replay
-    # with the same recipient rule as the list, drill-down and decision.
-    return f"""{_visible_session_entry("e")}
-        and e.event_type not in ('method/delegationAssigned', 'method/delegationReceipt',
-                                 'method/delegationDisposition', 'method/delegationLateReceipt')
-        and (e.event_type<>'expert/delegation' or {_visible_delegation("e")})
-        and (e.event_type not like 'interaction/%' or exists (
-            select 1 from workbench_interactions wi
-            where wi.session_id=e.session_id and wi.id::text=e.payload->>'interaction_id'
-              and {_owner_wait("wi", True)}
-        ))"""
-
-
-def _business_activity(browser_view: bool) -> str:
-    # Evaluate historical and new events under today's visibility. A read,
-    # thread setup, token report or retry heartbeat must never advance a row.
-    visibility = "and " + _visible_browser_event() if browser_view else ""
-    return f"""greatest(s.created_at, (select e.created_at
-        from workbench_session_events e where e.session_id=s.id
-        and e.event_type in (
-            'session/created', 'session/project_attached', 'session/kind_changed',
-            'turn/requested', 'turn/stop_requested', 'turn/completed',
-            'task/received', 'task/state', 'task/cancel_requested',
-            'step/deliverable', 'step/accepted', 'step/rejected', 'step/went_back',
-            'expert/delegation', 'interaction/opened', 'interaction/consumed',
-            'interaction/expired', 'method/permissionsConfirmed', 'method/permissionsRevoked'
-        ) {visibility} order by e.created_at desc limit 1))"""
-
-
 def _activity_query(sql: str, params: dict[str, Any], page: ActivityPage | None):
     sql = f"select * from ({sql}) listing"
     if page and page.before:
@@ -566,7 +423,7 @@ _RELEASE_DUE = f"""
     and r.grants_released_at is null and r.release_note is distinct from 'ref_invalid'
     and t.state in ('SUCCEEDED', 'REJECTED', 'FAILED', 'CANCELLED')
     and r.status <> 'waiting' and (r.checking_until is null or r.checking_until <= now())
-    and not {_test_task("t")} and not {_test_session("s")}
+    and not {hidden_task("t")} and not {hidden_session("s")}
 """
 
 
@@ -584,6 +441,7 @@ class WorkbenchRepository(
     CallRepositoryMixin,
     AuthorizationRepositoryMixin,
     FormalMethodRepositoryMixin,
+    ProgramEnvironmentRequestRepositoryMixin,
 ):
     def __init__(
         self, session: AsyncSession, *, browser_view: bool = False, operations=()
@@ -1074,10 +932,10 @@ class WorkbenchRepository(
                   coalesce(stats.latest, p.created_at) as activity_at
             from workbench_projects p
             cross join lateral (
-                select count(*) as conversations, max({_business_activity(self.browser_view)}) as latest
+                select count(*) as conversations, max({business_activity(self.browser_view)}) as latest
                 from workbench_sessions s where s.project_id=p.id
                 and s.owner_actor_id=p.owner_actor_id and s.archived_at is null
-                {"and not " + _test_session("s") if self.browser_view else ""}
+                {"and not " + hidden_session("s") if self.browser_view else ""}
             ) stats where p.owner_actor_id=:o"""
         if self.browser_view:
             sql += " and p.purpose <> 'knowlab-test'"
@@ -1273,7 +1131,7 @@ class WorkbenchRepository(
             retired, trial = (
                 await self.session.execute(
                     text(
-                        f"select {_retired_session('s')}, {_trial_session('s')} from workbench_sessions s where s.id=:id"
+                        f"select {retired_session('s')}, {trial_session('s')} from workbench_sessions s where s.id=:id"
                     ),
                     {"id": session_id},
                 )
@@ -1293,12 +1151,12 @@ class WorkbenchRepository(
         include_archived: bool = False,
         page: ActivityPage | None = None,
     ) -> list[dict[str, Any]]:
-        sql = f"""select s.*, {_business_activity(self.browser_view)} as activity_at
+        sql = f"""select s.*, {business_activity(self.browser_view)} as activity_at
                from workbench_sessions s
                left join workbench_projects p on p.id=s.project_id
                where s.owner_actor_id=:o and (s.project_id is null or p.owner_actor_id=:o)"""
         if self.browser_view:
-            sql += " and not " + _test_session("s")
+            sql += " and not " + hidden_session("s")
             sql += " and (s.project_id is null or p.purpose <> 'knowlab-test')"
         if project_id is not None:
             sql += " and s.project_id=:p"
@@ -1486,19 +1344,19 @@ class WorkbenchRepository(
             await self.session.execute(
                 text(f"""select s.id, s.owner_actor_id, s.project_id,
                    array(select wt.id from workbench_tasks wt
-                         where wt.session_id=s.id and {_test_task("wt")} order by wt.id),
+                         where wt.session_id=s.id and {hidden_task("wt")} order by wt.id),
                    array(select e.id from workbench_session_events e
                          where e.session_id=s.id and e.event_type='expert/delegation'
-                           and not {_visible_delegation("e")} order by e.id),
+                           and not {visible_delegation("e")} order by e.id),
                    array(select wi.id from workbench_interactions wi
-                         where wi.session_id=s.id and ({_owner_wait("wi", True)}) is not true
+                         where wi.session_id=s.id and ({owner_wait("wi", True)}) is not true
                          order by wi.id),
                    array(select wi.id from workbench_interactions wi
                          where wi.session_id=s.id and wi.audience='owner'
                            and wi.status='pending' and wi.expires_at <= now()
                          order by wi.id)
                 from workbench_sessions s where s.id=:session and s.owner_actor_id=:owner
-                  and not {_test_session("s")}
+                  and not {hidden_session("s")}
                   and (s.project_id is null or exists (
                       select 1 from workbench_projects p
                       where p.id=s.project_id and p.owner_actor_id=s.owner_actor_id))"""),
@@ -1536,7 +1394,7 @@ class WorkbenchRepository(
             text(f"""select id, session_id, cursor, kind, event_type as type,
                     {payload} as payload, task_id, attempt_id, created_at
                     from workbench_session_events e where session_id = :s and cursor > :c {prompt_filter}
-                    {("and " + _visible_browser_event()) if self.browser_view else ""} order by cursor {order} limit :l"""),
+                    {("and " + visible_browser_event()) if self.browser_view else ""} order by cursor {order} limit :l"""),
             {
                 "s": session_id,
                 "c": after_cursor,
@@ -1553,7 +1411,7 @@ class WorkbenchRepository(
                     await self.session.scalar(
                         text(f"""
                     select e.cursor from workbench_session_events e
-                    where e.session_id=:s and e.cursor<=:c and {_visible_browser_event()}
+                    where e.session_id=:s and e.cursor<=:c and {visible_browser_event()}
                     order by e.cursor desc limit 1
                 """),
                         {"s": session_id, "c": after_cursor},
@@ -1569,7 +1427,7 @@ class WorkbenchRepository(
         self, *, session_id: str, after_cursor: int
     ) -> list[dict[str, Any]]:
         """Last activity signal and last timestamp since the current attempt started."""
-        visible = "and " + _visible_browser_event() if self.browser_view else ""
+        visible = "and " + visible_browser_event() if self.browser_view else ""
         result = await self.session.execute(
             text(f"""with recent as not materialized (
                 select id, cursor, kind, event_type as type, payload, created_at
@@ -1595,14 +1453,14 @@ class WorkbenchRepository(
             text(f"""select s.id, s.kind, s.title, s.created_at, s.last_active_at,
                            (select count(*) from workbench_session_events e
                              where e.session_id = s.id
-                               and {_visible_browser_event()} and e.event_type = 'turn/completed') as turns,
+                               and {visible_browser_event()} and e.event_type = 'turn/completed') as turns,
                            (select e.payload->>'text' from workbench_session_events e
                              where e.session_id = s.id
-                               and {_visible_browser_event()} and e.event_type = 'turn/requested'
+                               and {visible_browser_event()} and e.event_type = 'turn/requested'
                                and coalesce(e.payload->>'by', 'user') = 'user' and not (e.payload ? 'operation_need')
                              order by e.cursor limit 1) as first_message
                     from workbench_sessions s
-                    where s.project_id = :p and s.owner_actor_id = :o and not {_retired_session("s")}
+                    where s.project_id = :p and s.owner_actor_id = :o and not {retired_session("s")}
                     order by s.created_at, s.id"""),
             {"p": project_id, "o": owner_actor_id},
         )
@@ -1662,7 +1520,7 @@ class WorkbenchRepository(
                            ELSE other.payload->>'request_id'=e.payload->>'request_id' END) AS matches
                 FROM workbench_session_events e JOIN workbench_sessions s ON s.id=e.session_id
                 WHERE e.id=:event AND e.session_id=:session AND s.owner_actor_id=:owner
-                    AND {_visible_browser_event()} AND (
+                    AND {visible_browser_event()} AND (
                        (e.event_type='turn/accepted' AND e.kind='turn' AND e.task_id IS NULL
                         AND e.attempt_id IS NULL AND e.payload->>'by'='user')
                        OR (e.event_type='attempt/opened' AND e.kind='task'
@@ -1701,7 +1559,7 @@ class WorkbenchRepository(
             LEFT JOIN workbench_session_events u ON u.id=o.ref AND u.session_id=s.id
                 AND u.event_type='thread/tokenUsage/updated'
             LEFT JOIN LATERAL (SELECT (array_agg(e.id))[1] AS id FROM workbench_session_events e WHERE e.session_id=s.id
-                AND {_visible_session_entry("e")} AND (
+                AND {visible_session_entry("e")} AND (
                     (o.fact->>'attempt' IS NOT NULL AND e.event_type='attempt/opened'
                         AND e.attempt_id::text=o.fact->>'attempt'
                         AND e.task_id::text=o.fact->>'task')
@@ -1720,9 +1578,9 @@ class WorkbenchRepository(
                 )
                 HAVING count(*)=1) origin ON true
             WHERE {where} AND o.owner=:owner
-                AND o.fact->>'source'='knowbench' AND NOT {_test_session("s")}
+                AND o.fact->>'source'='knowbench' AND NOT {hidden_session("s")}
                 AND (o.fact->>'kind'<>'conversation'
-                    OR (u.id IS NOT NULL AND {_visible_session_entry("u")}))
+                    OR (u.id IS NOT NULL AND {visible_session_entry("u")}))
             ORDER BY o.occurred,o.ref
             """),
             dict(owner=owner, ref=reference, event=event, session=session_id),
@@ -1786,7 +1644,7 @@ class WorkbenchRepository(
                     FROM workbench_session_events e
                     WHERE e.session_id=:sid AND e.id=:source AND e.kind='item'
                       AND e.event_type='item/completed' AND e.payload#>>'{{item,type}}'='fileChange'
-                      AND {_visible_browser_event()}
+                      AND {visible_browser_event()}
                 )
                 SELECT e.id::text AS id,e.cursor,e.event_type AS type,e.payload,e.task_id,e.attempt_id
                 FROM original o JOIN workbench_session_events e ON e.session_id=o.session_id
@@ -1795,7 +1653,7 @@ class WorkbenchRepository(
                     AND coalesce(e.payload->>'turnId', e.payload#>>'{{turn,id}}')=o.turn
                     AND (e.event_type IN ('turn/diff/updated','turn/completed')
                       OR (e.event_type='item/completed' AND e.payload#>>'{{item,type}}'='fileChange'))
-                )) AND {_visible_browser_event()}
+                )) AND {visible_browser_event()}
                 ORDER BY (e.id=o.id) DESC,e.cursor LIMIT 129
             """),
             {"sid": session_id, "source": event_id},
@@ -1814,7 +1672,7 @@ class WorkbenchRepository(
                     SELECT t.id, t.session_id FROM workbench_tasks t
                     JOIN workbench_sessions s ON s.id=t.session_id
                     WHERE t.id=:task AND t.owner_actor_id=:owner AND s.owner_actor_id=:owner
-                      AND NOT {_test_task("t")} AND NOT {_test_session("s")}
+                      AND NOT {hidden_task("t")} AND NOT {hidden_session("s")}
                       AND s.archived_at IS NULL
                       AND (s.project_id IS NULL OR EXISTS (
                           SELECT FROM workbench_projects p WHERE p.id=s.project_id
@@ -1832,7 +1690,7 @@ class WorkbenchRepository(
                       AND e.payload#>>'{{item,id}}'<>''
                       AND jsonb_typeof(e.payload->'turnId')='string'
                       AND jsonb_typeof(e.payload->'threadId')='string'
-                      AND {_visible_browser_event()}
+                      AND {visible_browser_event()}
                 )
                 SELECT c.id AS change_id, opened.id AS opening_id, a.id AS attempt_id
                 FROM target t JOIN changes c ON c.session_id=t.session_id
@@ -1900,7 +1758,7 @@ class WorkbenchRepository(
                 WHERE (SELECT count(*) FROM sources)=1 AND e.session_id=:session
                   AND e.cursor>:after_cursor
                   AND {_same_turn("e", ":thread", ":turn")}
-                  AND {_visible_browser_event()} AND (
+                  AND {visible_browser_event()} AND (
                    (e.event_type IN ('turn/started','turn/completed') AND e.payload#>>'{{turn,id}}'=:turn)
                    OR (e.event_type IN ('thread/tokenUsage/updated','item/completed')
                        AND e.payload->>'turnId'=:turn))
@@ -1923,7 +1781,7 @@ class WorkbenchRepository(
             text(f"""select id, session_id, cursor, kind, event_type as type, payload, task_id, attempt_id, created_at
                     from workbench_session_events e
                     where session_id = :s and event_type = any(:types)
-                    {("and " + _visible_browser_event()) if self.browser_view or visible_only else ""} order by cursor asc"""),
+                    {("and " + visible_browser_event()) if self.browser_view or visible_only else ""} order by cursor asc"""),
             {"s": session_id, "types": list(types)},
         )
         return [_event(m) for m in r.mappings().all()]
@@ -2066,7 +1924,7 @@ class WorkbenchRepository(
         for_update: bool = False,
     ) -> dict[str, Any]:
         sql = (
-            f"select {_task_projection(self.browser_view and not for_update)} from workbench_tasks t where t.id = :id"
+            f"select {task_projection(self.browser_view and not for_update)} from workbench_tasks t where t.id = :id"
             + (" for update" if for_update else "")
         )
         r = await self.session.execute(text(sql), {"id": task_id})
@@ -2081,7 +1939,7 @@ class WorkbenchRepository(
             retired, trial = (
                 await self.session.execute(
                     text(
-                        f"select {_retired_task('t')}, {_trial_task('t')} from workbench_tasks t where t.id=:id"
+                        f"select {retired_task('t')}, {trial_task('t')} from workbench_tasks t where t.id=:id"
                     ),
                     {"id": task_id},
                 )
@@ -2090,7 +1948,7 @@ class WorkbenchRepository(
                 raise NotFound("task not found", task_id=task_id)
             if trial:
                 raise TestManagedInKnowlab("Manage this test in knowlab")
-        return _task_row(row)
+        return task_row(row)
 
     async def list_tasks(
         self,
@@ -2100,8 +1958,8 @@ class WorkbenchRepository(
         project_id: str | None = None,
     ) -> list[dict[str, Any]]:
         sql = (
-            f"select {_task_projection(self.browser_view)} from workbench_tasks t where owner_actor_id = :o"
-            + (" and not " + _test_task("t") if self.browser_view else "")
+            f"select {task_projection(self.browser_view)} from workbench_tasks t where owner_actor_id = :o"
+            + (" and not " + hidden_task("t") if self.browser_view else "")
             + (" and session_id = :s" if session_id else "")
             + (" and project_id = :p" if project_id else "")
             + " order by created_at desc"
@@ -2109,7 +1967,7 @@ class WorkbenchRepository(
         r = await self.session.execute(
             text(sql), {"o": owner_actor_id, "s": session_id, "p": project_id}
         )
-        return [_task_row(m) for m in r.mappings().all()]
+        return [task_row(m) for m in r.mappings().all()]
 
     async def commission_tasks(
         self, *, owner_actor_id: str, project_id: str | None = None
@@ -2131,7 +1989,7 @@ class WorkbenchRepository(
               array(select i.id::text from workbench_interactions i
                  where i.task_id=t.id and i.session_id=s.id
                    and i.status='pending' and (i.expires_at is null or i.expires_at>statement_timestamp())
-                   and {_owner_wait("i", True)} and {_ACTIONABLE}
+                   and {owner_wait("i", True)} and {ACTIONABLE}
                  order by i.expires_at nulls last,i.created_at,i.id) as pending_ids
             from workbench_tasks t
             join workbench_sessions s on s.id=t.session_id and s.owner_actor_id=t.owner_actor_id
@@ -2165,9 +2023,9 @@ class WorkbenchRepository(
                     'step/accepted','step/deliverable','interaction/opened','interaction/consumed'
                 )) as activity_at
               from workbench_session_events e where e.task_id=t.id and e.session_id=s.id
-                and {_visible_browser_event()}
+                and {visible_browser_event()}
             ) evidence
-            where t.owner_actor_id=:owner and not {_test_task("t")} and not {_test_session("s")}
+            where t.owner_actor_id=:owner and not {hidden_task("t")} and not {hidden_session("s")}
             {"and p.id=:project" if project_id else ""}
         """)
         result = await self.session.execute(
@@ -2447,7 +2305,7 @@ class WorkbenchRepository(
                 "select * from workbench_interactions where id = :id"
                 + owner_filter
                 + (
-                    " and " + _owner_wait("workbench_interactions", self.browser_view)
+                    " and " + owner_wait("workbench_interactions", self.browser_view)
                     if self.browser_view or owner_actor_id is not None
                     else ""
                 )
@@ -2465,7 +2323,7 @@ class WorkbenchRepository(
     ) -> list[dict[str, Any]]:
         sql = (
             "select * from workbench_interactions i where session_id = :s"
-            + (" and " + _owner_wait("i", True) if self.browser_view else "")
+            + (" and " + owner_wait("i", True) if self.browser_view else "")
             + (" and status = :st" if status else "")
             + (
                 " and (i.expires_at is null or i.expires_at > now())"
@@ -2487,9 +2345,9 @@ class WorkbenchRepository(
         expert_only: bool,
     ) -> dict[str, Any]:
         """One snapshot for the cursor, badges and exact set of distinct waits."""
-        conditions = ["s.owner_actor_id=:owner", _owner_wait("i", self.browser_view)]
+        conditions = ["s.owner_actor_id=:owner", owner_wait("i", self.browser_view)]
         if self.browser_view and status == "pending":
-            conditions.append(_ACTIONABLE)
+            conditions.append(ACTIONABLE)
         params: dict[str, Any] = {"owner": owner_actor_id, "after": after, "n": limit}
         if status:
             conditions.append("i.status=:status")
@@ -2624,7 +2482,7 @@ class WorkbenchRepository(
         r = await self.session.execute(
             text(f"""update workbench_interactions set status = 'consumed', response = cast(:r as jsonb), consumed_at = now(), responded_by = :by
                     where id = :id and status = 'pending' and (expires_at is null or expires_at > statement_timestamp())
-                      and {_owner_wait("workbench_interactions", self.browser_view)}
+                      and {owner_wait("workbench_interactions", self.browser_view)}
                       and exists (select 1 from workbench_sessions s where s.id=workbench_interactions.session_id
                         and s.owner_actor_id=:by)
                     returning id"""),
@@ -3147,7 +3005,7 @@ class WorkbenchRepository(
                    from workbench_task_outputs o
                    join workbench_tasks t on t.id = o.task_id
                    where o.status = 'pending' and o.next_try_at <= :now
-                     and t.state = 'SUCCEEDED' and not {_retired_task("t")}
+                     and t.state = 'SUCCEEDED' and not {retired_task("t")}
                    order by o.next_try_at limit :n"""
             ),
             {"now": now, "n": limit},
@@ -4384,7 +4242,7 @@ class WorkbenchRepository(
             and a.request_id=i.prompt->'subject'->>'request_id' and a.source='user'
             and a.decision=i.response->>'decision'
          where i.id=:iid and i.status='consumed' and i.kind='tool_approval'
-           and i.responded_by=:owner and s.owner_actor_id=:owner and {_owner_wait("i", self.browser_view)}
+           and i.responded_by=:owner and s.owner_actor_id=:owner and {owner_wait("i", self.browser_view)}
          limit 2
         """),
                     {"iid": interaction_id, "owner": owner},
@@ -4607,11 +4465,11 @@ class WorkbenchRepository(
             LEFT JOIN workbench_commands c ON c.id=r.command_id AND c.session_id=r.session_id
             LEFT JOIN LATERAL (
                 SELECT true AS active,
-                    CASE WHEN a.owner_actor_id=r.owner_actor_id AND NOT {_test_task("a")}
+                    CASE WHEN a.owner_actor_id=r.owner_actor_id AND NOT {hidden_task("a")}
                         AND EXISTS (SELECT 1 FROM workbench_sessions holder
                              WHERE holder.id=a.session_id AND holder.owner_actor_id=r.owner_actor_id
                                AND holder.project_id=s.project_id AND holder.archived_at IS NULL
-                               AND NOT {_test_session("holder")})
+                               AND NOT {hidden_session("holder")})
                         THEN a.session_id END AS visible_session
                 {_PROJECT_HOLDER}
                   AND c.dispatch_state='ready' AND c.dispatched_at IS NULL

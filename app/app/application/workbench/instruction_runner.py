@@ -21,10 +21,14 @@ from app.application.workbench.provisioning import (
     ProvisionerFailed,
     ProvisioningUnavailable,
 )
-from app.domain.workbench.bounded_turn import BOUNDED_TURNS, DIRECT_INSTRUCTIONS
+from app.domain.workbench.bounded_turn import BOUNDED_TURNS
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.errors import BudgetExhausted, IdempotencyConflict, NotFound
-from app.domain.workbench.formal_execution import host_snapshot, validate_values
+from app.domain.workbench.formal_execution import (
+    allows_instruction_turn,
+    host_snapshot,
+    validate_values,
+)
 from app.domain.workbench.models import InteractionPrompt
 from app.domain.workbench.ordinary_expert import ORDINARY_SOURCE
 from app.domain.workbench.states import (
@@ -91,7 +95,8 @@ class InstructionRunner:
         async with self.stores() as repo, repo.transaction():
             task = await repo.get_task(task_id, for_update=True)
             if (
-                held(task)
+                not allows_instruction_turn(task)
+                or held(task)
                 or task["state"] in TASK_TERMINAL
                 or task["state"] == TaskState.WAITING
                 or (
@@ -122,7 +127,7 @@ class InstructionRunner:
                 owner,
                 task_id,
                 caller=task["pack_source"]
-                if task.get("pack_source") in DIRECT_INSTRUCTIONS
+                if task.get("pack_source") in BOUNDED_TURNS
                 else "knowlab",
                 managed=True,
             )
@@ -346,22 +351,6 @@ class InstructionRunner:
                         from app.domain.workbench.service_answer import ServiceAnswer
 
                         ServiceAnswer.load(task).suggestion(outputs)
-                    elif task.get("pack_source") == "registry-source":
-                        from app.application.workbench.source_tasks import active_source
-                        from app.domain.workbench.formal_method_execution_generated import (
-                            bounded_json,
-                        )
-
-                        await active_source(repo, str(task["owner_actor_id"]), task)
-                        bounded_json(outputs)
-                        if (
-                            not isinstance(outputs, dict)
-                            or set(outputs) != {"result"}
-                            or not isinstance(outputs["result"], str)
-                        ):
-                            raise CapabilityError(
-                                "Unexpected registered instruction output"
-                            )
                     else:
                         snapshot = host_snapshot(task)
                         if snapshot.dependencies:

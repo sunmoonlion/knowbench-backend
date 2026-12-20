@@ -10,7 +10,6 @@ from app.domain.workbench.capabilities import CapabilityError, digest
 SERVICE_ANSWER = "service-answer"
 MCP_WORDING = "mcp-wording"
 BOUNDED_TURNS = (SERVICE_ANSWER, MCP_WORDING)
-DIRECT_INSTRUCTIONS = ("registry-source", *BOUNDED_TURNS)
 
 
 def same_turn(first, second):

@@ -14,6 +14,7 @@ from app.infrastructure.workbench.mcp_discovery import (
     staged_operations,
 )
 from app.infrastructure.workbench.mcp_intake import one
+from app.infrastructure.workbench.owner_visibility import hidden_session, hidden_task
 
 FIELDS = """
     d.connection_id,d.id AS discovery_id,d.connection_revision AS revision,
@@ -222,7 +223,6 @@ class RefreshRepository:
 
     async def connected_sessions(self, owner, asset_id, keys):
         from app.domain.workbench.states import TASK_TERMINAL
-        from app.infrastructure.workbench.repository import _test_session, _test_task
 
         if not keys:
             return []
@@ -239,7 +239,7 @@ class RefreshRepository:
               UNION ALL
               SELECT t.session_id,t.id,d.value
               FROM decisions d JOIN workbench_tasks t ON t.id=d.task_id
-              WHERE t.owner_actor_id=:owner AND NOT {_test_task("t")}
+              WHERE t.owner_actor_id=:owner AND NOT {hidden_task("t")}
                 AND t.state::text<>ALL(CAST(:terminal AS text[]))
                 AND jsonb_exists(d.value->'bindings',:asset)
             )
@@ -247,7 +247,7 @@ class RefreshRepository:
             FROM choices c JOIN workbench_sessions s ON s.id=c.session_id
             LEFT JOIN workbench_projects p ON p.id=s.project_id
             CROSS JOIN LATERAL jsonb_array_elements_text(c.detail->'tools') k(name)
-            WHERE s.owner_actor_id=:owner AND NOT {_test_session("s")}
+            WHERE s.owner_actor_id=:owner AND NOT {hidden_session("s")}
               AND s.archived_at IS NULL AND p.archived_at IS NULL
               AND (s.project_id IS NULL OR p.owner_actor_id=:owner)
               AND (c.task_id IS NULL OR c.task_id=s.active_task_id)

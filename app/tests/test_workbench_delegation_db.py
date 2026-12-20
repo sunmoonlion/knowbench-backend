@@ -9,6 +9,7 @@ from decimal import Decimal
 import pytest
 from bound_session_fixture import seed_bound_project
 from internal_task_fixture import seed_task
+from pricing_fixture import SAMPLE_PRICES
 from sample_replies import ALL, say
 from test_workbench_ledger_db import OWNER
 from test_workbench_ledger_db import db as db
@@ -77,7 +78,11 @@ async def test_a_new_conversation_gets_its_thread_and_the_expert_finishes(db):
             assert before["thread_id"] is None  # 交出去的时候对话还没有线
 
         runner = build_runner(
-            db, publisher=RedisPublisher(None, "t"), runner_id="r", poll_seconds=0.05
+            db,
+            publisher=RedisPublisher(None, "t"),
+            runner_id="r",
+            poll_seconds=0.05,
+            prices=SAMPLE_PRICES,
         )
         await drive(runner)
 
@@ -87,7 +92,7 @@ async def test_a_new_conversation_gets_its_thread_and_the_expert_finishes(db):
             talk = await repo.get_session(made["session_id"])
             shown = await ExpertDesk(repo).steps(made["task_id"], owner_actor_id=OWNER)
             events = await repo.list_events(session_id=made["session_id"])
-        assert task["state"] == "SUCCEEDED"
+        assert task["state"] == "SUCCEEDED", task.get("reason")
         assert task["thread_id"] == talk["thread_id"] is not None
         assert talk["wheel"] == "user"  # 做完交回
         assert [s["status"] for s in shown["steps"]] == ["accepted"] * 7

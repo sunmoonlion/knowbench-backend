@@ -233,11 +233,14 @@ async def test_check_delivery_source_blocks_standalone_script_but_allows_verifie
             return {"execution_evidence": evidence}
 
         async def direct_revision(self, owner, sid, version, dig):
+            from test_program_contracts import program_contract
+
             return {
                 "source_id": UUID(sid),
                 "version": version,
                 "kind": "script",
                 "name": "calc.py",
+                "program_contract": program_contract(entry="calc.py").model_dump(),
                 "digest": real_digest,
                 "content": content,
             }

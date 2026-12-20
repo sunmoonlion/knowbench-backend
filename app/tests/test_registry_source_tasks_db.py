@@ -1,5 +1,6 @@
 import base64
 import json
+from decimal import Decimal
 from functools import partial
 from uuid import UUID, uuid4
 
@@ -47,7 +48,8 @@ async def setup(db, kind, script="print(1)", *, contract=None, arguments=None):
                     kind="script",
                     name="run.py",
                     content=script,
-                    program_contract=contract or program_contract(
+                    program_contract=contract
+                    or program_contract(
                         {"to": {"type": "string"}},
                         {"receipt": {"type": "string"}},
                         entry="run.py",
@@ -59,10 +61,9 @@ async def setup(db, kind, script="print(1)", *, contract=None, arguments=None):
         version=1,
         digest=source["digest"],
         arguments=arguments if arguments is not None else {"to": "office"},
-        budget_limit="1",
+        budget_limit=Decimal(1),
     )
     executor = Executor()
-    executor.url = TARIFF.provisioner_url
 
     def service(repo):
         svc = capability_service(repo)
@@ -82,7 +83,7 @@ async def setup(db, kind, script="print(1)", *, contract=None, arguments=None):
 
 
 async def confirm(svc, sid, req):
-    from app.application.workbench.source_tasks import hand_over_source, resolve
+    from app.application.workbench.source_tasks import resolve
     from app.domain.workbench.source_tasks import SourceTask
 
     source, _ = await resolve(svc.repo, OWNER, req)
@@ -91,6 +92,7 @@ async def confirm(svc, sid, req):
             await preview(svc, OWNER, sid, req)
         # A previously accepted task remains identifiable by its original receipt.
         session = await svc.repo.get_session(str(sid), owner_actor_id=OWNER)
+        assert svc.instruction_service is not None
         model = await svc.instruction_service(svc.formal_sources, OWNER)
         snap = SourceTask(
             owner=UUID(str(OWNER)),
@@ -100,8 +102,9 @@ async def confirm(svc, sid, req):
             budget_limit=req.budget_limit,
             quote=await model.account_quote(OWNER, session, "CNY"),
         )
-        async with svc.repo.transaction():
-            await hand_over_source(svc.repo, OWNER, snap, "source-task-01")
+        from instruction_history_fixture import accepted_instruction
+
+        await accepted_instruction(svc.repo, snap, "source-task-01")
     else:
         snap = await preview(svc, OWNER, sid, req)
     body = SourceTaskConfirmation(
@@ -192,6 +195,7 @@ async def test_script_uses_confirmed_version_and_recovers_receipt(db):
         artifact = await repo.get_artifact(
             task_id=tid, name="registry-result", version=1
         )
+        assert artifact is not None
         assert artifact["content"] == {"receipt": "office"}
         record = await script_evidence(repo, tid)
         assert record.operation_status == "succeeded"
@@ -222,8 +226,40 @@ async def test_script_uses_confirmed_version_and_recovers_receipt(db):
         assert json.loads(response.content) == {"receipt": "office"}
 
 
+@pytest.mark.parametrize(
+    "defect", ["missing_output", "wrong_environment", "bad_version"]
+)
+async def test_invalid_program_result_fails_the_call_before_publication(db, defect):
+    sid, req, service, executor = await setup(db, "script")
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        svc = service(repo)
+        tid = await confirm(svc, sid, req)
+        await drive_script(svc, tid)
+        [cid] = executor.calls
+        result = executor.receipts[cid]["result"]
+        if defect == "missing_output":
+            result["artifacts"] = []
+        elif defect == "wrong_environment":
+            result["environment"]["fingerprint"] = "0" * 64
+        else:
+            result["environment"]["version"] = "3.13.invalid"
+        await svc.reconcile_scripts()
+        await svc.reconcile_scripts()
+        await drive_script(svc, tid)
+        call = await repo.capability_call(OWNER, cid)
+        assert call["status"] == "failed"
+        assert "artifacts" not in call["detail"]["result"]
+        assert (await repo.get_task(tid))["state"] == "FAILED"
+        evidence = await script_evidence(repo, tid)
+        assert evidence.operation_status == "failed"
+        assert evidence.ledger_amount == "0.040000"
+        assert executor.calls == [cid]
+
+
 async def test_date_difference_direct_task_validates_contract_and_keeps_v1(db):
     import json
+
     from test_program_contracts import DATE_DIFFERENCE_PROGRAM, date_difference_contract
 
     sid, req, service, executor = await setup(
@@ -262,17 +298,18 @@ async def test_date_difference_direct_task_validates_contract_and_keeps_v1(db):
     assert frames[0] == frames[1]
     assert frames[0]["path"] == "date_difference.py"
     assert frames[0]["files"][0]["path"] == "date_difference.py"
-    assert base64.b64decode(frames[0]["files"][0]["data_base64"]).decode() == DATE_DIFFERENCE_PROGRAM
+    assert (
+        base64.b64decode(frames[0]["files"][0]["data_base64"]).decode()
+        == DATE_DIFFERENCE_PROGRAM
+    )
     assert json.loads(base64.b64decode(frames[0]["inputs"][0]["data_base64"])) == {
         "start_date": "2026-12-01",
         "end_date": "2026-12-20",
     }
 
 
-@pytest.mark.parametrize("withdraw_source", [False, True])
-async def test_instruction_uses_registered_text_and_revocation_blocks_claim(
-    db, withdraw_source
-):
+@pytest.mark.parametrize("change", ["intact", "withdrawn", "cancelled"])
+async def test_retired_instruction_cannot_open_or_authorize_a_model_turn(db, change):
     sid, req, service, _ = await setup(db, "instruction")
     async with db() as session:
         repo = WorkbenchRepository(session)
@@ -281,15 +318,9 @@ async def test_instruction_uses_registered_text_and_revocation_blocks_claim(
         ledger = Ledger(repo)
         await ledger.transition(tid, "VALIDATING")
         await ledger.transition(tid, "QUEUED")
+        assert svc.instruction_service is not None
         model = await svc.instruction_service(svc.formal_sources, OWNER)
-        aid = await model.open(OWNER, tid, caller="registry-source", managed=True)
-        task = await repo.get_task(tid)
-        quote, job = await model.authority(OWNER, task, "registry-source")
-        assert job["input"] == {
-            "instructions": "把本次参数概括为一句话。",
-            "arguments": {"to": "office"},
-        }
-        if withdraw_source:
+        if change == "withdrawn":
             from sqlalchemy import text
 
             async with repo.transaction():
@@ -299,27 +330,58 @@ async def test_instruction_uses_registered_text_and_revocation_blocks_claim(
                     ),
                     {"owner": OWNER, "source": req.source_id},
                 )
-        else:
+        elif change == "cancelled":
             await ledger.request_cancel(tid, control="runtime", owner_actor_id=OWNER)
-        with pytest.raises(NotFound if withdraw_source else CapabilityError):
-            await model.claim(
-                OWNER,
-                tid,
-                aid,
-                caller="registry-source",
-                credential_id=quote["credential_id"],
-                turn_id="a",
-                body={},
-            )
+        task = await repo.get_task(tid)
+        with pytest.raises(CapabilityError, match="instruction origin"):
+            await model.authority(OWNER, task, "registry-source")
+        with pytest.raises(CapabilityError, match="instruction origin"):
+            await model.open(OWNER, tid, caller="registry-source", managed=True)
+        assert not await repo.list_attempts(tid)
+        assert Decimal((await repo.get_task(tid))["budget"]["reserved"]) == 0
 
 
-async def test_registered_instruction_through_dedicated_runner(db):
+async def test_retired_instruction_cannot_be_admitted_as_a_program(db):
+    from app.application.workbench.source_tasks import resolve
+    from app.domain.workbench.models import HandoverRequest
+    from app.domain.workbench.source_tasks import SourceTask
+
+    sid, req, service, executor = await setup(db, "instruction")
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        source, _ = await resolve(repo, OWNER, req)
+        snapshot = SourceTask(
+            owner=UUID(str(OWNER)),
+            session_id=sid,
+            source=source,
+            arguments=req.arguments,
+            budget_limit=req.budget_limit,
+            quote={"currency": "CNY"},
+        )
+        request = HandoverRequest(
+            idempotency_key="retired-instruction",
+            session_id=str(sid),
+            profile_id="registry-source",
+            original_input=snapshot.approved_input(),
+            budget_limit=req.budget_limit,
+        )
+        for candidate in (None, snapshot):
+            with pytest.raises(CapabilityError, match="approved program"):
+                await Ledger(repo).handover(
+                    request, owner_actor_id=OWNER, snapshot=candidate
+                )
+        with pytest.raises(CapabilityError, match="Only an active program"):
+            await preview(service(repo), OWNER, sid, req)
+        assert (await repo.get_session(str(sid)))["active_task_id"] is None
+        assert not executor.calls
+
+
+async def test_retired_instruction_rejects_redelivery_and_keeps_history(db):
     from contextlib import asynccontextmanager
 
     from test_instruction_runner_db import drive, stack
 
-    from app.domain.workbench.instruction_requests import leaf_responses_body
-    from app.domain.workbench.source_tasks import instruction_input
+    from app.application.workbench.resource_history import detail
 
     async def source_case(db):
         sid, req, service, _ = await setup(db, "instruction")
@@ -328,6 +390,7 @@ async def test_registered_instruction_through_dedicated_runner(db):
         async def host():
             async with db() as session:
                 svc = service(WorkbenchRepository(session))
+                assert svc.instruction_service is not None
                 yield await svc.instruction_service(svc.formal_sources, OWNER)
 
         async with db() as session:
@@ -338,25 +401,19 @@ async def test_registered_instruction_through_dedicated_runner(db):
 
                 await instruction_row(repo, OWNER, req.source_id, 2, "摘要", "新版")
             [cred] = await repo.list_credentials(OWNER)
-        wire = leaf_responses_body(
-            instruction_input("把本次参数概括为一句话。", req.arguments),
-            ROUTE.model,
-            ROUTE.output_tokens,
-        )
-        wire["input"] = wire["input"][-1:]
-        return host, tid, {"id": str(cred["id"])}, wire
+        return host, tid, {"id": str(cred["id"])}, {}
 
-    s = await stack(db, setup_case=source_case, result={"result": "ready"})
+    s = await stack(db, setup_case=source_case)
+    s.runner.capabilities = capability_service
     s.units.ready = True
     await drive(s)
     async with s.host() as model:
         done = await model.repo.get_task(s.task)
-        assert done["state"] == "SUCCEEDED"
-        from app.application.workbench.resource_history import detail
-
+        assert done["state"] == "REJECTED"
+        assert not await model.repo.list_attempts(s.task)
         evidence = await detail(model.repo, OWNER, s.task)
-        assert evidence.status == "succeeded" and evidence.resource == "skill"
-    # A redelivered command for the final task must not schedule another driver.
+        assert evidence.status == "blocked" and evidence.resource == "skill"
+        assert done["pack_snapshot"]["source"]["version"] == 1
     await s.runner.handle(
         dict(
             kind="task.drive",
@@ -367,14 +424,7 @@ async def test_registered_instruction_through_dedicated_runner(db):
         )
     )
     assert s.task not in s.runner.driving
-    async with s.host() as model:
-        task = await model.repo.get_task(s.task)
-        assert task["state"] == "SUCCEEDED", task.get("reason")
-        assert len(s.turns) == 1 and len(s.provider_requests) == 1
-        artifact = await model.repo.get_artifact(
-            task_id=s.task, name="formal-step:direct", version=1
-        )
-        assert artifact["content"] == {"result": "ready"}
+    assert not s.turns and not s.provider_requests and not s.units.ops
 
 
 async def test_web_approval_and_changed_authority_between_prepare_and_input(db):
@@ -403,7 +453,7 @@ async def test_web_approval_and_changed_authority_between_prepare_and_input(db):
         assert made.status_code == 200, made.text
         tid = made.json()["task_id"]
 
-        async def cancel_before_input(owner, run, payload):
+        async def cancel_before_input(owner, run, body):
             async with db() as session:
                 await Ledger(WorkbenchRepository(session)).request_cancel(
                     tid, control="runtime", owner_actor_id=owner
@@ -445,34 +495,56 @@ async def test_web_approval_and_changed_authority_between_prepare_and_input(db):
     __import__("os").environ.get("RUN_REGISTRY_SCRIPT_CONTAINER") != "1",
     reason="uses the local isolated script image",
 )
-async def test_registered_source_executes_in_real_worker(db):
+@pytest.mark.parametrize("date_difference", [False, True])
+async def test_registered_source_executes_in_real_worker(db, date_difference):
     from script_worker_support import run_script_image
     from test_formal_script_execution_db import SOURCE
+    from test_program_contracts import DATE_DIFFERENCE_PROGRAM, date_difference_contract
 
-    sid, req, service, executor = await setup(db, "script", SOURCE)
+    if date_difference:
+        sid, req, service, executor = await setup(
+            db,
+            "script",
+            DATE_DIFFERENCE_PROGRAM,
+            contract=date_difference_contract(),
+            arguments={"start_date": "2026-12-01", "end_date": "2026-12-20"},
+        )
+        expected = {"days": 19}
+    else:
+        sid, req, service, executor = await setup(db, "script", SOURCE)
+        expected = {"receipt": "office"}
     # The worker returns the actual artifact. Only provisioning and the four
     # seconds of test metering come from the adapter.
-    adapter_start = executor.start
-    starts = []
 
     async def run_image(owner, run, body):
-        assert not starts
-        starts.append(run)
+        assert not executor.calls
+        executor.calls.append(run)
         result = await run_script_image(body)
         assert result["exit_code"] == 0 and result["artifact_error"] is None
         [artifact] = result["artifacts"]
         assert artifact["path"] == "result.json"
-        assert json.loads(base64.b64decode(artifact["data_base64"])) == {
-            "receipt": "office"
-        }
-        await adapter_start(owner, run, body)
-        executor.receipts[run]["result"] = result
+        assert json.loads(base64.b64decode(artifact["data_base64"])) == expected
+        executor.receipts[run] = {"state": "finished", "result": result}
+        executor.record_meter(run)
 
     executor.start = run_image
     async with db() as session:
         repo = WorkbenchRepository(session)
         svc = service(repo)
         tid = await confirm(svc, sid, req)
+        if date_difference:
+            async with repo.transaction():
+                await repo.register_direct_revision(
+                    OWNER,
+                    req.source_id,
+                    2,
+                    SourceDraft(
+                        kind="script",
+                        name="日期差",
+                        content="raise RuntimeError('must stay on approved v1')",
+                        program_contract=date_difference_contract(),
+                    ),
+                )
         await drive_script(svc, tid)
         await svc.reconcile_scripts()
         await drive_script(svc, tid)
@@ -480,7 +552,8 @@ async def test_registered_source_executes_in_real_worker(db):
         artifact = await repo.get_artifact(
             task_id=tid, name="registry-result", version=1
         )
-        assert artifact["content"] == {"receipt": "office"}
+        assert artifact is not None
+        assert artifact["content"] == expected
         for _ in range(2):
             record = await script_evidence(repo, tid)
             assert record.operation_status == "succeeded"
@@ -491,7 +564,7 @@ async def test_registered_source_executes_in_real_worker(db):
                 "office" not in record.model_dump_json()
                 and "result.json" not in record.model_dump_json()
             )
-        assert starts == executor.calls and len(starts) == 1
+        assert len(executor.calls) == 1
         assert (
             sum(row["entry"] == "consume" for row in await repo.ledger_list(tid)) == 1
         )
@@ -654,7 +727,7 @@ async def test_withdraw_source_blocks_all_revisions_and_stale_confirmations(db):
             kind="script",
             name="revised",
             content="second",
-            program_contract=program_contract(entry="revised"),
+            program_contract=program_contract(entry="revised.py"),
         )
         async with repo.transaction():
             second = await repo.register_direct_revision(OWNER, req.source_id, 2, edit)

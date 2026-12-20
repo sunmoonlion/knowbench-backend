@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+import re
 from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID
@@ -15,10 +16,23 @@ from app.domain.workbench.formal_method_execution_generated import (
     bounded_json,
 )
 from app.domain.workbench.formal_method_generated import Digest, Strict
-from app.domain.workbench.registry_sources import RegisteredSource
-from app.domain.workbench.script_contract_generated import ScriptExecution
+from app.domain.workbench.registry_sources import ProgramEnvironment, RegisteredSource
+from app.domain.workbench.script_contract_generated import (
+    ScriptEnvironment,
+    ScriptExecution,
+)
+from app.domain.workbench.skill_execution import method_script_outputs
 
 PACK_SOURCE = "registry-source"
+
+
+def supports_program_environment(environment: ProgramEnvironment) -> bool:
+    """Describe environments the current isolated executor can actually run."""
+    try:
+        ScriptEnvironment.model_validate(environment.model_dump())
+    except ValidationError:
+        return False
+    return True
 
 
 class SourceTaskInput(Strict):
@@ -54,6 +68,12 @@ class SourceTask(Strict):
     @property
     def version(self):
         return str(self.source.version)
+
+    def approved_input(self) -> dict:
+        return {
+            "source": self.source.model_dump(mode="json"),
+            "approval_digest": self.task_columns()["pack_digest"],
+        }
 
     def script_intent(self, approval_digest: str) -> dict:
         return {
@@ -95,8 +115,10 @@ def script_input(source, content, arguments):
     if source.program_contract.entrypoint.kind != "script_file":
         raise ValueError("This execution environment does not support the entrypoint")
     environment = source.program_contract.environment
-    if environment.version not in {"3.13", "3.13.0"} or environment.dependencies:
-        raise ValueError("The isolated executor cannot provide this program environment")
+    if not supports_program_environment(environment):
+        raise ValueError(
+            "The isolated executor cannot provide this program environment"
+        )
     entry = source.program_contract.entrypoint.path
     Draft202012Validator(
         source.program_contract.input_schema, format_checker=FormatChecker()
@@ -122,15 +144,8 @@ def script_input(source, content, arguments):
     ).model_dump(mode="json")
 
 
-def program_environment_fingerprint(environment):
-    descriptor = {
-        "runtime": environment.runtime,
-        "version": environment.version.removesuffix(".0"),
-        "dependencies": environment.dependencies,
-    }
-    return hashlib.sha256(
-        json.dumps(descriptor, sort_keys=True, separators=(",", ":")).encode()
-    ).hexdigest()
+def program_environment_fingerprint(environment: ProgramEnvironment) -> str:
+    return ScriptEnvironment.model_validate(environment.model_dump()).fingerprint()
 
 
 def validate_program_environment(receipt, source):
@@ -144,21 +159,23 @@ def validate_program_environment(receipt, source):
     if (
         actual.get("runtime") != expected.runtime
         or not isinstance(actual_version, str)
-        or ".".join(actual_version.split(".")[:2])
-        != expected.version.removesuffix(".0")
+        or not re.fullmatch(r"3\.[0-9]+\.[0-9]+", actual_version)
+        or actual_version.rsplit(".", 1)[0] != expected.version
         or actual.get("dependencies") != expected.dependencies
         or actual.get("fingerprint") != program_environment_fingerprint(expected)
     ):
-        raise ValueError("Execution receipt does not match the pinned program environment")
+        raise ValueError(
+            "Execution receipt does not match the pinned program environment"
+        )
 
 
-def instruction_input(content, arguments):
-    return {
-        "input": {"instructions": content, "arguments": arguments},
-        "output_schema": {
-            "type": "object",
-            "properties": {"result": {"type": "string"}},
-            "required": ["result"],
-            "additionalProperties": False,
-        },
-    }
+def program_outputs(receipt: dict, source: RegisteredSource) -> dict:
+    """Validate the same evidence before publishing a call and delivering its output."""
+    if source.program_contract is None:
+        raise ValueError("Program contract is unavailable")
+    validate_program_environment(receipt, source)
+    outputs = method_script_outputs(receipt)
+    Draft202012Validator(
+        source.program_contract.output_schema, format_checker=FormatChecker()
+    ).validate(outputs)
+    return outputs

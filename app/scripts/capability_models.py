@@ -60,6 +60,11 @@ from app.domain.workbench.read_approvals import (
     ReadWithdrawal,
     ReadWithdrawalReceipt,
 )
+from app.domain.workbench.registry_sources import (
+    ProgramEnvironmentRequest,
+    ProgramEnvironmentRequestCommand,
+    ProgramEnvironmentStatus,
+)
 from app.domain.workbench.resource_handoffs import (
     HandoffChoice,
     HandoffReceipt,
@@ -129,6 +134,9 @@ MODELS = (
     ReadApproval,
     ReadWithdrawal,
     ReadWithdrawalReceipt,
+    ProgramEnvironmentRequestCommand,
+    ProgramEnvironmentRequest,
+    ProgramEnvironmentStatus,
     ResourcePage,
     ResourceDecision,
     ResourceReceipt,

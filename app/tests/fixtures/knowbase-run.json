@@ -18,7 +18,7 @@
       "session_id": "a1bd1fc0-1dfb-549d-b1ec-1a9d8f0b7f01",
       "project_id": "55cc5808-4388-544c-a6fb-76786ad433a6",
       "expert": {
-        "id": "knowbot:e52bc48b-549d-5f39-891a-c87d1866e6cf@1",
+        "id": "knowlab-test:66c96c40b25b543e09853b61d06246fa",
         "name": "文档核对",
         "version": "1"
       },
@@ -41,11 +41,11 @@
       "budget": {
         "currency": "CNY",
         "limit": null,
-        "used": "0.02",
+        "used": "0.03",
         "reserved": "0.00",
         "left": null,
         "running": "0.00",
-        "spent": "0.02",
+        "spent": "0.03",
         "estimated": true
       },
       "data": null,

@@ -5892,6 +5892,285 @@
     "title": "ReadWithdrawalReceipt",
     "type": "object"
   },
+  "ProgramEnvironmentRequestCommand": {
+    "additionalProperties": false,
+    "properties": {
+      "operation_id": {
+        "format": "uuid",
+        "title": "Operation Id",
+        "type": "string"
+      },
+      "source_id": {
+        "format": "uuid",
+        "title": "Source Id",
+        "type": "string"
+      },
+      "version": {
+        "maximum": 2147483647,
+        "minimum": 1,
+        "title": "Version",
+        "type": "integer"
+      },
+      "digest": {
+        "pattern": "^sha256:[a-f0-9]{64}$",
+        "title": "Digest",
+        "type": "string"
+      }
+    },
+    "required": [
+      "operation_id",
+      "source_id",
+      "version",
+      "digest"
+    ],
+    "title": "ProgramEnvironmentRequestCommand",
+    "type": "object"
+  },
+  "ProgramEnvironmentRequest": {
+    "$defs": {
+      "ProgramEnvironment": {
+        "additionalProperties": false,
+        "properties": {
+          "runtime": {
+            "const": "python",
+            "title": "Runtime",
+            "type": "string"
+          },
+          "version": {
+            "pattern": "^3\\.(?:1[0-9]|[0-9])(?:\\.[0-9]+)?$",
+            "title": "Version",
+            "type": "string"
+          },
+          "dependencies": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64,
+            "title": "Dependencies",
+            "type": "array"
+          }
+        },
+        "required": [
+          "runtime",
+          "version"
+        ],
+        "title": "ProgramEnvironment",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "request_id": {
+        "format": "uuid",
+        "title": "Request Id",
+        "type": "string"
+      },
+      "source_id": {
+        "format": "uuid",
+        "title": "Source Id",
+        "type": "string"
+      },
+      "version": {
+        "title": "Version",
+        "type": "integer"
+      },
+      "digest": {
+        "pattern": "^sha256:[a-f0-9]{64}$",
+        "title": "Digest",
+        "type": "string"
+      },
+      "environment": {
+        "$ref": "#/$defs/ProgramEnvironment"
+      },
+      "state": {
+        "enum": [
+          "pending",
+          "preparing",
+          "verification",
+          "ready",
+          "unavailable",
+          "disabled",
+          "stopped"
+        ],
+        "title": "State",
+        "type": "string"
+      },
+      "public_reason": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Public Reason"
+      },
+      "revision": {
+        "title": "Revision",
+        "type": "integer"
+      },
+      "submitted_at": {
+        "format": "date-time",
+        "title": "Submitted At",
+        "type": "string"
+      },
+      "updated_at": {
+        "format": "date-time",
+        "title": "Updated At",
+        "type": "string"
+      }
+    },
+    "required": [
+      "request_id",
+      "source_id",
+      "version",
+      "digest",
+      "environment",
+      "state",
+      "public_reason",
+      "revision",
+      "submitted_at",
+      "updated_at"
+    ],
+    "title": "ProgramEnvironmentRequest",
+    "type": "object"
+  },
+  "ProgramEnvironmentStatus": {
+    "$defs": {
+      "ProgramEnvironment": {
+        "additionalProperties": false,
+        "properties": {
+          "runtime": {
+            "const": "python",
+            "title": "Runtime",
+            "type": "string"
+          },
+          "version": {
+            "pattern": "^3\\.(?:1[0-9]|[0-9])(?:\\.[0-9]+)?$",
+            "title": "Version",
+            "type": "string"
+          },
+          "dependencies": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64,
+            "title": "Dependencies",
+            "type": "array"
+          }
+        },
+        "required": [
+          "runtime",
+          "version"
+        ],
+        "title": "ProgramEnvironment",
+        "type": "object"
+      },
+      "ProgramEnvironmentRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "request_id": {
+            "format": "uuid",
+            "title": "Request Id",
+            "type": "string"
+          },
+          "source_id": {
+            "format": "uuid",
+            "title": "Source Id",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Digest",
+            "type": "string"
+          },
+          "environment": {
+            "$ref": "#/$defs/ProgramEnvironment"
+          },
+          "state": {
+            "enum": [
+              "pending",
+              "preparing",
+              "verification",
+              "ready",
+              "unavailable",
+              "disabled",
+              "stopped"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "public_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Public Reason"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "submitted_at": {
+            "format": "date-time",
+            "title": "Submitted At",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "source_id",
+          "version",
+          "digest",
+          "environment",
+          "state",
+          "public_reason",
+          "revision",
+          "submitted_at",
+          "updated_at"
+        ],
+        "title": "ProgramEnvironmentRequest",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "supported": {
+        "title": "Supported",
+        "type": "boolean"
+      },
+      "request": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ProgramEnvironmentRequest"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "supported",
+      "request"
+    ],
+    "title": "ProgramEnvironmentStatus",
+    "type": "object"
+  },
   "ResourcePage": {
     "$defs": {
       "AccessRequirement": {
@@ -13658,6 +13937,93 @@
         "title": "PairedTarget",
         "type": "object"
       },
+      "ProgramContract": {
+        "additionalProperties": false,
+        "properties": {
+          "purpose": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Purpose",
+            "type": "string"
+          },
+          "input_schema": {
+            "additionalProperties": true,
+            "title": "Input Schema",
+            "type": "object"
+          },
+          "output_schema": {
+            "additionalProperties": true,
+            "title": "Output Schema",
+            "type": "object"
+          },
+          "entrypoint": {
+            "$ref": "#/$defs/ProgramEntrypoint"
+          },
+          "environment": {
+            "$ref": "#/$defs/ProgramEnvironment"
+          }
+        },
+        "required": [
+          "purpose",
+          "input_schema",
+          "output_schema",
+          "entrypoint",
+          "environment"
+        ],
+        "title": "ProgramContract",
+        "type": "object"
+      },
+      "ProgramEntrypoint": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "script_file",
+            "title": "Kind",
+            "type": "string"
+          },
+          "path": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "path"
+        ],
+        "title": "ProgramEntrypoint",
+        "type": "object"
+      },
+      "ProgramEnvironment": {
+        "additionalProperties": false,
+        "properties": {
+          "runtime": {
+            "const": "python",
+            "title": "Runtime",
+            "type": "string"
+          },
+          "version": {
+            "pattern": "^3\\.(?:1[0-9]|[0-9])(?:\\.[0-9]+)?$",
+            "title": "Version",
+            "type": "string"
+          },
+          "dependencies": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64,
+            "title": "Dependencies",
+            "type": "array"
+          }
+        },
+        "required": [
+          "runtime",
+          "version"
+        ],
+        "title": "ProgramEnvironment",
+        "type": "object"
+      },
       "RegisteredFunctionProbeDetail": {
         "additionalProperties": false,
         "properties": {
@@ -13775,6 +14141,17 @@
             "pattern": "^sha256:[a-f0-9]{64}$",
             "title": "Digest",
             "type": "string"
+          },
+          "program_contract": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ProgramContract"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -16398,6 +16775,93 @@
         "title": "PairedTarget",
         "type": "object"
       },
+      "ProgramContract": {
+        "additionalProperties": false,
+        "properties": {
+          "purpose": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Purpose",
+            "type": "string"
+          },
+          "input_schema": {
+            "additionalProperties": true,
+            "title": "Input Schema",
+            "type": "object"
+          },
+          "output_schema": {
+            "additionalProperties": true,
+            "title": "Output Schema",
+            "type": "object"
+          },
+          "entrypoint": {
+            "$ref": "#/$defs/ProgramEntrypoint"
+          },
+          "environment": {
+            "$ref": "#/$defs/ProgramEnvironment"
+          }
+        },
+        "required": [
+          "purpose",
+          "input_schema",
+          "output_schema",
+          "entrypoint",
+          "environment"
+        ],
+        "title": "ProgramContract",
+        "type": "object"
+      },
+      "ProgramEntrypoint": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "script_file",
+            "title": "Kind",
+            "type": "string"
+          },
+          "path": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "path"
+        ],
+        "title": "ProgramEntrypoint",
+        "type": "object"
+      },
+      "ProgramEnvironment": {
+        "additionalProperties": false,
+        "properties": {
+          "runtime": {
+            "const": "python",
+            "title": "Runtime",
+            "type": "string"
+          },
+          "version": {
+            "pattern": "^3\\.(?:1[0-9]|[0-9])(?:\\.[0-9]+)?$",
+            "title": "Version",
+            "type": "string"
+          },
+          "dependencies": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64,
+            "title": "Dependencies",
+            "type": "array"
+          }
+        },
+        "required": [
+          "runtime",
+          "version"
+        ],
+        "title": "ProgramEnvironment",
+        "type": "object"
+      },
       "RegisteredFunctionProbeDetail": {
         "additionalProperties": false,
         "properties": {
@@ -16515,6 +16979,17 @@
             "pattern": "^sha256:[a-f0-9]{64}$",
             "title": "Digest",
             "type": "string"
+          },
+          "program_contract": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ProgramContract"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -19390,6 +19865,93 @@
         "title": "PairedTarget",
         "type": "object"
       },
+      "ProgramContract": {
+        "additionalProperties": false,
+        "properties": {
+          "purpose": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Purpose",
+            "type": "string"
+          },
+          "input_schema": {
+            "additionalProperties": true,
+            "title": "Input Schema",
+            "type": "object"
+          },
+          "output_schema": {
+            "additionalProperties": true,
+            "title": "Output Schema",
+            "type": "object"
+          },
+          "entrypoint": {
+            "$ref": "#/$defs/ProgramEntrypoint"
+          },
+          "environment": {
+            "$ref": "#/$defs/ProgramEnvironment"
+          }
+        },
+        "required": [
+          "purpose",
+          "input_schema",
+          "output_schema",
+          "entrypoint",
+          "environment"
+        ],
+        "title": "ProgramContract",
+        "type": "object"
+      },
+      "ProgramEntrypoint": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "script_file",
+            "title": "Kind",
+            "type": "string"
+          },
+          "path": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "path"
+        ],
+        "title": "ProgramEntrypoint",
+        "type": "object"
+      },
+      "ProgramEnvironment": {
+        "additionalProperties": false,
+        "properties": {
+          "runtime": {
+            "const": "python",
+            "title": "Runtime",
+            "type": "string"
+          },
+          "version": {
+            "pattern": "^3\\.(?:1[0-9]|[0-9])(?:\\.[0-9]+)?$",
+            "title": "Version",
+            "type": "string"
+          },
+          "dependencies": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64,
+            "title": "Dependencies",
+            "type": "array"
+          }
+        },
+        "required": [
+          "runtime",
+          "version"
+        ],
+        "title": "ProgramEnvironment",
+        "type": "object"
+      },
       "RegisteredFunctionProbeDetail": {
         "additionalProperties": false,
         "properties": {
@@ -19507,6 +20069,17 @@
             "pattern": "^sha256:[a-f0-9]{64}$",
             "title": "Digest",
             "type": "string"
+          },
+          "program_contract": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ProgramContract"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -22048,6 +22621,93 @@
         "title": "PairedTarget",
         "type": "object"
       },
+      "ProgramContract": {
+        "additionalProperties": false,
+        "properties": {
+          "purpose": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Purpose",
+            "type": "string"
+          },
+          "input_schema": {
+            "additionalProperties": true,
+            "title": "Input Schema",
+            "type": "object"
+          },
+          "output_schema": {
+            "additionalProperties": true,
+            "title": "Output Schema",
+            "type": "object"
+          },
+          "entrypoint": {
+            "$ref": "#/$defs/ProgramEntrypoint"
+          },
+          "environment": {
+            "$ref": "#/$defs/ProgramEnvironment"
+          }
+        },
+        "required": [
+          "purpose",
+          "input_schema",
+          "output_schema",
+          "entrypoint",
+          "environment"
+        ],
+        "title": "ProgramContract",
+        "type": "object"
+      },
+      "ProgramEntrypoint": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "script_file",
+            "title": "Kind",
+            "type": "string"
+          },
+          "path": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "path"
+        ],
+        "title": "ProgramEntrypoint",
+        "type": "object"
+      },
+      "ProgramEnvironment": {
+        "additionalProperties": false,
+        "properties": {
+          "runtime": {
+            "const": "python",
+            "title": "Runtime",
+            "type": "string"
+          },
+          "version": {
+            "pattern": "^3\\.(?:1[0-9]|[0-9])(?:\\.[0-9]+)?$",
+            "title": "Version",
+            "type": "string"
+          },
+          "dependencies": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64,
+            "title": "Dependencies",
+            "type": "array"
+          }
+        },
+        "required": [
+          "runtime",
+          "version"
+        ],
+        "title": "ProgramEnvironment",
+        "type": "object"
+      },
       "RegisteredFunctionProbeDetail": {
         "additionalProperties": false,
         "properties": {
@@ -22165,6 +22825,17 @@
             "pattern": "^sha256:[a-f0-9]{64}$",
             "title": "Digest",
             "type": "string"
+          },
+          "program_contract": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ProgramContract"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [

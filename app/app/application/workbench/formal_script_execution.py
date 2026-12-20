@@ -3,7 +3,6 @@
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
-from jsonschema import Draft202012Validator, FormatChecker
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 
 from app.application.workbench.script_budget import settle
@@ -14,12 +13,10 @@ from app.domain.workbench.formal_execution import (
     execution_steps,
     host_snapshot,
 )
-from app.domain.workbench.registry_sources import SourceRevision
+from app.domain.workbench.registry_sources import RegisteredSource, SourceRevision
 from app.domain.workbench.script_pricing import rated_usage
-from app.domain.workbench.skill_execution import (
-    method_script_input,
-    method_script_outputs,
-)
+from app.domain.workbench.skill_execution import method_script_input
+from app.domain.workbench.source_tasks import program_outputs, script_input
 
 
 async def dispatch(svc, owner, call, intent, asset):
@@ -65,8 +62,6 @@ async def dispatch(svc, owner, call, intent, asset):
                     temporary=snapshot.temporary,
                 )
             if source is not None and source.kind == "registered_script":
-                from app.domain.workbench.source_tasks import script_input
-
                 revision = await svc.formal_sources.registry.check_direct_source(
                     source_owner, source
                 )
@@ -155,6 +150,27 @@ async def reconcile(svc):
             await svc.repo.record_call_poll(call)
 
 
+async def _validate_program_result(repo, intent, result):
+    if intent["execution_kind"] == "registry_script":
+        revision = RegisteredSource.model_validate(intent.get("source"))
+    else:
+        registered = intent.get("registered_source")
+        if not registered or registered.get("kind") != "registered_script":
+            return
+        source_owner = intent.get("registered_source_owner")
+        if not source_owner:
+            raise CapabilityError("Registered program owner is unavailable")
+        revision = SourceRevision.from_row(
+            await repo.direct_revision(
+                source_owner,
+                registered["source"],
+                int(registered["version"]),
+                registered["digest"],
+            )
+        )
+    program_outputs(result, revision)
+
+
 async def _collect(svc, call):
     owner, cid, intent = call["owner_actor_id"], call["id"], call["detail"]
     executor = svc.script_executor
@@ -194,27 +210,11 @@ async def _collect(svc, call):
         except WorkbenchError:
             authorized = False
     contract_error = False
-    registered = intent.get("registered_source")
-    if authorized and registered and registered.get("kind") == "registered_script":
+    if authorized and receipt["state"] == "finished":
         try:
-            revision = SourceRevision.from_row(
-                await svc.repo.direct_revision(
-                    owner,
-                    registered["source"],
-                    int(registered["version"]),
-                    registered["digest"],
-                )
+            await _validate_program_result(
+                svc.repo, intent, receipt.get("result") or {}
             )
-            outputs = method_script_outputs(receipt["result"])
-            if revision.program_contract is None:
-                raise CapabilityError("Registered program contract is unavailable")
-            from app.domain.workbench.source_tasks import validate_program_environment
-
-            validate_program_environment(receipt["result"], revision)
-            Draft202012Validator(
-                revision.program_contract.output_schema,
-                format_checker=FormatChecker(),
-            ).validate(outputs)
         except (WorkbenchError, ValueError, JsonSchemaValidationError):
             contract_error = True
             authorized = False

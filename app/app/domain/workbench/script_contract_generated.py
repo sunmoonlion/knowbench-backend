@@ -100,7 +100,7 @@ class ScriptEnvironment(Strict):
     """A runtime request must name the interpreter image baked into this executor."""
 
     runtime: Literal["python"]
-    version: Literal["3.13", "3.13.0"]
+    version: Literal["3.13"]
     dependencies: list[str] = Field(default_factory=list, max_length=64)
 
     @model_validator(mode="after")
@@ -108,6 +108,12 @@ class ScriptEnvironment(Strict):
         if self.dependencies:
             raise ValueError("The isolated executor has no approved Python dependencies")
         return self
+
+    def fingerprint(self) -> str:
+        descriptor = self.model_dump(mode="json")
+        return hashlib.sha256(
+            json.dumps(descriptor, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
 
 
 class ResolvedScriptEnvironment(Strict):
@@ -158,20 +164,10 @@ class ScriptExecution(ScriptCommand):
 
 def execution_frame(body: ScriptExecution) -> tuple[ScriptFrame, bytes]:
     raw = body.model_dump_json().encode()
-    environment_fingerprint = None
-    if body.environment is not None:
-        descriptor = {
-            "runtime": body.environment.runtime,
-            "version": body.environment.version.removesuffix(".0"),
-            "dependencies": body.environment.dependencies,
-        }
-        environment_fingerprint = hashlib.sha256(
-            json.dumps(descriptor, sort_keys=True, separators=(",", ":")).encode()
-        ).hexdigest()
     return ScriptFrame(
         sha256=hashlib.sha256(raw).hexdigest(),
         size=len(raw),
-        environment_fingerprint=environment_fingerprint,
+        environment_fingerprint=body.environment.fingerprint() if body.environment else None,
     ), raw
 
 

@@ -45,11 +45,8 @@ from app.domain.workbench.states import TASK_TERMINAL
 from app.infrastructure.external.relationship import verify_relationship
 from app.infrastructure.workbench.issue_approvals import check_reported_approvals
 from app.infrastructure.workbench.issue_step import step_number
-from app.infrastructure.workbench.repository import (
-    WorkbenchRepository,
-    _test_session,
-    _test_task,
-)
+from app.infrastructure.workbench.owner_visibility import hidden_session, hidden_task
+from app.infrastructure.workbench.repository import WorkbenchRepository
 
 ROLE = "knowbench.runtime"
 # Link by original owner AND task. A subsequent reassignment of the underlying
@@ -59,7 +56,7 @@ BINDING = f"""
         EXISTS (SELECT 1 FROM workbench_tasks t JOIN workbench_sessions s
                 ON s.id=t.session_id AND s.owner_actor_id=i.owner_id
                 WHERE t.id=i.task_id AND t.owner_actor_id=i.owner_id
-                AND NOT {_test_session("s")} AND NOT {_test_task("t")} AND s.archived_at IS NULL
+                AND NOT {hidden_session("s")} AND NOT {hidden_task("t")} AND s.archived_at IS NULL
                 AND (s.project_id IS NULL OR EXISTS (SELECT FROM workbench_projects p
                     WHERE p.id=s.project_id AND p.owner_actor_id=i.owner_id)))
         OR (i.location_kind='project' AND EXISTS (
@@ -70,13 +67,13 @@ BINDING = f"""
             WHERE ((i.location_kind='conversation' AND s.id=i.location_id) OR
                 (i.location_kind='interaction' AND EXISTS (
                     SELECT FROM workbench_interactions a WHERE a.id=i.location_id AND a.session_id=s.id)))
-            AND s.owner_actor_id=i.owner_id AND s.archived_at IS NULL AND NOT {_test_session("s")}
+            AND s.owner_actor_id=i.owner_id AND s.archived_at IS NULL AND NOT {hidden_session("s")}
             AND (s.project_id IS NULL OR EXISTS (SELECT FROM workbench_projects p
               WHERE p.id=s.project_id AND p.owner_actor_id=i.owner_id AND p.purpose='user' AND p.archived_at IS NULL))))
         OR (i.turn_request_id IS NOT NULL AND (i.source_session IS NULL OR EXISTS (
                 SELECT 1 FROM workbench_turn_requests r JOIN workbench_sessions s ON s.id=r.session_id
                 WHERE r.owner_actor_id=i.owner_id AND r.request_id=i.turn_request_id::text
-                AND s.owner_actor_id=i.owner_id AND s.id=i.source_session AND NOT {_test_session("s")}
+                AND s.owner_actor_id=i.owner_id AND s.id=i.source_session AND NOT {hidden_session("s")}
                 AND s.archived_at IS NULL AND (s.project_id IS NULL OR EXISTS (
                     SELECT 1 FROM workbench_projects p WHERE p.id=s.project_id AND p.owner_actor_id=i.owner_id))
         )))
@@ -109,7 +106,7 @@ async def _task(db, owner, task):
         SELECT t.state,t.state_version,t.active_attempt_id,t.current_step,t.updated_at,t.active_interaction_id,s.agent_target
         FROM workbench_tasks t JOIN workbench_sessions s ON s.id=t.session_id
         WHERE t.owner_actor_id=:owner AND s.owner_actor_id=:owner AND t.id=:task
-          AND NOT {_test_session("s")} AND NOT {_test_task("t")} AND s.archived_at IS NULL
+          AND NOT {hidden_session("s")} AND NOT {hidden_task("t")} AND s.archived_at IS NULL
           AND (s.project_id IS NULL OR EXISTS(SELECT FROM workbench_projects p
               WHERE p.id=s.project_id AND p.owner_actor_id=:owner))
     """,

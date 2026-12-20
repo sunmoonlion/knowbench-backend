@@ -3,7 +3,6 @@
 from decimal import Decimal
 from uuid import uuid4
 
-from jsonschema import Draft202012Validator, FormatChecker
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 
 from app.application.workbench.formal_orchestration_execution import save_step_output
@@ -18,11 +17,12 @@ from app.domain.workbench.capabilities import (
 from app.domain.workbench.errors import IdempotencyConflict, WorkbenchError
 from app.domain.workbench.models import HandoverRequest
 from app.domain.workbench.registry_sources import RegisteredSource, SourceRevision
-from app.domain.workbench.skill_execution import method_script_outputs
 from app.domain.workbench.source_tasks import (
+    PACK_SOURCE,
     SourceTask,
+    program_outputs,
     script_input,
-    validate_program_environment,
+    supports_program_environment,
 )
 from app.domain.workbench.states import (
     ATTEMPT_TERMINAL,
@@ -63,11 +63,10 @@ async def preview(svc, owner, session_id, body):
         raise CapabilityError("Only an active program can start a new source task")
     if source.program_contract is None:
         raise CapabilityError("This archived program has no executable contract")
+    if not supports_program_environment(source.program_contract.environment):
+        raise CapabilityError("The requested program environment is unavailable")
     quote = script_quote(svc)
     try:
-        Draft202012Validator(
-            source.program_contract.input_schema, format_checker=FormatChecker()
-        ).validate(body.arguments)
         script_input(source, content, body.arguments)
     except (ValueError, JsonSchemaValidationError) as exc:
         raise CapabilityError(
@@ -92,7 +91,7 @@ async def submit(svc, owner, session_id, body):
         prior = await repo.find_task_by_idempotency(
             tenant="default",
             owner_actor_id=owner,
-            profile_id="registry-source",
+            profile_id=PACK_SOURCE,
             idempotency_key=body.idempotency_key,
         )
         if prior is not None:
@@ -119,19 +118,16 @@ async def submit(svc, owner, session_id, body):
             raise CapabilityError(
                 "Source, arguments, session or price changed since confirmation"
             )
-        return await hand_over_source(repo, owner, snap, body.idempotency_key)
+        return await _hand_over_program(repo, owner, snap, body.idempotency_key)
 
 
-async def hand_over_source(repo, owner, snap, idempotency_key):
+async def _hand_over_program(repo, owner, snap, idempotency_key):
     made = await Ledger(repo).handover(
         HandoverRequest(
             idempotency_key=idempotency_key,
             session_id=str(snap.session_id),
-            profile_id="registry-source",
-            original_input={
-                "source": snap.source.model_dump(mode="json"),
-                "approval_digest": snap.task_columns()["pack_digest"],
-            },
+            profile_id=PACK_SOURCE,
+            original_input=snap.approved_input(),
             budget_limit=snap.budget_limit,
             budget_currency=snap.quote["currency"],
         ),
@@ -151,6 +147,8 @@ async def hand_over_source(repo, owner, snap, idempotency_key):
 
 async def active_source(repo, owner, task):
     snap = SourceTask.load(task)
+    if snap.source.kind != "script" or snap.source.program_contract is None:
+        raise CapabilityError("Source has no active program contract")
     session = await repo.get_session(str(snap.session_id), owner_actor_id=owner)
     if (
         str(snap.owner) != owner
@@ -158,13 +156,11 @@ async def active_source(repo, owner, task):
         or task["state"] in TASK_TERMINAL
         or session["wheel"] != "runtime"
         or str(session["active_task_id"]) != str(task["id"])
-        or task["original_input"]["input"].get("approval_digest") != task["pack_digest"]
+        or task["original_input"]["input"] != snap.approved_input()
     ):
         raise CapabilityError("Registered source task approval is no longer active")
     source, content = await resolve(repo, owner, snap.source)
-    if source != snap.source or (
-        source.kind == "script" and source.program_contract is None
-    ):
+    if source != snap.source:
         raise CapabilityError("Registered source metadata changed")
     return snap, content
 
@@ -176,8 +172,10 @@ async def check_script_call(svc, owner, call):
     )
     attempt = await repo.get_attempt(str(call["attempt_id"]), for_update=True)
     snap, content = await active_source(repo, owner, task)
+    approved = snap.script_intent(task["pack_digest"])
     if (
-        snap.source.kind != "script"
+        call["digest"] != digest([str(task["id"]), approved])
+        or any(call["detail"].get(k) != v for k, v in approved.items())
         or str(attempt["task_id"]) != str(task["id"])
         or task["state"] != TaskState.RUNNING
         or str(task["active_attempt_id"]) != str(attempt["id"])
@@ -186,7 +184,6 @@ async def check_script_call(svc, owner, call):
         or str(call["session_id"]) != str(snap.session_id)
         or call["status"] != "dispatching"
         or (call["detail"].get("result") or {}).get("stop_requested")
-        or call["detail"].get("script_quote") != snap.quote
         or script_quote(svc) != snap.quote
     ):
         raise CapabilityError(
@@ -200,15 +197,8 @@ async def finish_script(repo, task, attempt, call):
     outputs = None
     if call["status"] == "succeeded":
         try:
-            validate_program_environment(result, SourceTask.load(task).source)
-            outputs = method_script_outputs(result)
-            contract = SourceTask.load(task).source.program_contract
-            if contract is None:
-                raise ValueError("Program contract is unavailable")
-            Draft202012Validator(
-                contract.output_schema, format_checker=FormatChecker()
-            ).validate(outputs)
-        except (ValueError, JsonSchemaValidationError):
+            outputs = program_outputs(result, SourceTask.load(task).source)
+        except (WorkbenchError, ValueError, JsonSchemaValidationError):
             outputs = None
     artifacts = []
     if outputs is not None:
@@ -247,6 +237,9 @@ async def drive_script(svc, task_id):
             )
             return
         if task.get("active_attempt_id"):
+            # A pre-retirement model turn can only receive its original usage receipt.
+            if task["pack_snapshot"]["source"]["kind"] != "script":
+                return
             attempt = await repo.get_attempt(
                 str(task["active_attempt_id"]), for_update=True
             )
@@ -263,7 +256,7 @@ async def drive_script(svc, task_id):
             await ledger.transition(task_id, TaskState.VALIDATING)
         try:
             snap, _ = await active_source(repo, owner, task)
-            if script_quote(svc) != snap.quote or snap.source.kind != "script":
+            if script_quote(svc) != snap.quote:
                 raise CapabilityError(
                     "Script executor or quote changed before dispatch"
                 )
@@ -299,7 +292,7 @@ async def drive_script(svc, task_id):
                 attempt_id=aid,
                 kind="tool",
                 origin="managed",
-                call_key="registry-source:" + task_id,
+                call_key=PACK_SOURCE + ":" + task_id,
                 registration_id=str(snap.source.source_id),
                 registration_digest=snap.source.digest,
                 digest=digest([task_id, intent]),

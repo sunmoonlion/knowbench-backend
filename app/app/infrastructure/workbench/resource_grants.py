@@ -3,6 +3,8 @@
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.infrastructure.workbench.owner_visibility import hidden_session, hidden_task
+
 
 class ResourceGrantsRepository:
     session: AsyncSession
@@ -12,7 +14,8 @@ class ResourceGrantsRepository:
             (
                 await self.session.execute(
                     text("""
-            SELECT source_id,version,kind,name,withdrawn_at,registered_at
+            SELECT source_id,version,kind,name,withdrawn_at,registered_at,
+                   program_contract #>> '{entrypoint,path}' AS program_entry
             FROM workbench_registry_sources WHERE owner_actor_id=:owner
         """),
                     {"owner": owner},
@@ -23,7 +26,6 @@ class ResourceGrantsRepository:
         )
 
     async def grant_tasks(self, owner, task_id):
-        from app.infrastructure.workbench.repository import _test_session, _test_task
 
         result = await self.session.execute(
             text(f"""
@@ -31,7 +33,7 @@ class ResourceGrantsRepository:
             FROM workbench_tasks t JOIN workbench_sessions s ON s.id=t.session_id
             WHERE t.owner_actor_id=:owner AND s.owner_actor_id=:owner
              AND (cast(:task as uuid) IS NULL OR t.id=:task)
-             AND NOT {_test_session("s")} AND NOT {_test_task("t")}
+             AND NOT {hidden_session("s")} AND NOT {hidden_task("t")}
              AND (s.project_id IS NULL OR EXISTS(SELECT FROM workbench_projects p
                   WHERE p.id=s.project_id AND p.owner_actor_id=:owner AND p.purpose<>'knowlab-test'))
              AND (t.pack_source='formal-expert'
@@ -47,7 +49,6 @@ class ResourceGrantsRepository:
         return result.scalars().all()
 
     async def grant_reads(self, owner, task_id):
-        from app.infrastructure.workbench.repository import _test_session, _test_task
 
         result = await self.session.execute(
             text(f"""
@@ -65,7 +66,7 @@ class ResourceGrantsRepository:
           WHERE c.owner_actor_id=:owner AND c.origin='managed' AND c.kind='tool'
            AND c.read_scope_until IS NOT NULL AND c.read_scope_key IS NOT NULL
            AND (cast(:task AS uuid) IS NULL OR c.task_id=:task)
-           AND NOT {_test_session("s")} AND (c.task_id IS NULL OR (t.id IS NOT NULL AND NOT {_test_task("t")}))
+           AND NOT {hidden_session("s")} AND (c.task_id IS NULL OR (t.id IS NOT NULL AND NOT {hidden_task("t")}))
            AND (s.project_id IS NULL OR EXISTS(SELECT FROM workbench_projects p
                 WHERE p.id=s.project_id AND p.owner_actor_id=:owner AND p.purpose<>'knowlab-test'))
         """),
@@ -74,7 +75,6 @@ class ResourceGrantsRepository:
         return result.mappings().all()
 
     async def session_method_grants(self, owner):
-        from app.infrastructure.workbench.repository import _test_session
 
         result = await self.session.execute(
             text(f"""
@@ -94,7 +94,7 @@ class ResourceGrantsRepository:
             LEFT JOIN workbench_method_authorizations a ON a.call_id=parent.id
                 AND a.session_id=s.id AND a.owner_actor_id=:owner
             WHERE c.owner_actor_id=:owner AND c.kind='tool' AND c.task_id IS NULL
-                AND c.detail->>'execution_kind'='formal_method_model' AND NOT {_test_session("s")}
+                AND c.detail->>'execution_kind'='formal_method_model' AND NOT {hidden_session("s")}
                 AND (s.project_id IS NULL OR EXISTS(SELECT FROM workbench_projects p
                 WHERE p.id=s.project_id AND p.owner_actor_id=:owner AND p.purpose<>'knowlab-test'))
         """),

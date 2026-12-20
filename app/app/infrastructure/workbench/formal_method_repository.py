@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.workbench import collaboration_runtime
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
+from app.domain.workbench.formal_execution import DIRECT_TASK_SOURCES
 
 
 class FormalMethodRepositoryMixin:
@@ -33,12 +34,13 @@ class FormalMethodRepositoryMixin:
         rows = await self.session.scalars(
             text("""SELECT t.id FROM workbench_tasks t JOIN workbench_sessions s
             ON s.id=t.session_id AND s.active_task_id=t.id
-            WHERE t.pack_source in ('registry-source','service-answer','mcp-wording') AND s.sandbox_id=ANY(CAST(:sandboxes AS uuid[]))
+            WHERE t.pack_source =ANY(CAST(:sources AS text[])) AND s.sandbox_id=ANY(CAST(:sandboxes AS uuid[]))
             AND s.agent_target=ANY(:targets)
             AND t.state IN ('RECEIVED','VALIDATING','QUEUED','RUNNING')
             AND NOT ((t.original_input->'client_context') ? 'queued_behind')"""),
             {
                 "sandboxes": list(sandbox_ids),
+                "sources": list(DIRECT_TASK_SOURCES),
                 "targets": list(collaboration_runtime.runtime.targets),
             },
         )

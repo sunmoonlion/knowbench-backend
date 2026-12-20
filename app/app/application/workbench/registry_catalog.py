@@ -10,6 +10,7 @@ from app.domain.workbench.formal_method_generated import (
     MethodRef,
 )
 from app.domain.workbench.method_search import positive_fields, search_terms
+from app.domain.workbench.registry_sources import ProgramContract, SourceRevision
 
 
 class SceneRegistry:
@@ -23,6 +24,14 @@ class SceneRegistry:
 
     @staticmethod
     def direct_source(row):
+        if row["kind"] == "script":
+            if row["program_contract"] is None:
+                raise CapabilityError("Registered program lacks a pinned contract")
+            entry = ProgramContract.model_validate(
+                row["program_contract"]
+            ).entrypoint.path
+        else:
+            entry = row["name"]
         return FormalMethodSource(
             asset_id=None,
             asset_revision=None,
@@ -30,7 +39,7 @@ class SceneRegistry:
             source=str(row["source_id"]),
             version=str(row["version"]),
             digest=row["digest"],
-            entry=row["name"],
+            entry=entry,
             license_basis="owner",
         )
 
@@ -42,8 +51,6 @@ class SceneRegistry:
             raise CapabilityError(
                 "Direct implementation differs from its registered revision"
             )
-
-        from app.domain.workbench.registry_sources import SourceRevision
 
         return SourceRevision.from_row(row)
 

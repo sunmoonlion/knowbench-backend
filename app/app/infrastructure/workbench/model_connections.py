@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
+from app.domain.workbench.bounded_turn import BOUNDED_TURNS
 from app.domain.workbench.errors import (
     NotFound,
     RelayIdentityBusy,
@@ -42,7 +43,7 @@ IMPACT = """
          (t.pack_source='formal-test' AND jsonb_path_exists(
            t.pack_snapshot,'$.models.roles.*.credential_id ? (@ == $cid)',
            jsonb_build_object('cid',CAST(CAST(:id AS uuid) AS text)))) OR
-         (t.pack_source in ('registry-source','service-answer','mcp-wording') AND
+         (t.pack_source =ANY(CAST(:instructions AS text[])) AND
            t.pack_snapshot->'quote'->>'credential_id'=CAST(CAST(:id AS uuid) AS text)) OR
          jsonb_path_exists(t.execution_policy, '$.**.credential_id ? (@ == $cid)',
              jsonb_build_object('cid',CAST(CAST(:id AS uuid) AS text))) OR
@@ -145,7 +146,12 @@ class ModelConnections:
     async def connection_impact(
         self, owner: str, key: UUID, *, lock: bool = False
     ) -> dict[str, Any]:
-        args = dict(o=owner, id=key, finished=[str(v) for v in TASK_TERMINAL])
+        args = dict(
+            o=owner,
+            id=key,
+            instructions=list(BOUNDED_TURNS),
+            finished=[str(v) for v in TASK_TERMINAL],
+        )
         current = (
             (
                 await self.session.execute(

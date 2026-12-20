@@ -41,7 +41,7 @@ async def test_resource_paging_rechecks_owner_filter_and_visibility(db):
                         kind="script",
                         name=name,
                         content="private",
-                        program_contract=program_contract(entry=name),
+                        program_contract=program_contract(entry="office.py"),
                     ),
                 )
     app = application(db, None)
@@ -184,7 +184,9 @@ async def test_uncontracted_program_remains_visible_for_reauthoring_but_not_use(
         from app.application.workbench.resource_catalog import search
         from app.domain.workbench.resource_catalog import ResourceSearch
 
-        page = await search(repo, OWNER, ResourceSearch(kind="program"))
+        page = await search(
+            repo, OWNER, ResourceSearch.model_validate({"kind": "program"})
+        )
         [item] = [row for row in page.items if row.id == source_id]
         assert item.status == "missing_contract" and item.attention
         assert item.purpose == ""

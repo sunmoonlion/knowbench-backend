@@ -14,12 +14,13 @@ from test_method_capabilities_db import setup_method
 from test_skill_execution_db import setup as setup_script
 from test_workbench_ledger_db import OTHER, OWNER, seed
 from test_workbench_ledger_db import db as db
+from test_workbench_ledger_db import empty_db as empty_db
 from tool_invocation_support import request_call
 
 from app.application.workbench.calls import CallLedger
 from app.application.workbench.tool_invocation import ToolInvocation
 from app.domain.workbench.ai_roles import NO_AI
-from app.domain.workbench.errors import NotFound, RecordsRefused
+from app.domain.workbench.errors import Forbidden, NotFound, RecordsRefused
 from app.domain.workbench.native_functions import (
     native_registration,
     project_list_revision,
@@ -46,9 +47,8 @@ async def test_method_parent_is_stable_across_calls_and_tracks_task_state(db):
         assert stored["registration_id"] and stored["registration_digest"]
         assert stored["source_asset_id"] == stored["connection_id"]
         await svc.decide(OWNER, stored["id"], approval(stored))
-        assert (await repo.call_by_key(OWNER, sid, "task:" + task_id))[
-            "status"
-        ] == "running"
+        running = await repo.call_by_key(OWNER, sid, "task:" + task_id)
+        assert running and running["status"] == "running"
         second = await request_call(
             svc, sid, token, key, {"to": "test@example.test"}, call_id="second"
         )
@@ -126,12 +126,26 @@ async def test_shared_idempotency_has_no_replay_and_preserves_transport_independ
 def migration(filename="20261114_0041_calls.py"):
     path = Path(__file__).resolve().parents[1] / "alembic/versions" / filename
     spec = importlib.util.spec_from_file_location("call_migration", path)
+    assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-async def test_populated_migration_preserves_evidence_and_revokes_old_execution(db):
+def later_migrations(filename):
+    versions = Path(__file__).resolve().parents[1] / "alembic" / "versions"
+    return [
+        migration(path.name)
+        for path in sorted(versions.glob("20*.py"))
+        if path.name > filename
+    ]
+
+
+async def test_populated_migration_preserves_evidence_and_revokes_old_execution(
+    db, empty_db
+):
+    import json
+
     sid, asset, key, token, remote = await prepared(db)
     script_sid, executor, script_asset, script_key, script_token = await setup_script(
         db
@@ -154,32 +168,78 @@ async def test_populated_migration_preserves_evidence_and_revokes_old_execution(
             for r in await repo.capability_calls(OWNER, sid)
             + await repo.capability_calls(OWNER, script_sid)
         }
+
+    # Rebuild the historical schema separately. Modern account setup and
+    # confirmed Skill import receipts are protected against lossy downgrade.
+    async with empty_db() as s:
+        repo = WorkbenchRepository(s)
+        svc = service(repo, remote)
+        svc.script_executor = executor
         conn = await s.connection()
         module = migration()
 
         def migrate_existing(sync):
             with Operations.context(MigrationContext.configure(sync)):
-                versions = Path(__file__).resolve().parents[1] / "alembic" / "versions"
-                later = [
-                    migration(path.name)
-                    for path in sorted(versions.glob("20*.py"))
-                    if path.name > "20261114_0041_calls.py"
-                ]
+                later = later_migrations("20261114_0041_calls.py")
                 for step in reversed(later):
                     step.downgrade()
                 module.downgrade()
-                # Reproduce the former overloaded storage and active states.
-                sync.execute(
-                    text(
-                        "UPDATE workbench_capability_calls SET status='dispatching' WHERE id=:i"
-                    ),
-                    {"i": script["call_id"]},
+                sandbox_id = sync.scalar(
+                    text("""INSERT INTO workbench_sandboxes(owner_actor_id,app_server_url,token_ref)
+                          VALUES (:owner,'ws://test.invalid','test') RETURNING id"""),
+                    {"owner": OWNER},
                 )
+                for source, call, session_id, status in (
+                    (asset, external, sid, "awaiting_approval"),
+                    (script_asset, script, script_sid, "dispatching"),
+                ):
+                    original = before[call["call_id"]]
+                    sync.execute(
+                        text("""INSERT INTO workbench_sessions(id,owner_actor_id,sandbox_id,kind)
+                          VALUES (:id,:owner,:sandbox,'chat')"""),
+                        {"id": session_id, "owner": OWNER, "sandbox": sandbox_id},
+                    )
+                    detail = (
+                        {"url": "https://example.test/mcp", "tools": []}
+                        if source is asset
+                        else {
+                            "format": "instruction-markdown",
+                            "content": "Run scripts/calculate.py",
+                            "description": "Calculate",
+                            "version": "1",
+                            "dependencies": [],
+                            "digest": "old",
+                        }
+                    )
+                    sync.execute(
+                        text("""INSERT INTO workbench_capability_assets
+                          (id,owner_actor_id,kind,name,status,detail,request_id,request_digest)
+                          VALUES (:id,:owner,:kind,:kind,'active',cast(:detail as jsonb),:kind,:kind)"""),
+                        {
+                            "id": source["id"],
+                            "owner": OWNER,
+                            "kind": source["kind"],
+                            "detail": json.dumps(detail),
+                        },
+                    )
+                    sync.execute(
+                        text("""INSERT INTO workbench_capability_calls
+                          (id,owner_actor_id,session_id,connection_id,digest,status,detail)
+                          VALUES (:id,:owner,:sid,:asset,:digest,:status,cast(:detail as jsonb))"""),
+                        {
+                            "id": call["call_id"],
+                            "owner": OWNER,
+                            "sid": session_id,
+                            "asset": source["id"],
+                            "status": status,
+                            "digest": original["digest"],
+                            "detail": json.dumps(original["detail"]),
+                        },
+                    )
                 sync.execute(
-                    text(
-                        "UPDATE workbench_capability_calls SET status='awaiting_approval' WHERE id=:i"
-                    ),
-                    {"i": external["call_id"]},
+                    text("""INSERT INTO workbench_capability_selections(session_id,owner_actor_id,runtime)
+                        VALUES (:sid,:owner,'{"status":"active"}')"""),
+                    {"sid": sid, "owner": OWNER},
                 )
                 module.upgrade()
                 for step in later:
@@ -214,7 +274,11 @@ async def test_populated_migration_preserves_evidence_and_revokes_old_execution(
         assert (await repo.capability_selection(OWNER, sid))["runtime"][
             "aborted"
         ] is True
-        assert (await svc.decide(OWNER, external["call_id"], approval(external_after)))[
+        # Historical rows have no current business interaction. Reject the
+        # stale approval and leave the original receipt unchanged.
+        with pytest.raises(Forbidden, match="Approval does not match"):
+            await svc.decide(OWNER, external["call_id"], approval(external_after))
+        assert (await repo.capability_call(OWNER, external["call_id"]))[
             "status"
         ] == "expired"
         assert not remote.calls and not executor.started
@@ -317,12 +381,12 @@ async def test_unsettled_platform_call_becomes_unknown_and_cannot_be_dispatched_
         await ledger.finish(
             {**call, "digest": "wrong"}, {"error": {"code": 2}}, "failed"
         )
-        assert (await repo.call_by_key(OWNER, sid, invocation.key))[
-            "status"
-        ] == "unknown"
+        unresolved = await repo.call_by_key(OWNER, sid, invocation.key)
+        assert unresolved and unresolved["status"] == "unknown"
         await ledger.finish(call, {"result": {"done": True}}, "succeeded")
         await ledger.finish(call, {"error": {"code": 3}}, "failed")
         settled = await repo.call_by_key(OWNER, sid, invocation.key)
+        assert settled is not None
         assert settled["status"] == "succeeded" and settled["detail"]["response"] == {
             "result": {"done": True}
         }
@@ -464,7 +528,9 @@ async def test_call_migration_refuses_lossy_downgrade_and_preserves_history(db):
         )
 
 
-async def test_skill_file_migration_reconciles_old_rows_and_aborts_on_corruption(db):
+async def test_skill_file_migration_reconciles_old_rows_and_aborts_on_corruption(
+    empty_db,
+):
     import base64
     import hashlib
     import json
@@ -493,11 +559,13 @@ async def test_skill_file_migration_reconciles_old_rows_and_aborts_on_corruption
         "files": files,
         "resources": {k: base64.b64encode(v).decode() for k, v in data.items()},
     }
-    async with db() as session:
+    async with empty_db() as session:
         conn = await session.connection()
 
         def cycle(sync):
             with Operations.context(MigrationContext.configure(sync)):
+                for step in reversed(later_migrations("20261119_0046_skill_files.py")):
+                    step.downgrade()
                 module.downgrade()
                 for num, detail in enumerate([plain, package]):
                     sync.execute(

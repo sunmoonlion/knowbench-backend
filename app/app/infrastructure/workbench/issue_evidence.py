@@ -36,7 +36,8 @@ from app.domain.workbench.errors import NotFound, StaleStateVersion
 from app.infrastructure.workbench import runtime_issues as issues
 from app.infrastructure.workbench.issue_approvals import approval_statuses
 from app.infrastructure.workbench.issue_step import step_facts, step_number
-from app.infrastructure.workbench.repository import WorkbenchRepository, _test_session
+from app.infrastructure.workbench.owner_visibility import hidden_session
+from app.infrastructure.workbench.repository import WorkbenchRepository
 
 
 def fingerprint(*args) -> str:
@@ -281,7 +282,7 @@ async def _snapshot(
                 db,
                 f"""
                 SELECT id FROM workbench_sessions s WHERE s.id=:sid AND s.owner_actor_id=:owner
-                  AND s.archived_at IS NULL AND NOT {_test_session("s")}
+                  AND s.archived_at IS NULL AND NOT {hidden_session("s")}
                   AND (s.project_id IS NULL OR EXISTS (SELECT FROM workbench_projects p
                       WHERE p.id=s.project_id AND p.owner_actor_id=:owner))
                   {"FOR SHARE" if lock else ""}
@@ -624,7 +625,7 @@ async def progress(db: AsyncSession, owner: UUID, key: UUID) -> Progress:
                         text(f"""
                 SELECT s.id,s.kind,s.project_id FROM workbench_sessions s
                 JOIN workbench_turn_requests r ON r.session_id=s.id AND r.owner_actor_id=s.owner_actor_id
-                WHERE s.owner_actor_id=:owner AND s.archived_at IS NULL AND NOT {_test_session("s")}
+                WHERE s.owner_actor_id=:owner AND s.archived_at IS NULL AND NOT {hidden_session("s")}
                 AND (s.project_id IS NULL OR EXISTS(SELECT FROM workbench_projects p WHERE p.id=s.project_id AND p.owner_actor_id=:owner AND p.archived_at IS NULL))
                 AND r.request_id=:request
             """),

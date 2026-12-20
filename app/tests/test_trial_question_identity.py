@@ -1,17 +1,18 @@
 """Exercise publication and consumption of the same clarification in KnowBench."""
 
-from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, create_autospec
 from uuid import uuid4
 
+from app.application.ports.workbench import WorkbenchStore, WorkbenchStores
 from app.application.workbench import test_runs as runs
-from app.domain.workbench.test_runs import Answer, RunCase
+from app.domain.workbench.test_runs import Answer, CaseInput, RunCase
 
 
 def clarification(question, labels):
     return {
         "id": str(uuid4()),
         "session_id": "session",
+        "target_state_version": 7,
         "kind": "question",
         "created_at": "2026-11-26T04:00:00Z",
         "prompt": {
@@ -43,30 +44,35 @@ async def roundtrip(monkeypatch, interaction, index):
             return {"answer": {"option_id": choice.option_id}}
         return None
 
-    repo = SimpleNamespace(
-        get_test_answer=AsyncMock(side_effect=lookup),
-        interaction_token=AsyncMock(return_value="test"),
-    )
+    repo = create_autospec(WorkbenchStore, instance=True, spec_set=True)
+    repo.get_test_answer.side_effect = lookup
+    repo.interaction_token.return_value = "test"
     handoff = AsyncMock()
     monkeypatch.setattr(runs, "answer_interaction", handoff)
-    handled = await runs.KnowbotTestConductor(None)._respond_if_ready(
+    stores = create_autospec(WorkbenchStores, instance=True)
+    handled = await runs.KnowbotTestConductor(stores)._respond_if_ready(
         repo,
         {"run_id": "run"},
-        RunCase(case_id="c1", input={"question": "选口径"}),
+        RunCase(case_id="c1", input=CaseInput(question="选口径")),
         interaction,
-        SimpleNamespace(actor_id="author"),
+        runs.Account(actor_id="author", environment_id="env", project_id="project"),
     )
-    return published, handled, handoff
+    handoff.assert_awaited_once()
+    assert handoff.await_args is not None
+    assert (
+        handoff.await_args.kwargs["target_state_version"]
+        == interaction["target_state_version"]
+    )
+    return published, handled, handoff.await_args.kwargs
 
 
 async def test_published_long_question_reference_can_be_answered(monkeypatch):
     key = "revenue_reporting_scope_" * 5
-    published, handled, handoff = await roundtrip(
+    published, handled, _ = await roundtrip(
         monkeypatch, clarification(key, ["合并"]), 0
     )
     assert len(published["question_id"]) <= 128
     assert handled
-    handoff.assert_awaited_once()
 
 
 async def test_two_similar_long_labels_roundtrip_separately(monkeypatch):
@@ -74,7 +80,7 @@ async def test_two_similar_long_labels_roundtrip_separately(monkeypatch):
     labels = [prefix + "按合并报表", prefix + "按母公司报表"]
     interaction = clarification("scope", labels)
     for i in range(2):
-        published, handled, handoff = await roundtrip(monkeypatch, interaction, i)
+        published, handled, params = await roundtrip(monkeypatch, interaction, i)
         assert [option["label"] for option in published["options"]] == labels
         assert handled
-        assert handoff.await_args.kwargs["response"]["answers"]["scope"] == labels[i]
+        assert params["response"]["answers"]["scope"] == labels[i]

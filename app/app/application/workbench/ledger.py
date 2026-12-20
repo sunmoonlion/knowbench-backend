@@ -23,7 +23,8 @@ from app.application.workbench.catalog import (
 )
 from app.application.workbench.turn import TurnResult
 from app.domain.workbench.ai_roles import ExecutionDuty
-from app.domain.workbench.bounded_turn import DIRECT_INSTRUCTIONS, BoundedTurn
+from app.domain.workbench.bounded_turn import BoundedTurn
+from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.errors import (
     ConversationChangeRefused,
     DataChoiceInvalid,
@@ -40,6 +41,7 @@ from app.domain.workbench.errors import (
 )
 from app.domain.workbench.expert_lookup import LegacyMatchRetired, legacy_match
 from app.domain.workbench.formal_execution import (
+    DIRECT_TASK_SOURCES,
     PinnedFormalMethod,
     is_formal,
     is_formal_host,
@@ -58,7 +60,7 @@ from app.domain.workbench.projects import (
     workspace_allowed,
 )
 from app.domain.workbench.scheduling import ProjectLane, lane_of
-from app.domain.workbench.source_tasks import SourceTask
+from app.domain.workbench.source_tasks import PACK_SOURCE, SourceTask
 from app.domain.workbench.states import (
     ATTEMPT_TERMINAL,
     PLATFORM_FAILURE,
@@ -163,7 +165,7 @@ def _unresolved_usage(
 
 def writes_files(task: dict[str, Any]) -> bool:
     """这件委托的专家会不会往项目里写成稿文件（0015 §3.3）。认不出专家包时按会写算，照旧指向底稿。"""
-    if is_formal(task) or task.get("pack_source") in DIRECT_INSTRUCTIONS:
+    if is_formal(task) or task.get("pack_source") in DIRECT_TASK_SOURCES:
         return False
     if task.get("pack_source") in SNAPSHOT_SOURCES:
         # Dynamic catalogs select the actual deliverables during execution.
@@ -306,6 +308,21 @@ class Ledger:
                     "state": prior["state"],
                     "created": False,
                 }
+            if req.profile_id == PACK_SOURCE or isinstance(snapshot, SourceTask):
+                if (
+                    not isinstance(snapshot, SourceTask)
+                    or req.profile_id != PACK_SOURCE
+                    or snapshot.source.kind != "script"
+                    or snapshot.source.program_contract is None
+                    or str(snapshot.owner) != owner_actor_id
+                    or str(snapshot.session_id) != req.session_id
+                    or snapshot.budget_limit != req.budget_limit
+                    or snapshot.quote["currency"] != req.budget_currency
+                    or snapshot.approved_input() != req.original_input
+                ):
+                    raise CapabilityError(
+                        "Expected the approved program and its original session"
+                    )
             if is_knowbot(req.profile_id):
                 raise NoSuchExpert("no such expert", profile_id=req.profile_id)
             session = await self.repo.get_session(

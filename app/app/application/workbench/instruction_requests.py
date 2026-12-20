@@ -15,10 +15,14 @@ from app.application.workbench.ledger import Ledger
 from app.application.workbench.tokens import InstructionGateway
 from app.application.workbench.trial_models import approved_trial, check_route
 from app.domain.workbench.ai_roles import EXECUTOR, INTERACTOR
-from app.domain.workbench.bounded_turn import DIRECT_INSTRUCTIONS
+from app.domain.workbench.bounded_turn import BOUNDED_TURNS
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.errors import Forbidden, IdempotencyConflict
-from app.domain.workbench.formal_execution import FormalTaskSnapshot, host_snapshot
+from app.domain.workbench.formal_execution import (
+    FormalTaskSnapshot,
+    allows_instruction_turn,
+    host_snapshot,
+)
 from app.domain.workbench.instruction_requests import (
     InstructionRoute,
     instruction_job,
@@ -161,31 +165,8 @@ class InstructionRequests:
             from app.application.workbench.service_answers import approved_job
 
             return await approved_job(self, owner, task, caller)
-        if task.get("pack_source") == "registry-source":
-            from app.application.workbench.source_tasks import active_source
-            from app.domain.workbench.source_tasks import instruction_input
-
-            snap, content = await active_source(self.repo, owner, task)
-            if snap.quote.get("model_source") not in ("default", "personal", "task"):
-                raise CapabilityError("A current source approval is required")
-            pin = {**snap.quote, "source": snap.quote["model_source"]}
-            quote = await self.at_rates([snap.quote]).route_quote(
-                owner, task, caller, pin=pin
-            )
-            if (
-                caller != "registry-source"
-                or snap.source.kind != "instruction"
-                or {
-                    k: v
-                    for k, v in quote.items()
-                    if k not in ("caller", "snapshot_digest")
-                }
-                != snap.quote
-            ):
-                raise CapabilityError(
-                    "Registered instruction approval or route changed"
-                )
-            return quote, instruction_input(content, snap.arguments)
+        if not allows_instruction_turn(task):
+            raise CapabilityError("Unsupported instruction origin")
         snapshot = host_snapshot(task)
         if snapshot.dependencies:
             from app.application.workbench.instruction_leaf import approved_leaf
@@ -230,14 +211,6 @@ class InstructionRequests:
         ):
             raise CapabilityError("Instruction task does not control its session")
         return session
-
-    async def route_quote(self, owner, task, caller, *, pin):
-        session = await self.controlled_session(owner, task)
-        quote = await self.account_quote(
-            owner, session, task["budget"]["currency"], pin=pin
-        )
-        self.check_case_budget(task, quote)
-        return {**quote, "caller": caller, "snapshot_digest": task["pack_digest"]}
 
     @staticmethod
     def check_case_budget(task, quote):
@@ -302,8 +275,10 @@ class InstructionRequests:
             task = await self.repo.get_task(
                 task_id, owner_actor_id=owner, for_update=True
             )
+            if not allows_instruction_turn(task):
+                raise CapabilityError("Unsupported instruction origin")
             if (
-                task.get("pack_source") not in DIRECT_INSTRUCTIONS
+                task.get("pack_source") not in BOUNDED_TURNS
                 and host_snapshot(task).dependencies
             ):
                 raise CapabilityError(
@@ -409,7 +384,7 @@ class InstructionRequests:
             leaf = refs.get("kind") == "formal_orchestration_step"
             outgoing = (
                 leaf_responses_body(job, quote["model"], limit)
-                if leaf or task.get("pack_source") in DIRECT_INSTRUCTIONS
+                if leaf or task.get("pack_source") in BOUNDED_TURNS
                 else {**body, "max_output_tokens": limit}
             )
             await self.repo.update_attempt(

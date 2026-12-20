@@ -2,6 +2,8 @@
 
 import hashlib
 import re
+from datetime import datetime
+from pathlib import PurePosixPath
 from typing import Any, Literal
 from uuid import UUID
 
@@ -23,7 +25,9 @@ class ProgramEntrypoint(Strict):
     def package_relative_path(cls, value):
         from app.domain.workbench.script_contract_generated import package_path
 
-        return package_path(value)
+        if PurePosixPath(package_path(value)).suffix != ".py":
+            raise ValueError("A Python program requires a .py entrypoint")
+        return value
 
 
 class ProgramEnvironment(Strict):
@@ -34,7 +38,10 @@ class ProgramEnvironment(Strict):
     @field_validator("dependencies")
     @classmethod
     def pinned_dependencies(cls, values):
-        if len(values) != len(set(values)) or any(
+        names = {
+            re.sub(r"[-_.]+", "-", item.partition("==")[0]).lower() for item in values
+        }
+        if len(values) != len(names) or any(
             not re.fullmatch(
                 r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}==[A-Za-z0-9][A-Za-z0-9.+_-]{0,79}",
                 item,
@@ -128,3 +135,36 @@ class SourceRevision(RegisteredSource):
                 "Registered source content differs from its pinned digest"
             )
         return value
+
+
+class ProgramEnvironmentRequestCommand(Strict):
+    operation_id: UUID
+    source_id: UUID
+    version: int = Field(strict=True, ge=1, le=2147483647)
+    digest: Digest
+
+
+class ProgramEnvironmentRequest(Strict):
+    request_id: UUID
+    source_id: UUID
+    version: int
+    digest: Digest
+    environment: ProgramEnvironment
+    state: Literal[
+        "pending",
+        "preparing",
+        "verification",
+        "ready",
+        "unavailable",
+        "disabled",
+        "stopped",
+    ]
+    public_reason: str | None
+    revision: int
+    submitted_at: datetime
+    updated_at: datetime
+
+
+class ProgramEnvironmentStatus(Strict):
+    supported: bool
+    request: ProgramEnvironmentRequest | None

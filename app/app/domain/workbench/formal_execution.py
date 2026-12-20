@@ -10,7 +10,7 @@ from uuid import UUID
 
 from pydantic import Field, PrivateAttr, model_validator
 
-from app.domain.workbench.bounded_turn import DIRECT_INSTRUCTIONS
+from app.domain.workbench.bounded_turn import BOUNDED_TURNS
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.formal_method_admission_generated import (
     FormalMethodDraft,
@@ -33,7 +33,9 @@ from app.domain.workbench.ordinary_expert import (
     ConsumerMethod,
     ConsumerPlan,
 )
+from app.domain.workbench.source_tasks import PACK_SOURCE
 
+DIRECT_TASK_SOURCES = (PACK_SOURCE, *BOUNDED_TURNS)
 FORMAL_RUNTIME = "knowlab/formal-method-execution/v1"
 FORMAL_SOURCE = "formal-test"
 
@@ -158,8 +160,12 @@ def is_formal_host(task: dict) -> bool:
     return is_formal(task) and not is_formal_model(task)
 
 
+def allows_instruction_turn(task: dict) -> bool:
+    return task.get("pack_source") in (*BOUNDED_TURNS, FORMAL_SOURCE, ORDINARY_SOURCE)
+
+
 def uses_host_driver(task: dict) -> bool:
-    return task.get("pack_source") in DIRECT_INSTRUCTIONS or is_formal_host(task)
+    return task.get("pack_source") in DIRECT_TASK_SOURCES or is_formal_host(task)
 
 
 def recursive_plan(snapshot: FormalTaskSnapshot | ConsumerPlan) -> bool:

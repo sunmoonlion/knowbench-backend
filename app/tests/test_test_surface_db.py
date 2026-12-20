@@ -123,17 +123,25 @@ async def test_migration_replay_keeps_shared_project_and_test_history(db):
     from alembic.migration import MigrationContext
     from alembic.operations import Operations
 
-    path = (
-        Path(__file__).parents[1]
-        / "alembic/versions/20261106_0039_test_project_surface.py"
-    )
-    spec = importlib.util.spec_from_file_location("surface_migration", path)
-    migration = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(migration)
+    def load(name):
+        path = Path(__file__).parents[1] / "alembic/versions" / name
+        spec = importlib.util.spec_from_file_location(path.stem, path)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
 
-    def migrate(connection, direction):
+    migration = load("20261106_0039_test_project_surface.py")
+    # The metering view reads project purpose. Exercise its own protected
+    # rollback and restore it after replaying the project migration.
+    meter = load("20261218_0111_usage_outbox.py")
+
+    def migrate(connection):
         with Operations.context(MigrationContext.configure(connection)):
-            getattr(migration, direction)()
+            meter.downgrade()
+            migration.downgrade()
+            migration.upgrade()
+            meter.upgrade()
 
     fake = TrialAppServer([])
     await fake.start()
@@ -151,8 +159,7 @@ async def test_migration_replay_keeps_shared_project_and_test_history(db):
                 project_id=pid,
             )
             connection = await session.connection()
-            await connection.run_sync(migrate, "downgrade")
-            await connection.run_sync(migrate, "upgrade")
+            await connection.run_sync(migrate)
             await session.commit()
             browser = WorkbenchRepository(session, browser_view=True)
             [project] = await browser.list_projects(owner_actor_id=OWNER)

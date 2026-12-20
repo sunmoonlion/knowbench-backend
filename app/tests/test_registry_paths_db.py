@@ -211,6 +211,7 @@ async def test_installation_and_two_derived_methods_in_one_turn(db):
             repo = WorkbenchRepository(session)
             svc = factory(repo)
             source = first.draft.source
+            assert source is not None
             raw = tool_key(str(source.asset_id), source.entry)
             refs = [v.reference for v in versions]
             keys = [raw, *(formal_tool_key(r) for r in refs)]
@@ -245,7 +246,9 @@ async def test_installation_and_two_derived_methods_in_one_turn(db):
                 ] == "succeeded"
             assert len(remote.calls) == 3
             found = await history(
-                repo, OWNER, UsageFilters(asset_id=calls[0]["source_asset_id"])
+                repo,
+                OWNER,
+                UsageFilters.model_validate({"asset_id": calls[0]["source_asset_id"]}),
             )
             assert {str(c.record_id) for c in found.items} == {c["id"] for c in calls}
             evidence = [await detail(repo, OWNER, c["id"]) for c in calls]
@@ -343,7 +346,7 @@ async def test_link_writes_report_and_work_session_delivers_approved_content(
         assert len(remote.calls) == 1 and remote.calls[0][-1] == args
         receipt = await detail(repo, OWNER, call["id"])
         assert str(receipt.record_id) == call["id"] and receipt.status == "succeeded"
-        assert not (await history(repo, OTHER, UsageFilters())).items
+        assert not (await history(repo, OTHER, UsageFilters.model_validate({}))).items
 
 
 async def test_registry_scenes_share_versions_but_not_grants(db):
@@ -382,7 +385,7 @@ async def test_registry_scenes_share_versions_but_not_grants(db):
                 1,
                 SourceDraft(
                     kind="script",
-                    name="reconcile.py",
+                    name="核对业务流水",
                     content="print(1)",
                     program_contract=program_contract(entry="reconcile.py"),
                 ),
@@ -394,6 +397,7 @@ async def test_registry_scenes_share_versions_but_not_grants(db):
             direct["digest"],
         )
         assert item["asset_id"] is None
+        assert item["entry"] == "reconcile.py"
 
         def refs(rows):
             return [methods.registry.reference(r) for r in rows]
@@ -482,7 +486,7 @@ async def test_question_and_declaration_search_use_qualified_versions_and_pinned
     assert v2.digest != v1.digest
 
     class Market:
-        allowed = {v2}
+        allowed = set([v2])
         checks = []
 
         async def planning_window(self, subject, offset, limit):
@@ -530,7 +534,7 @@ async def test_question_and_declaration_search_use_qualified_versions_and_pinned
         methods = ctx.factory(WorkbenchRepository(session)).formal_sources
         await methods.register(expert, caller="knowlab")
         methods.market = market
-        market.allowed.update({expert.reference, v2})
+        market.allowed.update([expert.reference, v2])
         results = await methods.registry.planning_versions(OWNER, 30, 0, query=question)
         assert [methods.registry.reference(r) for r in results["items"]] == [
             expert.reference.model_dump(mode="json")
@@ -656,9 +660,9 @@ async def test_ranked_pages_count_only_qualified_hits_and_skip_stale_grants():
     ]
     market = SimpleNamespace(
         planning_formal_refs=AsyncMock(
-            side_effect=lambda subject, refs: {
+            side_effect=lambda subject, refs: set(
                 MethodRef.model_validate(r) for r in refs
-            }.intersection(allowed)
+            ).intersection(allowed)
         ),
         planning_window=AsyncMock(
             side_effect=lambda subject, offset, limit: (

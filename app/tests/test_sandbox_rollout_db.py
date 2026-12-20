@@ -53,6 +53,7 @@ async def test_live_channel_follows_only_the_ready_installation(db, transition):
             sid = str(question["id"])
         await _pump(runner, 3)
         link = runner.links[sb]
+        assert link.client is not None
         assert link.client.connected and link.generation
         async with db() as conn:
             repo = WorkbenchRepository(conn)
@@ -116,8 +117,8 @@ async def test_live_channel_follows_only_the_ready_installation(db, transition):
         else:
             assert not old.requests
             assert link.generation != runner.links[sb].generation
-            # The first resume loads the thread. Reapply search and tool restrictions
-            # only after confirming it is idle and unsubscribing, then send once.
+            # Verify the resumed thread before rotating its authority, then
+            # verify idle state again immediately before changing its tools.
             methods = {
                 "thread/start",
                 "thread/resume",
@@ -131,6 +132,7 @@ async def test_live_channel_follows_only_the_ready_installation(db, transition):
                 if r["method"] in methods
             ] == [
                 ("thread/resume", thread),
+                ("thread/read", thread),
                 ("thread/read", thread),
                 ("thread/unsubscribe", thread),
                 ("thread/resume", thread),

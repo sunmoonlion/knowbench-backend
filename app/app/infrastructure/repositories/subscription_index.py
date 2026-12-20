@@ -13,7 +13,7 @@ from app.application.dto.center_subscriptions import (
 )
 from app.domain.workbench.packs import FIND_EXPERT
 from app.domain.workbench.states import TASK_TERMINAL, TaskState
-from app.infrastructure.workbench.repository import _test_session, _test_task
+from app.infrastructure.workbench.owner_visibility import hidden_session, hidden_task
 
 _VISIBLE = text(f"""
 WITH duties AS (
@@ -35,8 +35,8 @@ WITH duties AS (
        AND t.owner_actor_id=:owner AND current_task.owner_actor_id=:owner
        AND current_task.project_id=p.id AND p.purpose='user' AND s.kind='expert'
        AND t.profile_id=:profile AND t.profile_version=:profile_version
-       AND NOT {_test_session("s")} AND NOT {_test_task("t")}
-       AND NOT {_test_task("current_task")}
+       AND NOT {hidden_session("s")} AND NOT {hidden_task("t")}
+       AND NOT {hidden_task("current_task")}
 ), candidates AS (
   SELECT *,CASE WHEN state='active' THEN next_at END AS window_at
     FROM duties WHERE CASE CAST(:view AS text)

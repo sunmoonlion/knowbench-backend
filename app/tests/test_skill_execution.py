@@ -17,6 +17,7 @@ def test_receipt_distinguishes_asset_from_account_without_mutating_approved_reco
         "digest": "unchanged-approval-digest",
         "detail": {
             "connection_id": "asset-id",
+            "registered_source_owner": "seller-private-actor-id",
             **({"execution_kind": "skill_script"} if script else {}),
             "result": {"artifacts": [{"path": "output.txt", "data_base64": "NDI="}]},
         },
@@ -33,5 +34,6 @@ def test_receipt_distinguishes_asset_from_account_without_mutating_approved_reco
         == (None if script else "asset-id")
     )
     assert "data_base64" not in result["detail"]["result"]["artifacts"][0]
+    assert "registered_source_owner" not in result["detail"]
     assert result["digest"] == raw["digest"]
     assert raw == before

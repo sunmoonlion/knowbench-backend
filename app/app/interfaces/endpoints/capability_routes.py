@@ -12,7 +12,7 @@ from typing import Literal
 from urllib.parse import quote
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, Path, Query, Request
+from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import (
     JSONResponse,
@@ -63,7 +63,6 @@ from app.application.workbench.resource_permissions import (
 from app.bootstrap.workbench import (
     capability_service,
     knowbase_v2,
-    web_workbench_store,
     workbench_store,
 )
 from app.domain.security import Principal
@@ -125,11 +124,6 @@ from app.domain.workbench.read_approvals import (
     ReadWithdrawal,
     ReadWithdrawalReceipt,
 )
-from app.domain.workbench.registry_sources import (
-    RegisteredSource,
-    SourceDraft,
-    SourceRevision,
-)
 from app.domain.workbench.resource_catalog import PersonalResourcePage, ResourceSearch
 from app.domain.workbench.resource_grants import GrantFilters, Grants
 from app.domain.workbench.resource_handoffs import (
@@ -168,7 +162,6 @@ from app.domain.workbench.skill_installation import (
     SkillPage,
     SkillPreview,
 )
-from app.domain.workbench.source_tasks import SourceTaskConfirmation, SourceTaskInput
 from app.domain.workbench.wording_turn import (
     Approval as WordingApproval,
 )
@@ -182,6 +175,8 @@ from app.domain.workbench.wording_turn import (
     WordingReceipt,
 )
 from app.infrastructure.storage.postgres import get_db_session
+from app.interfaces.endpoints.capability_dependencies import service
+from app.interfaces.endpoints.program_routes import router as program_router
 from app.interfaces.endpoints.workbench_routes import (
     _actor,
     _http,
@@ -197,10 +192,6 @@ router = APIRouter(
 )
 
 
-def service(db: AsyncSession = Depends(get_db_session)):
-    return capability_service(web_workbench_store(db))
-
-
 def method_read_service(db: AsyncSession = Depends(get_db_session)):
     # The owner can manage a specific pending trial action; test Tasks stay
     # hidden from the ordinary browser task/session listing.
@@ -213,126 +204,7 @@ def formal_service(svc=Depends(service)):
     return FormalMethodCalls(svc)
 
 
-@router.get(
-    "/workbench/method-skill-center/sources/{source_id}",
-    response_model=list[RegisteredSource],
-)
-async def program_versions(
-    source_id: UUID,
-    response: Response,
-    revision: int = Query(ge=1, le=2147483647),
-    user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
-):
-    """The program detail opens only versions of the selected, still-visible row."""
-    response.headers["Cache-Control"] = "private, no-store"
-    try:
-        return await svc.repo.program_versions(_actor(user), source_id, revision)
-    except WorkbenchError as exc:
-        raise _http(exc) from exc
-
-
-@router.put(
-    "/workbench/method-skill-center/sources/{source_id}/{version}",
-    response_model=RegisteredSource,
-)
-async def register_direct_source(
-    source_id: UUID,
-    body: SourceDraft,
-    response: Response,
-    version: int = Path(ge=1, le=2147483647),
-    user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
-):
-    response.headers["Cache-Control"] = "private, no-store"
-    try:
-        async with svc.repo.transaction():
-            return await svc.repo.register_direct_revision(
-                _actor(user), source_id, version, body
-            )
-    except WorkbenchError as exc:
-        raise _http(exc) from exc
-
-
-@router.delete("/workbench/method-skill-center/sources/{source_id}/{version}")
-async def withdraw_direct_source(
-    source_id: UUID,
-    version: int = Path(ge=1, le=2147483647),
-    digest: str = Query(pattern=r"^sha256:[a-f0-9]{64}$"),
-    user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
-):
-    try:
-        async with svc.repo.transaction():
-            await svc.repo.withdraw_direct_source(
-                _actor(user), source_id, version, digest
-            )
-        return {"withdrawn": True}
-    except WorkbenchError as exc:
-        raise _http(exc) from exc
-
-
-@router.get(
-    "/workbench/method-skill-center/sources/{source_id}/{version}",
-    response_model=SourceRevision,
-)
-async def read_direct_source(
-    source_id: UUID,
-    response: Response,
-    version: int = Path(ge=1, le=2147483647),
-    digest: str = Query(pattern=r"^sha256:[a-f0-9]{64}$"),
-    user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
-):
-    response.headers["Cache-Control"] = "private, no-store"
-    try:
-        row = await svc.repo.direct_revision(_actor(user), source_id, version, digest)
-        if row["kind"] != "script":
-            from app.domain.workbench.errors import NotFound
-
-            raise NotFound("Program not found")
-        return row
-    except WorkbenchError as exc:
-        raise _http(exc) from exc
-
-
-@router.post(
-    "/workbench/sessions/{session_id}/method-skill-center/source-tasks/preview"
-)
-async def preview_source_task(
-    session_id: UUID,
-    body: SourceTaskInput,
-    user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
-):
-    from app.application.workbench.source_tasks import preview
-
-    try:
-        snap = await preview(svc, _actor(user), session_id, body)
-        return {
-            "source": snap.source,
-            "arguments": snap.arguments,
-            "quote": {k: v for k, v in snap.quote.items() if k != "credential_id"},
-            "budget_limit": snap.budget_limit,
-            "approval_digest": snap.task_columns()["pack_digest"],
-        }
-    except WorkbenchError as exc:
-        raise _http(exc) from exc
-
-
-@router.post("/workbench/sessions/{session_id}/method-skill-center/source-tasks")
-async def execute_source_task(
-    session_id: UUID,
-    body: SourceTaskConfirmation,
-    user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
-):
-    from app.application.workbench.source_tasks import submit
-
-    try:
-        return await submit(svc, _actor(user), session_id, body)
-    except WorkbenchError as exc:
-        raise _http(exc) from exc
+router.include_router(program_router)
 
 
 @router.post("/workbench/planning/methods/browse")

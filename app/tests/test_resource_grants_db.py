@@ -69,7 +69,11 @@ async def test_one_authority_two_paths_and_reconfirmation_have_independent_recei
             "items"
         ]
         assert not (
-            await history(repo, OWNER, UsageFilters(decision_id=receipt.operation_id))
+            await history(
+                repo,
+                OWNER,
+                UsageFilters.model_validate({"decision_id": receipt.operation_id}),
+            )
         ).matched
         assert not ctx.remote.calls
         await decide("withdraw", 1)
@@ -102,10 +106,18 @@ async def test_one_authority_two_paths_and_reconfirmation_have_independent_recei
         assert evidence.approval and evidence.approval.destination
         assert "test@example.test" in evidence.approval.resources[0].values
         assert (
-            await history(repo, OWNER, UsageFilters(decision_id=receipt.operation_id))
+            await history(
+                repo,
+                OWNER,
+                UsageFilters.model_validate({"decision_id": receipt.operation_id}),
+            )
         ).matched == 1
         assert not (
-            await history(repo, OWNER, UsageFilters(decision_id=second.operation_id))
+            await history(
+                repo,
+                OWNER,
+                UsageFilters.model_validate({"decision_id": second.operation_id}),
+            )
         ).matched
         assert not ctx.remote.calls
 
@@ -171,27 +183,38 @@ async def test_program_versions_page_without_contents_and_invalidate_on_withdraw
 
     from sqlalchemy import text
     from test_capabilities_db import service
+    from test_program_contracts import program_contract
 
     key = str(uuid4())
     async with db.begin() as s:
         await s.execute(
             text("""
             INSERT INTO workbench_registry_sources
-            (owner_actor_id,source_id,version,kind,name,content,digest)
-            SELECT :owner,:key,i,'script','local-'||i,'private-implementation',repeat(md5(i::text),2) FROM generate_series(1,105) i
+            (owner_actor_id,source_id,version,kind,name,content,digest,program_contract)
+            SELECT :owner,:key,i,'script','local-'||i,'private-implementation',repeat(md5(i::text),2),
+                   CASE WHEN i > 1 THEN CAST(:contract AS jsonb) END
+            FROM generate_series(1,106) i
             """),
-            {"owner": OWNER, "key": key},
+            {
+                "owner": OWNER,
+                "key": key,
+                "contract": program_contract().model_dump_json(),
+            },
         )
     async with AsyncClient(
         transport=ASGITransport(application(db, service)), base_url="http://testserver"
     ) as http:
         ids = set()
+        assert (await query(http, asset_id=key, version="1"))["matched"] == 0
+        [old] = (await query(http, asset_id=key, version="1", view="inactive"))["items"]
+        assert old["paths"][0]["state"] == "unavailable"
         page = await query(http, limit=31)
         first = page["cursor"]
         while True:
             assert page["matched"] == 105 and "private-implementation" not in str(page)
             for row in page["items"]:
                 assert row["reference"] == key and row["grant_id"] not in ids
+                assert row["paths"][0]["entry"] == "run.py"
                 ids.add(row["grant_id"])
             if not page["cursor"]:
                 break
