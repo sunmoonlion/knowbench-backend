@@ -38,8 +38,13 @@ from app.domain.workbench.resource_delegation import ResourceDelegation  # noqa:
 from app.domain.workbench.resource_permissions import (  # noqa: E402
     ResourceDecision,
 )
-from app.domain.workbench.skill_dependencies import public_skill_asset  # noqa: E402
+from app.domain.workbench.skill_dependencies import SkillOperations  # noqa: E402
 from app.domain.workbench.skill_execution import public_call  # noqa: E402
+from app.domain.workbench.tool_operations import (  # noqa: E402
+    McpOperation,
+    OperationCatalog,
+    ResourceBinding,
+)
 from scripts.capability_models import MODELS  # noqa: E402
 
 (b / "contracts/capabilities-v1.json").write_text(
@@ -215,7 +220,18 @@ call = {
         "approval_token": "synthetic-approval-only",
     },
 }
-selection["available_skills"] = [public_skill_asset(skill, [asset], [key])]
+policy = McpOperation(
+    service_url=asset["detail"]["url"],
+    tool_name=tool["name"],
+    descriptor_digest=digest(tool),
+    capability_ref="mail",
+    version="1",
+    operation="send_mail",
+    effect="send",
+    resources=(ResourceBinding(resource_role="recipient", argument_path=("to",)),),
+)
+reviewed = SkillOperations(OperationCatalog((policy,)), [asset])
+selection["available_skills"] = [reviewed.public_asset(skill, [key])]
 call = public_call(call)
 examples = {
     m.__name__: m.model_validate(v).model_dump(mode="json", exclude_unset=True)

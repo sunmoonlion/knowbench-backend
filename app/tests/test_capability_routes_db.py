@@ -141,6 +141,35 @@ async def test_http_contract_authentication_approval_and_mcp_scope(db):
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_regenerate_capabilities_and_consumer_samples(tmp_path):
+    import os
+    import shutil
+    import subprocess
+    import sys
+
+    script = Path("scripts/export_capability_contract.py")
+    (tmp_path / script.parent).mkdir()
+    (tmp_path / "contracts").mkdir()
+    shutil.copyfile(ROOT / script, tmp_path / script)
+    consumer = tmp_path / "web"
+    (consumer / "contracts").mkdir(parents=True)
+    (consumer / "tests/fixtures").mkdir(parents=True)
+    subprocess.run(
+        [sys.executable, "-B", str(script), "--consumer", str(consumer)],
+        cwd=tmp_path,
+        check=True,
+        env={**os.environ, "PYTHONPATH": str(ROOT)},
+    )
+    for name in ("capabilities-v1.json", "capabilities-v1.samples.json"):
+        expected = (ROOT / "contracts" / name).read_bytes()
+        assert (tmp_path / "contracts" / name).read_bytes() == expected
+        assert (consumer / "contracts/provider-locks" / name).read_bytes() == expected
+    samples = consumer / "tests/fixtures/capabilities-v1.samples.json"
+    assert samples.read_bytes() == (ROOT / "contracts" / samples.name).read_bytes()
+    actual = json.loads(samples.read_bytes())["Selection"]["available_skills"]
+    assert actual[0]["detail"]["dependency_status"][0]["status"] == "selected"
+
+
 def test_provider_schema_export_is_current():
     artifact = json.loads((ROOT / "contracts/capabilities-v1.json").read_text())
     assert {"LinkControl", "Correction", "PublicCorrection", "Label"} <= set(artifact)
