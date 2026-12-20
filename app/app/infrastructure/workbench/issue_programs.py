@@ -202,6 +202,8 @@ async def _eligibility(repo, observed: ProgramObservation):
     row = await repo.program_control(observed.owner, observed.target)
     if row.withdrawn_at:
         return "withdrawn"
+    if row.environment_suspended_at:
+        return "environment_suspended"
     if row.suspended_at:
         return "suspended"
     if row.disabled_at:
@@ -250,22 +252,26 @@ async def check_reported_program(db, issue, actor=None):
     if not observed:
         return None
     repo = WorkbenchRepository(db)
-    plan = None
+    plans = []
     try:
         access = await _eligibility(repo, observed)
         if actor:
-            plan = await program_interventions.review(
-                repo,
-                get_settings().workbench_program_interventions,
-                actor,
-                issue,
-                observed,
-            )
+            for environment in (False, True):
+                plan = await program_interventions.review(
+                    repo,
+                    get_settings().workbench_program_interventions,
+                    actor,
+                    issue,
+                    observed,
+                    environment=environment,
+                )
+                if plan:
+                    plans.append(plan.preview)
     except (ValueError, WorkbenchError):
         access = "unverified"
     return ProgramCheck(
         checked_at=datetime.now(UTC),
         receipt=observed.receipt,
         access=access,
-        intervention=plan.preview if plan else None,
+        interventions=plans,
     )

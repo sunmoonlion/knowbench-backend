@@ -160,6 +160,8 @@ class ReportedProgram(Strict):
 
 class InterventionPreview(Strict):
     action: Intervention
+    fingerprint: str | None
+    versions: int = Field(ge=0)
     revision: int = Field(ge=0)
     owner_disabled: bool
     impact: ProgramImpact
@@ -197,13 +199,12 @@ class ProgramCheck(Strict):
         "method",
         "disabled",
         "suspended",
+        "environment_suspended",
         "withdrawn",
         "environment",
         "unverified",
     ]
-    intervention: InterventionPreview | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
+    interventions: list[InterventionPreview]
 
 
 class ExecutionSummary(Strict):

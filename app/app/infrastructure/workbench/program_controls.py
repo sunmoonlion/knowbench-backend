@@ -8,16 +8,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.domain.workbench.errors import NotFound, StaleStateVersion
 from app.domain.workbench.states import TASK_TERMINAL
 
-# Only aggregate the owner's evidence. For a different consumer the server
-# includes the affected identity in the digest, never in the returned counts.
+# Report counts only. Bind the preview to the exact versions and affected
+# records, including private references that cannot be disclosed.
 _IMPACT = """
-WITH pinned AS (
-    SELECT jsonb_build_object('source',CAST(:source_id AS text),'version',CAST(CAST(:version AS integer) AS text),
-        'kind','registered_script','digest',CAST(:digest AS text)) AS registered,
-        jsonb_build_object('source_id',CAST(:source_id AS text),'version',CAST(:version AS integer),
-        'kind','script','digest',CAST(:digest AS text)) AS direct
+, pinned AS (
+    SELECT t.*,jsonb_build_object('source',source_id::text,'version',version::text,
+        'kind','registered_script','digest',digest) AS registered,
+        jsonb_build_object('source_id',source_id::text,'version',version,
+        'kind','script','digest',digest) AS direct
+    FROM targets t
 ), calls AS (
-    SELECT c.id,c.owner_actor_id=:owner AS personal,c.status,
+    SELECT DISTINCT c.id,c.owner_actor_id=p.owner_actor_id AS personal,c.status,
       c.status NOT IN ('succeeded','failed','not_dispatched','expired','declined','cancelled')
         OR c.detail->>'script_cleanup_pending'='true' AS running,
       c.status='unknown' OR f.state NOT IN ('released','spent') OR f.issue IS NOT NULL
@@ -27,17 +28,20 @@ WITH pinned AS (
     LEFT JOIN workbench_usage_outbox o ON o.ref=c.id
     CROSS JOIN pinned p
     WHERE c.kind='tool' AND (
-      c.owner_actor_id=:owner AND c.detail->'source' @> p.direct OR
-      c.detail->>'registered_source_owner'=CAST(:owner AS text)
+      c.owner_actor_id=p.owner_actor_id AND c.detail->'source' @> p.direct OR
+      c.detail->>'registered_source_owner'=CAST(p.owner_actor_id AS text)
           AND c.detail->'registered_source' @> p.registered
     )
 ), affected AS (
-    SELECT 'frozen' AS category, m.method_id::text AS id,m.version::text AS rev
-    FROM workbench_formal_methods m CROSS JOIN pinned p
-    WHERE m.owner_actor_id=:owner AND m.document#>'{draft,source}' @> p.registered
+    SELECT 'versions' AS category, concat(owner_actor_id,':',source_id,':',version) AS id,
+        concat(control_revision,':',digest) AS rev FROM targets
     UNION ALL
-    SELECT 'tasks',t.id::text,t.state FROM workbench_tasks t CROSS JOIN pinned p
-    WHERE t.owner_actor_id=:owner AND NOT t.state=ANY(CAST(:terminal AS text[])) AND (
+    SELECT 'frozen',m.method_id::text,m.version::text
+    FROM workbench_formal_methods m CROSS JOIN pinned p
+    WHERE m.owner_actor_id=p.owner_actor_id AND m.document#>'{draft,source}' @> p.registered
+    UNION ALL
+    SELECT DISTINCT 'tasks',t.id::text,t.state FROM workbench_tasks t CROSS JOIN pinned p
+    WHERE t.owner_actor_id=p.owner_actor_id AND NOT t.state=ANY(CAST(:terminal AS text[])) AND (
         t.pack_snapshot->'source' @> p.direct OR
         t.pack_snapshot#>'{draft,source}' @> p.registered OR
         t.pack_snapshot->'dependencies' @> jsonb_build_array(
@@ -45,9 +49,9 @@ WITH pinned AS (
     )
     UNION ALL
     SELECT 'requests',r.id::text,r.revision::text
-    FROM workbench_program_environment_requests r
-    WHERE r.owner_actor_id=:owner AND r.source_id=CAST(:source_id AS uuid)
-      AND r.source_version=CAST(:version AS integer) AND r.source_digest=:digest
+    FROM workbench_program_environment_requests r CROSS JOIN pinned p
+    WHERE r.owner_actor_id=p.owner_actor_id AND r.source_id=p.source_id
+      AND r.source_version=p.version AND r.source_digest=p.digest
       AND r.state IN ('pending','reviewing','preparing','verification','ready')
     UNION ALL SELECT 'calls',id::text,status FROM calls WHERE personal AND running
     UNION ALL SELECT 'unsettled',id::text,status FROM calls WHERE personal AND pending
@@ -66,6 +70,14 @@ _RECEIPT = """
 """
 
 
+async def affected_records(session, targets, values):
+    query = text("WITH targets AS (" + targets + ")" + _IMPACT)
+    rows = (
+        await session.execute(query, dict(values, terminal=sorted(TASK_TERMINAL)))
+    ).mappings()
+    return {row.category: (row.n, row.signature) for row in rows}
+
+
 class ProgramControls:
     session: AsyncSession
 
@@ -76,7 +88,7 @@ class ProgramControls:
                     text(
                         """
             SELECT s.control_revision,s.withdrawn_at,s.disabled_at,s.suspended_at,
-                   s.owner_disabled_at,s.program_contract,s.name,
+                   s.owner_disabled_at,s.environment_suspended_at,s.program_contract,s.name,
                    s.digest='sha256:' || encode(sha256(convert_to(s.content,'UTF8')),'hex') AS verified
             FROM workbench_registry_sources s
             WHERE s.owner_actor_id=:owner AND s.source_id=:source_id AND s.kind='script'
@@ -100,15 +112,15 @@ class ProgramControls:
         return row
 
     async def program_impact(self, owner, target):
-        values = dict(
-            owner=str(owner),
-            source_id=str(target.source_id),
-            version=target.version,
-            digest=target.digest,
-            terminal=sorted(TASK_TERMINAL),
+        return await affected_records(
+            self.session,
+            """
+            SELECT owner_actor_id,source_id,version,digest,control_revision
+            FROM workbench_registry_sources
+            WHERE owner_actor_id=:owner AND source_id=:source_id AND version=:version AND digest=:digest
+        """,
+            dict(owner=owner, **target.model_dump()),
         )
-        rows = (await self.session.execute(text(_IMPACT), values)).mappings()
-        return {row.category: (row.n, row.signature) for row in rows}
 
     async def program_receipt(self, owner, operation, *, lock=False):
         if lock:

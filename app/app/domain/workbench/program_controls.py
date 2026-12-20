@@ -1,4 +1,4 @@
-"""Owner and platform decisions concern one immutable program version."""
+"""Independent controls for immutable programs and shared cloud revisions."""
 
 from datetime import datetime
 from typing import Literal
@@ -10,7 +10,9 @@ from app.domain.workbench.formal_method_generated import Digest, Strict
 from app.domain.workbench.registry_sources import RegisteredSource
 
 Action = Literal["disable", "resume", "withdraw"]
-Intervention = Literal["suspend", "reopen"]
+ProgramIntervention = Literal["suspend", "reopen"]
+EnvironmentIntervention = Literal["suspend_environment", "reopen_environment"]
+Intervention = ProgramIntervention | EnvironmentIntervention
 State = Literal["active", "disabled", "withdrawn"]
 RESULT: dict[Action | Intervention, State] = {
     "disable": "disabled",
@@ -18,6 +20,8 @@ RESULT: dict[Action | Intervention, State] = {
     "withdraw": "withdrawn",
     "suspend": "disabled",
     "reopen": "active",
+    "suspend_environment": "disabled",
+    "reopen_environment": "active",
 }
 
 
@@ -42,13 +46,26 @@ class ProgramImpact(Strict):
     unverified: bool
 
 
-class InterventionGrant(Strict):
+class EnvironmentTarget(Strict):
+    scope: Literal["cloud"]
+    fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class IncidentGrant(Strict):
     actor_id: UUID
     issue_id: UUID
     call_id: UUID
-    target: ProgramTarget
-    action: Intervention
     expires_at: AwareDatetime
+
+
+class InterventionGrant(IncidentGrant):
+    target: ProgramTarget
+    action: ProgramIntervention
+
+
+class EnvironmentGrant(IncidentGrant):
+    target: EnvironmentTarget
+    action: EnvironmentIntervention
 
 
 class VersionDecision(ProgramTarget):
@@ -62,7 +79,7 @@ class ProgramChange(VersionDecision):
 
 
 class PlatformChange(VersionDecision):
-    action: Intervention
+    action: ProgramIntervention
 
 
 class ProgramReceipt(ProgramTarget):
@@ -76,6 +93,7 @@ class ProgramReceipt(ProgramTarget):
 class ProgramControl(ProgramTarget):
     state: State
     suspended: bool
+    environment_suspended: bool
     revision: int
     allowed: list[Action]
     impact: ProgramImpact

@@ -97,8 +97,11 @@ async def get_for_revision(svc, owner, source_id, version, source_digest):
         if row and image:
             latest = await svc.repo.compare_program_versions(owner, source_id, version)
             grant = environment_access(svc.program_access, owner, row, image)
+            revision = await svc.repo.environment_revision(image.fingerprint())
+            suspended = revision % 2 == 1
             available = bool(
-                active
+                not suspended
+                and active
                 and grant
                 and svc.script_executor
                 and await svc.script_executor.offers(image)
@@ -114,6 +117,7 @@ async def get_for_revision(svc, owner, source_id, version, source_digest):
                 changed=latest.changed,
                 selected_version=row.selected_version,
                 available=available,
+                suspended=suspended,
             )
             supported = available and row.selected_version == version
     return {"supported": supported, "request": request, "choice": choice}
@@ -133,6 +137,9 @@ async def select(svc, owner, cmd: SelectEnvironment):
         image = verified_image(row)
         if not image or not environment_access(svc.program_access, owner, row, image):
             raise Forbidden("This environment is not authorized")
+        revision = await repo.environment_revision(image.fingerprint())
+        if revision % 2:
+            raise StaleStateVersion("This environment is suspended")
     if not svc.script_executor or not await svc.script_executor.offers(image):
         raise StaleStateVersion("This environment is not currently offered")
     async with repo.transaction():
@@ -140,6 +147,8 @@ async def select(svc, owner, cmd: SelectEnvironment):
         saved = await repo.selection_receipt(owner, cmd.operation_id, proof)
         if saved:
             return saved
+        if await repo.environment_revision(image.fingerprint(), lock=True) != revision:
+            raise StaleStateVersion("The environment status changed")
         await repo.lock_direct_source(owner, cmd.source_id)
         current = await repo.accepted_environment(
             owner, cmd.source_id, cmd.version, lock=True

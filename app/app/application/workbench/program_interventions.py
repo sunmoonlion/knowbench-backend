@@ -1,22 +1,24 @@
-"""Review a reported version under a time-limited, action-specific grant."""
+"""Review a reported version or its cloud environment under a time-limited, action-specific grant."""
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from app.application.dto.runtime_issue import InterventionPreview
 from app.application.errors.exceptions import ConcurrencyConflictError, ForbiddenError
-from app.application.workbench.program_controls import review_version
+from app.application.workbench.program_controls import program_impact, review_version
 from app.application.workbench.program_environment_requests import selected_image
 from app.domain.workbench.capabilities import digest
-from app.domain.workbench.program_controls import InterventionGrant
+from app.domain.workbench.environment_checks import verified_image
+from app.domain.workbench.program_controls import EnvironmentGrant, InterventionGrant
 from app.domain.workbench.program_execution import program_environment
 from app.domain.workbench.registry_sources import ProgramContract
+from app.domain.workbench.script_contract_generated import program_baseline
 
 
 @dataclass(frozen=True)
 class Review:
     preview: InterventionPreview
-    grant: InterventionGrant
+    grant: InterventionGrant | EnvironmentGrant
     verified_contract: dict | None
 
 
@@ -29,21 +31,54 @@ def permits(grant, actor, issue, reported):
         and not issue.closed_at
         and reported.actor == reported.owner == issue.owner_id
         and reported.receipt.call_id == grant.call_id
-        and reported.target == grant.target
+        and (
+            (reported.image or program_baseline()).fingerprint()
+            == grant.target.fingerprint
+            if isinstance(grant, EnvironmentGrant)
+            else reported.target == grant.target
+        )
         and grant.expires_at > datetime.now(UTC)
     )
 
 
-async def review(repo, grants, actor, issue, reported, *, lock=False):
-    matches = [g for g in grants if permits(g, actor, issue, reported)]
+async def review(repo, grants, actor, issue, reported, *, environment, lock=False):
+    matches = [
+        g
+        for g in grants
+        if isinstance(g, EnvironmentGrant) == environment
+        and permits(g, actor, issue, reported)
+    ]
     if not matches:
         return None
-    if lock:
-        await repo.lock_direct_source(reported.owner, reported.target.source_id)
-    view, row = await review_version(repo, reported.owner, reported.target, lock=lock)
-    if view.state == "withdrawn":
-        return None
-    action = "reopen" if view.suspended else "suspend"
+    fingerprint = None
+    if environment:
+        fingerprint = (reported.image or program_baseline()).fingerprint()
+        revision = await repo.environment_revision(
+            fingerprint, lock=lock, exclusive=True
+        )
+        facts = await repo.environment_impact(fingerprint, lock=lock)
+        versions = facts.get("versions", (0,))[0]
+        if not versions and not revision % 2:
+            return None
+        impact = program_impact(facts)
+        action = "reopen_environment" if revision % 2 else "suspend_environment"
+        evidence = digest([fingerprint, revision, facts])
+        row = await repo.program_control(reported.owner, reported.target)
+    else:
+        if lock:
+            await repo.lock_direct_source(reported.owner, reported.target.source_id)
+        view, row = await review_version(
+            repo, reported.owner, reported.target, lock=lock
+        )
+        if view.state == "withdrawn":
+            return None
+        action = "reopen" if view.suspended else "suspend"
+        revision, impact, evidence, versions = (
+            view.revision,
+            view.impact,
+            view.impact_digest,
+            1,
+        )
     active = [
         g for g in matches if g.action == action and permits(g, actor, issue, reported)
     ]
@@ -56,7 +91,7 @@ async def review(repo, grants, actor, issue, reported, *, lock=False):
             str(issue.assignment_id),
             issue.revision,
             reported.scope,
-            view.impact_digest,
+            evidence,
             owner_disabled,
             grant.model_dump(mode="json"),
         ]
@@ -64,8 +99,10 @@ async def review(repo, grants, actor, issue, reported, *, lock=False):
     return Review(
         InterventionPreview(
             action=grant.action,
-            revision=view.revision,
-            impact=view.impact,
+            revision=revision,
+            fingerprint=fingerprint,
+            versions=versions,
+            impact=impact,
             owner_disabled=owner_disabled,
             preview=signature,
         ),
@@ -91,13 +128,38 @@ def confirm(current: Review | None, issue, reported, cmd) -> Review:
     return current
 
 
+async def _check_bindings(repo, reported, preview):
+    bindings = await repo.environment_bindings(preview.fingerprint)
+    count = 0
+    for binding in bindings:
+        if not binding.held or not binding.verified:
+            raise ConcurrencyConflictError(code="program_recheck_required")
+        contract = ProgramContract.model_validate(binding.program_contract)
+        program_environment(contract.environment, reported.image)
+        if reported.image and (
+            verified_image(binding) != reported.image
+            or binding.original_digest != binding.target_digest
+            or binding.environment != contract.environment.model_dump(mode="json")
+            or binding.state != "ready"
+            or binding.revision != binding.verified_revision
+            or binding.fingerprint != preview.fingerprint
+        ):
+            raise ConcurrencyConflictError(code="program_recheck_required")
+        count += 1
+    if count != preview.versions:
+        raise ConcurrencyConflictError(code="program_preview_changed")
+    return reported.image or program_baseline()
+
+
 async def verified_environment(repo, grants, reported, current):
     """A lift never runs a probe or the original program as the maintainer."""
-    if current.preview.action != "reopen":
+    if current.preview.action not in ("reopen", "reopen_environment"):
         return None
     impact = current.preview.impact
     if not current.verified_contract or impact.calls or impact.unverified:
         raise ConcurrencyConflictError(code="program_recheck_required")
+    if current.preview.action == "reopen_environment":
+        return await _check_bindings(repo, reported, current.preview)
     contract = ProgramContract.model_validate(current.verified_contract)
     if reported.image:
         selected = await selected_image(

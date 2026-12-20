@@ -23,7 +23,7 @@ from app.domain.workbench.connection_oauth import OAuthProvider
 from app.domain.workbench.environment_checks import BuildGrant, EnvironmentAccess
 from app.domain.workbench.instruction_requests import InstructionRoute
 from app.domain.workbench.mcp_services import McpService, verify_registry
-from app.domain.workbench.program_controls import InterventionGrant
+from app.domain.workbench.program_controls import EnvironmentGrant, InterventionGrant
 from app.domain.workbench.provider_url import validate_provider_base_url
 from app.domain.workbench.resource_delegation import (
     ResourceDelegation,
@@ -421,9 +421,9 @@ class Settings(BaseSettings):
     workbench_script_tariff: ScriptTariff | None = None
     workbench_program_builds: tuple[BuildGrant, ...] = Field(default=(), max_length=64)
     workbench_program_access: tuple[EnvironmentAccess, ...] = ()
-    workbench_program_interventions: tuple[InterventionGrant, ...] = Field(
-        default=(), max_length=256
-    )
+    workbench_program_interventions: tuple[
+        InterventionGrant | EnvironmentGrant, ...
+    ] = Field(default=(), max_length=256)
     workbench_capability_operations: tuple[McpOperation, ...] = Field(
         default=(),
         max_length=1000,

@@ -6089,6 +6089,10 @@
           "available": {
             "title": "Available",
             "type": "boolean"
+          },
+          "suspended": {
+            "title": "Suspended",
+            "type": "boolean"
           }
         },
         "required": [
@@ -6098,7 +6102,8 @@
           "latest_digest",
           "changed",
           "selected_version",
-          "available"
+          "available",
+          "suspended"
         ],
         "title": "EnvironmentChoice",
         "type": "object"
@@ -7428,6 +7433,13 @@
                   "reopen"
                 ],
                 "type": "string"
+              },
+              {
+                "enum": [
+                  "suspend_environment",
+                  "reopen_environment"
+                ],
+                "type": "string"
               }
             ],
             "title": "Action"
@@ -7492,6 +7504,10 @@
         "title": "Suspended",
         "type": "boolean"
       },
+      "environment_suspended": {
+        "title": "Environment Suspended",
+        "type": "boolean"
+      },
       "revision": {
         "title": "Revision",
         "type": "integer"
@@ -7536,6 +7552,7 @@
       "digest",
       "state",
       "suspended",
+      "environment_suspended",
       "revision",
       "allowed",
       "impact",
@@ -7744,6 +7761,13 @@
             "enum": [
               "suspend",
               "reopen"
+            ],
+            "type": "string"
+          },
+          {
+            "enum": [
+              "suspend_environment",
+              "reopen_environment"
             ],
             "type": "string"
           }

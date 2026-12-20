@@ -11,6 +11,9 @@ from app.domain.workbench.registry_sources import (
     ProgramEnvironmentRequestCommand,
     RegisteredSource,
 )
+from app.infrastructure.workbench.environment_restrictions import (
+    EnvironmentRestrictions,
+)
 from app.infrastructure.workbench.program_controls import ProgramControls
 from app.infrastructure.workbench.program_selections import ProgramSelections
 
@@ -30,7 +33,9 @@ _RECEIPT = """
 """
 
 
-class ProgramRepositoryMixin(ProgramSelections, ProgramControls):
+class ProgramRepositoryMixin(
+    ProgramSelections, ProgramControls, EnvironmentRestrictions
+):
     async def direct_registrations(self, owner):
         rows = await self.session.execute(
             text("""

@@ -33,6 +33,16 @@ async def receipt(repo, owner, operation, *, seen=False):
         return result
 
 
+def program_impact(facts):
+    # The formal source contract accepts delivery terms only for Skills. A
+    # frozen program reference alone confers no post-withdrawal execution right.
+    counts = {
+        key: facts[key][0] if key in facts else 0
+        for key in ("frozen", "tasks", "calls", "unsettled", "requests")
+    }
+    return ProgramImpact(**counts, guaranteed=0, unverified="unverified" in facts)
+
+
 async def review_version(repo, owner, target, *, lock=False):
     row = await repo.program_control(owner, target, lock=lock)
     facts = await repo.program_impact(owner, target)
@@ -47,22 +57,24 @@ async def review_version(repo, owner, target, *, lock=False):
     if state == "active":
         allowed = ["disable", "withdraw"]
     elif state == "disabled":
-        if not row.suspended_at and row.verified and row.program_contract:
+        if not row.owner_disabled_at:
+            allowed.append("disable")
+        elif (
+            not row.suspended_at
+            and not row.environment_suspended_at
+            and row.verified
+            and row.program_contract
+        ):
             allowed.append("resume")
         allowed.append("withdraw")
-    # The formal source contract accepts delivery terms only for Skills. A
-    # frozen program reference alone confers no post-withdrawal execution right.
-    counts = {
-        key: facts[key][0] if key in facts else 0
-        for key in ("frozen", "tasks", "calls", "unsettled", "requests")
-    }
-    impact = ProgramImpact(**counts, guaranteed=0, unverified="unverified" in facts)
+    impact = program_impact(facts)
     target_data = target.model_dump(mode="json")
     view = ProgramControl(
         **target_data,
         revision=revision,
         state=state,
         suspended=row.suspended_at is not None,
+        environment_suspended=row.environment_suspended_at is not None,
         allowed=allowed,
         latest=_receipt(latest) if latest else None,
         unread=bool(latest and latest.unread),

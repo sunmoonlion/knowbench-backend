@@ -20,7 +20,12 @@ from app.application.errors.exceptions import AppException, ForbiddenError
 from app.application.workbench import program_controls as controls
 from app.application.workbench.source_tasks import drive_script, preview
 from app.domain.workbench.errors import NotFound, StaleStateVersion
-from app.domain.workbench.program_controls import InterventionGrant
+from app.domain.workbench.program_controls import (
+    EnvironmentGrant,
+    EnvironmentTarget,
+    InterventionGrant,
+)
+from app.domain.workbench.script_contract_generated import program_baseline
 from app.infrastructure.workbench import issue_interventions as desk
 from app.infrastructure.workbench import issue_programs, runtime_issues
 from app.infrastructure.workbench.repository import WorkbenchRepository
@@ -69,7 +74,7 @@ async def setup(db, monkeypatch):
 
 
 def command(page):
-    view = page.program_check.intervention
+    view = page.program_check.interventions[0]
     original = page.execution.program
     return InterventionCommand(
         operation_id=uuid4(),
@@ -86,7 +91,7 @@ def command(page):
 
 async def test_only_exact_authority_can_decide_and_inspect_a_receipt(db, monkeypatch):
     x = await setup(db, monkeypatch)
-    assert (await x.show()).program_check.intervention is None
+    assert (await x.show()).program_check.interventions == []
     x.auth.workbench_program_interventions = (x.grant,)
     page = await x.show()
     cmd = command(page)
@@ -100,7 +105,7 @@ async def test_only_exact_authority_can_decide_and_inspect_a_receipt(db, monkeyp
         {"expires_at": datetime.now(UTC) - timedelta(seconds=1)},
     ):
         x.auth.workbench_program_interventions = (x.grant.model_copy(update=patch),)
-        assert (await x.show()).program_check.intervention is None
+        assert (await x.show()).program_check.interventions == []
         with pytest.raises(ForbiddenError):
             await x.send(cmd)
     x.auth.workbench_program_interventions = (x.grant,)
@@ -145,7 +150,7 @@ async def test_only_exact_authority_can_decide_and_inspect_a_receipt(db, monkeyp
         assert view.latest.operation_id != cmd.operation_id
         assert str(x.staff.actor_id) not in view.model_dump_json()
         assert cmd.reason not in view.model_dump_json()
-        assert view.allowed == ["withdraw"]
+        assert view.allowed == ["disable", "withdraw"]
         with pytest.raises(NotFound):
             await repo.direct_revision(USER, x.pin.source_id, 2, x.pin.digest)
         with pytest.raises(StaleStateVersion):
@@ -167,12 +172,30 @@ async def test_only_exact_authority_can_decide_and_inspect_a_receipt(db, monkeyp
     assert len(x.executor.calls) == 1
 
 
-async def test_queued_before_suspension_does_not_restart_on_reopening(db, monkeypatch):
+def environment_grant(x, action, image=None):
+    return EnvironmentGrant(
+        **x.grant.model_dump(exclude={"target", "action"}),
+        target=EnvironmentTarget(
+            scope="cloud", fingerprint=(image or program_baseline()).fingerprint()
+        ),
+        action=action,
+    )
+
+
+@pytest.mark.parametrize("environment", [False, True])
+async def test_queued_before_suspension_does_not_restart_on_reopening(
+    db, monkeypatch, environment
+):
     x = await setup(db, monkeypatch)
     x.auth.workbench_program_interventions = (
         x.grant,
         x.grant.model_copy(update={"action": "reopen"}),
     )
+    if environment:
+        x.auth.workbench_program_interventions = (
+            environment_grant(x, "suspend_environment"),
+            environment_grant(x, "reopen_environment"),
+        )
     prior = command(await x.show())
     sid, template, factory, executor = await registry_setup(db, "script")
     body = template.model_copy(update=x.pin.model_dump())
@@ -187,7 +210,7 @@ async def test_queued_before_suspension_does_not_restart_on_reopening(db, monkey
         await x.send(prior)
     assert changed.value.code == "program_preview_changed"
     page = await x.show()
-    assert page.program_check.intervention.impact.tasks == 1
+    assert page.program_check.interventions[0].impact.tasks == 1
     await x.send(command(page))
     async with db() as session:
         service = factory(WorkbenchRepository(session))
@@ -224,11 +247,11 @@ async def test_reopening_requires_fresh_proof_and_respects_owner_choice(
         assert stale.value.status_code == 409
     suspended = await x.send(command(await x.show()))
     assert suspended.state == "disabled"
-    assert (await x.show()).program_check.intervention is None
+    assert (await x.show()).program_check.interventions == []
     grants = (x.grant.model_copy(update={"action": "reopen"}),)
     x.auth.workbench_program_interventions = grants
     page = await x.show()
-    assert page.program_check.intervention.owner_disabled is owner_disabled
+    assert page.program_check.interventions[0].owner_disabled is owner_disabled
     cmd = command(page)
     assert cmd.action == "reopen"
     x.offered.return_value = False

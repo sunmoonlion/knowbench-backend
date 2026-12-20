@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import text
 from test_environment_checks_db import run
+from test_environment_restrictions_db import restrict
 from test_environment_review_db import claim, decide, prepare, read
 from test_formal_execution_db import approve, settle, status
 from test_formal_script_execution_db import (
@@ -23,6 +24,7 @@ from test_workbench_ledger_db import db as db
 
 from app.application.dto import environment_review as dto
 from app.application.workbench import program_environment_requests as env
+from app.application.workbench import program_interventions
 from app.application.workbench.environment_checks import reconcile
 from app.application.workbench.source_tasks import drive_script, preview
 from app.domain.workbench.capabilities import CapabilityError, digest
@@ -252,4 +254,23 @@ async def test_real_container_selected_revision(db, monkeypatch):
         revoked = await issue_programs.check_reported_program(session, report)
         assert revoked and revoked.access == "environment"
         assert revoked.receipt == observed.receipt
+    await restrict(db, image, 0, 1)
+    async with db() as session:
+        current = await issue_programs.check_reported_program(session, report)
+        assert current and current.access == "environment_suspended"
+        shown = SimpleNamespace(fingerprint=image.fingerprint(), versions=1)
+        assert (
+            await program_interventions._check_bindings(
+                WorkbenchRepository(session), observed, shown
+            )
+            == image
+        )
+    await restrict(db, image, 1, 1)
+    async with db() as session:
+        after = await issue_programs.check_reported_program(session, report)
+        assert (
+            after
+            and after.access == "environment"
+            and after.receipt == observed.receipt
+        )
     assert len(set(executor.calls)) == len(executor.calls) == 3

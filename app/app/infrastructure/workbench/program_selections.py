@@ -5,8 +5,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
 
-_EVIDENCE = """
-    SELECT r.id AS request_id, r.revision, r.state, r.environment,
+ACCEPTED_EVIDENCE = """
+    SELECT r.owner_actor_id, r.source_id, r.id AS request_id, r.revision, r.state, r.environment,
            d.revision AS verified_revision, c.image, p.base_revision,
            p.requirements, p.requirements_digest, x.version AS selected_version, x.fingerprint,
            s.version AS original_version, s.digest AS original_digest
@@ -23,7 +23,6 @@ _EVIDENCE = """
     LEFT JOIN workbench_program_environment_selections x ON x.request_id=r.id
         AND x.request_revision=d.revision AND x.owner_actor_id=r.owner_actor_id
         AND x.source_id=r.source_id
-    WHERE r.owner_actor_id=:owner AND r.source_id=:source
 """
 
 
@@ -36,7 +35,11 @@ class ProgramSelections:
         clause = "x.version=:version" if selected else "r.source_version=:version"
         if lock and not selected:
             clause += " AND s.disabled_at IS NULL AND s.withdrawn_at IS NULL"
-        sql = _EVIDENCE + " AND " + clause
+        sql = (
+            ACCEPTED_EVIDENCE
+            + " WHERE r.owner_actor_id=:owner AND r.source_id=:source AND "
+            + clause
+        )
         if lock:
             sql += " FOR SHARE OF r, s"
         return (

@@ -1,4 +1,4 @@
-"""A platform decision belongs to one assigned incident and one immutable version."""
+"""A platform decision belongs to one assigned incident and one authorized target."""
 
 from datetime import UTC, datetime
 from uuid import uuid4
@@ -56,11 +56,14 @@ async def _saved(db, staff, issue, operation, proof=None):
         (
             await db.execute(
                 text("""
-        SELECT i.issue_id,i.assignment_id,i.call_id,c.version,c.revision,c.action,
-               c.command_digest,c.remains_disabled,c.changed_at
+        SELECT i.issue_id,i.assignment_id,i.call_id,coalesce(c.version,e.reported_version) AS version,
+               coalesce(c.revision,e.revision) AS revision,coalesce(c.action,e.action) AS action,
+               coalesce(c.command_digest,e.command_digest) AS command_digest,c.remains_disabled,
+               coalesce(c.changed_at,e.changed_at) AS changed_at
         FROM workbench_program_interventions i
-        JOIN workbench_program_changes c
+        LEFT JOIN workbench_program_changes c
           ON c.owner_actor_id=i.owner_actor_id AND c.operation_id=i.notice_id
+        LEFT JOIN workbench_environment_restrictions e ON e.id=i.restriction_id
         WHERE i.actor_id=:actor AND i.operation_id=:op
     """),
                 dict(actor=actor, op=operation),
@@ -89,7 +92,7 @@ async def _saved(db, staff, issue, operation, proof=None):
         action=row.action,
         changed_at=row.changed_at,
         state="disabled"
-        if row.remains_disabled or row.action == "suspend"
+        if row.remains_disabled or row.action in ("suspend", "suspend_environment")
         else "active",
     )
 
@@ -116,6 +119,7 @@ async def _review(db, repo, staff, issue, cmd, *, lock):
             _assigned(issue, staff),
             issue,
             reported,
+            environment=cmd.action in ("suspend_environment", "reopen_environment"),
             lock=lock,
         )
         current = policy.confirm(current, issue, reported, cmd)
@@ -135,7 +139,7 @@ async def decide(db, staff, key, cmd: InterventionCommand, *, recheck):
     # Only reopening consults the provider. Never hold a DB lock during I/O,
     # and do not ask about current supply on a retry of an existing decision.
     offered = None
-    if cmd.action == "reopen":
+    if cmd.action in ("reopen", "reopen_environment"):
         async with db.begin():
             issue = await _current(db, staff, first)
             saved = await _saved(db, staff, issue, cmd.operation_id, proof)
@@ -158,27 +162,32 @@ async def decide(db, staff, key, cmd: InterventionCommand, *, recheck):
             raise ConcurrencyConflictError(code="program_recheck_required")
         # The owner can acknowledge their notice without obtaining the
         # operator's receipt number, identity or internal explanation.
-        notice = uuid4()
-        change = PlatformChange(
-            **reported.target.model_dump(),
-            revision=cmd.revision,
-            operation_id=notice,
-            action=cmd.action,
-            impact_digest=cmd.preview,
-        )
-        await repo.change_program(
-            issue.owner_id,
-            change,
-            proof,
-            current.preview.impact,
-            image.fingerprint() if image else None,
-        )
+        restriction = notice = None
+        if cmd.action in ("suspend_environment", "reopen_environment"):
+            restriction = uuid4()
+            await repo.restrict_environment(restriction, cmd, proof, current.preview)
+        else:
+            notice = uuid4()
+            change = PlatformChange(
+                **reported.target.model_dump(),
+                revision=cmd.revision,
+                operation_id=notice,
+                action=cmd.action,
+                impact_digest=cmd.preview,
+            )
+            await repo.change_program(
+                issue.owner_id,
+                change,
+                proof,
+                current.preview.impact,
+                image.fingerprint() if image else None,
+            )
         await db.execute(
             text("""
             INSERT INTO workbench_program_interventions(
-                actor_id,operation_id,owner_actor_id,notice_id,issue_id,issue_revision,
+                actor_id,operation_id,owner_actor_id,notice_id,restriction_id,issue_id,issue_revision,
                 assignment_id,call_id,check_id,role,policy,grant_digest,reason)
-            VALUES(:actor,:op,:owner,:notice,:issue,:revision,:assignment,:call,
+            VALUES(:actor,:op,:owner,:notice,:restriction,:issue,:revision,:assignment,:call,
                    :check,:role,:policy,:grant,:reason)
         """),
             dict(
@@ -186,6 +195,7 @@ async def decide(db, staff, key, cmd: InterventionCommand, *, recheck):
                 op=cmd.operation_id,
                 owner=issue.owner_id,
                 notice=notice,
+                restriction=restriction,
                 issue=issue.id,
                 revision=issue.revision,
                 assignment=issue.assignment_id,

@@ -190,6 +190,7 @@ class EnvironmentChoice(Strict):
     ]
     selected_version: int | None
     available: bool
+    suspended: bool
 
 
 class ProgramEnvironmentStatus(Strict):
