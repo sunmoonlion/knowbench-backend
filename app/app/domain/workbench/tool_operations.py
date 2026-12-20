@@ -120,6 +120,17 @@ class McpOperation(BaseModel):
             else None
         )
 
+    def resource_terms(self):
+        """Only reviewed argument roles, never account values or operator limits."""
+        return {
+            "resource_fields": [
+                {"role": r.resource_role, "path": list(r.argument_path)}
+                for r in self.resources
+            ],
+            "attachment_field": self.inline_attachments_field,
+            **self.lookup_terms(),
+        }
+
     def lookup_terms(self):
         if self.browser:
             return {"browser": self.browser.preview()}

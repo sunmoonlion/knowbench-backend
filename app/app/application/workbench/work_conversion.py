@@ -91,13 +91,13 @@ class WorkConversion:
                 raise ConversationChangeRefused(
                     "check the current capabilities before switching"
                 )
-            tools = {t["key"]: t for t in view["available_tools"]}
+            tools = {
+                t["key"]: f"{a['connection_name']} · {a['account_label']} · {t['name']}"
+                for a in view["operation_accounts"]
+                for t in a["tools"]
+            }
             skills = {s["id"]: s for s in view["available_skills"]}
-            for key in view["tools"]:
-                tool = tools[key]
-                names.append(
-                    f"{tool['connection_name']} · {tool['account_label']} · {tool['name']}"
-                )
+            names.extend(tools[key] for key in view["tools"])
             names.extend(skills[key]["name"] for key in view["skills"])
             names.extend(
                 f"{m['method_id']} v{m['version']}" for m in view["formal_methods"]

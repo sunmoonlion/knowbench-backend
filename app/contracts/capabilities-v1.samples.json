@@ -138,35 +138,54 @@
     "applied_revision": null,
     "preparation": "not_prepared",
     "issues": [],
-    "available_tools": [
+    "tool_limit": 50,
+    "operation_accounts": [
       {
-        "name": "send",
-        "description": "Send one notice",
-        "inputSchema": {
-          "type": "object",
-          "properties": {
-            "to": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "to"
-          ],
-          "additionalProperties": false
-        },
-        "outputSchema": {
-          "type": "object",
-          "properties": {
-            "receipt": {
-              "type": "string"
-            }
-          }
-        },
-        "key": "c_11111111111141118111111111111111_27ce1d1bf4270020",
         "connection_id": "11111111-1111-4111-8111-111111111111",
+        "revision": 1,
         "connection_name": "Office mail",
         "account_label": "office@example.test",
-        "status": "active"
+        "url": "https://tools.example.test/mcp",
+        "listing": null,
+        "tools": [
+          {
+            "resource_fields": [
+              {
+                "role": "recipient",
+                "path": [
+                  "to"
+                ]
+              }
+            ],
+            "attachment_field": null,
+            "descriptor_digest": "a4b4973975cd8f73a7bfc396672b6c3506fe5a69c2fcf15aca80cf9a131ea778",
+            "effect": "send",
+            "eligibility": "active",
+            "name": "send",
+            "description": "Send one notice",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "to": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "to"
+              ],
+              "additionalProperties": false
+            },
+            "outputSchema": {
+              "type": "object",
+              "properties": {
+                "receipt": {
+                  "type": "string"
+                }
+              }
+            },
+            "key": "c_11111111111141118111111111111111_27ce1d1bf4270020"
+          }
+        ]
       }
     ],
     "available_skills": [
@@ -1268,38 +1287,57 @@
     "applied_revision": null,
     "preparation": "not_prepared",
     "issues": [],
-    "available_tools": [
+    "tool_limit": 50,
+    "operation_accounts": [
       {
-        "name": "send",
-        "description": "Send one notice",
-        "inputSchema": {
-          "type": "object",
-          "properties": {
-            "to": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "to"
-          ],
-          "additionalProperties": false
-        },
-        "outputSchema": {
-          "type": "object",
-          "properties": {
-            "receipt": {
-              "type": "string"
-            }
-          }
-        },
-        "label": null,
-        "browser": null,
-        "local": null,
-        "key": "c_11111111111141118111111111111111_27ce1d1bf4270020",
         "connection_id": "11111111-1111-4111-8111-111111111111",
+        "revision": 1,
         "connection_name": "Office mail",
         "account_label": "office@example.test",
-        "status": "active"
+        "url": "https://tools.example.test/mcp",
+        "listing": null,
+        "tools": [
+          {
+            "resource_fields": [
+              {
+                "role": "recipient",
+                "path": [
+                  "to"
+                ]
+              }
+            ],
+            "attachment_field": null,
+            "browser": null,
+            "local": null,
+            "descriptor_digest": "a4b4973975cd8f73a7bfc396672b6c3506fe5a69c2fcf15aca80cf9a131ea778",
+            "label": null,
+            "effect": "send",
+            "eligibility": "active",
+            "name": "send",
+            "description": "Send one notice",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "to": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "to"
+              ],
+              "additionalProperties": false
+            },
+            "outputSchema": {
+              "type": "object",
+              "properties": {
+                "receipt": {
+                  "type": "string"
+                }
+              }
+            },
+            "key": "c_11111111111141118111111111111111_27ce1d1bf4270020"
+          }
+        ]
       }
     ],
     "available_skills": [
@@ -1641,38 +1679,57 @@
     "applied_revision": null,
     "preparation": "not_prepared",
     "issues": [],
-    "available_tools": [
+    "tool_limit": 50,
+    "operation_accounts": [
       {
-        "name": "send",
-        "description": "Send one notice",
-        "inputSchema": {
-          "type": "object",
-          "properties": {
-            "to": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "to"
-          ],
-          "additionalProperties": false
-        },
-        "outputSchema": {
-          "type": "object",
-          "properties": {
-            "receipt": {
-              "type": "string"
-            }
-          }
-        },
-        "label": null,
-        "browser": null,
-        "local": null,
-        "key": "c_11111111111141118111111111111111_27ce1d1bf4270020",
         "connection_id": "11111111-1111-4111-8111-111111111111",
+        "revision": 1,
         "connection_name": "Office mail",
         "account_label": "office@example.test",
-        "status": "active"
+        "url": "https://tools.example.test/mcp",
+        "listing": null,
+        "tools": [
+          {
+            "resource_fields": [
+              {
+                "role": "recipient",
+                "path": [
+                  "to"
+                ]
+              }
+            ],
+            "attachment_field": null,
+            "browser": null,
+            "local": null,
+            "descriptor_digest": "a4b4973975cd8f73a7bfc396672b6c3506fe5a69c2fcf15aca80cf9a131ea778",
+            "label": null,
+            "effect": "send",
+            "eligibility": "active",
+            "name": "send",
+            "description": "Send one notice",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "to": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "to"
+              ],
+              "additionalProperties": false
+            },
+            "outputSchema": {
+              "type": "object",
+              "properties": {
+                "receipt": {
+                  "type": "string"
+                }
+              }
+            },
+            "key": "c_11111111111141118111111111111111_27ce1d1bf4270020"
+          }
+        ]
       }
     ],
     "available_skills": [

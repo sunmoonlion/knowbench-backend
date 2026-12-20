@@ -7,7 +7,7 @@ from uuid import UUID
 
 from pydantic import Field, model_validator
 
-from app.domain.workbench.capabilities import Strict
+from app.domain.workbench.capabilities import SESSION_TOOL_LIMIT, Strict
 from app.domain.workbench.capability_contract import BrowserScope, LocalScope
 from app.domain.workbench.turn_budget import TurnBudget
 
@@ -274,7 +274,7 @@ def append_operation(detail, choice, asset):
                         "Check other changed operations on this account first"
                     )
     if choice.key not in tools:
-        if len(tools) >= 50:
+        if len(tools) >= SESSION_TOOL_LIMIT:
             raise StaleStateVersion("Review the selection before adding an operation")
         tools.append(choice.key)
     bindings[uid] = choice.revision

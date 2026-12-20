@@ -12,7 +12,11 @@ from app.domain.workbench.connection_oauth import AuthorizationTerms
 from app.domain.workbench.formal_method_admission_generated import FormalMethodSource
 from app.domain.workbench.formal_method_generated import MethodRef
 from app.domain.workbench.link_operations import LocalEvent, Reason, Status
-from app.domain.workbench.mcp_refresh import AffectedSession, RefreshReceipt
+from app.domain.workbench.mcp_refresh import (
+    AffectedSession,
+    RefreshReceipt,
+    RefreshStatus,
+)
 from app.domain.workbench.method_capabilities import (
     AccessRequirement,
     MethodCapabilities,
@@ -205,28 +209,31 @@ class OperationResourceField(Strict):
     path: list[str]
 
 
-class DependencyOption(Strict):
-    effect: Literal["read", "write", "send"]
-    argument_fields: list[str]
-    open_arguments: bool
+class OperationTerms(Strict):
     resource_fields: list[OperationResourceField]
     attachment_field: str | None
     browser: BrowserScope | None = None
     local: LocalScope | None = None
     descriptor_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class DependencyOption(OperationTerms):
+    effect: Literal["read", "write", "send"]
+    argument_fields: list[str]
+    open_arguments: bool
     url: str
     name: str
     service: str
 
 
-class OperationEvidence(Strict):
-    has_wording_turn: bool = False
+class OperationReview(OperationTerms):
     label: Label | None = None
-    browser: BrowserScope | None = None
-    local: LocalScope | None = None
-    descriptor_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
     effect: Literal["read", "write", "send"] | None
     eligibility: Literal["active", "inactive", "unverified", "held"]
+
+
+class OperationEvidence(OperationReview):
+    has_wording_turn: bool = False
 
 
 class InstallationView(Strict):
@@ -245,15 +252,18 @@ class InstallationView(Strict):
     script_execution_enabled: bool
 
 
-class AvailableTool(Tool):
-    label: Label | None = None
-    browser: BrowserScope | None = None
-    local: LocalScope | None = None
-    key: str
+class AvailableTool(RegisteredTool, OperationReview):
+    pass
+
+
+class OperationAccount(Strict):
     connection_id: UUID
+    revision: int
     connection_name: str
     account_label: str
-    status: str
+    url: str
+    listing: RefreshStatus | None
+    tools: list[AvailableTool]
 
 
 class Issue(Strict):
@@ -291,7 +301,8 @@ class Selection(Strict):
     applied_revision: int | None
     preparation: str
     issues: list[Issue]
-    available_tools: list[AvailableTool]
+    tool_limit: int = Field(gt=0)
+    operation_accounts: list[OperationAccount]
     available_skills: list[Asset]
 
 

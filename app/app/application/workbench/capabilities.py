@@ -39,11 +39,13 @@ from app.application.workbench.task_output_reader import TOOL as TASK_OUTPUT_TOO
 from app.application.workbench.tool_invocation import verify_tool_invocation
 from app.application.workbench.tool_registry import (
     mcp_catalog,
+    operation_accounts,
     operation_evidence,
     registered_call,
 )
 from app.domain.workbench.call_approval import action_digest, read_offer, scoped_result
 from app.domain.workbench.capabilities import (
+    SESSION_TOOL_LIMIT,
     CapabilityError,
     CapabilityOutcomeUnknown,
     digest,
@@ -605,13 +607,11 @@ class Capabilities:
         by_tool = reviewed.by_tool
         by_id = {a["id"]: a for a in assets}
         labels = await account_labels(self.repo, owner, assets)
-        lookup_terms = {}
         for key, (asset, tool) in by_tool.items():
             policy = reviewed.policies.get(key)
             if policy is None:
                 continue
             try:
-                lookup_terms[key] = policy.lookup_terms()
                 if scope and matches_tool(scope["requirements"], asset, tool):
                     grant = declared_access(scope, policy)
                     if (
@@ -732,22 +732,14 @@ class Capabilities:
             if scope
             and (runtime.get("method") or {}).get("context") != scope["context"]
             else runtime.get("status", "not_prepared"),
-            "available_tools": [
-                {
-                    "key": key,
-                    "connection_id": a["id"],
-                    "connection_name": a["name"],
-                    "account_label": a["detail"]["account_label"],
-                    **lookup_terms.get(key, {}),
-                    **({"label": labels[key]} if key in labels else {}),
-                    "status": "operation_unavailable"
-                    if a["status"] == "active" and key not in reviewed.policies
-                    else a["status"],
-                    **t,
-                }
-                for key, (a, t) in by_tool.items()
-                if not scope or matches_tool(scope["requirements"], a, t)
-            ],
+            "tool_limit": SESSION_TOOL_LIMIT,
+            "operation_accounts": operation_accounts(
+                self.operations,
+                assets,
+                reviewed.policies,
+                labels,
+                scope["requirements"] if scope else None,
+            ),
             "available_skills": [
                 reviewed.public_asset(
                     a,

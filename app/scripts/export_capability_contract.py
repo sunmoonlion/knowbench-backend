@@ -13,6 +13,7 @@ b = Path(__file__).resolve().parents[1]
 f = args.consumer
 sys.path.insert(0, str(b))
 from app.domain.workbench.capabilities import (  # noqa: E402
+    SESSION_TOOL_LIMIT,
     SelectionPut,
     digest,
     tool_key,
@@ -184,14 +185,26 @@ selection = {
     "applied_revision": None,
     "preparation": "not_prepared",
     "issues": [],
-    "available_tools": [
+    "tool_limit": SESSION_TOOL_LIMIT,
+    "operation_accounts": [
         {
-            **tool,
-            "key": key,
             "connection_id": ID,
-            "connection_name": "Office mail",
-            "account_label": "office@example.test",
-            "status": "active",
+            "revision": 1,
+            "connection_name": asset["name"],
+            "account_label": asset["detail"]["account_label"],
+            "url": asset["detail"]["url"],
+            "listing": None,
+            "tools": [
+                {
+                    **tool,
+                    "key": key,
+                    "effect": "send",
+                    "eligibility": "active",
+                    "resource_fields": [{"role": "recipient", "path": ["to"]}],
+                    "attachment_field": None,
+                    "descriptor_digest": digest(tool),
+                }
+            ],
         }
     ],
     "available_skills": [skill],

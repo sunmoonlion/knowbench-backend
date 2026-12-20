@@ -1116,7 +1116,7 @@ async def test_closed_a2a_rejects_new_and_queued_actions(db, monkeypatch):
         ]
         assert not svc.formal_sources._sources(asset, "author", now=p.now)
         selected = await svc.selection(OWNER, sid)
-        assert not selected["available_tools"]
+        assert not selected["operation_accounts"]
         for name, tool in A2A_TOOLS.items():
             key = tool_key(asset["id"], name)
             with pytest.raises(CapabilityError):

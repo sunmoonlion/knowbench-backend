@@ -23,12 +23,15 @@ class OperationChange(Strict):
     current: str | None
 
 
+RefreshStatus = Literal["fetching", "incomplete", "complete", "unknown", "stale"]
+
+
 class RefreshReceipt(Strict):
     connection_id: UUID
     discovery_id: UUID
     revision: int
     publication_revision: int | None
-    status: Literal["fetching", "incomplete", "complete", "unknown", "stale"]
+    status: RefreshStatus
     last_checked_at: datetime | None
     finished_at: datetime | None
     changes: list[OperationChange]

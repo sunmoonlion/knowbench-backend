@@ -6,6 +6,7 @@ from uuid import UUID
 from pydantic import Field, model_validator
 
 from app.domain.workbench.capabilities import (
+    SESSION_TOOL_LIMIT,
     CapabilityError,
     Strict,
     digest,
@@ -18,7 +19,6 @@ from app.domain.workbench.tool_registry import (
     operation_held,
 )
 
-LIMIT = 50
 Mode = Literal["chat", "work"]
 Key = Annotated[str, Field(pattern=r"^c_[a-f0-9]{32}_[a-f0-9]{16}$")]
 Digest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
@@ -29,8 +29,8 @@ class DefaultChange(Strict):
     revision: int = Field(ge=0, strict=True)
     asset_revision: int = Field(ge=1, strict=True)
     basis: Digest
-    chat: list[Key] = Field(max_length=LIMIT)
-    work: list[Key] = Field(max_length=LIMIT)
+    chat: list[Key] = Field(max_length=SESSION_TOOL_LIMIT)
+    work: list[Key] = Field(max_length=SESSION_TOOL_LIMIT)
 
     @model_validator(mode="after")
     def distinct(self):
@@ -49,7 +49,7 @@ class DefaultOption(Strict):
 class ModeChoices(Strict):
     selected: list[Key]
     unavailable: list[str]
-    remaining: int = Field(ge=0, le=LIMIT)
+    remaining: int = Field(ge=0, le=SESSION_TOOL_LIMIT)
 
 
 class OperationDefaults(Strict):
@@ -139,7 +139,9 @@ def present(catalog, asset, records):
         )
         valid, missing = valid_choices(selected.get("choices", {}), entries, mode)
         modes[mode] = ModeChoices(
-            selected=valid, unavailable=missing, remaining=max(0, LIMIT - other)
+            selected=valid,
+            unavailable=missing,
+            remaining=max(0, SESSION_TOOL_LIMIT - other),
         )
     return OperationDefaults(
         connection_id=UUID(str(asset["id"])),
@@ -177,6 +179,6 @@ def initial_operations(catalog, assets, records, mode):
         if asset and allowed:
             bindings[key] = asset["revision"]
             tools.extend(allowed)
-    if len(tools) > LIMIT:
+    if len(tools) > SESSION_TOOL_LIMIT:
         return [], {}, [{"ref": "tools", "code": "default_limit"}]
     return tools, bindings, issues

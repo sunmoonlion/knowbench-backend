@@ -12078,26 +12078,6 @@
       "DependencyOption": {
         "additionalProperties": false,
         "properties": {
-          "effect": {
-            "enum": [
-              "read",
-              "write",
-              "send"
-            ],
-            "title": "Effect",
-            "type": "string"
-          },
-          "argument_fields": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Argument Fields",
-            "type": "array"
-          },
-          "open_arguments": {
-            "title": "Open Arguments",
-            "type": "boolean"
-          },
           "resource_fields": {
             "items": {
               "$ref": "#/$defs/OperationResourceField"
@@ -12143,6 +12123,26 @@
             "title": "Descriptor Digest",
             "type": "string"
           },
+          "effect": {
+            "enum": [
+              "read",
+              "write",
+              "send"
+            ],
+            "title": "Effect",
+            "type": "string"
+          },
+          "argument_fields": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Argument Fields",
+            "type": "array"
+          },
+          "open_arguments": {
+            "title": "Open Arguments",
+            "type": "boolean"
+          },
           "url": {
             "title": "Url",
             "type": "string"
@@ -12157,12 +12157,12 @@
           }
         },
         "required": [
-          "effect",
-          "argument_fields",
-          "open_arguments",
           "resource_fields",
           "attachment_field",
           "descriptor_digest",
+          "effect",
+          "argument_fields",
+          "open_arguments",
           "url",
           "name",
           "service"
@@ -12784,21 +12784,23 @@
       "OperationEvidence": {
         "additionalProperties": false,
         "properties": {
-          "has_wording_turn": {
-            "default": false,
-            "title": "Has Wording Turn",
-            "type": "boolean"
+          "resource_fields": {
+            "items": {
+              "$ref": "#/$defs/OperationResourceField"
+            },
+            "title": "Resource Fields",
+            "type": "array"
           },
-          "label": {
+          "attachment_field": {
             "anyOf": [
               {
-                "$ref": "#/$defs/Label"
+                "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "default": null
+            "title": "Attachment Field"
           },
           "browser": {
             "anyOf": [
@@ -12827,6 +12829,17 @@
             "title": "Descriptor Digest",
             "type": "string"
           },
+          "label": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Label"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "effect": {
             "anyOf": [
               {
@@ -12852,9 +12865,16 @@
             ],
             "title": "Eligibility",
             "type": "string"
+          },
+          "has_wording_turn": {
+            "default": false,
+            "title": "Has Wording Turn",
+            "type": "boolean"
           }
         },
         "required": [
+          "resource_fields",
+          "attachment_field",
           "descriptor_digest",
           "effect",
           "eligibility"
@@ -14540,6 +14560,88 @@
       "AvailableTool": {
         "additionalProperties": false,
         "properties": {
+          "resource_fields": {
+            "items": {
+              "$ref": "#/$defs/OperationResourceField"
+            },
+            "title": "Resource Fields",
+            "type": "array"
+          },
+          "attachment_field": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attachment Field"
+          },
+          "browser": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BrowserScope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "local": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LocalScope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "descriptor_digest": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Descriptor Digest",
+            "type": "string"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Label"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "effect": {
+            "anyOf": [
+              {
+                "enum": [
+                  "read",
+                  "write",
+                  "send"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effect"
+          },
+          "eligibility": {
+            "enum": [
+              "active",
+              "inactive",
+              "unverified",
+              "held"
+            ],
+            "title": "Eligibility",
+            "type": "string"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -14566,70 +14668,21 @@
             "default": null,
             "title": "Outputschema"
           },
-          "label": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/Label"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
-          },
-          "browser": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/BrowserScope"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
-          },
-          "local": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/LocalScope"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
-          },
           "key": {
             "title": "Key",
-            "type": "string"
-          },
-          "connection_id": {
-            "format": "uuid",
-            "title": "Connection Id",
-            "type": "string"
-          },
-          "connection_name": {
-            "title": "Connection Name",
-            "type": "string"
-          },
-          "account_label": {
-            "title": "Account Label",
-            "type": "string"
-          },
-          "status": {
-            "title": "Status",
             "type": "string"
           }
         },
         "required": [
+          "resource_fields",
+          "attachment_field",
+          "descriptor_digest",
+          "effect",
+          "eligibility",
           "name",
           "description",
           "inputSchema",
-          "key",
-          "connection_id",
-          "connection_name",
-          "account_label",
-          "status"
+          "key"
         ],
         "title": "AvailableTool",
         "type": "object"
@@ -15578,6 +15631,90 @@
         "title": "OAuthAccount",
         "type": "object"
       },
+      "OperationAccount": {
+        "additionalProperties": false,
+        "properties": {
+          "connection_id": {
+            "format": "uuid",
+            "title": "Connection Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "connection_name": {
+            "title": "Connection Name",
+            "type": "string"
+          },
+          "account_label": {
+            "title": "Account Label",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "listing": {
+            "anyOf": [
+              {
+                "enum": [
+                  "fetching",
+                  "incomplete",
+                  "complete",
+                  "unknown",
+                  "stale"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Listing"
+          },
+          "tools": {
+            "items": {
+              "$ref": "#/$defs/AvailableTool"
+            },
+            "title": "Tools",
+            "type": "array"
+          }
+        },
+        "required": [
+          "connection_id",
+          "revision",
+          "connection_name",
+          "account_label",
+          "url",
+          "listing",
+          "tools"
+        ],
+        "title": "OperationAccount",
+        "type": "object"
+      },
+      "OperationResourceField": {
+        "additionalProperties": false,
+        "properties": {
+          "role": {
+            "title": "Role",
+            "type": "string"
+          },
+          "path": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Path",
+            "type": "array"
+          }
+        },
+        "required": [
+          "role",
+          "path"
+        ],
+        "title": "OperationResourceField",
+        "type": "object"
+      },
       "PairedTarget": {
         "additionalProperties": false,
         "properties": {
@@ -16251,11 +16388,16 @@
         "title": "Issues",
         "type": "array"
       },
-      "available_tools": {
+      "tool_limit": {
+        "exclusiveMinimum": 0,
+        "title": "Tool Limit",
+        "type": "integer"
+      },
+      "operation_accounts": {
         "items": {
-          "$ref": "#/$defs/AvailableTool"
+          "$ref": "#/$defs/OperationAccount"
         },
-        "title": "Available Tools",
+        "title": "Operation Accounts",
         "type": "array"
       },
       "available_skills": {
@@ -16279,7 +16421,8 @@
       "applied_revision",
       "preparation",
       "issues",
-      "available_tools",
+      "tool_limit",
+      "operation_accounts",
       "available_skills"
     ],
     "title": "Selection",

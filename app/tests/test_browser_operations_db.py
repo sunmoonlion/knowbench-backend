@@ -338,7 +338,12 @@ async def test_owner_approval_and_no_replay_after_dispatch(db, monkeypatch, mode
         assert not options(svc.operations, installed)[key]["pin"]
         selected = await svc.selection(OWNER, sid)
         assert (
-            next(t for t in selected["available_tools"] if t["key"] == key)["browser"]
+            next(
+                t
+                for a in selected["operation_accounts"]
+                for t in a["tools"]
+                if t["key"] == key
+            )["browser"]
             == WEB.preview()
         )
         await svc.save_selection(

@@ -130,9 +130,12 @@ def skill_snapshot(asset):
     }
 
 
+SESSION_TOOL_LIMIT = 50
+
+
 class SelectionPut(Strict):
     revision: int = Field(ge=0)
-    tools: list[str] = Field(default_factory=list, max_length=50)
+    tools: list[str] = Field(default_factory=list, max_length=SESSION_TOOL_LIMIT)
     skill_revisions: dict[UUID, int] = Field(default_factory=dict, max_length=100)
     formal_methods: tuple[MethodRef, ...] = Field(default=(), max_length=20)
     purpose: str = Field(default="", max_length=1000)

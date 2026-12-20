@@ -44,7 +44,8 @@ async def test_unreviewed_tool_is_retained_but_cannot_be_exposed_or_selected(db)
         selection = await svc.selection(OWNER, sid)
         assert selection["tools"] == [key]
         assert {"ref": key, "code": "operation_unavailable"} in selection["issues"]
-        assert selection["available_tools"][0]["status"] == "operation_unavailable"
+        tool = selection["operation_accounts"][0]["tools"][0]
+        assert tool["effect"] is None and tool["eligibility"] == "unverified"
         assert (await svc.repo.capability_assets(OWNER))[0]["id"] == asset["id"]
         with pytest.raises(CapabilityError, match="reviewed"):
             await svc.save_selection(

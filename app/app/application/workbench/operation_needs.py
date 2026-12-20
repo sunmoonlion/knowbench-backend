@@ -1,7 +1,7 @@
 """A verified model request may open a card. Only its owner may select and continue."""
 
 from app.application.workbench.gateway_helpers import check_output
-from app.domain.workbench.capabilities import digest
+from app.domain.workbench.capabilities import SESSION_TOOL_LIMIT, digest
 from app.domain.workbench.errors import (
     Forbidden,
     IdempotencyConflict,
@@ -205,9 +205,9 @@ async def _view(svc, session, row):
             status, reason = "blocked", "runtime"
         elif row.state == "open":
             options, reason, _ = await matches(svc, row, selected)
-            if len(selected["detail"].get("tools", [])) >= 50 and not any(
-                o.selected for o in options
-            ):
+            if len(
+                selected["detail"].get("tools", [])
+            ) >= SESSION_TOOL_LIMIT and not any(o.selected for o in options):
                 options, reason = [], "capacity"
     elif row.state == "queued":
         from app.application.workbench.session_service import SessionService

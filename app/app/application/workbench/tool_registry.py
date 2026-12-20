@@ -2,7 +2,9 @@
 
 from app.domain.workbench.capabilities import (
     CapabilityError,
+    external_account,
     require_open_protocol,
+    tool_key,
 )
 from app.domain.workbench.native_functions import BINDINGS, native_registration
 from app.domain.workbench.skill_execution import script_tool
@@ -34,34 +36,86 @@ def mcp_catalog(url: str, tools: list[dict], *, protocol="mcp") -> ToolRegistry:
     return ToolRegistry.snapshot(protocol, url, tools)
 
 
-def operation_evidence(catalog, asset, original):
-    """Only an exact platform policy match can describe an operation's effect."""
-    if not asset or asset["kind"] != "connection":
-        return {}
-    evidence = {}
-    for tool in asset["detail"]["tools"]:
+def _review(catalog, asset, tool, policies=None):
+    """Explain the stored descriptor even when the account or action is on hold."""
+    key = tool_key(asset["id"], tool["name"])
+    policy = policies.get(key) if policies is not None else None
+    if policy:
+        digest = policy.descriptor_digest
+    else:
         reg = ToolRegistration.discover(
             connection_source(asset), asset["detail"]["url"], tool
         )
+        digest = reg.descriptor_digest
         try:
             policy = catalog.require(reg)
-            effect = policy.effect
+            policy.require_location(asset["detail"])
         except CapabilityError:
-            effect = None
             policy = None
-        evidence[tool["key"]] = {
-            "descriptor_digest": reg.descriptor_digest,
-            "effect": effect,
-            **(policy.lookup_terms() if policy else {}),
-            "eligibility": "inactive"
-            if asset["status"] != "active"
-            else "held"
-            if operation_held(original, tool["name"])
-            else "active"
-            if effect
-            else "unverified",
-        }
-    return evidence
+    return {
+        "descriptor_digest": digest,
+        "effect": policy.effect if policy else None,
+        **(
+            policy.resource_terms()
+            if policy
+            else {"resource_fields": [], "attachment_field": None}
+        ),
+        "eligibility": "inactive"
+        if asset["status"] != "active"
+        else "held"
+        if operation_held(asset, tool["name"])
+        else "active"
+        if policy and (policies is None or key in policies)
+        else "unverified",
+    }
+
+
+def operation_evidence(catalog, asset, original):
+    if not asset or asset["kind"] != "connection":
+        return {}
+    return {
+        tool["key"]: _review(catalog, original, tool)
+        for tool in asset["detail"]["tools"]
+    }
+
+
+def operation_accounts(catalog, assets, policies, labels, requirements):
+    """Keep incomplete listings visible even for an account with no prior tools."""
+    from app.domain.workbench.method_capabilities import matches_tool
+
+    accounts = []
+    for asset in assets:
+        if asset["kind"] != "connection" or external_account(asset):
+            continue
+        detail = asset["detail"]
+        tools = []
+        for tool in detail.get("tools", []):
+            if requirements is not None and not matches_tool(requirements, asset, tool):
+                continue
+            key = tool_key(asset["id"], tool["name"])
+            tools.append(
+                {
+                    **tool,
+                    "key": key,
+                    "label": labels.get(key),
+                    **_review(catalog, asset, tool, policies),
+                }
+            )
+        listing = (asset.get("mcp_sync") or {}).get("status")
+        if not tools and (requirements is not None or listing in (None, "complete")):
+            continue
+        accounts.append(
+            {
+                "connection_id": asset["id"],
+                "revision": asset["revision"],
+                "connection_name": asset["name"],
+                "account_label": detail["account_label"],
+                "url": detail["url"],
+                "listing": listing,
+                "tools": tools,
+            }
+        )
+    return accounts
 
 
 def registered_call(asset: dict, spec: dict) -> ToolRegistration:

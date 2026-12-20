@@ -283,9 +283,12 @@ async def test_device_approval_controls_and_recovery(db, monkeypatch, mode):
         selected = await svc.selection(OWNER, sid)
         key = tool_key(installed["id"], policy.tool_name)
         assert (
-            next(t for t in selected["available_tools"] if t["key"] == key)["local"][
-                "location"
-            ]
+            next(
+                t
+                for a in selected["operation_accounts"]
+                for t in a["tools"]
+                if t["key"] == key
+            )["local"]["location"]
             == policy.location
         )
         await svc.save_selection(

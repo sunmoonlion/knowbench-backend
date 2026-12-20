@@ -86,12 +86,7 @@ def _operation_fields(policy: McpOperation, schema: dict) -> dict:
             or bool(schema.get("patternProperties"))
             or "$ref" in schema
         ),
-        "resource_fields": [
-            {"role": r.resource_role, "path": list(r.argument_path)}
-            for r in policy.resources
-        ],
-        "attachment_field": policy.inline_attachments_field,
-        **policy.lookup_terms(),
+        **policy.resource_terms(),
     }
 
 
