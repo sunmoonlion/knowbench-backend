@@ -68,6 +68,8 @@ class Grant(Strict):
 
 
 class GrantGap(Strict):
+    # Match a step by its original identity, even when two paths have the same title.
+    context: str | None = Field(default=None, exclude=True)
     name: str
     state: str
     task_id: UUID | None = None

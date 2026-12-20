@@ -82,6 +82,16 @@ async def test_one_authority_two_paths_and_reconfirmation_have_independent_recei
         now = await query(http, task_id=ctx.tid)
         assert len(now["gaps"]) == 1
         assert [p["state"] for p in now["items"][0]["paths"]] == ["active", "withdrawn"]
+        kept, removed = now["items"][0]["paths"]
+        active = await query(http, task_id=ctx.tid, term=kept["step"])
+        assert active["items"][0]["paths"] == [kept]
+        assert not active["gaps"]
+        inactive = await query(
+            http, task_id=ctx.tid, term=removed["step"], view="inactive"
+        )
+        assert inactive["items"][0]["paths"] == [removed]
+        assert len(inactive["gaps"]) == 1 and "context" not in inactive["gaps"][0]
+        assert not (await query(http, task_id=ctx.tid, term=removed["step"]))["matched"]
         second = await decide("grant", 1)
         assert second.operation_id != receipt.operation_id
         current = await query(http, task_id=ctx.tid)

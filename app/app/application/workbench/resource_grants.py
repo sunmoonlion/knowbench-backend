@@ -99,13 +99,14 @@ async def _qualifications(svc, owner, subject, now, assets):
             else "active"
             if row["kind"] == "script" and row["program_entry"]
             else "unavailable",
-            changed_at=row["withdrawn_at"] or row["registered_at"],
+            changed_at=row["withdrawn_at"] or row["control_changed_at"],
         )
         yield Grant(
             grant_id=uuid5(UUID(owner), f"source/{key}/{v}"),
             basis="registration",
             reference=str(key),
             revision=v,
+            decided_at=row["registered_at"],
             paths=[path],
         )
     licenses = svc.formal_sources.source_licenses
@@ -269,7 +270,11 @@ async def _task(svc, owner, task_id, assets, items, gaps):
             )
     for ctx, path in live.items():
         if not page.closed and not path.completed and path.status != "active":
-            gaps.append(GrantGap(name=path.title, state=path.status, task_id=task_id))
+            gaps.append(
+                GrantGap(
+                    name=path.title, state=path.status, task_id=task_id, context=ctx
+                )
+            )
         scope = scopes[ctx]
         if "execution" in scope:
             grant_id, revision = scope["execution"], scope["revision"]
@@ -480,21 +485,22 @@ def _read(svc, row, asset, decisions, now):
     )
 
 
-def _matches(item, filters):
-    if filters.task_id and item.task_id != filters.task_id:
-        return False
+def _matching_grant(item: Grant, filters) -> Grant | None:
     if (
-        filters.grant_id
+        filters.task_id
+        and item.task_id != filters.task_id
+        or filters.grant_id
         and item.grant_id != filters.grant_id
         or filters.basis
         and item.basis != filters.basis
     ):
-        return False
-    if filters.since and (not item.decided_at or item.decided_at < filters.since):
-        return False
-    if filters.until and (not item.decided_at or item.decided_at >= filters.until):
-        return False
+        return None
     term = filters.term.strip().casefold()
+    dated = filters.since or filters.until
+    if not (filters.asset_id or filters.version or term or dated):
+        return item
+    # Keep one decision, but scope its paths before deriving state, counts and pagination.
+    paths = []
     for path in item.paths:
         if (
             filters.asset_id
@@ -503,10 +509,17 @@ def _matches(item, filters):
             and path.version != filters.version
         ):
             continue
+        if dated and not any(
+            stamp
+            and (not filters.since or stamp >= filters.since)
+            and (not filters.until or stamp < filters.until)
+            for stamp in (item.decided_at, path.changed_at)
+        ):
+            continue
         if (
-            not term
-            or term
-            in " ".join(
+            term
+            and term
+            not in " ".join(
                 str(x)
                 for x in (
                     item.grant_id,
@@ -523,8 +536,12 @@ def _matches(item, filters):
                 if x
             ).casefold()
         ):
-            return True
-    return False
+            continue
+        paths.append(path)
+    if not paths:
+        return None
+    expiry = min((p.expires_at for p in paths if p.expires_at), default=item.expires_at)
+    return item.model_copy(update={"paths": paths, "expires_at": expiry})
 
 
 def _visible(item, view):
@@ -543,7 +560,7 @@ def _visible(item, view):
 
 
 def _page(owner, items, filters, gaps, now):
-    matches = [x for x in items if _matches(x, filters)]
+    matches = [grant for item in items if (grant := _matching_grant(item, filters))]
     unverified = sum(_visible(x, "unverified") for x in matches)
     rows = [x for x in matches if _visible(x, filters.view)]
     rows.sort(
@@ -560,7 +577,15 @@ def _page(owner, items, filters, gaps, now):
             str(owner),
             filters.model_dump(mode="json", exclude={"cursor"}),
             [
-                [str(g.grant_id), g.basis, g.revision, [p.state for p in g.paths]]
+                [
+                    str(g.grant_id),
+                    g.basis,
+                    g.revision,
+                    [
+                        [str(p.asset_id), p.context, p.entry, p.version, p.state]
+                        for p in g.paths
+                    ],
+                ]
                 for g in rows
             ],
         ]
@@ -593,7 +618,11 @@ def _page(owner, items, filters, gaps, now):
             g
             for g in gaps
             if any(
-                (g.task_id and g.task_id == r.task_id)
+                (
+                    g.task_id
+                    and g.task_id == r.task_id
+                    and (not g.context or any(p.context == g.context for p in r.paths))
+                )
                 or (g.asset_id and any(p.asset_id == g.asset_id for p in r.paths))
                 for r in matches
             )

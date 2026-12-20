@@ -1,5 +1,7 @@
 """Owner-scoped execution evidence. Counts, cursors and detail use the same eligible set."""
 
+from uuid import UUID
+
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -173,9 +175,20 @@ def _conditions(filters, args):
         terms.append("at<:until")
         args["until"] = filters.until
     if term := filters.term.strip():
-        terms.append("""(record_id::text=:term OR task_id::text=:term OR attempt_id::text=:term OR
-            strpos(lower(concat_ws(' ',name,action,purpose,account,step,method_id,profile_id,version)),lower(:term))>0)""")
-        args["term"] = term
+        try:
+            identifier = str(UUID(term))
+        except ValueError:
+            identifier = None
+        if identifier and identifier == term.lower():
+            # A copied identifier may also occur in another action's free-text description.
+            terms.append("""(:term IN (record_id::text, task_id::text, attempt_id::text,
+                       asset_id::text, method_id, profile_id))""")
+            args["term"] = identifier
+        else:
+            terms.append(
+                """strpos(lower(concat_ws(' ',name,action,purpose,account,step,method_id,profile_id,version)),lower(:term))>0"""
+            )
+            args["term"] = term
     return " AND ".join(terms) or "TRUE"
 
 
