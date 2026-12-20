@@ -139,6 +139,7 @@ async def review_version(repo, owner, target, *, lock=False):
         environment_suspended=row.environment_suspended_at is not None,
         allowed=allowed,
         deletion_blocks=blocks,
+        skill_editions=facts.get("skill_editions", (0,))[0],
         latest=_receipt(latest) if latest else None,
         unread=bool(latest and latest.unread),
         impact=impact,

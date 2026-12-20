@@ -34,6 +34,7 @@ from app.application.workbench.resource_permissions import (
     resource_request_id,
 )
 from app.application.workbench.resource_waits import hold_permission
+from app.application.workbench.skill_programs import programs_for
 from app.application.workbench.task_output_reader import TOOL as TASK_OUTPUT_TOOL
 from app.application.workbench.tool_invocation import verify_tool_invocation
 from app.application.workbench.tool_registry import (
@@ -337,11 +338,14 @@ class Capabilities:
                         "Installation changed. Reload the resource list."
                     )
                 asset = (
-                    SkillOperations(self.operations, assets).public_asset(selected)
+                    SkillOperations(self.operations, assets).public_asset(
+                        selected,
+                        programs=await programs_for(self.repo, owner, [selected]),
+                    )
                     if kind == "skill"
                     else public_asset(selected)
                 )
-            else:
+            if kind == "skill":
                 options = SkillOperations(self.operations, assets).options()
         history = None
         if selected and kind == "skill" and selected["status"] != "disconnected":
@@ -696,6 +700,13 @@ class Capabilities:
                     owner, scope, by_tool
                 ),
             }
+        skills = [
+            a
+            for a in assets
+            if a["kind"] == "skill"
+            and (not scope or matches_skill(scope["requirements"], a))
+        ]
+        programs = await programs_for(self.repo, owner, skills)
         return {
             "session_id": session_id,
             "method": method,
@@ -733,10 +744,8 @@ class Capabilities:
                 if not scope or matches_tool(scope["requirements"], a, t)
             ],
             "available_skills": [
-                reviewed.public_asset(a, bound_tools)
-                for a in assets
-                if a["kind"] == "skill"
-                and (not scope or matches_skill(scope["requirements"], a))
+                reviewed.public_asset(a, programs=programs, selected_tools=bound_tools)
+                for a in skills
             ],
         }
 
@@ -1302,6 +1311,10 @@ class Capabilities:
                 )
             if packages:
                 reviewed = SkillOperations(self.operations, assets)
+                program_status = {
+                    a["id"]: a["detail"].get("program_status", [])
+                    for a in fresh["available_skills"]
+                }
                 catalog = [
                     {
                         "skill_id": a["id"],
@@ -1311,6 +1324,10 @@ class Capabilities:
                         "script_tool": tool_key(a["id"], "skill_run")
                         if tool_key(a["id"], "skill_run") in tools
                         else None,
+                        "program_dependency_count": len(program_status[a["id"]]),
+                        "unmatched_program_dependencies": sum(
+                            p["status"] != "matched" for p in program_status[a["id"]]
+                        ),
                         "connection_dependency_count": len(
                             a["detail"].get("tool_requirements", [])
                         ),
@@ -1571,6 +1588,19 @@ class Capabilities:
                 dependencies = SkillOperations(
                     self.operations, await self.repo.capability_assets(owner)
                 ).dependencies(asset, available)
+                programs = await programs_for(self.repo, owner, [asset])
+                result["program_dependencies"] = [
+                    {
+                        **match,
+                        "purpose": requirement["purpose"],
+                        "origin": requirement["origin"],
+                    }
+                    for match, requirement in zip(
+                        programs.matches(asset["detail"]),
+                        asset["detail"].get("program_requirements", []),
+                        strict=True,
+                    )
+                ]
                 result["connection_dependencies"] = [
                     {
                         "service_url": d["service_url"],

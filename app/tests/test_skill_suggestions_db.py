@@ -108,7 +108,7 @@ async def setup(db, *, cipher, case):
 
 
 @pytest.mark.parametrize(
-    "mode", ["adopt", "ignore", "late", "cancel", "revoked", "bad_source"]
+    "mode", ["adopt", "program", "ignore", "late", "cancel", "revoked", "bad_source"]
 )
 async def test_suggestion_from_review_to_confirmation(db, mode):
     cipher = Fernet(Fernet.generate_key())
@@ -212,11 +212,32 @@ async def test_suggestion_from_review_to_confirmation(db, mode):
             dict(tool_requirements=[need | {"purpose": "用户已填写"}]),
         ):
             assert (await client.post(path, json=install | patch)).status_code == 409
+        field = "tool_requirements"
+        if mode == "program":
+            from test_skill_programs_db import register, use
+
+            pin = await register(db)
+            field = "program_requirements"
+            adopt.pop("requirement")
+            adopt["program"] = 0
+            install.update(
+                tool_requirements=[],
+                program_requirements=[use(pin, purpose=PROPOSAL["purpose"])],
+            )
+            for bad in (
+                {"adoptions": [adopt | {"requirement": 0}]},
+                {"adoptions": [adopt, adopt]},
+                {"adoptions": [adopt | {"program": 1}]},
+            ):
+                assert (await client.post(path, json=install | bad)).status_code == 422
+            assert (
+                await client.post(path, json=install | {field: [use(pin)]})
+            ).status_code == 409
         if mode == "ignore":
             install.update(tool_requirements=[], adoptions=[])
         saved = await client.post(path, json=install)
         assert saved.status_code == 201, saved.text
-        items = saved.json()["detail"]["tool_requirements"]
+        items = saved.json()["detail"][field]
         if mode == "ignore":
             assert not items
         else:

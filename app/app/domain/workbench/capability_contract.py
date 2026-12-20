@@ -26,6 +26,7 @@ from app.domain.workbench.resource_delegation import (
 )
 from app.domain.workbench.skill_dependencies import EditionRequirement, SkillDependency
 from app.domain.workbench.skill_installation import SkillFile, SkillHistory, SkillSource
+from app.domain.workbench.skill_programs import EditionProgram, ProgramMatch
 
 
 class Tool(Strict):
@@ -78,6 +79,12 @@ class SkillDetail(Strict):
     version: str
     digest: str
     tool_requirements: list[InstalledRequirement] = Field(default_factory=list)
+    program_requirements: list[EditionProgram] = Field(
+        default_factory=list, exclude_if=lambda v: not v
+    )
+    program_status: list[ProgramMatch] = Field(
+        default_factory=list, exclude_if=lambda v: not v
+    )
     dependency_status: list[SkillDependency] = Field(default_factory=list)
     format: Literal["instruction-markdown", "skill-package-zip"]
     files: list[SkillFile] = Field(default_factory=list)

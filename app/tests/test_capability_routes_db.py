@@ -218,12 +218,14 @@ async def test_withdrawn_helper_disappears_from_active_gateway_and_cannot_read(
         listing = {"id": 1, "method": "tools/list"}
         before = (await http.post(url, headers=headers, json=listing)).json()
         assert name in {t["name"] for t in before["result"]["tools"]}
+        from app.application.workbench.gateway_helpers import helper_revisions
+
         async with db() as session, session.begin():
             await session.execute(
                 text(
-                    "DELETE FROM workbench_registry_service_functions WHERE provider='knowbench' AND name=:name AND version=1"
+                    "DELETE FROM workbench_registry_service_functions WHERE provider='knowbench' AND name=:name AND version=:version"
                 ),
-                {"name": name},
+                {"name": name, "version": helper_revisions()[name].version},
             )
         after = (await http.post(url, headers=headers, json=listing)).json()
         assert name not in {t["name"] for t in after["result"]["tools"]}

@@ -252,6 +252,9 @@ class WorkbenchStore(Protocol):
         proof: str,
         evidence: dict,
     ) -> int: ...
+    async def direct_registrations(
+        self, owner: str, *, source_ids: list[str] | None = None
+    ) -> Sequence[Mapping]: ...
     async def skill_import(
         self, owner: str, preview_id: UUID, *, lock: bool = False
     ) -> Mapping | None: ...

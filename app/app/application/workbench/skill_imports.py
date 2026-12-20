@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from app.application.workbench import skill_versions as versions
 from app.application.workbench.resource_handoffs import require_open
+from app.application.workbench.skill_programs import verify_choices
 from app.application.workbench.skill_suggestions import attach_evidence
 from app.domain.workbench.capabilities import CapabilityError, digest, public_asset
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
@@ -18,6 +19,7 @@ from app.domain.workbench.skill_installation import (
     repository_packages,
 )
 from app.domain.workbench.skill_package import instruction_package, unpack_skill
+from app.domain.workbench.skill_programs import SkillPrograms
 
 
 def platform_package(svc, source):
@@ -76,6 +78,20 @@ def page(row, search="", offset=0) -> dict:
     )
 
 
+async def present_page(repo, owner, row, search="", offset=0):
+    result = page(row, search, offset)
+    programs = SkillPrograms(await repo.direct_registrations(owner))
+    if result["kind"] != "platform" and programs.options():
+        result["program_options"] = programs.options()
+    result["candidates"] = [
+        {**item, "program_status": programs.matches(item)}
+        if item.get("program_requirements")
+        else item
+        for item in result["candidates"]
+    ]
+    return result
+
+
 async def preview(svc, owner, body: SkillPreview):
     fingerprint = digest(body.model_dump(mode="json"))
     async with svc.repo.transaction():
@@ -83,7 +99,7 @@ async def preview(svc, owner, body: SkillPreview):
         if row:
             if row["source_digest"] != fingerprint:
                 raise IdempotencyConflict("Skill preview changed or cancelled")
-            return page(row)
+            return await present_page(svc.repo, owner, row)
     source = body.source
     data: dict = {"source": source.model_dump()}
     if isinstance(source, PlatformInput):
@@ -109,8 +125,12 @@ async def preview(svc, owner, body: SkillPreview):
         data["candidates"] = [item]
     async with svc.repo.transaction():
         await versions.compare_import(svc.repo, owner, body.update, data)
-        return page(
-            await svc.repo.stage_skill_import(owner, body.preview_id, fingerprint, data)
+        return await present_page(
+            svc.repo,
+            owner,
+            await svc.repo.stage_skill_import(
+                owner, body.preview_id, fingerprint, data
+            ),
         )
 
 
@@ -161,6 +181,19 @@ async def materialize(svc, preview_id, data, selected):
     return package
 
 
+def _requirements(items, declared, *, platform):
+    confirmed = [r.model_dump(mode="json") for r in items]
+    if not all(r in confirmed for r in declared):
+        raise StaleStateVersion("Review the declared dependencies")
+    if platform and confirmed != declared:
+        raise StaleStateVersion("Review the published dependencies")
+    if any(not r.get("purpose") for r in confirmed if r not in declared):
+        raise CapabilityError("Describe when each additional operation is needed")
+    return [
+        {**r, "origin": "declared" if r in declared else "confirmed"} for r in confirmed
+    ]
+
+
 def selected_skill(data, body):
     item = next((i for i in data["candidates"] if i["path"] == body.path), None)
     if not item or data["source"]["kind"] != body.kind or body.digest != item["digest"]:
@@ -176,20 +209,19 @@ def selected_skill(data, body):
         if value and supplied is not None or not value and not supplied:
             raise StaleStateVersion("Fill only missing Skill metadata")
         fields[key] = value if supplied is None else supplied.strip()
-    confirmed = [r.model_dump() for r in body.tool_requirements]
-    declared = item["requirements"]
-    if not all(r in confirmed for r in declared):
-        raise StaleStateVersion("Review the declared dependencies")
-    additional = [r for r in confirmed if r not in declared]
-    if any(not r.get("purpose") for r in additional):
-        raise CapabilityError("Describe when each additional operation is needed")
-    fields["tool_requirements"] = [
-        {**r, "origin": "declared" if r in declared else "confirmed"} for r in confirmed
-    ]
+    platform = body.kind == "platform"
+    fields["tool_requirements"] = _requirements(
+        body.tool_requirements, item["requirements"], platform=platform
+    )
+    programs = _requirements(
+        body.program_requirements,
+        item.get("program_requirements", []),
+        platform=platform,
+    )
+    if programs:
+        fields["program_requirements"] = programs
     fields["imported_from"] = body.kind
-    if body.kind == "platform":
-        if confirmed != declared:
-            raise StaleStateVersion("Review the published dependencies")
+    if platform:
         fields["platform"] = PlatformInput.model_validate(data["source"]).identity()
     if body.kind == "repository":
         fields["source"] = dict(
@@ -236,9 +268,8 @@ async def install(svc, owner, preview_id, body, *, handoff=None):
         if active(current) != data:
             raise StaleStateVersion("Review the new Skill preview")
         await require_open(svc, owner, handoff, "skill")
-        await attach_evidence(
-            svc.repo, owner, preview_id, body, fields["tool_requirements"]
-        )
+        await attach_evidence(svc.repo, owner, preview_id, body, fields)
+        await verify_choices(svc.repo, owner, fields)
         head, rows = await versions.change_target(svc.repo, owner, data, item, body)
         if head and handoff is not None:
             raise StaleStateVersion("Switch the version separately before choosing it")

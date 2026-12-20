@@ -40,6 +40,7 @@ from app.domain.workbench.resource_permissions import (  # noqa: E402
 )
 from app.domain.workbench.skill_dependencies import SkillOperations  # noqa: E402
 from app.domain.workbench.skill_execution import public_call  # noqa: E402
+from app.domain.workbench.skill_programs import SkillPrograms  # noqa: E402
 from app.domain.workbench.tool_operations import (  # noqa: E402
     McpOperation,
     OperationCatalog,
@@ -239,7 +240,9 @@ policy = McpOperation(
     resources=(ResourceBinding(resource_role="recipient", argument_path=("to",)),),
 )
 reviewed = SkillOperations(OperationCatalog((policy,)), [asset])
-selection["available_skills"] = [reviewed.public_asset(skill, [key])]
+selection["available_skills"] = [
+    reviewed.public_asset(skill, programs=SkillPrograms(), selected_tools=[key])
+]
 call = public_call(call)
 examples = {
     m.__name__: m.model_validate(v).model_dump(mode="json", exclude_unset=True)

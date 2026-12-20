@@ -148,11 +148,18 @@ class SuggestionTurn(BoundedTurn):
         return result
 
 
-class SuggestionChoice(Strict):
+class SuggestionTarget(Strict):
     operation_id: UUID
     proof: Hash
     index: int = Field(strict=True, ge=0, lt=10)
+
+
+class SuggestionChoice(SuggestionTarget):
     requirement: int = Field(strict=True, ge=0, lt=30)
+
+
+class ProgramChoice(SuggestionTarget):
+    program: int = Field(strict=True, ge=0, lt=30)
 
 
 class CitedSuggestion(Suggestion):

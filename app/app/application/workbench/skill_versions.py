@@ -24,6 +24,11 @@ def edition(row):
         source=detail.get("source"),
         imported_from=detail.get("imported_from"),
         platform=detail.get("platform"),
+        **(
+            {"program_requirements": detail["program_requirements"]}
+            if detail.get("program_requirements")
+            else {}
+        ),
         tools=[
             {k: v for k, v in t.items() if k != "connection_id"}
             for t in detail.get("tool_requirements", [])
@@ -198,6 +203,8 @@ def identical_version(rows, fields, label):
             continue
         if (
             any(old.get(k) != v for k, v in fields.items())
+            or old.get("program_requirements", [])
+            != fields.get("program_requirements", [])
             or (old.get("display_name") or row["name"]) != label
         ):
             raise StaleStateVersion("Review the existing version and dependencies")

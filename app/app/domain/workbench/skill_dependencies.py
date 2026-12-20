@@ -13,6 +13,7 @@ from app.domain.workbench.capabilities import (
 )
 from app.domain.workbench.method_capabilities import McpRequirement
 from app.domain.workbench.operation_defaults import reviewed_operation
+from app.domain.workbench.skill_programs import SkillPrograms
 from app.domain.workbench.skill_suggestions import SuggestionEvidence
 from app.domain.workbench.tool_operations import McpOperation, OperationCatalog
 
@@ -170,11 +171,15 @@ class SkillOperations:
             d["status"] != "selected" for d in self.dependencies(asset, selected_tools)
         )
 
-    def public_asset(self, asset: dict, selected_tools=None) -> dict:
+    def public_asset(
+        self, asset: dict, *, programs: SkillPrograms, selected_tools=None
+    ) -> dict:
         result = public_asset(asset)
         if asset["kind"] == "skill":
             result["detail"] = {
                 **result["detail"],
                 "dependency_status": self.dependencies(asset, selected_tools),
             }
+            if asset["detail"].get("program_requirements"):
+                result["detail"]["program_status"] = programs.matches(asset["detail"])
         return result

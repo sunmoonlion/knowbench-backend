@@ -3759,6 +3759,67 @@
   },
   "SkillPage": {
     "$defs": {
+      "EditionProgram": {
+        "additionalProperties": false,
+        "properties": {
+          "source_id": {
+            "format": "uuid",
+            "title": "Source Id",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "title": "Version",
+            "type": "integer"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Digest",
+            "type": "string"
+          },
+          "contract_digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Contract Digest",
+            "type": "string"
+          },
+          "purpose": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Purpose",
+            "type": "string"
+          },
+          "origin": {
+            "enum": [
+              "declared",
+              "confirmed"
+            ],
+            "title": "Origin",
+            "type": "string"
+          },
+          "suggestion": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SuggestionEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "source_id",
+          "version",
+          "digest",
+          "contract_digest",
+          "purpose",
+          "origin"
+        ],
+        "title": "EditionProgram",
+        "type": "object"
+      },
       "EditionRequirement": {
         "additionalProperties": false,
         "properties": {
@@ -3857,22 +3918,37 @@
         "title": "PlatformPin",
         "type": "object"
       },
-      "SkillCandidate": {
+      "ProgramMatch": {
         "additionalProperties": false,
         "properties": {
-          "comparison": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/SkillComparison"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
+          "source_id": {
+            "format": "uuid",
+            "title": "Source Id",
+            "type": "string"
           },
-          "path": {
-            "title": "Path",
+          "version": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "title": "Version",
+            "type": "integer"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Digest",
+            "type": "string"
+          },
+          "contract_digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Contract Digest",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "matched",
+              "unavailable",
+              "different"
+            ],
+            "title": "Status",
             "type": "string"
           },
           "name": {
@@ -3884,80 +3960,108 @@
                 "type": "null"
               }
             ],
+            "default": null,
             "title": "Name"
-          },
-          "description": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Description"
-          },
-          "version": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Version"
-          },
-          "digest": {
-            "title": "Digest",
-            "type": "string"
-          },
-          "files": {
-            "items": {
-              "$ref": "#/$defs/SkillFile"
-            },
-            "title": "Files",
-            "type": "array"
-          },
-          "scripts": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Scripts",
-            "type": "array"
-          },
-          "nested": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Nested",
-            "type": "array"
-          },
-          "instructions": {
-            "title": "Instructions",
-            "type": "string"
-          },
-          "requirements": {
-            "items": {
-              "$ref": "#/$defs/SkillOperationRequirement"
-            },
-            "title": "Requirements",
-            "type": "array"
           }
         },
         "required": [
-          "path",
-          "name",
-          "description",
+          "source_id",
           "version",
           "digest",
-          "files",
-          "scripts",
-          "nested",
-          "instructions",
-          "requirements"
+          "contract_digest",
+          "status"
         ],
-        "title": "SkillCandidate",
+        "title": "ProgramMatch",
+        "type": "object"
+      },
+      "ProgramOption": {
+        "additionalProperties": false,
+        "properties": {
+          "source_id": {
+            "format": "uuid",
+            "title": "Source Id",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "title": "Version",
+            "type": "integer"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Digest",
+            "type": "string"
+          },
+          "contract_digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Contract Digest",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "entry": {
+            "title": "Entry",
+            "type": "string"
+          },
+          "purpose": {
+            "title": "Purpose",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_id",
+          "version",
+          "digest",
+          "contract_digest",
+          "name",
+          "entry",
+          "purpose"
+        ],
+        "title": "ProgramOption",
+        "type": "object"
+      },
+      "ProgramRequirement": {
+        "additionalProperties": false,
+        "properties": {
+          "source_id": {
+            "format": "uuid",
+            "title": "Source Id",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "title": "Version",
+            "type": "integer"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Digest",
+            "type": "string"
+          },
+          "contract_digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Contract Digest",
+            "type": "string"
+          },
+          "purpose": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Purpose",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_id",
+          "version",
+          "digest",
+          "contract_digest",
+          "purpose"
+        ],
+        "title": "ProgramRequirement",
         "type": "object"
       },
       "SkillComparison": {
@@ -4024,6 +4128,13 @@
               "$ref": "#/$defs/EditionRequirement"
             },
             "title": "Tools",
+            "type": "array"
+          },
+          "program_requirements": {
+            "items": {
+              "$ref": "#/$defs/EditionProgram"
+            },
+            "title": "Program Requirements",
             "type": "array"
           },
           "source": {
@@ -4176,6 +4287,124 @@
         "title": "SkillPin",
         "type": "object"
       },
+      "SkillPreviewCandidate": {
+        "additionalProperties": false,
+        "properties": {
+          "comparison": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SkillComparison"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          },
+          "digest": {
+            "title": "Digest",
+            "type": "string"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/$defs/SkillFile"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "scripts": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Scripts",
+            "type": "array"
+          },
+          "nested": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Nested",
+            "type": "array"
+          },
+          "instructions": {
+            "title": "Instructions",
+            "type": "string"
+          },
+          "requirements": {
+            "items": {
+              "$ref": "#/$defs/SkillOperationRequirement"
+            },
+            "title": "Requirements",
+            "type": "array"
+          },
+          "program_requirements": {
+            "items": {
+              "$ref": "#/$defs/ProgramRequirement"
+            },
+            "maxItems": 30,
+            "title": "Program Requirements",
+            "type": "array"
+          },
+          "program_status": {
+            "items": {
+              "$ref": "#/$defs/ProgramMatch"
+            },
+            "title": "Program Status",
+            "type": "array"
+          }
+        },
+        "required": [
+          "path",
+          "name",
+          "description",
+          "version",
+          "digest",
+          "files",
+          "scripts",
+          "nested",
+          "instructions",
+          "requirements"
+        ],
+        "title": "SkillPreviewCandidate",
+        "type": "object"
+      },
       "SkillSource": {
         "additionalProperties": false,
         "properties": {
@@ -4321,9 +4550,16 @@
       },
       "candidates": {
         "items": {
-          "$ref": "#/$defs/SkillCandidate"
+          "$ref": "#/$defs/SkillPreviewCandidate"
         },
         "title": "Candidates",
+        "type": "array"
+      },
+      "program_options": {
+        "items": {
+          "$ref": "#/$defs/ProgramOption"
+        },
+        "title": "Program Options",
         "type": "array"
       }
     },
@@ -4342,6 +4578,82 @@
   },
   "SkillConfirmation": {
     "$defs": {
+      "ProgramChoice": {
+        "additionalProperties": false,
+        "properties": {
+          "operation_id": {
+            "format": "uuid",
+            "title": "Operation Id",
+            "type": "string"
+          },
+          "proof": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Proof",
+            "type": "string"
+          },
+          "index": {
+            "exclusiveMaximum": 10,
+            "minimum": 0,
+            "title": "Index",
+            "type": "integer"
+          },
+          "program": {
+            "exclusiveMaximum": 30,
+            "minimum": 0,
+            "title": "Program",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "operation_id",
+          "proof",
+          "index",
+          "program"
+        ],
+        "title": "ProgramChoice",
+        "type": "object"
+      },
+      "ProgramRequirement": {
+        "additionalProperties": false,
+        "properties": {
+          "source_id": {
+            "format": "uuid",
+            "title": "Source Id",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "title": "Version",
+            "type": "integer"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Digest",
+            "type": "string"
+          },
+          "contract_digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Contract Digest",
+            "type": "string"
+          },
+          "purpose": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Purpose",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_id",
+          "version",
+          "digest",
+          "contract_digest",
+          "purpose"
+        ],
+        "title": "ProgramRequirement",
+        "type": "object"
+      },
       "SkillOperationRequirement": {
         "additionalProperties": false,
         "description": "Portable package metadata. An account and the provenance cannot be supplied here.",
@@ -4556,9 +4868,24 @@
         "default": null,
         "title": "Version"
       },
+      "program_requirements": {
+        "items": {
+          "$ref": "#/$defs/ProgramRequirement"
+        },
+        "maxItems": 30,
+        "title": "Program Requirements",
+        "type": "array"
+      },
       "adoptions": {
         "items": {
-          "$ref": "#/$defs/SuggestionChoice"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SuggestionChoice"
+            },
+            {
+              "$ref": "#/$defs/ProgramChoice"
+            }
+          ]
         },
         "maxItems": 30,
         "title": "Adoptions",
@@ -9620,6 +9947,11 @@
         "title": "Digest",
         "type": "string"
       },
+      "skill_editions": {
+        "minimum": 0,
+        "title": "Skill Editions",
+        "type": "integer"
+      },
       "state": {
         "enum": [
           "active",
@@ -9700,6 +10032,7 @@
       "source_id",
       "version",
       "digest",
+      "skill_editions",
       "state",
       "suspended",
       "environment_suspended",
@@ -10381,6 +10714,67 @@
         "title": "DependencyCandidate",
         "type": "object"
       },
+      "EditionProgram": {
+        "additionalProperties": false,
+        "properties": {
+          "source_id": {
+            "format": "uuid",
+            "title": "Source Id",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "title": "Version",
+            "type": "integer"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Digest",
+            "type": "string"
+          },
+          "contract_digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Contract Digest",
+            "type": "string"
+          },
+          "purpose": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Purpose",
+            "type": "string"
+          },
+          "origin": {
+            "enum": [
+              "declared",
+              "confirmed"
+            ],
+            "title": "Origin",
+            "type": "string"
+          },
+          "suggestion": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SuggestionEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "source_id",
+          "version",
+          "digest",
+          "contract_digest",
+          "purpose",
+          "origin"
+        ],
+        "title": "EditionProgram",
+        "type": "object"
+      },
       "InstalledRequirement": {
         "additionalProperties": false,
         "properties": {
@@ -10561,6 +10955,62 @@
           "sha256"
         ],
         "title": "PlatformPin",
+        "type": "object"
+      },
+      "ProgramMatch": {
+        "additionalProperties": false,
+        "properties": {
+          "source_id": {
+            "format": "uuid",
+            "title": "Source Id",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "title": "Version",
+            "type": "integer"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Digest",
+            "type": "string"
+          },
+          "contract_digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Contract Digest",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "matched",
+              "unavailable",
+              "different"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          }
+        },
+        "required": [
+          "source_id",
+          "version",
+          "digest",
+          "contract_digest",
+          "status"
+        ],
+        "title": "ProgramMatch",
         "type": "object"
       },
       "RegisteredTool": {
@@ -10752,6 +11202,20 @@
               "$ref": "#/$defs/InstalledRequirement"
             },
             "title": "Tool Requirements",
+            "type": "array"
+          },
+          "program_requirements": {
+            "items": {
+              "$ref": "#/$defs/EditionProgram"
+            },
+            "title": "Program Requirements",
+            "type": "array"
+          },
+          "program_status": {
+            "items": {
+              "$ref": "#/$defs/ProgramMatch"
+            },
+            "title": "Program Status",
             "type": "array"
           },
           "dependency_status": {
@@ -11525,6 +11989,67 @@
         "title": "DependencyOption",
         "type": "object"
       },
+      "EditionProgram": {
+        "additionalProperties": false,
+        "properties": {
+          "source_id": {
+            "format": "uuid",
+            "title": "Source Id",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "title": "Version",
+            "type": "integer"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Digest",
+            "type": "string"
+          },
+          "contract_digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Contract Digest",
+            "type": "string"
+          },
+          "purpose": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Purpose",
+            "type": "string"
+          },
+          "origin": {
+            "enum": [
+              "declared",
+              "confirmed"
+            ],
+            "title": "Origin",
+            "type": "string"
+          },
+          "suggestion": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SuggestionEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "source_id",
+          "version",
+          "digest",
+          "contract_digest",
+          "purpose",
+          "origin"
+        ],
+        "title": "EditionProgram",
+        "type": "object"
+      },
       "EditionRequirement": {
         "additionalProperties": false,
         "properties": {
@@ -12161,6 +12686,62 @@
         "title": "PlatformPin",
         "type": "object"
       },
+      "ProgramMatch": {
+        "additionalProperties": false,
+        "properties": {
+          "source_id": {
+            "format": "uuid",
+            "title": "Source Id",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "title": "Version",
+            "type": "integer"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Digest",
+            "type": "string"
+          },
+          "contract_digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Contract Digest",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "matched",
+              "unavailable",
+              "different"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          }
+        },
+        "required": [
+          "source_id",
+          "version",
+          "digest",
+          "contract_digest",
+          "status"
+        ],
+        "title": "ProgramMatch",
+        "type": "object"
+      },
       "PublicListing": {
         "additionalProperties": false,
         "properties": {
@@ -12599,6 +13180,20 @@
             "title": "Tool Requirements",
             "type": "array"
           },
+          "program_requirements": {
+            "items": {
+              "$ref": "#/$defs/EditionProgram"
+            },
+            "title": "Program Requirements",
+            "type": "array"
+          },
+          "program_status": {
+            "items": {
+              "$ref": "#/$defs/ProgramMatch"
+            },
+            "title": "Program Status",
+            "type": "array"
+          },
           "dependency_status": {
             "items": {
               "$ref": "#/$defs/SkillDependency"
@@ -12678,6 +13273,13 @@
               "$ref": "#/$defs/EditionRequirement"
             },
             "title": "Tools",
+            "type": "array"
+          },
+          "program_requirements": {
+            "items": {
+              "$ref": "#/$defs/EditionProgram"
+            },
+            "title": "Program Requirements",
             "type": "array"
           },
           "source": {
@@ -14178,6 +14780,67 @@
         "title": "DependencyCandidate",
         "type": "object"
       },
+      "EditionProgram": {
+        "additionalProperties": false,
+        "properties": {
+          "source_id": {
+            "format": "uuid",
+            "title": "Source Id",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "title": "Version",
+            "type": "integer"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Digest",
+            "type": "string"
+          },
+          "contract_digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Contract Digest",
+            "type": "string"
+          },
+          "purpose": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Purpose",
+            "type": "string"
+          },
+          "origin": {
+            "enum": [
+              "declared",
+              "confirmed"
+            ],
+            "title": "Origin",
+            "type": "string"
+          },
+          "suggestion": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SuggestionEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "source_id",
+          "version",
+          "digest",
+          "contract_digest",
+          "purpose",
+          "origin"
+        ],
+        "title": "EditionProgram",
+        "type": "object"
+      },
       "FormalTreeDelegationBinding": {
         "additionalProperties": false,
         "description": "Explicit multi-hop call-tree binding for frozen formal orchestrations.",
@@ -14760,6 +15423,62 @@
         "title": "PlatformPin",
         "type": "object"
       },
+      "ProgramMatch": {
+        "additionalProperties": false,
+        "properties": {
+          "source_id": {
+            "format": "uuid",
+            "title": "Source Id",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "title": "Version",
+            "type": "integer"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Digest",
+            "type": "string"
+          },
+          "contract_digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Contract Digest",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "matched",
+              "unavailable",
+              "different"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          }
+        },
+        "required": [
+          "source_id",
+          "version",
+          "digest",
+          "contract_digest",
+          "status"
+        ],
+        "title": "ProgramMatch",
+        "type": "object"
+      },
       "RegisteredTool": {
         "additionalProperties": false,
         "properties": {
@@ -15010,6 +15729,20 @@
               "$ref": "#/$defs/InstalledRequirement"
             },
             "title": "Tool Requirements",
+            "type": "array"
+          },
+          "program_requirements": {
+            "items": {
+              "$ref": "#/$defs/EditionProgram"
+            },
+            "title": "Program Requirements",
+            "type": "array"
+          },
+          "program_status": {
+            "items": {
+              "$ref": "#/$defs/ProgramMatch"
+            },
+            "title": "Program Status",
             "type": "array"
           },
           "dependency_status": {

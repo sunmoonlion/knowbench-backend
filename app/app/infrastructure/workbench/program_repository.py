@@ -44,14 +44,17 @@ class ProgramRepositoryMixin(
     ProgramControls,
     EnvironmentRestrictions,
 ):
-    async def direct_registrations(self, owner):
+    async def direct_registrations(self, owner, *, source_ids=None):
         rows = await self.session.execute(
-            text("""
-            SELECT source_id,version,kind,name,digest,program_contract FROM workbench_registry_sources
+            text(f"""
+            SELECT source_id,version,kind,name,digest,program_contract FROM workbench_registry_sources s
             WHERE owner_actor_id=:owner AND kind='script' AND program_contract IS NOT NULL
-              AND withdrawn_at IS NULL AND disabled_at IS NULL ORDER BY name, source_id, version DESC
+              AND withdrawn_at IS NULL AND disabled_at IS NULL
+              AND (CAST(:ids AS uuid[]) IS NULL OR source_id=ANY(CAST(:ids AS uuid[])))
+              AND {_VALID_CONTENT}
+            ORDER BY name, source_id, version DESC
         """),
-            {"owner": owner},
+            {"owner": owner, "ids": source_ids},
         )
         return rows.mappings().all()
 

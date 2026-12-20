@@ -28,7 +28,13 @@ from app.domain.workbench.skill_package import (
     canonical_path,
     unpack_skill,
 )
-from app.domain.workbench.skill_suggestions import SuggestionChoice
+from app.domain.workbench.skill_programs import (
+    EditionProgram,
+    ProgramMatch,
+    ProgramOption,
+    ProgramRequirements,
+)
+from app.domain.workbench.skill_suggestions import ProgramChoice, SuggestionChoice
 
 
 def repository_parts(url: str) -> tuple[str, str, str | None, str]:
@@ -127,6 +133,9 @@ class SkillEdition(Strict):
     digest: str
     files: list[SkillFile]
     tools: list[EditionRequirement]
+    program_requirements: list[EditionProgram] = Field(
+        default_factory=list, exclude_if=lambda v: not v
+    )
     source: SkillSource | None
     imported_from: (
         Literal["written", "markdown", "zip", "repository", "platform"] | None
@@ -171,6 +180,15 @@ class SkillCandidate(Strict):
     nested: list[str]
     instructions: str
     requirements: list[SkillOperationRequirement]
+    program_requirements: ProgramRequirements = Field(
+        default_factory=list, exclude_if=lambda v: not v
+    )
+
+
+class SkillPreviewCandidate(SkillCandidate):
+    program_status: list[ProgramMatch] = Field(
+        default_factory=list, exclude_if=lambda v: not v
+    )
 
 
 class SkillPage(Strict):
@@ -181,7 +199,10 @@ class SkillPage(Strict):
     expires_at: datetime
     count: int
     total: int
-    candidates: list[SkillCandidate]
+    candidates: list[SkillPreviewCandidate]
+    program_options: list[ProgramOption] = Field(
+        default_factory=list, exclude_if=lambda v: not v
+    )
 
 
 class SkillConfirmation(Strict):
@@ -193,7 +214,10 @@ class SkillConfirmation(Strict):
     name: str | None = Field(default=None, min_length=1, max_length=100)
     description: str | None = Field(default=None, min_length=1, max_length=1000)
     version: str | None = Field(default=None, min_length=1, max_length=50)
-    adoptions: list[SuggestionChoice] = Field(
+    program_requirements: ProgramRequirements = Field(
+        default_factory=list, exclude_if=lambda v: not v
+    )
+    adoptions: list[SuggestionChoice | ProgramChoice] = Field(
         default_factory=list, max_length=30, exclude_if=lambda v: not v
     )
     tool_requirements: list[SkillOperationRequirement] = Field(
@@ -207,11 +231,21 @@ class SkillConfirmation(Strict):
         for value in (self.name, self.description, self.version):
             if value is not None and (not value.strip() or "\x00" in value):
                 raise ValueError("Enter nonempty Skill metadata")
+        targets = [
+            ("program", r.program)
+            if isinstance(r, ProgramChoice)
+            else ("tool", r.requirement)
+            for r in self.adoptions
+        ]
+        limits = {
+            "program": len(self.program_requirements),
+            "tool": len(self.tool_requirements),
+        }
         if (
             len({(r.operation_id, r.index) for r in self.adoptions})
             != len(self.adoptions)
-            or len({r.requirement for r in self.adoptions}) != len(self.adoptions)
-            or any(r.requirement >= len(self.tool_requirements) for r in self.adoptions)
+            or len(set(targets)) != len(targets)
+            or any(index >= limits[kind] for kind, index in targets)
         ):
             raise ValueError("Review each suggestion and matching requirement once")
         if len({(r.url, r.name) for r in self.tool_requirements}) != len(
@@ -219,6 +253,21 @@ class SkillConfirmation(Strict):
         ):
             raise ValueError("Duplicate Skill requirements")
         return self
+
+
+def _distinct(node):
+    if isinstance(node, yaml.MappingNode):
+        keys = {
+            key.value
+            for key, _ in node.value
+            if isinstance(key, yaml.ScalarNode) and key.tag == "tag:yaml.org,2002:str"
+        }
+        return len(keys) == len(node.value) and all(
+            _distinct(child) for _, child in node.value
+        )
+    if isinstance(node, yaml.SequenceNode):
+        return all(_distinct(child) for child in node.value)
+    return True
 
 
 def metadata(content: str, *, repository: bool) -> dict:
@@ -242,16 +291,7 @@ def metadata(content: str, *, repository: bool) -> dict:
                     raise CapabilityError("Skill metadata exceeds structural limits")
             node = yaml.compose(header, Loader=yaml.SafeLoader)
             if node is not None and (
-                not isinstance(node, yaml.MappingNode)
-                or len(
-                    {
-                        key.value
-                        for key, _ in node.value
-                        if isinstance(key, yaml.ScalarNode)
-                        and key.tag == "tag:yaml.org,2002:str"
-                    }
-                )
-                != len(node.value)
+                not isinstance(node, yaml.MappingNode) or not _distinct(node)
             ):
                 raise CapabilityError("Use distinct text fields in Skill metadata")
             values = yaml.safe_load(header) or {}
@@ -272,6 +312,9 @@ def metadata(content: str, *, repository: bool) -> dict:
     if repository and (not name or not TECHNICAL_NAME.fullmatch(name)):
         raise CapabilityError("Repository SKILL.md requires a valid technical name")
     try:
+        programs = TypeAdapter(ProgramRequirements).validate_python(
+            values.get("program_requirements", [])
+        )
         requirements = TypeAdapter(list[SkillOperationRequirement]).validate_python(
             values.get("tool_requirements", [])
         )
@@ -286,6 +329,7 @@ def metadata(content: str, *, repository: bool) -> dict:
         description=field("description", 1000),
         version=field("version", 50),
         requirements=[r.model_dump() for r in requirements],
+        program_requirements=programs,
     )
 
 
@@ -326,7 +370,7 @@ def candidate(package: dict, *, path: str = "", repository=False) -> dict:
             )
         ],
         nested=[p for p in paths if p.casefold().endswith("/skill.md")],
-    ).model_dump(exclude_unset=True)
+    ).model_dump(mode="json", exclude_unset=True)
 
 
 def repository_packages(

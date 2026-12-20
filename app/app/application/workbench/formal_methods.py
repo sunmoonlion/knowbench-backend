@@ -280,7 +280,10 @@ class FormalMethods:
             revision = await self.registry.read_direct_source(owner, source)
             return self.registry.registered_asset(source, revision), revision.content
         asset = await self._installed_source(owner, subject, source)
-        if asset["detail"].get("tool_requirements"):
+        if any(
+            asset["detail"].get(key)
+            for key in ("tool_requirements", "program_requirements")
+        ):
             raise CapabilityError(
                 "The Skill requires tools outside this instruction trial"
             )

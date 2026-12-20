@@ -84,8 +84,13 @@ async def skill_import_page(
     response.headers["Cache-Control"] = "private, no-store"
     try:
         async with svc.repo.transaction():
-            return skill_imports.page(
-                await svc.repo.skill_import(_actor(user), preview_id), search, offset
+            owner = _actor(user)
+            return await skill_imports.present_page(
+                svc.repo,
+                owner,
+                await svc.repo.skill_import(owner, preview_id),
+                search,
+                offset,
             )
     except WorkbenchError as exc:
         raise _http(exc) from exc

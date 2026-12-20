@@ -7,8 +7,9 @@ from uuid import UUID
 
 from pydantic import Field, field_validator, model_validator
 
-from app.domain.workbench.capabilities import CapabilityError
+from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.formal_method_generated import Digest, Strict
+from app.domain.workbench.method_capabilities import ProgramPin
 from app.domain.workbench.script_contract_generated import (
     PinnedDependencies,
     ProgramEntrypoint,
@@ -123,6 +124,17 @@ class RegisteredSource(Strict):
     name: str
     digest: Digest
     program_contract: ProgramContract | None = None
+
+    def program_pin(self) -> ProgramPin:
+        if self.kind != "script" or self.program_contract is None:
+            raise CapabilityError("This version cannot be selected as a program")
+        return ProgramPin(
+            source_id=self.source_id,
+            version=self.version,
+            digest=self.digest,
+            contract_digest="sha256:"
+            + digest(self.program_contract.model_dump(mode="json")),
+        )
 
 
 class SourceRevision(RegisteredSource):

@@ -103,6 +103,7 @@ class ProgramReceipt(ProgramTarget):
 
 
 class ProgramControl(ProgramTarget):
+    skill_editions: int = Field(ge=0)
     state: State
     suspended: bool
     environment_suspended: bool

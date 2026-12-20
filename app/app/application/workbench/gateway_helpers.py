@@ -71,7 +71,9 @@ def helper_revisions():
         (
             "skill_read",
             "session.skill_resource.read",
-            "Read a resource from a selected Skill. Use package paths from skill_files or relative_to. Text offsets count characters.",
+            "Read a resource from a selected Skill. Use package paths from skill_files or relative_to. "
+            "Text offsets count characters. A program match only identifies a dependency. "
+            "Use a separately authorized tool for that version or report the affected usage as unavailable.",
             SkillRead.model_json_schema(),
             _object(
                 {
@@ -82,6 +84,10 @@ def helper_revisions():
                     "text": text,
                     "offset": index,
                     "next_offset": {"type": ["integer", "null"]},
+                    "program_dependencies": {
+                        "type": "array",
+                        "items": {"type": "object"},
+                    },
                     "connection_dependencies": {
                         "type": "array",
                         "items": {"type": "object"},
@@ -95,7 +101,7 @@ def helper_revisions():
         name: FunctionRevision.build(
             "knowbench",
             name,
-            1,
+            2 if name == "skill_read" else 1,
             ServiceFunction(
                 operation=name,
                 scenes=["native"] if name == HELPER else ["native", "step"],
@@ -113,7 +119,11 @@ async def registered_helpers(repo, names):
     if not names:
         return {}
     expected = helper_revisions()
-    bindings = {name: ("knowbench", 1) for name in names if name in expected}
+    bindings = {
+        name: ("knowbench", expected[name].version)
+        for name in names
+        if name in expected
+    }
     rows = await repo.scene_function_revisions(bindings, scene="native")
     return {r.name: r for r in rows if r == expected.get(r.name)}
 

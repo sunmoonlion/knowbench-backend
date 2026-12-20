@@ -77,6 +77,15 @@ _IMPACT = (
     SELECT 'versions' AS category, concat(owner_actor_id,':',source_id,':',version) AS id,
         concat(control_revision,':',digest) AS rev FROM targets
     UNION ALL
+    SELECT DISTINCT 'skill_editions',a.id::text,concat(a.revision,':',i.revision)
+    FROM workbench_skill_installations i
+    JOIN workbench_skill_versions v ON v.installation_id=i.id
+    JOIN workbench_capability_assets a ON a.id=v.asset_id
+    JOIN workbench_capability_assets root ON root.id=i.id
+    JOIN pinned p ON a.owner_actor_id=p.owner_actor_id AND root.owner_actor_id=p.owner_actor_id
+    WHERE a.status<>'disconnected' AND root.status<>'disconnected'
+      AND a.detail->'program_requirements' @> jsonb_build_array(p.direct - 'kind')
+    UNION ALL
     SELECT 'drafts',d.draft_id::text,d.revision::text
     FROM workbench_program_drafts d JOIN pinned p ON d.owner_actor_id=p.owner_actor_id
       AND d.origin_id=p.source_id AND d.origin_version=p.version AND d.origin_digest=p.digest

@@ -2,7 +2,6 @@
 
 from app.domain.workbench.capabilities import (
     CapabilityError,
-    digest,
     require_open_protocol,
 )
 from app.domain.workbench.formal_method_admission_generated import (
@@ -128,10 +127,7 @@ class SceneRegistry:
                 program_access=ScriptOperation.author_access(
                     self.methods.operations.script_tariff, contract
                 ),
-                source_id=row.source_id,
-                version=row.version,
-                digest=row.digest,
-                contract_digest="sha256:" + digest(contract.model_dump(mode="json")),
+                **row.program_pin().model_dump(),
                 name=row.name,
                 purpose=contract.purpose,
                 entry=contract.entrypoint.path,

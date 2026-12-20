@@ -15,6 +15,7 @@ from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
 from app.domain.workbench.skill_suggestions import (
     CitedSuggestion,
+    ProgramChoice,
     SuggestionApproval,
     SuggestionEvidence,
     SuggestionOffer,
@@ -173,7 +174,7 @@ async def approved_job(engine, owner, task, caller):
     return route, snap.job(material)
 
 
-async def attach_evidence(repo, owner, preview_id, body, requirements):
+async def attach_evidence(repo, owner, preview_id, body, fields):
     """Resolve adoption under the install lock, with no model call or account binding."""
     receipts = {}
     for choice in body.adoptions:
@@ -181,7 +182,11 @@ async def attach_evidence(repo, owner, preview_id, body, requirements):
         if op not in receipts:
             receipts[op] = await history(repo, owner, preview_id, op)
         saved = receipts[op]
-        requirement = requirements[choice.requirement]
+        requirement = (
+            fields["program_requirements"][choice.program]
+            if isinstance(choice, ProgramChoice)
+            else fields["tool_requirements"][choice.requirement]
+        )
         if (
             saved is None
             or saved.proof != choice.proof
