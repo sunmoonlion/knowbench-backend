@@ -13,6 +13,7 @@ import signal
 from app.application.workbench.script_holds import reconcile
 from app.application.workbench.usage_reporting import deliver
 from app.application.workbench.usage_reporting import poll as poll_receipts
+from app.bootstrap.environment_checks import collect_checks
 from app.bootstrap.expert_duties import poll as poll_expert_duties
 from app.bootstrap.workbench import (
     build_data_waiter,
@@ -31,6 +32,7 @@ from app.infrastructure.logging.logging import setup_logging
 from app.infrastructure.storage.postgres import get_postgres
 from app.infrastructure.storage.redis import get_redis
 from app.infrastructure.workbench.script_holds import HoldQueue
+from app.infrastructure.workbench.skill_executor import configured_executor
 from app.infrastructure.workbench.usage_outbox import UsageQueue
 from core.config import get_settings
 
@@ -111,6 +113,14 @@ async def main() -> None:
         if settings.workbench_output_write_enabled
         else None
     )
+    executor = configured_executor(settings)
+    checks = (
+        asyncio.create_task(
+            collect_checks(get_postgres().session_factory, executor, stopping)
+        )
+        if executor
+        else None
+    )
     maintenance = None
     if settings.workbench_mcp_maintenance:
         from app.application.workbench.public_wording import maintain
@@ -154,6 +164,8 @@ async def main() -> None:
         await runner.run_forever()
     finally:
         stopping.set()
+        if checks is not None:
+            await checks
         if maintenance is not None:
             await maintenance
         if reservations is not None:

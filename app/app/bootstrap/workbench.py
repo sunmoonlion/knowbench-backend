@@ -499,7 +499,7 @@ def capability_service(repo, *, maintenance=False):
     from app.infrastructure.workbench.connection_keys import connection_keys
     from app.infrastructure.workbench.connection_oauth import OAuthTransport
     from app.infrastructure.workbench.platform_skills import platform_catalog
-    from app.infrastructure.workbench.skill_executor import SkillExecutor
+    from app.infrastructure.workbench.skill_executor import configured_executor
     from app.infrastructure.workbench.skill_sources import GitHubSkills
 
     settings = get_settings()
@@ -605,11 +605,5 @@ def capability_service(repo, *, maintenance=False):
         instruction_service=instruction_service,
         browser_executor=configured_browser(settings),
         link_service=link_service,
-        script_executor=SkillExecutor(
-            settings.workbench_provisioner_url, settings.workbench_provisioner_token
-        )
-        if settings.workbench_skill_scripts_enabled
-        and settings.workbench_provisioner_url
-        and settings.workbench_provisioner_token
-        else None,
+        script_executor=configured_executor(settings),
     )

@@ -8,10 +8,13 @@ from pydantic import AwareDatetime
 
 from app.application.dto import environment_review as dto
 from app.application.errors.exceptions import AppException, NotFoundError
+from app.application.workbench.environment_checks import BuildDesk
 from app.application.workbench.environment_review import EnvironmentDesk
 from app.domain.workbench.environment_review import REVIEWER
 from app.infrastructure.external.relationship import independent
+from app.infrastructure.workbench.environment_checks import EnvironmentChecks
 from app.infrastructure.workbench.environment_review import EnvironmentReviews
+from app.infrastructure.workbench.skill_executor import configured_executor
 from app.interfaces.http.admin.review_sessions import (
     DB,
     SID,
@@ -21,6 +24,7 @@ from app.interfaces.http.admin.review_sessions import (
     check_current,
     private,
 )
+from core.config import get_settings
 
 router = APIRouter(
     prefix="/admin/v1/program-environments", dependencies=[Depends(private)]
@@ -33,6 +37,46 @@ def desk(db: DB, staff: Staff):
 
 
 Desk = Annotated[EnvironmentDesk, Depends(desk)]
+
+
+def builds(db: DB, staff: Staff):
+    settings = get_settings()
+    return BuildDesk(
+        EnvironmentChecks(db),
+        staff,
+        settings.workbench_program_builds,
+        configured_executor(settings),
+    )
+
+
+Builds = Annotated[BuildDesk, Depends(builds)]
+
+
+@router.get("/checks")
+async def environment_checks(
+    service: Builds, login: Login, sid: SID
+) -> list[dto.Build]:
+    results = await service.page()
+    await check_current(sid, service.staff, login)
+    return results
+
+
+@router.get("/checks/receipts/{operation}")
+async def environment_check_receipt(
+    operation: UUID, service: Builds, login: Login, sid: SID
+) -> dto.CheckReceipt:
+    result = await service.receipt(operation)
+    await check_current(sid, service.staff, login)
+    return result
+
+
+@router.post("/checks/{preparation}")
+async def environment_check(
+    preparation: UUID, service: Builds, login: Login, sid: SID, body: dto.Check
+) -> dto.CheckReceipt:
+    return await service.check(
+        preparation, body, current=lambda: check_current(sid, service.staff, login)
+    )
 
 
 @router.get("")

@@ -22,6 +22,18 @@ from app.domain.workbench.script_contract_generated import (
 )
 
 
+def configured_executor(settings):
+    if (
+        settings.workbench_skill_scripts_enabled
+        and settings.workbench_provisioner_url
+        and settings.workbench_provisioner_token
+    ):
+        return SkillExecutor(
+            settings.workbench_provisioner_url, settings.workbench_provisioner_token
+        )
+    return None
+
+
 class SkillExecutor:
     def __init__(self, url: str, token: str, *, transport=None):
         self.url, self.token, self.transport = url, token, transport

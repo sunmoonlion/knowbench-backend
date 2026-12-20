@@ -96,6 +96,20 @@ ACTIONS = {
     "intake_deployment_receipt": [
         "knowbench.operations"
     ],
+    "environment_checks": [
+        "knowbench.operations"
+    ],
+    "environment_check": [
+        "knowbench.operations"
+    ],
+    "environment_check_receipt": [
+        "knowbench.operations"
+    ],
+    "environment_panel": [
+        "knowbench.environment",
+        "knowbench.manager",
+        "knowbench.operations"
+    ],
     "environment_desk": [
         "knowbench.environment",
         "knowbench.manager"
@@ -169,7 +183,8 @@ PAGES = {
     ],
     "program-environments": [
         "knowbench.environment",
-        "knowbench.manager"
+        "knowbench.manager",
+        "knowbench.operations"
     ]
 }
-VERSION = "5fb5506b6e69381d16567e9ece22b95510120fca1fce8fc4c68f74dd6abd4f9e"
+VERSION = "9f30f6f2256e02abee51a11fdacfa460aaaf0ee64896d20cd90b4505ee9ad765"

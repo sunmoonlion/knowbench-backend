@@ -20,6 +20,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.domain.cross_app import APP, Source, Target, parse_sources, parse_targets
 from app.domain.workbench.connection_oauth import OAuthProvider
+from app.domain.workbench.environment_checks import BuildGrant
 from app.domain.workbench.instruction_requests import InstructionRoute
 from app.domain.workbench.mcp_services import McpService, verify_registry
 from app.domain.workbench.provider_url import validate_provider_base_url
@@ -417,6 +418,7 @@ class Settings(BaseSettings):
         description="Internal URL of /api/mcp/capabilities for sandbox clients; empty disables remote capability execution",
     )
     workbench_script_tariff: ScriptTariff | None = None
+    workbench_program_builds: tuple[BuildGrant, ...] = Field(default=(), max_length=64)
     workbench_capability_operations: tuple[McpOperation, ...] = Field(
         default=(),
         max_length=1000,

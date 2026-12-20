@@ -7,9 +7,10 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.domain.workbench.registry_sources import EnvironmentState, ProgramEnvironment
+from app.domain.workbench.script_contract_generated import ProgramImage
 
 Queue = Literal["pending", "preparing", "verification", "closed"]
-Action = Literal["claim", "transfer", "prepare", "decline"]
+Action = Literal["claim", "transfer", "prepare", "decline", "verify"]
 
 
 class Strict(BaseModel):
@@ -41,7 +42,47 @@ class Decline(Command):
     )
 
 
-Review = Annotated[Claim | Prepare | Decline, Field(discriminator="action")]
+class Verify(Command):
+    action: Literal["verify"]
+    check_id: UUID
+
+
+Review = Annotated[Claim | Prepare | Decline | Verify, Field(discriminator="action")]
+
+
+class PassedCheck(Strict):
+    check_id: UUID
+    image: ProgramImage
+    completed_at: datetime
+
+
+class Check(Command):
+    action: Literal["check"]
+    grant_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class CheckStatus(Strict):
+    check_id: UUID
+    state: Literal["checking", "cleaning", "passed", "failed"]
+    reason: str | None
+    revision: int
+    image: ProgramImage
+    submitted_at: datetime
+    completed_at: datetime | None
+
+
+class CheckReceipt(CheckStatus):
+    preparation_id: UUID
+    operation_id: UUID
+
+
+class Build(Strict):
+    preparation_id: UUID
+    environment: ProgramEnvironment
+    grant_digest: str
+    expires_at: datetime
+    image: ProgramImage
+    latest: CheckStatus | None
 
 
 class Receipt(Strict):
@@ -65,6 +106,7 @@ class Item(Strict):
     public_reason: str | None
     mine: bool
     preparation_id: UUID | None
+    result: PassedCheck | None
     actions: list[Action]
 
 

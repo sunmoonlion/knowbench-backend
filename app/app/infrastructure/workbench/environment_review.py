@@ -10,8 +10,11 @@ from app.domain.workbench.environment_review import BASELINE, CLOUD_SCOPE
 
 _SELECT = """
  SELECT r.id, r.revision, r.state, r.reviewer, r.environment, r.preparation_id,
-        r.public_reason, r.submitted_at, r.owner_actor_id, u.issuer, u.organization, u.subject
+        r.public_reason, r.submitted_at, r.owner_actor_id, u.issuer, u.organization, u.subject,
+        c.id AS check_id,c.image,c.completed_at,p.base_revision,p.requirements,p.requirements_digest
  FROM workbench_program_environment_requests r
+ LEFT JOIN workbench_environment_preparations p ON p.id=r.preparation_id
+ LEFT JOIN workbench_environment_checks c ON c.preparation_id=p.id AND c.state='passed'
  JOIN auth_user u ON u.id=r.owner_actor_id AND u.active AND u.surface='web'
  JOIN workbench_registry_sources s ON s.owner_actor_id=r.owner_actor_id
    AND s.source_id=r.source_id AND s.version=r.source_version AND s.digest=r.source_digest
@@ -158,13 +161,20 @@ class EnvironmentReviews:
                 text("""
                 SELECT id FROM workbench_environment_preparations
                 WHERE scope=:scope AND base_revision=:base AND requirements_digest=:digest
-                  AND requirements=CAST(:data AS jsonb)
+                  AND requirements=CAST(:data AS jsonb) FOR UPDATE
             """),
                 params,
             )
         if job is None:
             raise RuntimeError("Cannot identify the exact environment preparation")
-        return job
+        passed = await self.db.scalar(
+            text("""
+                SELECT id FROM workbench_environment_checks
+                WHERE preparation_id=:job AND state='passed'
+            """),
+            dict(job=job),
+        )
+        return job, passed
 
     async def record(
         self,
@@ -192,6 +202,7 @@ class EnvironmentReviews:
             proof=proof,
             reviewer=reviewer,
             action=body.action,
+            check_id=getattr(body, "check_id", None),
             state=state,
             reason=reason,
             job=job,
@@ -211,10 +222,10 @@ class EnvironmentReviews:
             )
             INSERT INTO workbench_environment_decisions (
                 actor_id, operation_id, request_id, revision, request_digest, action, prior_reviewer,
-                reviewer, preparation_id, public_reason, role, policy_version, conflict_check, recipient_check
+                reviewer, preparation_id, public_reason, role, policy_version, conflict_check, recipient_check, check_id
             )
             SELECT :actor,:operation,id,revision,:proof,:action,:prior,reviewer,
-                   preparation_id,public_reason,:role,:policy,:check,:recipient FROM changed
+                   preparation_id,public_reason,:role,:policy,:check,:recipient,:check_id FROM changed
             RETURNING request_id,operation_id,revision,action
         """),
                     params,

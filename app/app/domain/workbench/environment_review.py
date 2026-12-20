@@ -12,16 +12,21 @@ BASELINE = program_baseline()
 CLOUD_SCOPE = "cloud"
 
 
-def reviewer_id(staff: Principal) -> UUID | None:
+def staff_id(staff: Principal, *roles: str) -> UUID | None:
     if (
         staff.app != "knowbench"
         or staff.surface != "admin"
         or staff.actor_type != "user"
         or staff.expires_at <= datetime.now(UTC)
-        or staff.roles not in ((REVIEWER,), (MANAGER,))
+        or len(staff.roles) != 1
+        or staff.roles[0] not in roles
     ):
         return None
     return staff.actor_id
+
+
+def reviewer_id(staff: Principal) -> UUID | None:
+    return staff_id(staff, REVIEWER, MANAGER)
 
 
 def actions(state: str, assigned: UUID | None, who: UUID, role: str) -> list[str]:
@@ -39,6 +44,8 @@ def actions(state: str, assigned: UUID | None, who: UUID, role: str) -> list[str
         return []
     if state == "reviewing":
         return ["prepare", "decline", "transfer"]
-    if state in ("preparing", "verification"):
+    if state == "verification":
+        return ["verify", "transfer"]
+    if state == "preparing":
         return ["transfer"]
     return []

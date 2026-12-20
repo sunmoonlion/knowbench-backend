@@ -9,6 +9,7 @@ from app.application.errors.exceptions import (
     NotFoundError,
 )
 from app.domain.workbench.capabilities import digest
+from app.domain.workbench.environment_checks import satisfies
 from app.domain.workbench.environment_review import (
     BASELINE,
     MANAGER,
@@ -17,6 +18,24 @@ from app.domain.workbench.environment_review import (
     reviewer_id,
 )
 from app.domain.workbench.registry_sources import ProgramEnvironment
+
+
+def result(row):
+    if not row.check_id or row.base_revision != BASELINE.fingerprint():
+        return None
+    check = dto.PassedCheck(
+        check_id=row.check_id, image=row.image, completed_at=row.completed_at
+    )
+    expected = ProgramEnvironment.model_validate(
+        row.environment
+    ).canonical_requirements()
+    if (
+        expected != row.requirements
+        or digest(expected) != row.requirements_digest
+        or not satisfies(check.image, expected)
+    ):
+        return None
+    return check
 
 
 class EnvironmentDesk:
@@ -31,7 +50,10 @@ class EnvironmentDesk:
         self.role = staff.roles[0]
 
     def allowed(self, row):
-        return actions(row.state, row.reviewer, self.who, self.role)
+        available = actions(row.state, row.reviewer, self.who, self.role)
+        if "verify" in available and not result(row):
+            available.remove("verify")
+        return available
 
     async def page(
         self, *, queue, search="", cursor=None, since=None, until=None, limit=12
@@ -72,6 +94,7 @@ class EnvironmentDesk:
                         environment=row.environment,
                         mine=row.reviewer == self.who,
                         preparation_id=row.preparation_id,
+                        result=result(row) if self.role == REVIEWER else None,
                         public_reason=row.public_reason,
                         actions=self.allowed(row),
                     )
@@ -167,8 +190,12 @@ class EnvironmentDesk:
                 required = ProgramEnvironment.model_validate(row.environment)
                 if required.is_baseline():
                     raise AppException("environment_already_supported", 409)
-                job = await self.repo.prepare(required.canonical_requirements())
-                state = "preparing"
+                job, passed = await self.repo.prepare(required.canonical_requirements())
+                state = "verification" if passed else "preparing"
+            elif isinstance(body, dto.Verify):
+                if row.check_id != body.check_id:
+                    raise AppException("request_changed", 409)
+                state = "ready"
             else:
                 raise ForbiddenError()
             # Re-read both the selected job and live assignment after any waits.
