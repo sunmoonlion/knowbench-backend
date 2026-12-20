@@ -345,6 +345,18 @@ WORKBENCH_CAPABILITY_MCP_URL=https://your-platform.example/api/mcp/capabilities
 WORKBENCH_CAPABILITY_OPERATIONS=[]
 ```
 
+`WORKBENCH_MCP_MAINTENANCE` is an optional, private deployment input for AI
+wording of public MCP operations. It defaults to unset, which keeps the
+platform maintenance scheduler idle. The grant pins the platform owner,
+sandbox, existing model credential ID and revision, provider, model, base URL,
+CNY maximum and validity interval. API and runner must receive the same grant.
+It carries no credential secret and must not be sourced from an HTTP request,
+user connection or public environment example. The scheduler considers only
+complete public listings and one operation definition at a time. Expired,
+changed or insufficient grants enqueue nothing; no user refresh or private
+operation can spend this allowance. The allowance owner must set it through the
+private deployment configuration after approving the amount and period.
+
 示例域名不是真实服务，不能直接拿来验收。目录默认空；网关默认空，未配置时页面明确提示，选择外部工具的轮次在调用模型前拒绝。通过现有配置真源发布，不能把外部密码写进环境示例、Git 或沙箱。API 出站需要解析并访问审核域名；适配器验证全部 DNS 结果均为公网 IP，连接固定解析所得 IP，TLS 证书验证和 SNI 保持原域名，不跟随重定向或系统代理。
 
 迁移 `20261218_0121` 将连接密文迁至按本人和连接双向约束的独立凭据表。先在备份副本验证升级和回退，核对密钥能读取全部旧密文。切换前停止写入、核实在途请求与待核结果，按线性版本迁移后再切换 API、runner 与网页。凭据不可读或归属异常时整次迁移回滚。旧版本读写的列已删除，禁止新旧进程混跑。
