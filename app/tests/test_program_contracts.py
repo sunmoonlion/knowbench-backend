@@ -1,28 +1,29 @@
 """Small explicit program interfaces for isolated registered-source tests."""
 
 import base64
+import hashlib
 import json
 import tempfile
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 from pydantic import ValidationError
 
+from app.domain.workbench.program_execution import (
+    program_environment_fingerprint,
+    program_input,
+    program_outputs,
+    validate_program_environment,
+)
 from app.domain.workbench.registry_sources import (
     ProgramContract,
     RegisteredSource,
     SourceDraft,
+    SourceRevision,
 )
 from app.domain.workbench.script_contract_generated import ScriptExecution
-from app.domain.workbench.skill_execution import method_script_outputs
-from app.domain.workbench.source_tasks import (
-    program_environment_fingerprint,
-    script_input,
-    validate_program_environment,
-)
 
 DATE_DIFFERENCE_PROGRAM = """import json, os
 from datetime import date
@@ -59,27 +60,29 @@ def date_difference_contract():
 
 
 def test_date_difference_request_frame_pins_typed_inputs_and_entrypoint():
-    source = RegisteredSource(
+    source = SourceRevision(
         source_id=uuid4(),
         version=7,
         kind="script",
         name="Date difference",
-        digest="sha256:" + "a" * 64,
+        content=DATE_DIFFERENCE_PROGRAM,
+        digest="sha256:" + hashlib.sha256(DATE_DIFFERENCE_PROGRAM.encode()).hexdigest(),
         program_contract=date_difference_contract(),
     )
     arguments = {"start_date": "2026-12-01", "end_date": "2026-12-20"}
-    request = script_input(source, DATE_DIFFERENCE_PROGRAM, arguments)
+    request = program_input(source, arguments)
+    with pytest.raises(ValueError, match="digest"):
+        program_input(source.model_copy(update={"content": "print(0)"}), arguments)
     assert request["path"] == "date_difference.py"
     assert request["environment"] == date_difference_contract().environment.model_dump()
     assert request["inputs"][0]["path"] == "arguments.json"
     assert base64.b64decode(request["inputs"][0]["data_base64"]) == (
-        b'{"end_date": "2026-12-20", "start_date": "2026-12-01"}'
+        b'{"end_date":"2026-12-20","start_date":"2026-12-01"}'
     )
     assert request["files"][0]["path"] == "date_difference.py"
     with pytest.raises(JsonSchemaValidationError):
-        script_input(
+        program_input(
             source,
-            DATE_DIFFERENCE_PROGRAM,
             {"start_date": "2026-13-40", "end_date": "2026-12-20"},
         )
 
@@ -120,18 +123,18 @@ def test_date_difference_program_reports_only_the_runtime_it_actually_gets():
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    source = RegisteredSource(
+    source = SourceRevision(
         source_id=uuid4(),
         version=1,
         kind="script",
         name="Date difference",
-        digest="sha256:" + "b" * 64,
+        content=DATE_DIFFERENCE_PROGRAM,
+        digest="sha256:" + hashlib.sha256(DATE_DIFFERENCE_PROGRAM.encode()).hexdigest(),
         program_contract=date_difference_contract(),
     )
     request = ScriptExecution.model_validate(
-        script_input(
+        program_input(
             source,
-            DATE_DIFFERENCE_PROGRAM,
             {"start_date": "2026-12-01", "end_date": "2026-12-20"},
         )
     )
@@ -151,9 +154,7 @@ def test_date_difference_program_reports_only_the_runtime_it_actually_gets():
     assert environment["version"].startswith("3.13.")
     assert environment["dependencies"] == []
     assert len(environment["fingerprint"]) == 64
-    outputs = method_script_outputs(result)
-    assert source.program_contract is not None
-    Draft202012Validator(source.program_contract.output_schema).validate(outputs)
+    assert program_outputs(result, source) == {"days": 19}
     assert json.loads(base64.b64decode(result["artifacts"][0]["data_base64"])) == {
         "days": 19
     }
@@ -179,6 +180,26 @@ def program_contract(inputs=None, outputs=None, *, entry="run.py"):
             "environment": {"runtime": "python", "version": "3.13", "dependencies": []},
         }
     )
+
+
+@pytest.mark.parametrize("field", ["input_schema", "output_schema"])
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"type": "string", "format": "not-a-checked-format"},
+        {"description": "\x00"},
+        {"description": "x" * 65536},
+        {"$id": "https://example.test/other"},
+        {"enum": list(range(5001))},
+    ],
+)
+def test_program_rejects_unverifiable_interface_before_registration(field, invalid):
+    contract = program_contract().model_dump()
+    contract[field]["properties"] = {"value": invalid}
+    with pytest.raises(ValidationError):
+        SourceDraft.model_validate(
+            dict(kind="script", name="demo", content="pass", program_contract=contract)
+        )
 
 
 def test_program_contract_rejects_external_schema_references():
@@ -208,16 +229,17 @@ def test_program_contract_rejects_external_schema_references():
 def test_registered_program_requires_an_environment_the_executor_provides(environment):
     contract = program_contract().model_dump()
     contract["environment"] = environment
-    source = RegisteredSource(
+    source = SourceRevision(
         source_id=uuid4(),
         version=1,
         kind="script",
         name="Calculator",
-        digest="sha256:" + "a" * 64,
+        content=DATE_DIFFERENCE_PROGRAM,
+        digest="sha256:" + hashlib.sha256(DATE_DIFFERENCE_PROGRAM.encode()).hexdigest(),
         program_contract=ProgramContract.model_validate(contract),
     )
     with pytest.raises(ValueError, match="cannot provide this program environment"):
-        script_input(source, "print('ok')", {})
+        program_input(source, {})
 
 
 @pytest.mark.parametrize(

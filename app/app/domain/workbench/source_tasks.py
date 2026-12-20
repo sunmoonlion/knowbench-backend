@@ -1,13 +1,9 @@
 """Owner-approved, immutable workbench tasks for standalone source revisions."""
 
-import base64
-import hashlib
-import json
 from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID
 
-from jsonschema import Draft202012Validator, FormatChecker
 from pydantic import Field, ValidationError, field_validator
 
 from app.domain.workbench.capabilities import CapabilityError, digest
@@ -15,13 +11,7 @@ from app.domain.workbench.formal_method_execution_generated import (
     bounded_json,
 )
 from app.domain.workbench.formal_method_generated import Digest, Strict
-from app.domain.workbench.registry_sources import ProgramEnvironment, RegisteredSource
-from app.domain.workbench.script_contract_generated import (
-    ResolvedScriptEnvironment,
-    ScriptEnvironment,
-    ScriptExecution,
-)
-from app.domain.workbench.skill_execution import method_script_outputs
+from app.domain.workbench.registry_sources import RegisteredSource
 
 PACK_SOURCE = "registry-source"
 
@@ -98,70 +88,3 @@ class SourceTask(Strict):
         ) != str(task["session_id"]):
             raise CapabilityError("Source task belongs to another owner or session")
         return snap
-
-
-def script_input(source, content, arguments):
-    if source.program_contract is None:
-        raise ValueError("Program contract is unavailable")
-    if source.program_contract.entrypoint.kind != "script_file":
-        raise ValueError("This execution environment does not support the entrypoint")
-    environment = source.program_contract.environment
-    if not environment.is_baseline():
-        raise ValueError(
-            "The isolated executor cannot provide this program environment"
-        )
-    entry = source.program_contract.entrypoint.path
-    Draft202012Validator(
-        source.program_contract.input_schema, format_checker=FormatChecker()
-    ).validate(arguments)
-
-    def file(path, raw):
-        return {
-            "path": path,
-            "data_base64": base64.b64encode(raw).decode("ascii"),
-            "sha256": hashlib.sha256(raw).hexdigest(),
-        }
-
-    values = json.dumps(
-        arguments, ensure_ascii=False, sort_keys=True, allow_nan=False
-    ).encode()
-    return ScriptExecution.model_validate(
-        {
-            "path": entry,
-            "environment": environment.model_dump(mode="json"),
-            "files": [file(entry, content.encode())],
-            "inputs": [file("arguments.json", values)],
-        }
-    ).model_dump(mode="json")
-
-
-def program_environment_fingerprint(environment: ProgramEnvironment) -> str:
-    return ScriptEnvironment.model_validate(environment.model_dump()).fingerprint()
-
-
-def validate_program_environment(receipt, source):
-    if source.program_contract is None:
-        raise ValueError("Program contract is unavailable")
-    expected = source.program_contract.environment
-    actual = (receipt or {}).get("environment")
-    if not isinstance(actual, dict):
-        raise ValueError("Execution receipt has no resolved program environment")
-    mismatch = "Execution receipt does not match the pinned program environment"
-    try:
-        resolved = ResolvedScriptEnvironment.model_validate(actual)
-    except ValidationError as exc:
-        raise ValueError(mismatch) from exc
-    if resolved.fingerprint != program_environment_fingerprint(expected):
-        raise ValueError(mismatch)
-
-
-def program_outputs(receipt: dict, source: RegisteredSource) -> dict:
-    """Validate the same evidence before publishing a call and delivering its output."""
-    if source.program_contract is None:
-        raise ValueError("Program contract is unavailable")
-    validate_program_environment(receipt, source)
-    outputs = method_script_outputs(receipt)
-    Draft202012Validator(
-        source.program_contract.output_schema, format_checker=FormatChecker()
-    ).validate(outputs)
-    return outputs

@@ -66,6 +66,7 @@ from app.domain.workbench.ordinary_expert import (
     ConsumerPlan,
     ExecutionScope,
 )
+from app.domain.workbench.program_execution import program_environment_fingerprint
 from app.domain.workbench.registry_sources import (
     ProgramContract,
     ProgramEnvironment,
@@ -73,7 +74,6 @@ from app.domain.workbench.registry_sources import (
 )
 from app.domain.workbench.script_contract_generated import ScriptContainerMeter
 from app.domain.workbench.source_licenses import BusinessCoverageReview
-from app.domain.workbench.source_tasks import program_environment_fingerprint
 from app.domain.workbench.tool_operations import ResourceBinding
 from app.domain.workbench.tool_registry import ToolRegistration
 from app.infrastructure.workbench.repository import WorkbenchRepository

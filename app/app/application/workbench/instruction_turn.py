@@ -9,7 +9,7 @@ from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.formal_model import PROBE_PASSIVE_ITEMS
 from app.domain.workbench.instruction_requests import instruction_guidance
 from app.domain.workbench.native_target import target_agrees, thread_agrees
-from app.domain.workbench.skill_execution import unique_output_object
+from app.domain.workbench.script_io import unique_output_object
 
 
 class InstructionOutputError(CapabilityError):

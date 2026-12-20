@@ -13,10 +13,10 @@ from app.domain.workbench.formal_execution import (
     execution_steps,
     host_snapshot,
 )
-from app.domain.workbench.registry_sources import RegisteredSource, SourceRevision
+from app.domain.workbench.program_execution import program_input, program_outputs
+from app.domain.workbench.registry_sources import RegisteredSource
 from app.domain.workbench.script_pricing import rated_usage
 from app.domain.workbench.skill_execution import method_script_input
-from app.domain.workbench.source_tasks import program_outputs, script_input
 
 
 async def dispatch(svc, owner, call, intent, asset):
@@ -62,10 +62,10 @@ async def dispatch(svc, owner, call, intent, asset):
                     temporary=snapshot.temporary,
                 )
             if source is not None and source.kind == "registered_script":
-                revision = await svc.formal_sources.registry.check_direct_source(
+                revision = await svc.formal_sources.registry.read_direct_source(
                     source_owner, source
                 )
-                payload = script_input(revision, revision.content, intent["arguments"])
+                payload = program_input(revision, intent["arguments"])
             else:
                 resources = await repo.skill_package_files(source_owner, asset["id"])
                 payload = method_script_input(
@@ -160,13 +160,11 @@ async def _validate_program_result(repo, intent, result):
         source_owner = intent.get("registered_source_owner")
         if not source_owner:
             raise CapabilityError("Registered program owner is unavailable")
-        revision = SourceRevision.from_row(
-            await repo.direct_revision(
-                source_owner,
-                registered["source"],
-                int(registered["version"]),
-                registered["digest"],
-            )
+        revision = await repo.source_metadata(
+            source_owner,
+            registered["source"],
+            int(registered["version"]),
+            registered["digest"],
         )
     program_outputs(result, revision)
 

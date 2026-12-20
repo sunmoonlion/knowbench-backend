@@ -5,11 +5,20 @@ import json
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.domain.workbench.capabilities import digest
+from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
 from app.domain.workbench.registry_sources import (
     ProgramEnvironment,
     ProgramEnvironmentRequestCommand,
+    RegisteredSource,
+)
+
+_ACTIVE_REVISION = """
+    s.owner_actor_id=:owner AND s.source_id=:source_id
+    AND s.version=:version AND s.digest=:source_digest AND s.withdrawn_at IS NULL
+"""
+_VALID_CONTENT = (
+    "s.digest='sha256:' || encode(sha256(convert_to(s.content, 'UTF8')), 'hex')"
 )
 
 # Read only the owner's receipt, never program text or internal setup data.
@@ -54,6 +63,32 @@ class ProgramRepositoryMixin:
         if rows[0]["version"] != revision:
             raise StaleStateVersion("Program changed. Reload the resource page.")
         return rows
+
+    async def source_metadata(self, owner, source_id, version, source_digest):
+        """Check the pinned bytes in storage without returning private source code."""
+        result = await self.session.execute(
+            text(f"""
+                SELECT source_id, version, kind, name, digest, program_contract,
+                       {_VALID_CONTENT} AS verified
+                FROM workbench_registry_sources s WHERE {_ACTIVE_REVISION} FOR SHARE OF s
+            """),
+            dict(
+                owner=owner,
+                source_id=source_id,
+                version=version,
+                source_digest=source_digest,
+            ),
+        )
+        row = result.mappings().one_or_none()
+        if row is None:
+            raise NotFound("Registered source revision not found")
+        if not row["verified"]:
+            raise CapabilityError(
+                "Registered source content differs from its pinned digest"
+            )
+        return RegisteredSource.model_validate(
+            {k: row[k] for k in RegisteredSource.model_fields}
+        )
 
     async def direct_revision(self, owner, source_id, version, digest):
         row = (
@@ -129,7 +164,9 @@ class ProgramRepositoryMixin:
             (
                 await self.session.execute(
                     text("""
-            SELECT source_id,version,kind,name,digest,program_contract,withdrawn_at FROM workbench_registry_sources
+            SELECT source_id,version,kind,name,digest,program_contract,withdrawn_at,
+                   program_contract = CAST(:program_contract_json AS jsonb) AS same_contract
+            FROM workbench_registry_sources
             WHERE owner_actor_id=:owner AND source_id=:id AND version<=:version
             ORDER BY version DESC LIMIT 1
         """),
@@ -142,9 +179,10 @@ class ProgramRepositoryMixin:
         if previous and previous["withdrawn_at"] is not None:
             raise StaleStateVersion("Registered source was withdrawn")
         if previous and previous["version"] == version:
-            if any(
-                previous[k] != params[k]
-                for k in ("name", "kind", "digest", "program_contract")
+            # JSON booleans and numbers are distinct even when Python considers
+            # their values equal. Ignore object key ordering on an exact retry.
+            if not previous["same_contract"] or any(
+                previous[k] != params[k] for k in ("name", "kind", "digest")
             ):
                 raise IdempotencyConflict(
                     "This source version already has different content"
@@ -191,11 +229,9 @@ class ProgramRepositoryMixin:
             LEFT JOIN workbench_program_environment_requests r
               ON r.owner_actor_id=s.owner_actor_id AND r.source_id=s.source_id
              AND r.source_version=s.version AND r.source_digest=s.digest
-            WHERE s.owner_actor_id=:owner AND s.source_id=:source_id
-              AND s.version=:version AND s.digest=:source_digest
-              AND s.kind='script' AND s.withdrawn_at IS NULL
+            WHERE {_ACTIVE_REVISION} AND {_VALID_CONTENT}
+              AND s.kind='script'
               AND s.program_contract IS NOT NULL
-              AND s.digest='sha256:' || encode(sha256(convert_to(s.content, 'UTF8')), 'hex')
         """
         if for_submission:
             sql += " FOR SHARE OF s"

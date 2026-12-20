@@ -112,10 +112,10 @@ class Executor:
         raw = json.dumps({"receipt": args["to"]}).encode()
         environment = None
         if body.get("environment") is not None:
-            from app.domain.workbench.registry_sources import ProgramEnvironment
-            from app.domain.workbench.source_tasks import (
+            from app.domain.workbench.program_execution import (
                 program_environment_fingerprint,
             )
+            from app.domain.workbench.registry_sources import ProgramEnvironment
 
             requested = ProgramEnvironment.model_validate(body["environment"])
             actual_version = requested.version
@@ -763,24 +763,43 @@ async def mixed_expert(
         return expert, frozen, leaves, factory, conductor
 
 
-async def test_registered_script_confirmation_requires_same_bytes(db):
+async def test_registered_script_confirmation_requires_same_bytes_and_contract(
+    db, monkeypatch
+):
     from sqlalchemy import text
+    from sqlalchemy.exc import IntegrityError
 
     from app.domain.workbench.capabilities import CapabilityError
 
     req, factory, conductor, executor = await script_setup(db, registered=True)
+
+    async def deny_source_read(*args, **kwargs):
+        pytest.fail("Approval must not read program bytes")
+
+    monkeypatch.setattr(WorkbenchRepository, "direct_revision", deny_source_read)
     await conductor.advance(str(req.run_id))
     result = await status(db, req, factory)
     subject = result["actions"][0]["subject"]
     assert req.draft.source is not None
     assert subject["registered_source"] == req.draft.source.model_dump(mode="json")
     async with db() as session, session.begin():
-        await session.execute(
+        with pytest.raises(IntegrityError, match="Register a new revision"):
+            async with session.begin_nested():
+                await session.execute(
+                    text("""
+                    UPDATE workbench_registry_sources
+                    SET program_contract=jsonb_set(program_contract,'{purpose}', '"Different purpose"')
+                    WHERE source_id=:source AND version=1
+                """),
+                    {"source": req.draft.source.source},
+                )
+        changed = await session.scalar(
             text(
-                "UPDATE workbench_registry_sources SET content=:content WHERE source_id=:source AND version=1"
+                "UPDATE workbench_registry_sources SET content='pass' WHERE source_id=:source AND version=1 RETURNING version"
             ),
-            {"source": req.draft.source.source, "content": "print('changed')"},
+            {"source": req.draft.source.source},
         )
+        assert changed == 1
     with pytest.raises(CapabilityError, match="pinned digest"):
         await approve(db, req, factory, result)
     assert not executor.calls

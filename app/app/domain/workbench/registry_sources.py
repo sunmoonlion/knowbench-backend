@@ -6,10 +6,9 @@ from pathlib import PurePosixPath
 from typing import Any, Literal
 from uuid import UUID
 
-from jsonschema import Draft202012Validator
-from jsonschema.exceptions import SchemaError
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
+from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.formal_method_generated import Digest, Strict
 from app.domain.workbench.script_contract_generated import (
     PinnedDependencies,
@@ -18,6 +17,7 @@ from app.domain.workbench.script_contract_generated import (
     pinned_dependencies,
     program_baseline,
 )
+from app.domain.workbench.tool_schema import check_contract_document, schema_validator
 
 SourceKind = Literal["script", "instruction"]
 
@@ -56,27 +56,6 @@ class ProgramEnvironment(Strict):
         }
 
 
-def _local_json_schema(value: dict[str, Any]) -> dict[str, Any]:
-    def check(node):
-        if isinstance(node, dict):
-            if "$ref" in node or "$dynamicRef" in node:
-                raise ValueError("Program schemas cannot load external references")
-            for child in node.values():
-                check(child)
-        elif isinstance(node, list):
-            for child in node:
-                check(child)
-
-    check(value)
-    try:
-        Draft202012Validator.check_schema(value)
-    except SchemaError as exc:
-        raise ValueError("Program schema is invalid") from exc
-    if value.get("type") != "object" or value.get("additionalProperties") is not False:
-        raise ValueError("Program interfaces must be closed object schemas")
-    return value
-
-
 class ProgramContract(Strict):
     purpose: str = Field(min_length=1, max_length=1000)
     input_schema: dict[str, Any]
@@ -94,7 +73,21 @@ class ProgramContract(Strict):
     @field_validator("input_schema", "output_schema")
     @classmethod
     def valid_schema(cls, value):
-        return _local_json_schema(value)
+        if (
+            value.get("type") != "object"
+            or value.get("additionalProperties") is not False
+        ):
+            raise ValueError("Program interfaces must be closed object schemas")
+        try:
+            schema_validator(value, program=True)
+        except CapabilityError as exc:
+            raise ValueError(str(exc)) from exc
+        return value
+
+    @model_validator(mode="after")
+    def storable(self):
+        check_contract_document(self.model_dump())
+        return self
 
 
 class SourceDraft(Strict):
@@ -128,8 +121,6 @@ class SourceRevision(RegisteredSource):
 
     @classmethod
     def from_row(cls, row):
-        from app.domain.workbench.capabilities import CapabilityError
-
         value = cls.model_validate({k: row[k] for k in cls.model_fields})
         if (
             "sha256:" + hashlib.sha256(value.content.encode("utf-8")).hexdigest()

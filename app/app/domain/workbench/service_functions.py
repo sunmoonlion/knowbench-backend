@@ -1,12 +1,11 @@
 """Versioned descriptions of selectable service operations."""
 
-import json
 from typing import Annotated, Any, Literal
 
 from pydantic import Field, field_validator, model_validator
 
 from app.domain.workbench.capabilities import CapabilityError, Strict, digest
-from app.domain.workbench.tool_schema import schema_validator
+from app.domain.workbench.tool_schema import check_contract_document, schema_validator
 
 IDENTIFIER = r"^[a-zA-Z][a-zA-Z0-9_.-]{0,95}$"
 Identifier = Annotated[str, Field(pattern=IDENTIFIER)]
@@ -36,20 +35,7 @@ class ServiceFunction(Strict):
                 schema_validator(schema)
             except CapabilityError as exc:
                 raise ValueError(str(exc)) from exc
-        encoded = json.dumps(self.model_dump(), ensure_ascii=False, allow_nan=False)
-        if len(encoded.encode()) > 65536:
-            raise ValueError("Function contract exceeds 64 KiB")
-        # JSONB cannot store embedded NUL characters, including in schema defaults.
-        fields = [self.description, self.input_schema, self.output_schema]
-        while fields:
-            value = fields.pop()
-            if isinstance(value, str) and "\x00" in value:
-                raise ValueError("Function contract contains NUL")
-            if isinstance(value, dict):
-                fields.extend(value.keys())
-                fields.extend(value.values())
-            elif isinstance(value, list):
-                fields.extend(value)
+        check_contract_document(self.model_dump())
         return self
 
 

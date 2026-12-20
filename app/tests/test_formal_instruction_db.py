@@ -23,6 +23,7 @@ from app.domain.workbench.formal_execution import validate_values
 from app.domain.workbench.formal_method_admission_generated import (
     FormalMethodValidationRequest,
 )
+from app.domain.workbench.formal_method_generated import ToolProcedure
 from app.domain.workbench.instruction_requests import instruction_job
 from app.domain.workbench.pricing import Price, cost_of, usage_of
 from app.domain.workbench.skill_installation import WrittenInput
@@ -60,7 +61,11 @@ async def install(db, *, registered=False, review_fixture=False):
                 s["kind"] == "registered_instruction"
                 for s in (await svc.sources("author"))["items"]
             )
-            source = SceneRegistry.direct_source(asset).model_dump(mode="json")
+            from app.domain.workbench.registry_sources import RegisteredSource
+
+            source = SceneRegistry.direct_source(
+                RegisteredSource.model_validate(asset)
+            ).model_dump(mode="json")
         else:
             asset = await install_example(
                 service(repo),
@@ -120,6 +125,7 @@ async def test_registered_instruction_checks_owner_and_full_source_identity(db):
     async with db() as session:
         svc = FormalMethods(WorkbenchRepository(session))
         source = req.draft.source
+        assert source is not None
         assert not (await svc.sources("other"))["items"]
         with pytest.raises(NotFound):
             await svc.prepare_instruction_trial(
@@ -178,6 +184,7 @@ async def test_real_single_turn_instruction_on_isolated_codex(db):
             "author", req.run_id, ARGS, caller="knowlab"
         )
     step = retained.draft.definition.procedure
+    assert isinstance(step, ToolProcedure)
     job = instruction_job(retained, instructions, ARGS)
     proc = await asyncio.create_subprocess_exec(
         "docker",

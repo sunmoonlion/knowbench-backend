@@ -16,12 +16,15 @@ from app.domain.workbench.capabilities import (
 )
 from app.domain.workbench.errors import IdempotencyConflict, WorkbenchError
 from app.domain.workbench.models import HandoverRequest
-from app.domain.workbench.registry_sources import RegisteredSource, SourceRevision
+from app.domain.workbench.program_execution import (
+    program_input,
+    program_outputs,
+    validate_program_input,
+)
+from app.domain.workbench.registry_sources import SourceRevision
 from app.domain.workbench.source_tasks import (
     PACK_SOURCE,
     SourceTask,
-    program_outputs,
-    script_input,
 )
 from app.domain.workbench.states import (
     ATTEMPT_TERMINAL,
@@ -32,11 +35,7 @@ from app.domain.workbench.states import (
 
 
 async def resolve(repo, owner, ref):
-    row = await repo.direct_revision(owner, ref.source_id, ref.version, ref.digest)
-    revision = SourceRevision.from_row(row)
-    return RegisteredSource.model_validate(
-        revision.model_dump(exclude={"content"})
-    ), revision.content
+    return await repo.source_metadata(owner, ref.source_id, ref.version, ref.digest)
 
 
 def script_quote(svc):
@@ -57,7 +56,7 @@ async def preview(svc, owner, session_id, body):
         raise CapabilityError(
             "A registered source requires an owned expert project session"
         )
-    source, content = await resolve(repo, owner, body)
+    source = await resolve(repo, owner, body)
     if source.kind != "script":
         raise CapabilityError("Only an active program can start a new source task")
     if source.program_contract is None:
@@ -66,7 +65,7 @@ async def preview(svc, owner, session_id, body):
         raise CapabilityError("The requested program environment is unavailable")
     quote = script_quote(svc)
     try:
-        script_input(source, content, body.arguments)
+        validate_program_input(source, body.arguments)
     except (ValueError, JsonSchemaValidationError) as exc:
         raise CapabilityError(
             "Program arguments do not satisfy the fixed input contract"
@@ -155,13 +154,15 @@ async def active_source(repo, owner, task):
         or task["state"] in TASK_TERMINAL
         or session["wheel"] != "runtime"
         or str(session["active_task_id"]) != str(task["id"])
-        or task["original_input"]["input"] != snap.approved_input()
+        or digest(task["original_input"]["input"]) != digest(snap.approved_input())
     ):
         raise CapabilityError("Registered source task approval is no longer active")
-    source, content = await resolve(repo, owner, snap.source)
-    if source != snap.source:
+    source = await resolve(repo, owner, snap.source)
+    if digest(source.model_dump(mode="json")) != digest(
+        snap.source.model_dump(mode="json")
+    ):
         raise CapabilityError("Registered source metadata changed")
-    return snap, content
+    return snap
 
 
 async def check_script_call(svc, owner, call):
@@ -170,11 +171,12 @@ async def check_script_call(svc, owner, call):
         str(call["task_id"]), owner_actor_id=owner, for_update=True
     )
     attempt = await repo.get_attempt(str(call["attempt_id"]), for_update=True)
-    snap, content = await active_source(repo, owner, task)
+    snap = await active_source(repo, owner, task)
     approved = snap.script_intent(task["pack_digest"])
     if (
         call["digest"] != digest([str(task["id"]), approved])
-        or any(call["detail"].get(k) != v for k, v in approved.items())
+        or digest({key: call["detail"].get(key) for key in approved})
+        != digest(approved)
         or str(attempt["task_id"]) != str(task["id"])
         or task["state"] != TaskState.RUNNING
         or str(task["active_attempt_id"]) != str(attempt["id"])
@@ -188,7 +190,7 @@ async def check_script_call(svc, owner, call):
         raise CapabilityError(
             "Script execution no longer matches its approved source and tariff"
         )
-    return script_input(snap.source, content, snap.arguments)
+    return snap
 
 
 async def finish_script(repo, task, attempt, call):
@@ -254,7 +256,7 @@ async def drive_script(svc, task_id):
         if task["state"] == TaskState.RECEIVED:
             await ledger.transition(task_id, TaskState.VALIDATING)
         try:
-            snap, _ = await active_source(repo, owner, task)
+            snap = await active_source(repo, owner, task)
             if script_quote(svc) != snap.quote:
                 raise CapabilityError(
                     "Script executor or quote changed before dispatch"
@@ -332,12 +334,19 @@ async def dispatch_script(svc, owner, peek):
     prepared = False
     try:
         async with repo.transaction():
-            payload = await check_script_call(svc, owner, call)
+            snap = await check_script_call(svc, owner, call)
+            source = snap.source
+            revision = SourceRevision.from_row(
+                await repo.direct_revision(
+                    owner, source.source_id, source.version, source.digest
+                )
+            )
+            payload = program_input(revision, snap.arguments)
         prepared = True
         await svc.script_executor.prepare(owner, cid, payload)
         async with repo.transaction():
             current = await repo.capability_call(owner, cid)
-            payload = await check_script_call(svc, owner, current)
+            await check_script_call(svc, owner, current)
         await svc.script_executor.start(owner, cid, payload)
     except Exception as exc:
         if not prepared or isinstance(exc, ScriptNotProvisioned):

@@ -228,24 +228,27 @@ async def test_check_delivery_source_blocks_standalone_script_but_allows_verifie
         }
     )
 
-    class RepoWithContent:
+    class MetadataOnlyRepo:
         async def formal_validation(self, owner, run_id):
             return {"execution_evidence": evidence}
 
-        async def direct_revision(self, owner, sid, version, dig):
+        async def source_metadata(self, owner, sid, version, dig):
             from test_program_contracts import program_contract
 
-            return {
-                "source_id": UUID(sid),
-                "version": version,
-                "kind": "script",
-                "name": "calc.py",
-                "program_contract": program_contract(entry="calc.py").model_dump(),
-                "digest": real_digest,
-                "content": content,
-            }
+            from app.domain.workbench.registry_sources import RegisteredSource
 
-    svc = FormalMethods(RepoWithContent())
+            return RegisteredSource.model_validate(
+                {
+                    "source_id": UUID(sid),
+                    "version": version,
+                    "kind": "script",
+                    "name": "calc.py",
+                    "program_contract": program_contract(entry="calc.py").model_dump(),
+                    "digest": real_digest,
+                }
+            )
+
+    svc = FormalMethods(MetadataOnlyRepo())
     with pytest.raises(Forbidden):
         await svc.check_delivery_source(
             str(OWNER), leaf2, market=True, internal_dependency=False

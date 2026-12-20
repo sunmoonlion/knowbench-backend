@@ -87,7 +87,7 @@ async def confirm(svc, sid, req):
     from app.application.workbench.source_tasks import resolve
     from app.domain.workbench.source_tasks import SourceTask
 
-    source, _ = await resolve(svc.repo, OWNER, req)
+    source = await resolve(svc.repo, OWNER, req)
     if source.kind == "instruction":
         with pytest.raises(CapabilityError, match="Only an active program"):
             await preview(svc, OWNER, sid, req)
@@ -133,11 +133,38 @@ async def script_evidence(repo, tid):
     return entry
 
 
-async def test_script_uses_confirmed_version_and_recovers_receipt(db):
+async def test_same_version_replay_distinguishes_json_types(db):
+    def draft(choice):
+        return SourceDraft(
+            kind="script",
+            name="choice.py",
+            content="pass",
+            program_contract=program_contract({"choice": {"const": choice}}),
+        )
+
+    await seed(db, kind="expert")
+    key = uuid4()
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        async with repo.transaction():
+            original = await repo.register_direct_revision(OWNER, key, 1, draft(True))
+            with pytest.raises(IdempotencyConflict):
+                await repo.register_direct_revision(OWNER, key, 1, draft(1))
+            assert (
+                await repo.register_direct_revision(OWNER, key, 1, draft(True))
+                == original
+            )
+
+
+async def test_script_uses_confirmed_version_and_recovers_receipt(db, monkeypatch):
+    from unittest.mock import AsyncMock
+
     sid, req, service, executor = await setup(db, "script")
     async with db() as session:
         repo = WorkbenchRepository(session)
         svc = service(repo)
+        read = AsyncMock(wraps=repo.direct_revision)
+        monkeypatch.setattr(repo, "direct_revision", read)
         with pytest.raises(NotFound):
             await preview(svc, str(uuid4()), sid, req)
         from app.domain.workbench.source_tasks import SourceTask, digest
@@ -158,6 +185,7 @@ async def test_script_uses_confirmed_version_and_recovers_receipt(db):
                 }
             )
         tid = await confirm(svc, sid, req)
+        read.assert_not_awaited()
         async with repo.transaction():
             await repo.register_direct_revision(
                 OWNER,
@@ -181,12 +209,16 @@ async def test_script_uses_confirmed_version_and_recovers_receipt(db):
 
         executor.prepare = prepare
         await drive_script(svc, tid)
+        read.assert_awaited_once()
     async with db() as session:
         repo = WorkbenchRepository(session)
+        read = AsyncMock(wraps=repo.direct_revision)
+        monkeypatch.setattr(repo, "direct_revision", read)
         svc = service(repo)
         await drive_script(svc, tid)
         await svc.reconcile_scripts()
         await drive_script(svc, tid)
+        read.assert_not_awaited()
         task = await repo.get_task(tid)
         assert task["state"] == "SUCCEEDED", task.get("reason")
         assert len(executor.calls) == len(frames) == 1
@@ -350,7 +382,7 @@ async def test_retired_instruction_cannot_be_admitted_as_a_program(db):
     sid, req, service, executor = await setup(db, "instruction")
     async with db() as session:
         repo = WorkbenchRepository(session)
-        source, _ = await resolve(repo, OWNER, req)
+        source = await resolve(repo, OWNER, req)
         snapshot = SourceTask(
             owner=UUID(str(OWNER)),
             session_id=sid,

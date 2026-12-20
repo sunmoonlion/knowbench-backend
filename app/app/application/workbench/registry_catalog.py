@@ -10,7 +10,7 @@ from app.domain.workbench.formal_method_generated import (
     MethodRef,
 )
 from app.domain.workbench.method_search import positive_fields, search_terms
-from app.domain.workbench.registry_sources import ProgramContract, SourceRevision
+from app.domain.workbench.registry_sources import RegisteredSource, SourceRevision
 
 
 class SceneRegistry:
@@ -23,36 +23,44 @@ class SceneRegistry:
         return self.methods.market
 
     @staticmethod
-    def direct_source(row):
-        if row["kind"] == "script":
-            if row["program_contract"] is None:
+    def direct_source(revision: RegisteredSource):
+        if revision.kind == "script":
+            if revision.program_contract is None:
                 raise CapabilityError("Registered program lacks a pinned contract")
-            entry = ProgramContract.model_validate(
-                row["program_contract"]
-            ).entrypoint.path
+            entry = revision.program_contract.entrypoint.path
         else:
-            entry = row["name"]
+            entry = revision.name
         return FormalMethodSource(
             asset_id=None,
             asset_revision=None,
-            kind="registered_" + row["kind"],
-            source=str(row["source_id"]),
-            version=str(row["version"]),
-            digest=row["digest"],
+            kind="registered_" + revision.kind,
+            source=str(revision.source_id),
+            version=str(revision.version),
+            digest=revision.digest,
             entry=entry,
             license_basis="owner",
         )
 
-    async def check_direct_source(self, owner, source):
-        row = await self.repo.direct_revision(
-            owner, source.source, int(source.version), source.digest
-        )
-        if self.direct_source(row) != source:
+    def _require_matching_source(self, source, revision):
+        if self.direct_source(revision) != source:
             raise CapabilityError(
                 "Direct implementation differs from its registered revision"
             )
 
-        return SourceRevision.from_row(row)
+    async def check_direct_source(self, owner, source):
+        metadata = await self.repo.source_metadata(
+            owner, source.source, int(source.version), source.digest
+        )
+        self._require_matching_source(source, metadata)
+        return metadata
+
+    async def read_direct_source(self, owner, source):
+        row = await self.repo.direct_revision(
+            owner, source.source, int(source.version), source.digest
+        )
+        revision = SourceRevision.from_row(row)
+        self._require_matching_source(source, revision)
+        return revision
 
     @staticmethod
     def registered_asset(source, revision):
@@ -131,7 +139,7 @@ class SceneRegistry:
                             captions[len(candidates)] = caption.wording.model_dump()
                     candidates.append(src)
             candidates.extend(
-                self.direct_source(row)
+                self.direct_source(RegisteredSource.model_validate(row))
                 for row in await self.repo.direct_registrations(owner)
             )
             licenses = self.methods.source_licenses.incubation_functions(

@@ -226,15 +226,6 @@ class FormalMethods:
         require_open_protocol(source.kind)
         if source.kind in ("registered_script", "registered_instruction"):
             await self.registry.check_direct_source(owner, source)
-            if source.kind == "registered_script":
-                from app.domain.workbench.script_contract_generated import ScriptCommand
-
-                try:
-                    ScriptCommand(path=source.entry)
-                except ValueError as exc:
-                    raise CapabilityError(
-                        "Registered entry is not a supported script path"
-                    ) from exc
             return True
         if source.kind == "service_function":
             identity = SourceIdentity(
@@ -286,7 +277,7 @@ class FormalMethods:
 
     async def instruction_source(self, owner, subject, source):
         if source.kind == "registered_instruction":
-            revision = await self.registry.check_direct_source(owner, source)
+            revision = await self.registry.read_direct_source(owner, source)
             return self.registry.registered_asset(source, revision), revision.content
         asset = await self._installed_source(owner, subject, source)
         if asset["detail"].get("tool_requirements"):

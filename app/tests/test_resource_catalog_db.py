@@ -193,8 +193,8 @@ async def test_uncontracted_program_remains_visible_for_reauthoring_but_not_use(
         assert not await repo.direct_registrations(OWNER)
         [revision] = await repo.program_versions(OWNER, source_id, 1)
         assert revision["program_contract"] is None
+        from app.domain.workbench.program_execution import program_input
         from app.domain.workbench.registry_sources import SourceRevision
-        from app.domain.workbench.source_tasks import script_input
 
         source = SourceRevision.from_row(
             await repo.direct_revision(OWNER, source_id, 1, digest)
@@ -202,4 +202,4 @@ async def test_uncontracted_program_remains_visible_for_reauthoring_but_not_use(
         import pytest
 
         with pytest.raises(ValueError, match="contract is unavailable"):
-            script_input(source, source.content, {})
+            program_input(source, {})

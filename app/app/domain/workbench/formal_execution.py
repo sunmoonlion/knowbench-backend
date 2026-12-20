@@ -419,9 +419,9 @@ def structured_outputs(draft: FormalMethodDraft, result: dict) -> dict:
     if result.get("isError"):
         raise ValueError("The method implementation reported an execution error")
     if procedure.implementation.kind in ("skill_script", "registered_script"):
-        from app.domain.workbench.skill_execution import method_script_outputs
+        from app.domain.workbench.script_io import script_outputs
 
-        values = method_script_outputs(result)
+        values = script_outputs(result)
     else:
         values = result.get("structuredContent")
     try:
