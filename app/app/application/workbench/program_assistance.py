@@ -120,20 +120,20 @@ async def _receipt(repo, owner, row, task, decision=None):
     )
 
 
-async def history(repo, owner, draft, operation=None, before=None):
-    row = await program_drafts.read(repo, owner, draft)
+async def history(repo, owner, draft, operation=None, before=None, *, workdraft=None):
+    row = await program_drafts.read(repo, owner, draft, workdraft=workdraft)
     task = await repo.program_request(owner, draft, operation=operation, before=before)
     return await _receipt(repo, owner, row, task) if task else None
 
 
-async def review(svc, owner, draft, body: AssistanceRequest):
+async def review(svc, owner, draft, body: AssistanceRequest, *, workdraft=None):
     repo = svc.repo
     request = body.request() if isinstance(body, AssistanceApproval) else body
     async with repo.transaction(independent=True):
         if isinstance(body, AssistanceApproval):
             await repo.lock_program_operation(owner, body.operation_id)
         await repo.lock_draft(owner, draft)
-        row = await program_drafts.read(repo, owner, draft)
+        row = await program_drafts.read(repo, owner, draft, workdraft=workdraft)
         if isinstance(body, AssistanceApproval):
             prior = await repo.find_task_by_idempotency(
                 tenant="default",
@@ -188,7 +188,8 @@ async def approved_job(engine, owner, task, caller):
     snap = ProgramTurn.load(task)
     repo = engine.repo
     await repo.lock_draft(owner, snap.draft_id)
-    row = await program_drafts.read(repo, owner, snap.draft_id)
+    scope = await repo.draft_scope(owner, snap.draft_id)
+    row = await program_drafts.read(repo, owner, snap.draft_id, workdraft=scope)
     try:
         material = await _released(repo, owner, row, snap.request)
     except StaleStateVersion:
@@ -218,10 +219,12 @@ def _adopt(fields, request, proposal):
         raise IncompleteProgram("Check proposed draft size") from None
 
 
-async def choose(repo, owner, draft, operation, body: AssistanceChoice):
+async def choose(
+    repo, owner, draft, operation, body: AssistanceChoice, *, workdraft=None
+):
     async with repo.transaction(independent=True):
         await repo.lock_draft(owner, draft)
-        row = await program_drafts.read(repo, owner, draft)
+        row = await program_drafts.read(repo, owner, draft, workdraft=workdraft)
         task = await repo.program_request(owner, draft, operation=operation)
         decision = await repo.program_decision(owner, draft, task["id"])
         proof = digest(body.model_dump(mode="json"))
@@ -246,7 +249,9 @@ async def choose(repo, owner, draft, operation, body: AssistanceChoice):
                 origin=row.origin,
                 fields=_adopt(row.fields, snap.request, receipt.proposal),
             )
-            row = await program_drafts.write(repo, owner, draft, edit)
+            row = await program_drafts.write(
+                repo, owner, draft, edit, workdraft=workdraft
+            )
             revision = row.revision
         await repo.record_program_choice(
             owner, draft, task["id"], body.decision_id, proof, revision

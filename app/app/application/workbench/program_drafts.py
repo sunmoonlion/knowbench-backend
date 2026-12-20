@@ -9,6 +9,7 @@ from app.domain.workbench.program_drafts import (
     DraftEdit,
     DraftSource,
     IncompleteProgram,
+    WorkshopAdoption,
 )
 from app.domain.workbench.program_inspection import InspectionRequest, inspect_candidate
 
@@ -17,17 +18,19 @@ def _stamp(owner, draft, edit):
     return digest([str(owner), str(draft), edit.model_dump(mode="json")])
 
 
-async def read(repo, owner, draft):
-    row = await repo.program_draft(owner, draft)
+async def read(repo, owner, draft, *, workdraft=None):
+    row = await repo.program_draft(owner, draft, workdraft=workdraft)
     if not row:
         raise NotFound("Program draft not found")
     return row
 
 
-async def write(repo, owner, draft, edit):
+async def write(repo, owner, draft, edit, *, workdraft=None):
+    if workdraft and edit.origin:
+        raise StaleStateVersion("Use the center to revise an existing program")
     async with repo.transaction():
         await repo.lock_draft(owner, draft)
-        current = await repo.program_draft(owner, draft)
+        current = await repo.program_draft(owner, draft, workdraft=workdraft)
         stamp = _stamp(owner, draft, edit)
         if current:
             if current.operation_id:
@@ -45,8 +48,8 @@ async def write(repo, owner, draft, edit):
             await repo.check_draft_origin(
                 owner, edit.origin, latest=current is not None
             )
-        await repo.save_draft(owner, draft, edit, stamp)
-        return await read(repo, owner, draft)
+        await repo.save_draft(owner, draft, edit, stamp, workdraft=workdraft)
+        return await read(repo, owner, draft, workdraft=workdraft)
 
 
 async def checked_program(owner, row):
@@ -72,10 +75,10 @@ async def checked_program(owner, row):
     return program
 
 
-async def candidate(repo, owner, draft, revision, stamp):
+async def candidate(repo, owner, draft, revision, stamp, *, workdraft=None):
     """Rebuild the exact saved candidate. There is no provisional registration."""
     await repo.lock_draft(owner, draft)
-    row = await read(repo, owner, draft)
+    row = await read(repo, owner, draft, workdraft=workdraft)
     if row.revision != revision or row.stamp != stamp:
         raise StaleStateVersion("Review the current program draft")
     program = await checked_program(owner, row)
@@ -96,20 +99,60 @@ async def candidate(repo, owner, draft, revision, stamp):
     return source, program, epoch
 
 
-async def decide(repo, owner, draft, command):
+async def _check_trial(
+    repo, owner, row, program, adoption: WorkshopAdoption, workdraft
+):
+    from app.application.workbench.program_trials import history
+    from app.domain.workbench.program_drafts import DraftTarget
+
+    if adoption.digest != program.content_digest():
+        raise StaleStateVersion("Check the reviewed program content")
+    pin = DraftTarget(
+        draft_id=row.draft_id,
+        revision=row.revision,
+        stamp=row.stamp,
+        digest=adoption.digest,
+    )
+    receipt = await history(
+        repo, owner, pin, trial_id=adoption.trial_id, workdraft=workdraft
+    )
+    if not receipt or receipt.state != "succeeded" or receipt.comparison != "matched":
+        raise StaleStateVersion(
+            "Check the trial against an independent expected result"
+        )
+
+
+async def decide(
+    repo,
+    owner,
+    draft,
+    command,
+    *,
+    workdraft=None,
+    adoption: WorkshopAdoption | None = None,
+):
+    if bool(adoption) != (workdraft is not None and command.action == "register"):
+        raise StaleStateVersion("Confirm adoption from the current tool")
+    basis = digest(adoption.model_dump(mode="json")) if adoption else None
     async with repo.transaction():
         await repo.lock_draft(owner, draft, command.operation_id)
-        row = await read(repo, owner, draft)
+        row = await read(repo, owner, draft, workdraft=workdraft)
         matches = row.revision == command.revision and row.stamp == command.stamp
         if row.operation_id == command.operation_id:
             if not matches or (row.saved is not None) != (command.action == "register"):
                 raise IdempotencyConflict("Operation already used for another decision")
+            if basis and not await repo.adoption_matches(
+                owner, draft, workdraft, basis
+            ):
+                raise IdempotencyConflict("Adoption differs from the original request")
             return row
         if not matches or not row.fields:
             raise StaleStateVersion("The program draft changed")
         saved = None
         if command.action == "register":
             program = await checked_program(owner, row)
+            if adoption:
+                await _check_trial(repo, owner, row, program, adoption, workdraft)
             if row.origin:
                 await repo.lock_direct_source(owner, row.origin.source_id)
                 await repo.check_draft_origin(owner, row.origin)
@@ -119,5 +162,7 @@ async def decide(repo, owner, draft, command):
                 row.origin.version + 1 if row.origin else 1,
                 program,
             )
-        await repo.close_draft(owner, draft, command, saved)
-        return await read(repo, owner, draft)
+        await repo.close_draft(
+            owner, draft, command, saved, workdraft=workdraft, basis=basis
+        )
+        return await read(repo, owner, draft, workdraft=workdraft)

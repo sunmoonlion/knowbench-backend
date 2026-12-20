@@ -3,7 +3,7 @@
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.domain.workbench.errors import IdempotencyConflict, StaleStateVersion
+from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
 from app.domain.workbench.program_controls import ProgramTarget
 from app.domain.workbench.program_drafts import DraftPage, ProgramDraft
 from app.domain.workbench.registry_sources import RegisteredSource
@@ -19,7 +19,7 @@ class ProgramDrafts:
                     text("""
             SELECT draft_id,revision,updated_at,fields->>'name' AS name,origin_version
             FROM workbench_program_drafts
-            WHERE owner_actor_id=:owner AND operation_id IS NULL
+            WHERE owner_actor_id=:owner AND operation_id IS NULL AND workdraft_id IS NULL
               AND (CAST(:before AS timestamptz) IS NULL OR (updated_at,draft_id)<(:before,:after))
             ORDER BY updated_at DESC,draft_id DESC LIMIT 11
         """),
@@ -49,7 +49,30 @@ class ProgramDrafts:
         ):
             raise IdempotencyConflict("Operation belongs to another draft")
 
-    async def program_draft(self, owner, draft):
+    async def draft_scope(self, owner, draft):
+        row = (
+            await self.session.execute(
+                text("""
+            SELECT workdraft_id FROM workbench_program_drafts
+            WHERE owner_actor_id=:owner AND draft_id=:draft
+        """),
+                dict(owner=owner, draft=draft),
+            )
+        ).one_or_none()
+        if row is None:
+            raise NotFound("Program draft not found")
+        return row.workdraft_id
+
+    async def adoption_matches(self, owner, draft, workdraft, basis):
+        return await self.session.scalar(
+            text("""
+            SELECT adoption_basis=:basis FROM workbench_program_drafts
+            WHERE owner_actor_id=:owner AND draft_id=:draft AND workdraft_id=:workdraft
+        """),
+            dict(owner=owner, draft=draft, workdraft=workdraft, basis=basis),
+        )
+
+    async def program_draft(self, owner, draft, *, workdraft=None):
         row = (
             (
                 await self.session.execute(
@@ -65,8 +88,9 @@ class ProgramDrafts:
                   AND d.operation_id IS NULL ORDER BY version DESC LIMIT 1
             ) h ON true
             WHERE d.owner_actor_id=:owner AND d.draft_id=:draft
+              AND d.workdraft_id IS NOT DISTINCT FROM :workdraft
         """),
-                    dict(owner=owner, draft=draft),
+                    dict(owner=owner, draft=draft, workdraft=workdraft),
                 )
             )
             .mappings()
@@ -122,18 +146,32 @@ class ProgramDrafts:
         if not ok:
             raise StaleStateVersion("Compare with the current program version")
 
-    async def save_draft(self, owner, draft, edit, stamp):
+    async def save_draft(self, owner, draft, edit, stamp, *, workdraft=None):
+        if workdraft and edit.revision == 0:
+            await self.session.execute(
+                text("SELECT pg_advisory_xact_lock(hashtextextended(:key,151))"),
+                dict(key=f"{owner}:workdraft:{workdraft}"),
+            )
+            if await self.session.scalar(
+                text("""
+                SELECT 1 FROM workbench_program_drafts
+                WHERE owner_actor_id=:owner AND workdraft_id=:workdraft AND operation_id IS NULL
+            """),
+                dict(owner=owner, workdraft=workdraft),
+            ):
+                raise StaleStateVersion("Review the current workshop candidate")
         origin = edit.origin
         changed = await self.session.scalar(
             text("""
             INSERT INTO workbench_program_drafts
-                (owner_actor_id,draft_id,revision,stamp,origin_id,origin_version,origin_digest,fields)
-            VALUES (:owner,:draft,:revision,:stamp,:source,:version,:digest,CAST(:fields AS jsonb))
+                (owner_actor_id,draft_id,revision,stamp,origin_id,origin_version,origin_digest,fields,workdraft_id)
+            VALUES (:owner,:draft,:revision,:stamp,:source,:version,:digest,CAST(:fields AS jsonb),:workdraft)
             ON CONFLICT (owner_actor_id,draft_id) DO UPDATE SET
                 revision=excluded.revision,stamp=excluded.stamp,updated_at=clock_timestamp(),
                 origin_version=excluded.origin_version,origin_digest=excluded.origin_digest,
                 fields=excluded.fields
             WHERE workbench_program_drafts.operation_id IS NULL
+              AND workbench_program_drafts.workdraft_id IS NOT DISTINCT FROM excluded.workdraft_id
               AND workbench_program_drafts.revision=excluded.revision-1
               AND workbench_program_drafts.origin_id IS NOT DISTINCT FROM excluded.origin_id
             RETURNING revision
@@ -141,6 +179,7 @@ class ProgramDrafts:
             dict(
                 owner=owner,
                 draft=draft,
+                workdraft=workdraft,
                 revision=edit.revision + 1,
                 stamp=stamp,
                 source=origin.source_id if origin else None,
@@ -152,19 +191,24 @@ class ProgramDrafts:
         if not changed:
             raise StaleStateVersion("Compare the other draft revision")
 
-    async def close_draft(self, owner, draft, decision, saved):
+    async def close_draft(
+        self, owner, draft, decision, saved, *, workdraft=None, basis=None
+    ):
         changed = await self.session.scalar(
             text("""
             UPDATE workbench_program_drafts SET fields=NULL,operation_id=:operation,
-                saved_id=:source,saved_version=:version,updated_at=clock_timestamp()
+                saved_id=:source,saved_version=:version,adoption_basis=:basis,updated_at=clock_timestamp()
             WHERE owner_actor_id=:owner AND draft_id=:draft AND revision=:revision
               AND stamp=:stamp AND operation_id IS NULL
+              AND workdraft_id IS NOT DISTINCT FROM :workdraft
             RETURNING draft_id
         """),
             dict(
                 owner=owner,
                 draft=draft,
                 operation=decision.operation_id,
+                workdraft=workdraft,
+                basis=basis,
                 source=saved["source_id"] if saved else None,
                 version=saved["version"] if saved else None,
                 revision=decision.revision,

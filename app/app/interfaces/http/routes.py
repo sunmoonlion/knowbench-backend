@@ -41,6 +41,9 @@ from app.interfaces.http.internal.service_functions import (
 )
 from app.interfaces.http.internal.service_handoffs import router as handoff_router
 from app.interfaces.http.internal.visit_topics import router as visit_topics_router
+from app.interfaces.http.internal.workshop_editor import (
+    router as workshop_editor_router,
+)
 from app.interfaces.http.web.auth import router as web_auth_router
 from app.interfaces.http.web.collaboration_rules import router as collaboration_router
 from app.interfaces.http.web.cross_app import router as web_cross_app_router
@@ -78,6 +81,7 @@ router.include_router(workbench_projects_router)
 router.include_router(workbench_expert_router)
 router.include_router(workbench_mcp_router)
 router.include_router(knowbot_runtime_router)
+router.include_router(workshop_editor_router)
 router.include_router(knowfeed_status_router)
 
 

@@ -196,6 +196,15 @@ class DraftDecision(Strict):
     operation_id: UUID
 
 
+class WorkshopAdoption(Strict):
+    """Identity of the trial and binding confirmed by the author in KnowLab."""
+
+    trial_id: UUID
+    digest: Digest
+    tool_revision: int = Field(strict=True, ge=0, le=2147483647)
+    binding_digest: Digest
+
+
 class ProgramDraft(Strict):
     draft_id: UUID
     revision: int

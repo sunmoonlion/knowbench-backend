@@ -12,6 +12,7 @@ from app.application.workbench.formal_orchestration_execution import read_step_o
 from app.application.workbench.ledger import Ledger
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import NotFound, StaleStateVersion, WorkbenchError
+from app.domain.workbench.program_drafts import DraftTarget
 from app.domain.workbench.program_execution import program_outputs
 from app.domain.workbench.source_tasks import SourceTask, TrialReceipt, trial_target
 from app.domain.workbench.states import TASK_TERMINAL, TaskState
@@ -93,7 +94,27 @@ async def _outcome(repo, task, snap, attempt, record, call):
     return _Result("succeeded", actual=actual, exit_code=code)
 
 
-async def history(repo, owner, pin, *, trial_id=None, before=None):
+async def _scope(repo, owner, pin, workdraft, *, exact_receipt=False):
+    if not isinstance(pin, DraftTarget):
+        return False
+    stored = await repo.draft_scope(owner, pin.draft_id)
+    if stored == workdraft:
+        return False
+    # The author's usage record links to one immutable trial, including after
+    # adoption. It grants no browsing, editing or control of a workshop draft.
+    if workdraft is None and stored is not None and exact_receipt:
+        return True
+    raise NotFound("Trial not found")
+
+
+async def history(repo, owner, pin, *, trial_id=None, before=None, workdraft=None):
+    read_only = await _scope(
+        repo,
+        owner,
+        pin,
+        workdraft,
+        exact_receipt=trial_id is not None and before is None,
+    )
     tid, older = await repo.program_trial(owner, pin, trial_id=trial_id, before=before)
     if not tid:
         return None
@@ -148,14 +169,17 @@ async def history(repo, owner, pin, *, trial_id=None, before=None):
         maximum=snap.quote["maximum"],
         failure=result.failure,
         exit_code=result.exit_code,
-        can_stop=state in ("queued", "running") and task["state"] not in TASK_TERMINAL,
-        has_older=older,
+        can_stop=not read_only
+        and state in ("queued", "running")
+        and task["state"] not in TASK_TERMINAL,
+        has_older=older and not read_only,
     )
 
 
-async def stop(svc, owner, pin, trial_id, body):
+async def stop(svc, owner, pin, trial_id, body, *, workdraft=None):
     repo = svc.repo
     async with repo.transaction(independent=True):
+        await _scope(repo, owner, pin, workdraft)
         tid, _ = await repo.program_trial(owner, pin, trial_id=trial_id)
         if not tid:
             raise NotFound("Trial not found")
@@ -171,4 +195,4 @@ async def stop(svc, owner, pin, trial_id, body):
             await Ledger(repo).request_cancel(
                 tid, control="runtime", owner_actor_id=owner
             )
-    return await history(repo, owner, pin, trial_id=trial_id)
+    return await history(repo, owner, pin, trial_id=trial_id, workdraft=workdraft)

@@ -53,11 +53,11 @@ async def resolve(repo, owner, ref):
     return await repo.source_metadata(owner, ref.source_id, ref.version, ref.digest)
 
 
-async def _trial_program(svc, owner, ref):
+async def _trial_program(svc, owner, ref, *, workdraft=None):
     repo = svc.repo
     if isinstance(ref, DraftTarget):
         source, program, epoch = await candidate(
-            repo, owner, ref.draft_id, ref.revision, ref.stamp
+            repo, owner, ref.draft_id, ref.revision, ref.stamp, workdraft=workdraft
         )
         if source.digest != ref.digest:
             raise StaleStateVersion("The saved candidate does not match the trial")
@@ -95,12 +95,14 @@ async def _trial_sandbox(repo, owner, *, lock=False):
     return sandbox
 
 
-async def _plan(svc, owner, body):
+async def _plan(svc, owner, body, *, workdraft=None):
     from app.application.workbench.collaboration_runtime import runtime
     from app.domain.workbench.tool_schema import schema_validator
 
     repo = svc.repo
-    source, epoch, image, _ = await _trial_program(svc, owner, body)
+    source, epoch, image, _ = await _trial_program(
+        svc, owner, body, workdraft=workdraft
+    )
     quote = script_quote(svc)
     try:
         admit_program_input(source, body.arguments, image)
@@ -156,13 +158,13 @@ async def _plan(svc, owner, body):
     return offer, sandbox, source, image, quote, definition
 
 
-async def preview(svc, owner, body):
+async def preview(svc, owner, body, *, workdraft=None):
     async with svc.repo.transaction():
-        offer, *_ = await _plan(svc, owner, body)
+        offer, *_ = await _plan(svc, owner, body, workdraft=workdraft)
         return offer
 
 
-async def submit(svc, owner, body: TrialApproval | DraftApproval):
+async def submit(svc, owner, body: TrialApproval | DraftApproval, *, workdraft=None):
     repo = svc.repo
     operation = str(body.trial_id)
     async with repo.transaction(independent=True):
@@ -174,6 +176,11 @@ async def submit(svc, owner, body: TrialApproval | DraftApproval):
             idempotency_key=operation,
         )
         if prior:
+            if (
+                isinstance(body, DraftTarget)
+                and await repo.draft_scope(owner, body.draft_id) != workdraft
+            ):
+                raise IdempotencyConflict("Check the original draft")
             original = SourceTask.load(prior)
             if (
                 not original.trial
@@ -186,7 +193,7 @@ async def submit(svc, owner, body: TrialApproval | DraftApproval):
             return str(prior["id"])
         try:
             offer, sandbox, source, image, quote, definition = await _plan(
-                svc, owner, body
+                svc, owner, body, workdraft=workdraft
             )
         except CapabilityError as exc:
             # No task exists yet. The browser can safely retain the sample and
@@ -274,7 +281,14 @@ async def _active_trial(svc, owner, task, *, collecting=False):
         if epoch != snap.program_epoch:
             raise CapabilityError("The original program was suspended")
         return snap, snap.trial, None
-    source, epoch, image, program = await _trial_program(svc, owner, snap.source)
+    scope = (
+        await repo.draft_scope(owner, snap.source.draft_id)
+        if isinstance(snap.source, DraftSource)
+        else None
+    )
+    source, epoch, image, program = await _trial_program(
+        svc, owner, snap.source, workdraft=scope
+    )
     if epoch != snap.program_epoch:
         raise CapabilityError("The confirmed program was suspended")
     if image != snap.program_image:

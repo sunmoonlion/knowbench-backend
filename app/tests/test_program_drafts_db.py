@@ -132,8 +132,8 @@ async def test_receipt_failure_rolls_back_private_version_and_keeps_work(
         row = await editor.write(repo, OWNER, uuid4(), edit())
         close = repo.close_draft
 
-        async def fail(*args):
-            await close(*args)
+        async def fail(*args, **kwargs):
+            await close(*args, **kwargs)
             raise RuntimeError("interrupted")
 
         with monkeypatch.context() as patch:

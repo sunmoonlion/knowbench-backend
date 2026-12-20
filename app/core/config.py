@@ -153,6 +153,7 @@ class Settings(BaseSettings):
     app_slug: str = "knowbench"
     knowservice_internal_url: str = ""
     knowservice_user_audience: str = ""
+    workshop_editor_client: str = ""
 
     # 跨应用跳转（app/domain/cross_app.py）。都可不配：不配就是不带人来、也不带人去。
     # 哪些应用可以把用户带到这里，各自的回跳地址。回跳地址只从这里取，从不从链接里取。

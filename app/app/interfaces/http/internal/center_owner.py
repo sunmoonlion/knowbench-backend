@@ -33,11 +33,20 @@ async def owner(
     x_owner_digest: str = Header(default=""),
 ) -> AuthUser | None:
     response.headers["Cache-Control"] = "private, no-store"
+    return await exchanged_user(
+        session, authorization, x_owner_digest, get_settings().knowservice_user_audience
+    )
+
+
+async def exchanged_user(
+    session: AsyncSession, authorization: str, x_owner_digest: str, client_id: str
+) -> AuthUser | None:
+    """The endpoint pins the calling application independently of token claims."""
     scheme, _, token = authorization.partition(" ")
     if scheme.lower() != "bearer" or not token or len(token) > 16384 or " " in token:
         raise UnauthorizedError()
     settings = get_settings()
-    caller = settings.knowservice_user_audience.strip()
+    caller = client_id.strip()
     if not caller or not settings.web_casdoor_client_id:
         raise ForbiddenError()
     claims = await _provider().verify_access_token(
