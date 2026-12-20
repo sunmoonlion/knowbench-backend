@@ -7,6 +7,7 @@ import pytest
 from model_connection_fixture import register_model
 from test_formal_script_execution_db import TARIFF, Executor
 from test_instruction_requests_db import PRICES, ROUTE
+from test_program_contracts import program_contract
 from test_workbench_ledger_db import OWNER, seed
 from test_workbench_ledger_db import db as db
 
@@ -22,7 +23,7 @@ from app.domain.workbench.source_tasks import SourceTaskConfirmation, SourceTask
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
 
-async def setup(db, kind, script="print(1)"):
+async def setup(db, kind, script="print(1)", *, contract=None, arguments=None):
     _, sandbox, sid = await seed(db, kind="expert")
     async with db() as session:
         repo = WorkbenchRepository(session)
@@ -42,13 +43,22 @@ async def setup(db, kind, script="print(1)"):
                     repo, OWNER, uuid4(), 1, "摘要", "把本次参数概括为一句话。"
                 )
             else:
-                draft = SourceDraft(kind="script", name="run.py", content=script)
+                draft = SourceDraft(
+                    kind="script",
+                    name="run.py",
+                    content=script,
+                    program_contract=contract or program_contract(
+                        {"to": {"type": "string"}},
+                        {"receipt": {"type": "string"}},
+                        entry="run.py",
+                    ),
+                )
                 source = await repo.register_direct_revision(OWNER, uuid4(), 1, draft)
     request = SourceTaskInput(
         source_id=source["source_id"],
         version=1,
         digest=source["digest"],
-        arguments={"to": "office"},
+        arguments=arguments if arguments is not None else {"to": "office"},
         budget_limit="1",
     )
     executor = Executor()
@@ -129,6 +139,9 @@ async def test_script_uses_confirmed_version_and_recovers_receipt(db):
         from app.domain.workbench.source_tasks import SourceTask, digest
 
         active = (await preview(svc, OWNER, sid, req)).task_columns()
+        invalid_inputs = req.model_copy(update={"arguments": {"to": 12}})
+        with pytest.raises(CapabilityError, match="input contract"):
+            await preview(svc, OWNER, sid, invalid_inputs)
         archived = {**active["pack_snapshot"], "review_rounds": 2}
         with pytest.raises(CapabilityError, match="Invalid registered source task"):
             SourceTask.load(
@@ -146,7 +159,16 @@ async def test_script_uses_confirmed_version_and_recovers_receipt(db):
                 OWNER,
                 req.source_id,
                 2,
-                SourceDraft(kind="script", name="run.py", content="print(2)"),
+                SourceDraft(
+                    kind="script",
+                    name="run.py",
+                    content="print(2)",
+                    program_contract=program_contract(
+                        {"to": {"type": "string"}},
+                        {"receipt": {"type": "string"}},
+                        entry="run.py",
+                    ),
+                ),
             )
         frames = []
 
@@ -162,7 +184,7 @@ async def test_script_uses_confirmed_version_and_recovers_receipt(db):
         await svc.reconcile_scripts()
         await drive_script(svc, tid)
         task = await repo.get_task(tid)
-        assert task["state"] == "SUCCEEDED"
+        assert task["state"] == "SUCCEEDED", task.get("reason")
         assert len(executor.calls) == len(frames) == 1
         assert len(frames[0]["files"]) == 1
         assert base64.b64decode(frames[0]["files"][0]["data_base64"]) == b"print(1)"
@@ -198,6 +220,53 @@ async def test_script_uses_confirmed_version_and_recovers_receipt(db):
         )
         assert response.status_code == 200
         assert json.loads(response.content) == {"receipt": "office"}
+
+
+async def test_date_difference_direct_task_validates_contract_and_keeps_v1(db):
+    import json
+    from test_program_contracts import DATE_DIFFERENCE_PROGRAM, date_difference_contract
+
+    sid, req, service, executor = await setup(
+        db,
+        "script",
+        DATE_DIFFERENCE_PROGRAM,
+        contract=date_difference_contract(),
+        arguments={"start_date": "2026-12-01", "end_date": "2026-12-20"},
+    )
+    frames = []
+
+    async def capture(owner, run, body):
+        frames.append(body)
+
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        svc = service(repo)
+        tid = await confirm(svc, sid, req)
+        async with repo.transaction():
+            await repo.register_direct_revision(
+                OWNER,
+                req.source_id,
+                2,
+                SourceDraft(
+                    kind="script",
+                    name="date_difference.py",
+                    content="raise RuntimeError('must remain on v1')",
+                    program_contract=date_difference_contract(),
+                ),
+            )
+        executor.prepare = capture
+        executor.start = capture
+        await drive_script(svc, tid)
+
+    assert len(frames) == 2  # prepare and start each receive the same pinned frame
+    assert frames[0] == frames[1]
+    assert frames[0]["path"] == "date_difference.py"
+    assert frames[0]["files"][0]["path"] == "date_difference.py"
+    assert base64.b64decode(frames[0]["files"][0]["data_base64"]).decode() == DATE_DIFFERENCE_PROGRAM
+    assert json.loads(base64.b64decode(frames[0]["inputs"][0]["data_base64"])) == {
+        "start_date": "2026-12-01",
+        "end_date": "2026-12-20",
+    }
 
 
 @pytest.mark.parametrize("withdraw_source", [False, True])
@@ -300,7 +369,7 @@ async def test_registered_instruction_through_dedicated_runner(db):
     assert s.task not in s.runner.driving
     async with s.host() as model:
         task = await model.repo.get_task(s.task)
-        assert task["state"] == "SUCCEEDED"
+        assert task["state"] == "SUCCEEDED", task.get("reason")
         assert len(s.turns) == 1 and len(s.provider_requests) == 1
         artifact = await model.repo.get_artifact(
             task_id=s.task, name="formal-step:direct", version=1
@@ -581,7 +650,12 @@ async def test_withdraw_source_blocks_all_revisions_and_stale_confirmations(db):
         svc = service(repo)
         await preview(svc, OWNER, sid, req)
         tid = await confirm(svc, sid, req)
-        edit = SourceDraft(kind="script", name="revised", content="second")
+        edit = SourceDraft(
+            kind="script",
+            name="revised",
+            content="second",
+            program_contract=program_contract(entry="revised"),
+        )
         async with repo.transaction():
             second = await repo.register_direct_revision(OWNER, req.source_id, 2, edit)
         with pytest.raises(NotFound):

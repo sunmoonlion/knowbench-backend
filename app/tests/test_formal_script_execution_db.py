@@ -19,6 +19,7 @@ from test_capabilities_db import CIPHER, OPERATION, OWNER, Remote, service
 from test_formal_execution_db import approve, settle, status
 from test_formal_method_admission_db import setup as admission_setup
 from test_formal_method_admission_db import validation_request
+from test_program_contracts import program_contract
 from test_skill_package import archive
 from test_skill_package_db import package
 from test_source_licenses import license_record
@@ -165,7 +166,16 @@ async def script_setup(
                     OWNER,
                     source_id,
                     1,
-                    SourceDraft(kind="script", name="calculate.py", content=SOURCE),
+                    SourceDraft(
+                        kind="script",
+                        name="calculate.py",
+                        content=SOURCE,
+                        program_contract=program_contract(
+                            {"to": {"type": "string"}},
+                            {"receipt": {"type": "string"}},
+                            entry="calculate.py",
+                        ),
+                    ),
                 )
             source = next(
                 x
@@ -393,6 +403,11 @@ async def mixed_expert(
                         kind="script",
                         name="calculate.py",
                         content="raise ValueError('wrong revision')",
+                        program_contract=program_contract(
+                            {"to": {"type": "string"}},
+                            {"receipt": {"type": "string"}},
+                            entry="calculate.py",
+                        ),
                     ),
                 )
         script_records = [

@@ -3,16 +3,23 @@
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
+from jsonschema import Draft202012Validator
+from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
+
 from app.application.workbench.script_budget import settle
-from app.domain.workbench.capabilities import ScriptNotProvisioned
+from app.domain.workbench.capabilities import CapabilityError, ScriptNotProvisioned
 from app.domain.workbench.errors import WorkbenchError
 from app.domain.workbench.formal_execution import (
     dependency_for_step,
     execution_steps,
     host_snapshot,
 )
+from app.domain.workbench.registry_sources import SourceRevision
 from app.domain.workbench.script_pricing import rated_usage
-from app.domain.workbench.skill_execution import method_script_input
+from app.domain.workbench.skill_execution import (
+    method_script_input,
+    method_script_outputs,
+)
 
 
 async def dispatch(svc, owner, call, intent, asset):
@@ -186,6 +193,27 @@ async def _collect(svc, call):
             grants = await svc._dispatch_grants(owner, intent)
         except WorkbenchError:
             authorized = False
+    contract_error = False
+    registered = intent.get("registered_source")
+    if authorized and registered and registered.get("kind") == "registered_script":
+        try:
+            revision = SourceRevision.from_row(
+                await svc.repo.direct_revision(
+                    owner,
+                    registered["source"],
+                    int(registered["version"]),
+                    registered["digest"],
+                )
+            )
+            outputs = method_script_outputs(receipt["result"])
+            if revision.program_contract is None:
+                raise CapabilityError("Registered program contract is unavailable")
+            Draft202012Validator(revision.program_contract.output_schema).validate(
+                outputs
+            )
+        except (WorkbenchError, ValueError, JsonSchemaValidationError):
+            contract_error = True
+            authorized = False
     async with svc.repo.transaction():
         await svc._locked_call_session(owner, call)
         current = await svc.repo.capability_call(owner, cid, lock=True)
@@ -207,8 +235,11 @@ async def _collect(svc, call):
             if result is None:
                 result = {
                     "isError": True,
-                    "message": receipt.get("error")
-                    or "Script execution authority ended",
+                    "message": (
+                        "Program result did not satisfy its pinned return contract"
+                        if contract_error
+                        else receipt.get("error") or "Script execution authority ended"
+                    ),
                 }
             else:
                 result = {

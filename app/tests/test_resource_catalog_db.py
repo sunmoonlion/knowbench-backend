@@ -1,5 +1,6 @@
 """Exercise actual owner checks, grouped versions and page boundaries."""
 
+import hashlib
 from uuid import uuid4
 
 from httpx import ASGITransport, AsyncClient
@@ -7,6 +8,7 @@ from instruction_history_fixture import instruction_row
 from sqlalchemy import text
 from test_capabilities_db import OTHER, OWNER, body, service
 from test_capability_routes_db import application
+from test_program_contracts import program_contract
 from test_workbench_ledger_db import db as db
 from test_workbench_routes import principal
 
@@ -35,7 +37,12 @@ async def test_resource_paging_rechecks_owner_filter_and_visibility(db):
                     owner,
                     sid,
                     version,
-                    SourceDraft(kind="script", name=name, content="private"),
+                    SourceDraft(
+                        kind="script",
+                        name=name,
+                        content="private",
+                        program_contract=program_contract(entry=name),
+                    ),
                 )
     app = application(db, None)
     url = ROOT + "/resources/search"
@@ -158,3 +165,39 @@ async def test_personal_accounts_and_repair_filter(db):
                 params={"asset_id": a["id"], "revision": a["revision"]},
             )
         ).status_code == 404
+
+
+async def test_uncontracted_program_remains_visible_for_reauthoring_but_not_use(db):
+    source_id = uuid4()
+    digest = "sha256:" + hashlib.sha256(b"print(1)").hexdigest()
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        async with repo.transaction():
+            await session.execute(
+                text("""
+                    INSERT INTO workbench_registry_sources
+                        (owner_actor_id,source_id,version,kind,name,content,digest)
+                    VALUES (:owner,:source,1,'script','legacy.py','print(1)',:digest)
+                """),
+                {"owner": OWNER, "source": source_id, "digest": digest},
+            )
+        from app.application.workbench.resource_catalog import search
+        from app.domain.workbench.resource_catalog import ResourceSearch
+
+        page = await search(repo, OWNER, ResourceSearch(kind="program"))
+        [item] = [row for row in page.items if row.id == source_id]
+        assert item.status == "missing_contract" and item.attention
+        assert item.purpose == ""
+        assert not await repo.direct_registrations(OWNER)
+        [revision] = await repo.program_versions(OWNER, source_id, 1)
+        assert revision["program_contract"] is None
+        from app.domain.workbench.registry_sources import SourceRevision
+        from app.domain.workbench.source_tasks import script_input
+
+        source = SourceRevision.from_row(
+            await repo.direct_revision(OWNER, source_id, 1, digest)
+        )
+        import pytest
+
+        with pytest.raises(ValueError, match="contract is unavailable"):
+            script_input(source, source.content, {})

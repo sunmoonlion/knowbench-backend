@@ -45,6 +45,7 @@ class Resource(Strict):
         "reauth_required",
         "task",
         "missing_dependency",
+        "missing_contract",
         "no_operations",
     ]
     attention: bool = False

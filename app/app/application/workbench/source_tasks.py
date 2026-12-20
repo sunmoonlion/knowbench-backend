@@ -3,6 +3,9 @@
 from decimal import Decimal
 from uuid import uuid4
 
+from jsonschema import Draft202012Validator
+from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
+
 from app.application.workbench.formal_orchestration_execution import save_step_output
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.script_budget import reserve, settle
@@ -54,12 +57,17 @@ async def preview(svc, owner, session_id, body):
     source, content = await resolve(repo, owner, body)
     if source.kind != "script":
         raise CapabilityError("Only an active program can start a new source task")
+    if source.program_contract is None:
+        raise CapabilityError("This archived program has no executable contract")
     quote = script_quote(svc)
     try:
+        Draft202012Validator(source.program_contract.input_schema).validate(
+            body.arguments
+        )
         script_input(source, content, body.arguments)
-    except ValueError as exc:
+    except (ValueError, JsonSchemaValidationError) as exc:
         raise CapabilityError(
-            "Source name or arguments are invalid for the script executor"
+            "Program arguments do not satisfy the fixed input contract"
         ) from exc
     if Decimal(quote["maximum"]) > body.budget_limit:
         raise CapabilityError("The maximum execution cost exceeds the task budget")
@@ -150,7 +158,9 @@ async def active_source(repo, owner, task):
     ):
         raise CapabilityError("Registered source task approval is no longer active")
     source, content = await resolve(repo, owner, snap.source)
-    if source != snap.source:
+    if source != snap.source or (
+        source.kind == "script" and source.program_contract is None
+    ):
         raise CapabilityError("Registered source metadata changed")
     return snap, content
 
@@ -187,8 +197,12 @@ async def finish_script(repo, task, attempt, call):
     if call["status"] == "succeeded":
         try:
             outputs = method_script_outputs(result)
-        except ValueError:
-            pass
+            contract = SourceTask.load(task).source.program_contract
+            if contract is None:
+                raise ValueError("Program contract is unavailable")
+            Draft202012Validator(contract.output_schema).validate(outputs)
+        except (ValueError, JsonSchemaValidationError):
+            outputs = None
     artifacts = []
     if outputs is not None:
         artifacts.append(

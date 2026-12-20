@@ -7,6 +7,7 @@ from sqlalchemy import text
 from test_capabilities_db import OTHER, OWNER, approval, service
 from test_formal_execution_db import approve
 from test_formal_method_use_routes_db import application
+from test_program_contracts import program_contract
 from test_workbench_ledger_db import db as db  # noqa: F401
 from test_workbench_ledger_db import seed
 from test_workbench_routes import principal
@@ -379,7 +380,12 @@ async def test_registry_scenes_share_versions_but_not_grants(db):
                 OWNER,
                 uuid4(),
                 1,
-                SourceDraft(kind="script", name="reconcile.py", content="print(1)"),
+                SourceDraft(
+                    kind="script",
+                    name="reconcile.py",
+                    content="print(1)",
+                    program_contract=program_contract(entry="reconcile.py"),
+                ),
             )
         sources = await methods.sources("author")
         item = next(x for x in sources["items"] if x["kind"] == "registered_script")

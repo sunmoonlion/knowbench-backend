@@ -75,6 +75,7 @@ def _item(row, connections, locale):
             status = "missing_dependency"
     else:
         version = str(row["revision"])
+        purpose = detail.get("purpose", "")[:1000]
     return Resource(
         id=row["id"],
         kind=kind,
@@ -98,7 +99,13 @@ def _item(row, connections, locale):
             )
         )
         or status
-        in ("reauth_required", "disconnected", "missing_dependency", "no_operations"),
+        in (
+            "reauth_required",
+            "disconnected",
+            "missing_dependency",
+            "missing_contract",
+            "no_operations",
+        ),
         changed_at=row["updated_at"],
     )
 

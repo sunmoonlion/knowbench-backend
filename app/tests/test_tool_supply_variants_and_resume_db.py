@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from skill_import_fixture import install_example
 import base64
 import hashlib
 import json
@@ -18,6 +17,7 @@ from joserfc import jwt
 from joserfc.jwk import ECKey
 from method_access_support import ACCESS
 from pydantic import ValidationError
+from skill_import_fixture import install_example
 from sqlalchemy import text
 from test_capabilities_db import CIPHER, OWNER, Remote, approval
 from test_formal_execution_db import approve, settle, status
@@ -27,6 +27,7 @@ from test_formal_method_admission_db import setup as admission_setup
 from test_formal_method_admission_db import validation_request
 from test_formal_script_execution_db import TARIFF, collect_script
 from test_knowbot_test_runs_db import runner_for
+from test_program_contracts import program_contract
 from test_service_function_sources_db import pin as fn_pin
 from test_service_function_sources_db import revision as fn_revision
 from test_skill_package import archive
@@ -370,12 +371,19 @@ async def _build_supply_ecosystem(db):
                 std_source_id,
                 1,
                 SourceDraft(
-                    kind="script", name="standardize.py", content=STANDARDIZE_SRC
+                    kind="script",
+                    name="standardize.py",
+                    content=STANDARDIZE_SRC,
+                    program_contract=program_contract(
+                        {"raw_text": {"type": "string"}},
+                        {"rows": {"type": "string"}},
+                        entry="standardize.py",
+                    ),
                 ),
             )
-        await install_example(base_svc,OWNER,package(skill_zip))
+        await install_example(base_svc, OWNER, package(skill_zip))
         # Buyer B installs the acquired runtime skill package for Q01 (no author sources!).
-        await install_example(base_svc,OTHER,package(skill_zip))
+        await install_example(base_svc, OTHER, package(skill_zip))
         author_sources = (await base_svc.formal_sources.sources("author"))["items"]
         buyer_sources = (await base_svc.formal_sources.sources("other"))["items"]
 

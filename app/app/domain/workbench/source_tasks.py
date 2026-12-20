@@ -7,6 +7,7 @@ from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID
 
+from jsonschema import Draft202012Validator
 from pydantic import Field, ValidationError, field_validator
 
 from app.domain.workbench.capabilities import CapabilityError, digest
@@ -89,6 +90,16 @@ class SourceTask(Strict):
 
 
 def script_input(source, content, arguments):
+    if source.program_contract is None:
+        raise ValueError("Program contract is unavailable")
+    if source.program_contract.entrypoint.kind != "script_file":
+        raise ValueError("This execution environment does not support the entrypoint")
+    environment = source.program_contract.environment
+    if environment.version not in {"3.13", "3.13.0"} or environment.dependencies:
+        raise ValueError("The isolated executor cannot provide this program environment")
+    entry = source.program_contract.entrypoint.path
+    Draft202012Validator(source.program_contract.input_schema).validate(arguments)
+
     def file(path, raw):
         return {
             "path": path,
@@ -101,8 +112,8 @@ def script_input(source, content, arguments):
     ).encode()
     return ScriptExecution.model_validate(
         {
-            "path": source.name,
-            "files": [file(source.name, content.encode())],
+            "path": entry,
+            "files": [file(entry, content.encode())],
             "inputs": [file("arguments.json", values)],
         }
     ).model_dump(mode="json")

@@ -161,7 +161,10 @@ class CapabilityRepositoryMixin(
                     COALESCE(detail#>>'{oauth,protocol}','mcp')='mcp'))
             UNION ALL
             (SELECT DISTINCT ON (source_id) source_id::text, 'program', name, version,
-                    'active', registered_at, '{}'::jsonb,false
+                    CASE WHEN program_contract IS NULL THEN 'missing_contract' ELSE 'active' END,
+                    registered_at,
+                    jsonb_build_object('purpose', COALESCE(program_contract->>'purpose','')),
+                    false
                FROM workbench_registry_sources
               WHERE owner_actor_id=:owner AND kind='script' AND withdrawn_at IS NULL
               ORDER BY source_id, version DESC)

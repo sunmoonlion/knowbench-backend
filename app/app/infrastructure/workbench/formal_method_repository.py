@@ -92,8 +92,9 @@ class FormalMethodRepositoryMixin:
     async def direct_registrations(self, owner):
         rows = await self.session.execute(
             text("""
-            SELECT source_id,version,kind,name,digest FROM workbench_registry_sources
-            WHERE owner_actor_id=:owner AND kind='script' AND withdrawn_at IS NULL ORDER BY name, source_id, version DESC
+            SELECT source_id,version,kind,name,digest,program_contract FROM workbench_registry_sources
+            WHERE owner_actor_id=:owner AND kind='script' AND program_contract IS NOT NULL
+              AND withdrawn_at IS NULL ORDER BY name, source_id, version DESC
         """),
             {"owner": owner},
         )
@@ -104,8 +105,9 @@ class FormalMethodRepositoryMixin:
             (
                 await self.session.execute(
                     text("""
-            SELECT source_id,version,kind,name,digest FROM workbench_registry_sources
-            WHERE owner_actor_id=:owner AND kind='script' AND source_id=:sid AND withdrawn_at IS NULL
+            SELECT source_id,version,kind,name,digest,program_contract FROM workbench_registry_sources
+            WHERE owner_actor_id=:owner AND kind='script' AND source_id=:sid
+              AND withdrawn_at IS NULL
             ORDER BY version DESC"""),
                     {"owner": owner, "sid": source_id},
                 )
@@ -124,7 +126,7 @@ class FormalMethodRepositoryMixin:
             (
                 await self.session.execute(
                     text("""
-            SELECT source_id,version,kind,name,digest,content FROM workbench_registry_sources
+            SELECT source_id,version,kind,name,digest,content,program_contract FROM workbench_registry_sources
             WHERE owner_actor_id=:owner AND source_id=:id AND version=:version AND digest=:digest AND withdrawn_at IS NULL FOR SHARE
         """),
                     {
@@ -184,14 +186,16 @@ class FormalMethodRepositoryMixin:
             "version": version,
             **draft.model_dump(),
             "digest": draft.content_digest(),
+            "program_contract": draft.program_contract.model_dump(mode="json"),
         }
+        params["program_contract_json"] = json.dumps(params["program_contract"])
         await self.lock_direct_source(owner, source_id)
         # A retry of any committed revision succeeds even after a newer edit.
         previous = (
             (
                 await self.session.execute(
                     text("""
-            SELECT source_id,version,kind,name,digest,withdrawn_at FROM workbench_registry_sources
+            SELECT source_id,version,kind,name,digest,program_contract,withdrawn_at FROM workbench_registry_sources
             WHERE owner_actor_id=:owner AND source_id=:id AND version<=:version
             ORDER BY version DESC LIMIT 1
         """),
@@ -204,13 +208,23 @@ class FormalMethodRepositoryMixin:
         if previous and previous["withdrawn_at"] is not None:
             raise StaleStateVersion("Registered source was withdrawn")
         if previous and previous["version"] == version:
-            if any(previous[k] != params[k] for k in ("name", "kind", "digest")):
+            if any(
+                previous[k] != params[k]
+                for k in ("name", "kind", "digest", "program_contract")
+            ):
                 raise IdempotencyConflict(
                     "This source version already has different content"
                 )
             return {
                 k: previous[k]
-                for k in ("source_id", "version", "kind", "name", "digest")
+                for k in (
+                    "source_id",
+                    "version",
+                    "kind",
+                    "name",
+                    "digest",
+                    "program_contract",
+                )
             }
         expected = previous["version"] + 1 if previous else 1
         if version != expected or (previous and previous["kind"] != draft.kind):
@@ -221,9 +235,9 @@ class FormalMethodRepositoryMixin:
             (
                 await self.session.execute(
                     text("""
-            INSERT INTO workbench_registry_sources(owner_actor_id, source_id, version, kind, name, content, digest)
-            VALUES (:owner,:id,:version,:kind,:name,:content,:digest)
-            RETURNING source_id,version,kind,name,digest
+            INSERT INTO workbench_registry_sources(owner_actor_id, source_id, version, kind, name, content, digest, program_contract)
+            VALUES (:owner,:id,:version,:kind,:name,:content,:digest,CAST(:program_contract_json AS jsonb))
+            RETURNING source_id,version,kind,name,digest,program_contract
         """),
                     params,
                 )
