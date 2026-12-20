@@ -106,6 +106,7 @@ async def observe_program(db, actor, task_id, attempt_id, *, expected_status=Non
             if not source.program_contract:
                 return None
             program_environment(source.program_contract.environment, image)
+            contract = source.program_contract
             owner = UUID(str(actor))
             target = ProgramTarget(
                 source_id=source.source_id, version=source.version, digest=source.digest
@@ -123,6 +124,11 @@ async def observe_program(db, actor, task_id, attempt_id, *, expected_status=Non
                 digest=source.digest,
             )
             origin = "method"
+            # An original receipt survives disabling the version for new calls.
+            revision = await repo.program_control(owner, target)
+            if not revision.program_contract:
+                return None
+            contract = ProgramContract.model_validate(revision.program_contract)
             plan = host_snapshot(task)
             if isinstance(plan, ConsumerPlan) and plan.dependencies:
                 method = MethodUse(
@@ -135,12 +141,16 @@ async def observe_program(db, actor, task_id, attempt_id, *, expected_status=Non
             details.get("result"),
             (image or program_baseline()).fingerprint(),
         )
+        entry = contract.entrypoint
+        expected = None if entry.kind == "script_file" else entry.fingerprint()
+        if python and details["result"].get("invocation_fingerprint") != expected:
+            result, python = "unverified", None
         reading = await script_reading(repo, task, attempt, call)
         receipt = ReportedProgram(
             call_id=UUID(str(call["id"])),
             version=target.version,
             origin=origin,
-            entry="script_file",
+            entry=entry.kind,
             result=result,
             python=python,
             usage=reading.usage if reading else None,

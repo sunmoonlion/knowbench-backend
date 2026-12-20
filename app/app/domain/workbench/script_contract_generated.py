@@ -6,6 +6,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import keyword
 import re
 from datetime import datetime
 from pathlib import PurePosixPath
@@ -211,7 +212,73 @@ class ScriptFrame(Strict):
     environment_fingerprint: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
 
+class PythonEntry(Strict):
+    path: str = Field(min_length=1, max_length=200)
+
+    @model_validator(mode="after")
+    def python_path(self):
+        if PurePosixPath(package_path(self.path)).suffix != ".py":
+            raise ValueError("A Python program requires a .py entrypoint")
+        return self
+
+
+class ScriptEntrypoint(PythonEntry):
+    kind: Literal["script_file"]
+
+
+Option = Annotated[str, Field(pattern=r"^--[a-zA-Z][a-zA-Z0-9_-]{0,78}$")]
+Parameter = Annotated[str, Field(pattern=r"^[a-zA-Z][a-zA-Z0-9_]{0,99}$")]
+FieldName = Annotated[str, Field(min_length=1, max_length=128)]
+
+
+class MappedEntry(PythonEntry):
+    def fingerprint(self) -> str:
+        return _fingerprint(self)
+
+
+class CliEntrypoint(MappedEntry):
+    kind: Literal["cli"]
+    input_mode: Literal["options", "file", "stdin"]
+    bindings: dict[FieldName, Option] = Field(max_length=64)
+    file_option: Option | None
+    result: Literal["result_file", "json_stdout"]
+
+    @model_validator(mode="after")
+    def consistent_options(self):
+        if (
+            (self.input_mode == "file") != bool(self.file_option)
+            or (self.input_mode != "options" and self.bindings)
+            or len(set(self.bindings.values())) != len(self.bindings)
+        ):
+            raise ValueError("Select one input mode and use unique named options")
+        return self
+
+
+class FunctionEntrypoint(MappedEntry):
+    kind: Literal["function"]
+    name: Parameter
+    bindings: dict[FieldName, Parameter] = Field(max_length=100)
+    result_field: FieldName | None
+
+    @model_validator(mode="after")
+    def valid_parameters(self):
+        if len(set(self.bindings.values())) != len(self.bindings) or any(
+            keyword.iskeyword(name) for name in [self.name, *self.bindings.values()]
+        ):
+            raise ValueError("Expected a public function and unique keyword arguments")
+        return self
+
+
+ProgramEntrypoint = Annotated[
+    ScriptEntrypoint | CliEntrypoint | FunctionEntrypoint, Field(discriminator="kind")
+]
+
+
 class ScriptExecution(ScriptCommand):
+    invocation: (
+        Annotated[CliEntrypoint | FunctionEntrypoint, Field(discriminator="kind")]
+        | None
+    ) = None
     environment: ScriptEnvironment | ProgramImage | None = None
     inputs: list[InputFile] = Field(default_factory=list, max_length=8)
     files: list[ScriptFile] = Field(min_length=1, max_length=256)
@@ -225,6 +292,17 @@ class ScriptExecution(ScriptCommand):
         ):
             raise ValueError("Duplicate input name or business inputs exceed 2 MiB")
         paths = {f.path for f in self.files}
+        if self.invocation and (
+            self.environment is None
+            or self.invocation.path != self.path
+            or paths != {self.path}
+            or not any(f.path == "arguments.json" for f in self.inputs)
+            or self.args
+            or self.stdin
+        ):
+            raise ValueError(
+                "A mapped entry requires one program and controlled inputs"
+            )
         if (
             len(paths) != len(self.files)
             or self.path not in paths
@@ -247,7 +325,10 @@ class ScriptExecution(ScriptCommand):
 
 
 def execution_frame(body: ScriptExecution) -> tuple[ScriptFrame, bytes]:
-    raw = body.model_dump_json().encode()
+    # Only a mapped worker can derive the path. An older image must fail
+    # before Popen instead of running a function module as a script.
+    omit = {"path", "args", "stdin"} if body.invocation else {"invocation"}
+    raw = body.model_dump_json(exclude=omit).encode()
     return ScriptFrame(
         sha256=hashlib.sha256(raw).hexdigest(),
         size=len(raw),
@@ -262,6 +343,7 @@ class ScriptArtifact(ScriptFile):
 
 
 class ScriptResult(Strict):
+    invocation_fingerprint: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     exit_code: int | None
     stdout: str = Field(max_length=65536)
     stderr: str = Field(max_length=65536)

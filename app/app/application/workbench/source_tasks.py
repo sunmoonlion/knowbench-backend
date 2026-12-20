@@ -18,9 +18,9 @@ from app.domain.workbench.capabilities import (
 from app.domain.workbench.errors import IdempotencyConflict, WorkbenchError
 from app.domain.workbench.models import HandoverRequest
 from app.domain.workbench.program_execution import (
+    admit_program_input,
     program_input,
     program_outputs,
-    validate_program_input,
 )
 from app.domain.workbench.registry_sources import SourceRevision
 from app.domain.workbench.source_tasks import (
@@ -62,12 +62,7 @@ async def preview(svc, owner, session_id, body):
         raise CapabilityError("Only an active program can start a new source task")
     image = await pinned_image(svc, owner, owner, source)
     quote = script_quote(svc)
-    try:
-        validate_program_input(source, body.arguments, image)
-    except (ValueError, JsonSchemaValidationError) as exc:
-        raise CapabilityError(
-            "Program arguments do not satisfy the fixed input contract"
-        ) from exc
+    admit_program_input(source, body.arguments, image)
     if Decimal(quote["maximum"]) > body.budget_limit:
         raise CapabilityError("The maximum execution cost exceeds the task budget")
     return SourceTask(

@@ -8197,6 +8197,141 @@
   },
   "DraftEdit": {
     "$defs": {
+      "DraftBinding": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "maxLength": 128,
+            "title": "Field",
+            "type": "string"
+          },
+          "target": {
+            "maxLength": 100,
+            "title": "Target",
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "target"
+        ],
+        "title": "DraftBinding",
+        "type": "object"
+      },
+      "DraftCli": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "cli",
+            "title": "Kind",
+            "type": "string"
+          },
+          "input_mode": {
+            "enum": [
+              "options",
+              "file",
+              "stdin"
+            ],
+            "title": "Input Mode",
+            "type": "string"
+          },
+          "bindings": {
+            "items": {
+              "$ref": "#/$defs/DraftBinding"
+            },
+            "maxItems": 100,
+            "title": "Bindings",
+            "type": "array"
+          },
+          "file_option": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Option"
+          },
+          "result": {
+            "enum": [
+              "result_file",
+              "json_stdout"
+            ],
+            "title": "Result",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "input_mode",
+          "bindings",
+          "file_option",
+          "result"
+        ],
+        "title": "DraftCli",
+        "type": "object"
+      },
+      "DraftFile": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "script_file",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "DraftFile",
+        "type": "object"
+      },
+      "DraftFunction": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "function",
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 100,
+            "title": "Name",
+            "type": "string"
+          },
+          "bindings": {
+            "items": {
+              "$ref": "#/$defs/DraftBinding"
+            },
+            "maxItems": 100,
+            "title": "Bindings",
+            "type": "array"
+          },
+          "result_field": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result Field"
+          }
+        },
+        "required": [
+          "kind",
+          "name",
+          "bindings",
+          "result_field"
+        ],
+        "title": "DraftFunction",
+        "type": "object"
+      },
       "ProgramFields": {
         "additionalProperties": false,
         "properties": {
@@ -8217,6 +8352,28 @@
             "maxLength": 262144,
             "title": "Content",
             "type": "string"
+          },
+          "launch": {
+            "discriminator": {
+              "mapping": {
+                "cli": "#/$defs/DraftCli",
+                "function": "#/$defs/DraftFunction",
+                "script_file": "#/$defs/DraftFile"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/DraftFile"
+              },
+              {
+                "$ref": "#/$defs/DraftCli"
+              },
+              {
+                "$ref": "#/$defs/DraftFunction"
+              }
+            ],
+            "title": "Launch"
           },
           "manual": {
             "items": {
@@ -8274,6 +8431,7 @@
         "required": [
           "filename",
           "content",
+          "launch",
           "manual",
           "name",
           "purpose",
@@ -8384,6 +8542,265 @@
   },
   "ProgramDraft": {
     "$defs": {
+      "CliEntrypoint": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "kind": {
+            "const": "cli",
+            "title": "Kind",
+            "type": "string"
+          },
+          "input_mode": {
+            "enum": [
+              "options",
+              "file",
+              "stdin"
+            ],
+            "title": "Input Mode",
+            "type": "string"
+          },
+          "bindings": {
+            "additionalProperties": {
+              "pattern": "^--[a-zA-Z][a-zA-Z0-9_-]{0,78}$",
+              "type": "string"
+            },
+            "maxProperties": 64,
+            "propertyNames": {
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "title": "Bindings",
+            "type": "object"
+          },
+          "file_option": {
+            "anyOf": [
+              {
+                "pattern": "^--[a-zA-Z][a-zA-Z0-9_-]{0,78}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Option"
+          },
+          "result": {
+            "enum": [
+              "result_file",
+              "json_stdout"
+            ],
+            "title": "Result",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "kind",
+          "input_mode",
+          "bindings",
+          "file_option",
+          "result"
+        ],
+        "title": "CliEntrypoint",
+        "type": "object"
+      },
+      "DraftBinding": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "maxLength": 128,
+            "title": "Field",
+            "type": "string"
+          },
+          "target": {
+            "maxLength": 100,
+            "title": "Target",
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "target"
+        ],
+        "title": "DraftBinding",
+        "type": "object"
+      },
+      "DraftCli": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "cli",
+            "title": "Kind",
+            "type": "string"
+          },
+          "input_mode": {
+            "enum": [
+              "options",
+              "file",
+              "stdin"
+            ],
+            "title": "Input Mode",
+            "type": "string"
+          },
+          "bindings": {
+            "items": {
+              "$ref": "#/$defs/DraftBinding"
+            },
+            "maxItems": 100,
+            "title": "Bindings",
+            "type": "array"
+          },
+          "file_option": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Option"
+          },
+          "result": {
+            "enum": [
+              "result_file",
+              "json_stdout"
+            ],
+            "title": "Result",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "input_mode",
+          "bindings",
+          "file_option",
+          "result"
+        ],
+        "title": "DraftCli",
+        "type": "object"
+      },
+      "DraftFile": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "script_file",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "DraftFile",
+        "type": "object"
+      },
+      "DraftFunction": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "function",
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 100,
+            "title": "Name",
+            "type": "string"
+          },
+          "bindings": {
+            "items": {
+              "$ref": "#/$defs/DraftBinding"
+            },
+            "maxItems": 100,
+            "title": "Bindings",
+            "type": "array"
+          },
+          "result_field": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result Field"
+          }
+        },
+        "required": [
+          "kind",
+          "name",
+          "bindings",
+          "result_field"
+        ],
+        "title": "DraftFunction",
+        "type": "object"
+      },
+      "FunctionEntrypoint": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "kind": {
+            "const": "function",
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,99}$",
+            "title": "Name",
+            "type": "string"
+          },
+          "bindings": {
+            "additionalProperties": {
+              "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,99}$",
+              "type": "string"
+            },
+            "maxProperties": 100,
+            "propertyNames": {
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "title": "Bindings",
+            "type": "object"
+          },
+          "result_field": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result Field"
+          }
+        },
+        "required": [
+          "path",
+          "kind",
+          "name",
+          "bindings",
+          "result_field"
+        ],
+        "title": "FunctionEntrypoint",
+        "type": "object"
+      },
       "ProgramContract": {
         "additionalProperties": false,
         "properties": {
@@ -8404,7 +8821,26 @@
             "type": "object"
           },
           "entrypoint": {
-            "$ref": "#/$defs/ProgramEntrypoint"
+            "discriminator": {
+              "mapping": {
+                "cli": "#/$defs/CliEntrypoint",
+                "function": "#/$defs/FunctionEntrypoint",
+                "script_file": "#/$defs/ScriptEntrypoint"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/ScriptEntrypoint"
+              },
+              {
+                "$ref": "#/$defs/CliEntrypoint"
+              },
+              {
+                "$ref": "#/$defs/FunctionEntrypoint"
+              }
+            ],
+            "title": "Entrypoint"
           },
           "environment": {
             "$ref": "#/$defs/ProgramEnvironment"
@@ -8418,28 +8854,6 @@
           "environment"
         ],
         "title": "ProgramContract",
-        "type": "object"
-      },
-      "ProgramEntrypoint": {
-        "additionalProperties": false,
-        "properties": {
-          "kind": {
-            "const": "script_file",
-            "title": "Kind",
-            "type": "string"
-          },
-          "path": {
-            "maxLength": 200,
-            "minLength": 1,
-            "title": "Path",
-            "type": "string"
-          }
-        },
-        "required": [
-          "kind",
-          "path"
-        ],
-        "title": "ProgramEntrypoint",
         "type": "object"
       },
       "ProgramEnvironment": {
@@ -8492,6 +8906,28 @@
             "maxLength": 262144,
             "title": "Content",
             "type": "string"
+          },
+          "launch": {
+            "discriminator": {
+              "mapping": {
+                "cli": "#/$defs/DraftCli",
+                "function": "#/$defs/DraftFunction",
+                "script_file": "#/$defs/DraftFile"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/DraftFile"
+              },
+              {
+                "$ref": "#/$defs/DraftCli"
+              },
+              {
+                "$ref": "#/$defs/DraftFunction"
+              }
+            ],
+            "title": "Launch"
           },
           "manual": {
             "items": {
@@ -8549,6 +8985,7 @@
         "required": [
           "filename",
           "content",
+          "launch",
           "manual",
           "name",
           "purpose",
@@ -8638,6 +9075,28 @@
           "digest"
         ],
         "title": "RegisteredSource",
+        "type": "object"
+      },
+      "ScriptEntrypoint": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "kind": {
+            "const": "script_file",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "kind"
+        ],
+        "title": "ScriptEntrypoint",
         "type": "object"
       }
     },
@@ -9042,6 +9501,130 @@
   },
   "ProgramListing": {
     "$defs": {
+      "CliEntrypoint": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "kind": {
+            "const": "cli",
+            "title": "Kind",
+            "type": "string"
+          },
+          "input_mode": {
+            "enum": [
+              "options",
+              "file",
+              "stdin"
+            ],
+            "title": "Input Mode",
+            "type": "string"
+          },
+          "bindings": {
+            "additionalProperties": {
+              "pattern": "^--[a-zA-Z][a-zA-Z0-9_-]{0,78}$",
+              "type": "string"
+            },
+            "maxProperties": 64,
+            "propertyNames": {
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "title": "Bindings",
+            "type": "object"
+          },
+          "file_option": {
+            "anyOf": [
+              {
+                "pattern": "^--[a-zA-Z][a-zA-Z0-9_-]{0,78}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Option"
+          },
+          "result": {
+            "enum": [
+              "result_file",
+              "json_stdout"
+            ],
+            "title": "Result",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "kind",
+          "input_mode",
+          "bindings",
+          "file_option",
+          "result"
+        ],
+        "title": "CliEntrypoint",
+        "type": "object"
+      },
+      "FunctionEntrypoint": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "kind": {
+            "const": "function",
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,99}$",
+            "title": "Name",
+            "type": "string"
+          },
+          "bindings": {
+            "additionalProperties": {
+              "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,99}$",
+              "type": "string"
+            },
+            "maxProperties": 100,
+            "propertyNames": {
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "title": "Bindings",
+            "type": "object"
+          },
+          "result_field": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result Field"
+          }
+        },
+        "required": [
+          "path",
+          "kind",
+          "name",
+          "bindings",
+          "result_field"
+        ],
+        "title": "FunctionEntrypoint",
+        "type": "object"
+      },
       "ProgramContract": {
         "additionalProperties": false,
         "properties": {
@@ -9062,7 +9645,26 @@
             "type": "object"
           },
           "entrypoint": {
-            "$ref": "#/$defs/ProgramEntrypoint"
+            "discriminator": {
+              "mapping": {
+                "cli": "#/$defs/CliEntrypoint",
+                "function": "#/$defs/FunctionEntrypoint",
+                "script_file": "#/$defs/ScriptEntrypoint"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/ScriptEntrypoint"
+              },
+              {
+                "$ref": "#/$defs/CliEntrypoint"
+              },
+              {
+                "$ref": "#/$defs/FunctionEntrypoint"
+              }
+            ],
+            "title": "Entrypoint"
           },
           "environment": {
             "$ref": "#/$defs/ProgramEnvironment"
@@ -9076,28 +9678,6 @@
           "environment"
         ],
         "title": "ProgramContract",
-        "type": "object"
-      },
-      "ProgramEntrypoint": {
-        "additionalProperties": false,
-        "properties": {
-          "kind": {
-            "const": "script_file",
-            "title": "Kind",
-            "type": "string"
-          },
-          "path": {
-            "maxLength": 200,
-            "minLength": 1,
-            "title": "Path",
-            "type": "string"
-          }
-        },
-        "required": [
-          "kind",
-          "path"
-        ],
-        "title": "ProgramEntrypoint",
         "type": "object"
       },
       "ProgramEnvironment": {
@@ -9128,6 +9708,28 @@
           "version"
         ],
         "title": "ProgramEnvironment",
+        "type": "object"
+      },
+      "ScriptEntrypoint": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "kind": {
+            "const": "script_file",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "kind"
+        ],
+        "title": "ScriptEntrypoint",
         "type": "object"
       }
     },
@@ -14759,6 +15361,74 @@
         "title": "CallDetail",
         "type": "object"
       },
+      "CliEntrypoint": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "kind": {
+            "const": "cli",
+            "title": "Kind",
+            "type": "string"
+          },
+          "input_mode": {
+            "enum": [
+              "options",
+              "file",
+              "stdin"
+            ],
+            "title": "Input Mode",
+            "type": "string"
+          },
+          "bindings": {
+            "additionalProperties": {
+              "pattern": "^--[a-zA-Z][a-zA-Z0-9_-]{0,78}$",
+              "type": "string"
+            },
+            "maxProperties": 64,
+            "propertyNames": {
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "title": "Bindings",
+            "type": "object"
+          },
+          "file_option": {
+            "anyOf": [
+              {
+                "pattern": "^--[a-zA-Z][a-zA-Z0-9_-]{0,78}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Option"
+          },
+          "result": {
+            "enum": [
+              "result_file",
+              "json_stdout"
+            ],
+            "title": "Result",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "kind",
+          "input_mode",
+          "bindings",
+          "file_option",
+          "result"
+        ],
+        "title": "CliEntrypoint",
+        "type": "object"
+      },
       "ConnectorApproval": {
         "additionalProperties": false,
         "properties": {
@@ -15526,6 +16196,62 @@
         "title": "FormalScriptDetail",
         "type": "object"
       },
+      "FunctionEntrypoint": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "kind": {
+            "const": "function",
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,99}$",
+            "title": "Name",
+            "type": "string"
+          },
+          "bindings": {
+            "additionalProperties": {
+              "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,99}$",
+              "type": "string"
+            },
+            "maxProperties": 100,
+            "propertyNames": {
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "title": "Bindings",
+            "type": "object"
+          },
+          "result_field": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result Field"
+          }
+        },
+        "required": [
+          "path",
+          "kind",
+          "name",
+          "bindings",
+          "result_field"
+        ],
+        "title": "FunctionEntrypoint",
+        "type": "object"
+      },
       "HostCallDetail": {
         "additionalProperties": false,
         "properties": {
@@ -16104,7 +16830,26 @@
             "type": "object"
           },
           "entrypoint": {
-            "$ref": "#/$defs/ProgramEntrypoint"
+            "discriminator": {
+              "mapping": {
+                "cli": "#/$defs/CliEntrypoint",
+                "function": "#/$defs/FunctionEntrypoint",
+                "script_file": "#/$defs/ScriptEntrypoint"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/ScriptEntrypoint"
+              },
+              {
+                "$ref": "#/$defs/CliEntrypoint"
+              },
+              {
+                "$ref": "#/$defs/FunctionEntrypoint"
+              }
+            ],
+            "title": "Entrypoint"
           },
           "environment": {
             "$ref": "#/$defs/ProgramEnvironment"
@@ -16118,28 +16863,6 @@
           "environment"
         ],
         "title": "ProgramContract",
-        "type": "object"
-      },
-      "ProgramEntrypoint": {
-        "additionalProperties": false,
-        "properties": {
-          "kind": {
-            "const": "script_file",
-            "title": "Kind",
-            "type": "string"
-          },
-          "path": {
-            "maxLength": 200,
-            "minLength": 1,
-            "title": "Path",
-            "type": "string"
-          }
-        },
-        "required": [
-          "kind",
-          "path"
-        ],
-        "title": "ProgramEntrypoint",
         "type": "object"
       },
       "ProgramEnvironment": {
@@ -16354,6 +17077,28 @@
           "approval_digest"
         ],
         "title": "RegistryScriptDetail",
+        "type": "object"
+      },
+      "ScriptEntrypoint": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "kind": {
+            "const": "script_file",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "kind"
+        ],
+        "title": "ScriptEntrypoint",
         "type": "object"
       },
       "SkillDeliveryTerms": {
@@ -17552,6 +18297,74 @@
         "title": "CallDetail",
         "type": "object"
       },
+      "CliEntrypoint": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "kind": {
+            "const": "cli",
+            "title": "Kind",
+            "type": "string"
+          },
+          "input_mode": {
+            "enum": [
+              "options",
+              "file",
+              "stdin"
+            ],
+            "title": "Input Mode",
+            "type": "string"
+          },
+          "bindings": {
+            "additionalProperties": {
+              "pattern": "^--[a-zA-Z][a-zA-Z0-9_-]{0,78}$",
+              "type": "string"
+            },
+            "maxProperties": 64,
+            "propertyNames": {
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "title": "Bindings",
+            "type": "object"
+          },
+          "file_option": {
+            "anyOf": [
+              {
+                "pattern": "^--[a-zA-Z][a-zA-Z0-9_-]{0,78}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Option"
+          },
+          "result": {
+            "enum": [
+              "result_file",
+              "json_stdout"
+            ],
+            "title": "Result",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "kind",
+          "input_mode",
+          "bindings",
+          "file_option",
+          "result"
+        ],
+        "title": "CliEntrypoint",
+        "type": "object"
+      },
       "ConnectorApproval": {
         "additionalProperties": false,
         "properties": {
@@ -18319,6 +19132,62 @@
         "title": "FormalScriptDetail",
         "type": "object"
       },
+      "FunctionEntrypoint": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "kind": {
+            "const": "function",
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,99}$",
+            "title": "Name",
+            "type": "string"
+          },
+          "bindings": {
+            "additionalProperties": {
+              "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,99}$",
+              "type": "string"
+            },
+            "maxProperties": 100,
+            "propertyNames": {
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "title": "Bindings",
+            "type": "object"
+          },
+          "result_field": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result Field"
+          }
+        },
+        "required": [
+          "path",
+          "kind",
+          "name",
+          "bindings",
+          "result_field"
+        ],
+        "title": "FunctionEntrypoint",
+        "type": "object"
+      },
       "HostCallDetail": {
         "additionalProperties": false,
         "properties": {
@@ -18897,7 +19766,26 @@
             "type": "object"
           },
           "entrypoint": {
-            "$ref": "#/$defs/ProgramEntrypoint"
+            "discriminator": {
+              "mapping": {
+                "cli": "#/$defs/CliEntrypoint",
+                "function": "#/$defs/FunctionEntrypoint",
+                "script_file": "#/$defs/ScriptEntrypoint"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/ScriptEntrypoint"
+              },
+              {
+                "$ref": "#/$defs/CliEntrypoint"
+              },
+              {
+                "$ref": "#/$defs/FunctionEntrypoint"
+              }
+            ],
+            "title": "Entrypoint"
           },
           "environment": {
             "$ref": "#/$defs/ProgramEnvironment"
@@ -18911,28 +19799,6 @@
           "environment"
         ],
         "title": "ProgramContract",
-        "type": "object"
-      },
-      "ProgramEntrypoint": {
-        "additionalProperties": false,
-        "properties": {
-          "kind": {
-            "const": "script_file",
-            "title": "Kind",
-            "type": "string"
-          },
-          "path": {
-            "maxLength": 200,
-            "minLength": 1,
-            "title": "Path",
-            "type": "string"
-          }
-        },
-        "required": [
-          "kind",
-          "path"
-        ],
-        "title": "ProgramEntrypoint",
         "type": "object"
       },
       "ProgramEnvironment": {
@@ -19147,6 +20013,28 @@
           "approval_digest"
         ],
         "title": "RegistryScriptDetail",
+        "type": "object"
+      },
+      "ScriptEntrypoint": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "kind": {
+            "const": "script_file",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "kind"
+        ],
+        "title": "ScriptEntrypoint",
         "type": "object"
       },
       "SkillDeliveryTerms": {
@@ -20596,6 +21484,74 @@
         "title": "CallDetail",
         "type": "object"
       },
+      "CliEntrypoint": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "kind": {
+            "const": "cli",
+            "title": "Kind",
+            "type": "string"
+          },
+          "input_mode": {
+            "enum": [
+              "options",
+              "file",
+              "stdin"
+            ],
+            "title": "Input Mode",
+            "type": "string"
+          },
+          "bindings": {
+            "additionalProperties": {
+              "pattern": "^--[a-zA-Z][a-zA-Z0-9_-]{0,78}$",
+              "type": "string"
+            },
+            "maxProperties": 64,
+            "propertyNames": {
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "title": "Bindings",
+            "type": "object"
+          },
+          "file_option": {
+            "anyOf": [
+              {
+                "pattern": "^--[a-zA-Z][a-zA-Z0-9_-]{0,78}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Option"
+          },
+          "result": {
+            "enum": [
+              "result_file",
+              "json_stdout"
+            ],
+            "title": "Result",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "kind",
+          "input_mode",
+          "bindings",
+          "file_option",
+          "result"
+        ],
+        "title": "CliEntrypoint",
+        "type": "object"
+      },
       "ConnectorApproval": {
         "additionalProperties": false,
         "properties": {
@@ -21363,6 +22319,62 @@
         "title": "FormalScriptDetail",
         "type": "object"
       },
+      "FunctionEntrypoint": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "kind": {
+            "const": "function",
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,99}$",
+            "title": "Name",
+            "type": "string"
+          },
+          "bindings": {
+            "additionalProperties": {
+              "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,99}$",
+              "type": "string"
+            },
+            "maxProperties": 100,
+            "propertyNames": {
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "title": "Bindings",
+            "type": "object"
+          },
+          "result_field": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result Field"
+          }
+        },
+        "required": [
+          "path",
+          "kind",
+          "name",
+          "bindings",
+          "result_field"
+        ],
+        "title": "FunctionEntrypoint",
+        "type": "object"
+      },
       "HostCallDetail": {
         "additionalProperties": false,
         "properties": {
@@ -21942,7 +22954,26 @@
             "type": "object"
           },
           "entrypoint": {
-            "$ref": "#/$defs/ProgramEntrypoint"
+            "discriminator": {
+              "mapping": {
+                "cli": "#/$defs/CliEntrypoint",
+                "function": "#/$defs/FunctionEntrypoint",
+                "script_file": "#/$defs/ScriptEntrypoint"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/ScriptEntrypoint"
+              },
+              {
+                "$ref": "#/$defs/CliEntrypoint"
+              },
+              {
+                "$ref": "#/$defs/FunctionEntrypoint"
+              }
+            ],
+            "title": "Entrypoint"
           },
           "environment": {
             "$ref": "#/$defs/ProgramEnvironment"
@@ -21956,28 +22987,6 @@
           "environment"
         ],
         "title": "ProgramContract",
-        "type": "object"
-      },
-      "ProgramEntrypoint": {
-        "additionalProperties": false,
-        "properties": {
-          "kind": {
-            "const": "script_file",
-            "title": "Kind",
-            "type": "string"
-          },
-          "path": {
-            "maxLength": 200,
-            "minLength": 1,
-            "title": "Path",
-            "type": "string"
-          }
-        },
-        "required": [
-          "kind",
-          "path"
-        ],
-        "title": "ProgramEntrypoint",
         "type": "object"
       },
       "ProgramEnvironment": {
@@ -22192,6 +23201,28 @@
           "approval_digest"
         ],
         "title": "RegistryScriptDetail",
+        "type": "object"
+      },
+      "ScriptEntrypoint": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "kind": {
+            "const": "script_file",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "kind"
+        ],
+        "title": "ScriptEntrypoint",
         "type": "object"
       },
       "SkillDeliveryTerms": {
@@ -23234,6 +24265,74 @@
         "title": "CallDetail",
         "type": "object"
       },
+      "CliEntrypoint": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "kind": {
+            "const": "cli",
+            "title": "Kind",
+            "type": "string"
+          },
+          "input_mode": {
+            "enum": [
+              "options",
+              "file",
+              "stdin"
+            ],
+            "title": "Input Mode",
+            "type": "string"
+          },
+          "bindings": {
+            "additionalProperties": {
+              "pattern": "^--[a-zA-Z][a-zA-Z0-9_-]{0,78}$",
+              "type": "string"
+            },
+            "maxProperties": 64,
+            "propertyNames": {
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "title": "Bindings",
+            "type": "object"
+          },
+          "file_option": {
+            "anyOf": [
+              {
+                "pattern": "^--[a-zA-Z][a-zA-Z0-9_-]{0,78}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Option"
+          },
+          "result": {
+            "enum": [
+              "result_file",
+              "json_stdout"
+            ],
+            "title": "Result",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "kind",
+          "input_mode",
+          "bindings",
+          "file_option",
+          "result"
+        ],
+        "title": "CliEntrypoint",
+        "type": "object"
+      },
       "ConnectorApproval": {
         "additionalProperties": false,
         "properties": {
@@ -24074,6 +25173,62 @@
         "title": "FormalScriptDetail",
         "type": "object"
       },
+      "FunctionEntrypoint": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "kind": {
+            "const": "function",
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,99}$",
+            "title": "Name",
+            "type": "string"
+          },
+          "bindings": {
+            "additionalProperties": {
+              "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,99}$",
+              "type": "string"
+            },
+            "maxProperties": 100,
+            "propertyNames": {
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "title": "Bindings",
+            "type": "object"
+          },
+          "result_field": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result Field"
+          }
+        },
+        "required": [
+          "path",
+          "kind",
+          "name",
+          "bindings",
+          "result_field"
+        ],
+        "title": "FunctionEntrypoint",
+        "type": "object"
+      },
       "HostCallDetail": {
         "additionalProperties": false,
         "properties": {
@@ -24653,7 +25808,26 @@
             "type": "object"
           },
           "entrypoint": {
-            "$ref": "#/$defs/ProgramEntrypoint"
+            "discriminator": {
+              "mapping": {
+                "cli": "#/$defs/CliEntrypoint",
+                "function": "#/$defs/FunctionEntrypoint",
+                "script_file": "#/$defs/ScriptEntrypoint"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/ScriptEntrypoint"
+              },
+              {
+                "$ref": "#/$defs/CliEntrypoint"
+              },
+              {
+                "$ref": "#/$defs/FunctionEntrypoint"
+              }
+            ],
+            "title": "Entrypoint"
           },
           "environment": {
             "$ref": "#/$defs/ProgramEnvironment"
@@ -24667,28 +25841,6 @@
           "environment"
         ],
         "title": "ProgramContract",
-        "type": "object"
-      },
-      "ProgramEntrypoint": {
-        "additionalProperties": false,
-        "properties": {
-          "kind": {
-            "const": "script_file",
-            "title": "Kind",
-            "type": "string"
-          },
-          "path": {
-            "maxLength": 200,
-            "minLength": 1,
-            "title": "Path",
-            "type": "string"
-          }
-        },
-        "required": [
-          "kind",
-          "path"
-        ],
-        "title": "ProgramEntrypoint",
         "type": "object"
       },
       "ProgramEnvironment": {
@@ -24903,6 +26055,28 @@
           "approval_digest"
         ],
         "title": "RegistryScriptDetail",
+        "type": "object"
+      },
+      "ScriptEntrypoint": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "kind": {
+            "const": "script_file",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "kind"
+        ],
+        "title": "ScriptEntrypoint",
         "type": "object"
       },
       "SkillDeliveryTerms": {

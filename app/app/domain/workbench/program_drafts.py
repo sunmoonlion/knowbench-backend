@@ -48,7 +48,33 @@ class CandidateText(Strict):
         return value
 
 
+class DraftBinding(Strict):
+    field: str = Field(max_length=128)
+    target: str = Field(max_length=100)
+
+
+class DraftFile(Strict):
+    kind: Literal["script_file"]
+
+
+class DraftCli(Strict):
+    kind: Literal["cli"]
+    input_mode: Literal["options", "file", "stdin"]
+    bindings: list[DraftBinding] = Field(max_length=100)
+    file_option: str | None = Field(max_length=80)
+    result: Literal["result_file", "json_stdout"]
+
+
+class DraftFunction(Strict):
+    kind: Literal["function"]
+    name: str = Field(max_length=100)
+    bindings: list[DraftBinding] = Field(max_length=100)
+    result_field: str | None = Field(max_length=128)
+
+
 class ProgramFields(CandidateText):
+    # Launch choices are always made by the author, never inferred on save.
+    launch: DraftFile | DraftCli | DraftFunction = Field(discriminator="kind")
     manual: list[EditableDetail] = Field(max_length=7)
     name: str = Field(max_length=200)
     purpose: str = Field(max_length=1000)
@@ -78,6 +104,15 @@ class ProgramFields(CandidateText):
     def valid_text(cls, value):
         return cls.source_text(value)
 
+    def _entrypoint(self):
+        data = self.launch.model_dump()
+        if self.launch.kind != "script_file":
+            bindings = {row.field: row.target for row in self.launch.bindings}
+            if len(bindings) != len(self.launch.bindings):
+                raise ValueError("Duplicate field mapping")
+            data["bindings"] = bindings
+        return dict(data, path=self.entrypoint_path)
+
     def program(self) -> SourceDraft:
         try:
             return SourceDraft.model_validate(
@@ -93,7 +128,7 @@ class ProgramFields(CandidateText):
                         output_schema=json.loads(
                             self.output_schema, object_pairs_hook=_unique
                         ),
-                        entrypoint=dict(kind="script_file", path=self.entrypoint_path),
+                        entrypoint=self._entrypoint(),
                         environment=dict(
                             runtime="python",
                             version=self.python_version,

@@ -560,18 +560,25 @@ async def test_web_approval_and_changed_authority_between_prepare_and_input(db):
     not os.environ.get("SCRIPT_TEST_IMAGE_BASELINE"),
     reason="set SCRIPT_TEST_IMAGE_BASELINE to the isolated Python 3.13 image ID",
 )
-@pytest.mark.parametrize("date_difference", [False, True])
+@pytest.mark.parametrize(
+    "date_difference", [None, "file_script", "options", "file", "function", "stdin"]
+)
 async def test_registered_source_executes_in_real_worker(db, date_difference):
     from script_worker_support import run_script_image
     from test_formal_script_execution_db import SOURCE
     from test_program_contracts import DATE_DIFFERENCE_PROGRAM, date_difference_contract
+    from test_program_entrypoints import DATE_ENTRIES, mapped_contract
 
     if date_difference:
+        code, contract = DATE_DIFFERENCE_PROGRAM, date_difference_contract()
+        if date_difference in DATE_ENTRIES:
+            entry, code = DATE_ENTRIES[date_difference]
+            contract = mapped_contract(entry)
         sid, req, service, executor = await setup(
             db,
             "script",
-            DATE_DIFFERENCE_PROGRAM,
-            contract=date_difference_contract(),
+            code,
+            contract=contract,
             arguments={"start_date": "2026-12-01", "end_date": "2026-12-20"},
         )
         expected = {"days": 19}

@@ -15,15 +15,19 @@ def unique_output_object(pairs):
     return obj
 
 
-def arguments_file(arguments: dict) -> dict:
+def argument_bytes(arguments: dict) -> bytes:
     bounded_json(arguments)
-    raw = json.dumps(
+    return json.dumps(
         arguments,
         sort_keys=True,
         ensure_ascii=False,
         allow_nan=False,
         separators=(",", ":"),
     ).encode("utf-8")
+
+
+def arguments_file(arguments: dict) -> dict:
+    raw = argument_bytes(arguments)
     return {
         "path": "arguments.json",
         "data_base64": base64.b64encode(raw).decode("ascii"),

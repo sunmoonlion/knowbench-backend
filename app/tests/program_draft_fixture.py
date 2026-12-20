@@ -4,7 +4,13 @@ from uuid import uuid4
 
 def fields(program):
     contract = program.program_contract
+    launch = contract.entrypoint.model_dump(exclude={"path"})
+    if "bindings" in launch:
+        launch["bindings"] = [
+            dict(field=key, target=value) for key, value in launch["bindings"].items()
+        ]
     return dict(
+        launch=launch,
         filename=None,
         manual=[
             "name",

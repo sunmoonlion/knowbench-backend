@@ -189,6 +189,7 @@ def test_one_linear_canonical_migration_chain() -> None:
         "20261220_0145_program_drafts.py",
         "20261220_0146_draft_origins.py",
         "20261220_0147_program_assistance.py",
+        "20261220_0148_program_entrypoints.py",
     ]
     contents = [path.read_text() for path in revisions]
     for path, content in zip(revisions, contents, strict=True):

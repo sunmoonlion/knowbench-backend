@@ -2,7 +2,6 @@
 
 import hashlib
 from datetime import datetime
-from pathlib import PurePosixPath
 from typing import Any, Literal
 from uuid import UUID
 
@@ -12,26 +11,14 @@ from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.formal_method_generated import Digest, Strict
 from app.domain.workbench.script_contract_generated import (
     PinnedDependencies,
+    ProgramEntrypoint,
     RequestedPython,
-    package_path,
     pinned_dependencies,
     program_baseline,
 )
 from app.domain.workbench.tool_schema import check_contract_document, schema_validator
 
 SourceKind = Literal["script", "instruction"]
-
-
-class ProgramEntrypoint(Strict):
-    kind: Literal["script_file"]
-    path: str = Field(min_length=1, max_length=200)
-
-    @field_validator("path")
-    @classmethod
-    def package_relative_path(cls, value):
-        if PurePosixPath(package_path(value)).suffix != ".py":
-            raise ValueError("A Python program requires a .py entrypoint")
-        return value
 
 
 class ProgramEnvironment(Strict):
@@ -86,6 +73,28 @@ class ProgramContract(Strict):
 
     @model_validator(mode="after")
     def storable(self):
+        entry = self.entrypoint
+        if entry.kind == "function" or (
+            entry.kind == "cli" and entry.input_mode == "options"
+        ):
+            properties = self.input_schema.get("properties", {})
+            if self.input_schema.get("patternProperties") or set(properties) != set(
+                entry.bindings
+            ):
+                raise ValueError("Map every input field exactly once")
+            if entry.kind == "cli" and any(
+                not isinstance(spec, dict)
+                or spec.get("type") not in ("string", "integer", "number", "boolean")
+                for spec in properties.values()
+            ):
+                raise ValueError("Structured inputs require a JSON file or stdin")
+            if (
+                entry.kind == "function"
+                and entry.result_field is not None
+                and set(self.output_schema.get("properties", {}))
+                != {entry.result_field}
+            ):
+                raise ValueError("Map the return value to the single output field")
         check_contract_document(self.model_dump())
         return self
 

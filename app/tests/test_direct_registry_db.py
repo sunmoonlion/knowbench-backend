@@ -59,6 +59,11 @@ async def test_author_registers_without_skill_or_incubation(author, db):
     ).status_code == 422
     assert (await client.get(ROOT + "/sources")).status_code == 404
     assert (await client.get(ROOT)).status_code == 404
+    old = fields(program)
+    del old["launch"]
+    assert (
+        await client.put(path, json={**data, "fields": old}, headers=headers)
+    ).status_code == 422
     previous_fields = {
         k: v for k, v in fields(program).items() if k not in {"filename", "manual"}
     }

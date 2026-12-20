@@ -154,7 +154,7 @@ class ReportedProgram(Strict):
     call_id: UUID
     version: int = Field(ge=1, le=2147483647)
     origin: Literal["direct", "method"]
-    entry: Literal["script_file"]
+    entry: Literal["script_file", "cli", "function"]
     result: Literal["not_sent", "unverified", "succeeded", "failed"]
     python: ExactPython | None
     usage: ScriptUsage | None = Field(default=None, exclude_if=lambda v: v is None)

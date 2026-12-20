@@ -1,9 +1,12 @@
 """Execute the same pinned program from an owner trial or a formal method."""
 
 import base64
+import json
 
+from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 from pydantic import ValidationError
 
+from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.environment_checks import satisfies
 from app.domain.workbench.registry_sources import (
     ProgramEnvironment,
@@ -16,7 +19,11 @@ from app.domain.workbench.script_contract_generated import (
     ScriptEnvironment,
     ScriptExecution,
 )
-from app.domain.workbench.script_io import arguments_file, script_outputs
+from app.domain.workbench.script_io import (
+    argument_bytes,
+    arguments_file,
+    script_outputs,
+)
 from app.domain.workbench.tool_schema import schema_validator
 
 
@@ -34,7 +41,30 @@ def validate_program_input(source: RegisteredSource, arguments: dict, image=None
         raise ValueError("Program contract is unavailable")
     environment = program_environment(contract.environment, image)
     schema_validator(contract.input_schema, program=True).validate(arguments)
+    entry = contract.entrypoint
+    if entry.kind == "cli":
+        if entry.input_mode == "stdin" and len(argument_bytes(arguments)) > 32000:
+            raise ValueError("Program input exceeds the stdin limit")
+        if entry.input_mode == "options":
+            for field, value in arguments.items():
+                text = (
+                    value
+                    if isinstance(value, str)
+                    else json.dumps(value, allow_nan=False)
+                )
+                if "\x00" in text or len(entry.bindings[field]) + 1 + len(text) > 2000:
+                    raise ValueError("Invalid CLI argument")
     return contract, environment
+
+
+def admit_program_input(source: RegisteredSource, arguments: dict, image=None):
+    """Use the same admission check for trial and method before reserving a job."""
+    try:
+        validate_program_input(source, arguments, image)
+    except (ValueError, JsonSchemaValidationError) as exc:
+        raise CapabilityError(
+            "Program arguments do not satisfy the fixed input contract"
+        ) from exc
 
 
 def program_input(revision: SourceRevision, arguments: dict, image=None) -> dict:
@@ -45,6 +75,9 @@ def program_input(revision: SourceRevision, arguments: dict, image=None) -> dict
     return ScriptExecution.model_validate(
         {
             "path": entry,
+            "invocation": None
+            if contract.entrypoint.kind == "script_file"
+            else contract.entrypoint,
             "environment": environment.model_dump(mode="json"),
             "files": [
                 {
@@ -85,6 +118,12 @@ def program_outputs(receipt: dict, source: RegisteredSource, image=None) -> dict
     if source.program_contract is None:
         raise ValueError("Program contract is unavailable")
     validate_program_environment(receipt, source, image)
+    entry = source.program_contract.entrypoint
+    expected = None if entry.kind == "script_file" else entry.fingerprint()
+    if receipt.get("invocation_fingerprint") != expected:
+        raise ValueError(
+            "Execution receipt does not match the pinned program entrypoint"
+        )
     outputs = script_outputs(receipt)
     schema_validator(source.program_contract.output_schema, program=True).validate(
         outputs

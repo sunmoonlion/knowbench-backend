@@ -52,6 +52,7 @@ from app.domain.workbench.method_authorization import (
 from app.domain.workbench.method_capabilities import AccessRequirement
 from app.domain.workbench.models import InteractionPrompt
 from app.domain.workbench.ordinary_expert import ConsumerPlan
+from app.domain.workbench.program_execution import admit_program_input
 from app.domain.workbench.skill_execution import public_call
 from app.domain.workbench.states import AttemptState, TaskState, WaitingReason
 
@@ -470,6 +471,7 @@ class FormalHostCalls:
             image = await pinned_image(
                 self.capabilities, owner, source_owner, asset["program"]
             )
+            admit_program_input(asset["program"], arguments, image)
             if image:
                 intent["program_image"] = image.model_dump(mode="json")
         if source.kind in ("skill_script", "registered_script"):
