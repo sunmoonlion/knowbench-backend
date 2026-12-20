@@ -7,7 +7,12 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
-from app.domain.workbench.bounded_turn import MCP_WORDING, BoundedTurn
+from app.domain.workbench.bounded_turn import (
+    MCP_WORDING,
+    BoundedTurn,
+    PersonalOffer,
+    TurnReceipt,
+)
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.operation_labels import Wording
 
@@ -49,37 +54,14 @@ class Approval(Target):
     basis: Hash
 
 
-class Offer(Closed):
-    basis: Hash
+class Offer(PersonalOffer):
     description: str
-    role: Literal["executor"]
-    version: str
-    provider: str
-    model: str
-    connection: str
-    destination: str
-    maximum: str
-    currency: Literal["CNY"]
-    price_as_of: str
-    payer: Literal["personal_external"]
 
 
-class WordingReceipt(Closed):
-    revision: int
-    operation_id: UUID
-    task_id: UUID
-    attempt_id: UUID | None
+class WordingReceipt(TurnReceipt):
     state: Literal[
         "queued", "processing", "unconfirmed", "saved", "unchanged", "failed"
     ]
-    meter: Literal["not_called", "pending", "measured"]
-    estimated: str | None
-    currency: Literal["CNY"]
-    maximum: str
-    provider: str
-    model: str
-    tokens: dict[str, int] | None
-    request_time: datetime
 
 
 def identity(service, environment, target: Target, owner=None, account=None):

@@ -55,6 +55,13 @@ from app.domain.workbench.operation_needs import (
     OperationNeeds,
     OperationStop,
 )
+from app.domain.workbench.program_assistance import (
+    AssistanceApproval,
+    AssistanceChoice,
+    AssistanceQuote,
+    AssistanceReceipt,
+    AssistanceRequest,
+)
 from app.domain.workbench.program_controls import (
     ProgramChange,
     ProgramControl,
@@ -157,6 +164,11 @@ MODELS = (
     ProgramChange,
     InspectionRequest,
     ProgramInspection,
+    AssistanceApproval,
+    AssistanceChoice,
+    AssistanceQuote,
+    AssistanceReceipt,
+    AssistanceRequest,
     DraftEdit,
     DraftDecision,
     ProgramDraft,

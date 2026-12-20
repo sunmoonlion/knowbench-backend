@@ -7,7 +7,11 @@ from decimal import Decimal
 from pydantic import ConfigDict, StrictInt
 
 from app.domain.workbench.ai_roles import instruction_role
-from app.domain.workbench.bounded_turn import MCP_WORDING, SERVICE_ANSWER
+from app.domain.workbench.bounded_turn import (
+    MCP_WORDING,
+    PROGRAM_ASSISTANCE,
+    SERVICE_ANSWER,
+)
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.formal_slot_schema import slot_object_schema
 from app.domain.workbench.pricing import Price, PriceList, Usage, cost_of
@@ -16,6 +20,10 @@ from app.domain.workbench.provider_url import validate_provider_base_url
 
 def instruction_guidance(job):
     role = instruction_role(job["input"].get("phase"), purpose=job.get("purpose"))
+    if job.get("purpose") == PROGRAM_ASSISTANCE:
+        from app.domain.workbench.program_assistance import guidance
+
+        return role.instruction + guidance(job["input"]["action"])
     if job.get("purpose") == MCP_WORDING:
         return (
             role.instruction

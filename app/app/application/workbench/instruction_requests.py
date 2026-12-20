@@ -15,7 +15,12 @@ from app.application.workbench.ledger import Ledger
 from app.application.workbench.tokens import InstructionGateway
 from app.application.workbench.trial_models import approved_trial, check_route
 from app.domain.workbench.ai_roles import EXECUTOR, instruction_role
-from app.domain.workbench.bounded_turn import BOUNDED_TURNS, MCP_WORDING, SERVICE_ANSWER
+from app.domain.workbench.bounded_turn import (
+    BOUNDED_TURNS,
+    MCP_WORDING,
+    PROGRAM_ASSISTANCE,
+    SERVICE_ANSWER,
+)
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.errors import Forbidden, IdempotencyConflict
 from app.domain.workbench.formal_execution import (
@@ -155,6 +160,12 @@ class InstructionRequests:
         return options
 
     async def authority(self, owner, task, caller, *, grants=None):
+        if task.get("pack_source") == PROGRAM_ASSISTANCE:
+            from app.application.workbench.program_assistance import (
+                approved_job as program_job,
+            )
+
+            return await program_job(self, owner, task, caller)
         if task.get("pack_source") == MCP_WORDING:
             from app.application.workbench.wording_turns import (
                 approved_job as wording_job,

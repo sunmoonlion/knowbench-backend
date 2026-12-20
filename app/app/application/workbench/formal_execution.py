@@ -42,21 +42,21 @@ class FormalExecution:
     async def _drive(self, task_id: str) -> str:
         async with self.stores() as repo:
             task = await repo.get_task(task_id)
-            definition = (
-                (task.get("pack_snapshot") or {}).get("draft", {}).get("definition", {})
-            )
-            procedure = definition.get("procedure", {})
         if task.get("pack_source") in DIRECT_TASK_SOURCES:
-            from app.application.workbench.source_tasks import drive_script
-
             if task["pack_source"] in BOUNDED_TURNS:
                 if self.instructions is not None:
                     await self.instructions.drive(task_id)
             elif self.capabilities is not None:
+                from app.application.workbench.source_tasks import drive_script
+
                 async with self.stores() as repo:
                     await drive_script(self.capabilities(repo), task_id)
             async with self.stores() as repo:
                 return (await repo.get_task(task_id))["state"]
+        definition = (
+            (task.get("pack_snapshot") or {}).get("draft", {}).get("definition", {})
+        )
+        procedure = definition.get("procedure", {})
         if procedure.get("kind") == "orchestration":
             from app.application.workbench.formal_orchestration_execution import (
                 FormalOrchestrationExecution,

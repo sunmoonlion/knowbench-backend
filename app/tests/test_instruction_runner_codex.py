@@ -10,6 +10,7 @@ import threading
 from decimal import Decimal
 from functools import partial
 from http.server import HTTPServer
+from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -26,6 +27,11 @@ from app.infrastructure.workbench.app_server_client import AppServerClient
 from app.interfaces.endpoints.knowbot_runtime_routes import formal_methods
 from app.interfaces.endpoints.workbench_routes import token_issuer
 from app.interfaces.http.internal import instruction_control
+
+
+class InstructionRelay(HTTPServer):
+    control: SimpleNamespace
+    proof: Path
 
 
 @pytest.mark.skipif(
@@ -62,6 +68,7 @@ async def isolated_round(
     ordinary_round=None,
     peers=None,
     cleanup=None,
+    provider_output=None,
 ):
     image_dir = sandbox_relay().parent
     monkeypatch.syspath_prepend(str(image_dir))
@@ -180,14 +187,18 @@ async def isolated_round(
                     await asyncio.sleep(0.1)
         async with https_control(app, tmp_path) as (origin, tls):
             with (
-                HTTPServer((host_ip, 47801), gateway.Gateway) as relay,
+                InstructionRelay((host_ip, 47801), gateway.Gateway) as relay,
                 fixtures.TrialServer(
                     ("127.0.0.1", 0), fixtures.InstructionProvider
                 ) as provider,
             ):
                 provider.ask = False
                 provider.limit_one = False
-                provider.output = {"summary": "ready"}
+                provider.output = (
+                    provider_output
+                    if provider_output is not None
+                    else {"summary": "ready"}
+                )
                 provider.first_request = len(fixtures.captures) + 1
                 initial = len(fixtures.captures)
                 threads = [
@@ -227,7 +238,7 @@ async def isolated_round(
                                         return normal_post(operation, payload)
 
                                     monkeypatch.setattr(control, "_post", delay_receipt)
-                                relay.gateway_control = control
+                                relay.proof = control.proof
 
                                 def local_provider(host, port, *, timeout):
                                     assert (
@@ -302,7 +313,7 @@ async def isolated_round(
                             assert "instruction_usage" not in pending["refs"]
                             assert "formal_result" not in pending["refs"]
                             assert Decimal(pending_task["budget"]["reserved"]) > 0
-                        assert relay.gateway_control.proof.exists()
+                        assert relay.proof.exists()
                         fresh_control = gateway.InstructionControl(
                             origin,
                             gateway_uid=s.units.uid,
@@ -358,7 +369,8 @@ async def isolated_round(
                         )["response_id"]
                         == attempt["refs"]["instruction_usage"]["response_id"]
                     )
-                    await trial.finish(db)
+                    if trial is not None:
+                        await trial.finish(db)
                 finally:
                     s.units.request = request
                     for v in (relay, provider):

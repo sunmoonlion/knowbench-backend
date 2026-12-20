@@ -21,7 +21,12 @@ from app.application.workbench.provisioning import (
     ProvisionerFailed,
     ProvisioningUnavailable,
 )
-from app.domain.workbench.bounded_turn import BOUNDED_TURNS, MCP_WORDING, SERVICE_ANSWER
+from app.domain.workbench.bounded_turn import (
+    BOUNDED_TURNS,
+    MCP_WORDING,
+    PROGRAM_ASSISTANCE,
+    SERVICE_ANSWER,
+)
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.errors import BudgetExhausted, IdempotencyConflict, NotFound
 from app.domain.workbench.formal_execution import (
@@ -347,6 +352,10 @@ class InstructionRunner:
                         from app.domain.workbench.wording_turn import WordingTurn
 
                         WordingTurn.load(task).validate_output(outputs)
+                    elif task.get("pack_source") == PROGRAM_ASSISTANCE:
+                        from app.domain.workbench.program_assistance import ProgramTurn
+
+                        ProgramTurn.load(task).validate_output(outputs)
                     elif task.get("pack_source") == SERVICE_ANSWER:
                         from app.domain.workbench.service_answer import ServiceAnswer
 

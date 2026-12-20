@@ -16,6 +16,7 @@ from app.infrastructure.workbench.environment_restrictions import (
 )
 from app.infrastructure.workbench.program_controls import PROGRAM_STATE, ProgramControls
 from app.infrastructure.workbench.program_drafts import ProgramDrafts
+from app.infrastructure.workbench.program_proposals import ProgramProposals
 from app.infrastructure.workbench.program_selections import ProgramSelections
 
 _EXACT_REVISION = """
@@ -35,7 +36,11 @@ _RECEIPT = """
 
 
 class ProgramRepositoryMixin(
-    ProgramDrafts, ProgramSelections, ProgramControls, EnvironmentRestrictions
+    ProgramDrafts,
+    ProgramProposals,
+    ProgramSelections,
+    ProgramControls,
+    EnvironmentRestrictions,
 ):
     async def direct_registrations(self, owner):
         rows = await self.session.execute(

@@ -1,10 +1,14 @@
 """Offer, accept and verify one MCP explanation. A read cannot dispatch inference."""
 
 from datetime import UTC, datetime
-from decimal import Decimal
 from uuid import UUID
 
-from app.application.workbench.bounded_turns import approved_quote, enqueue
+from app.application.workbench.bounded_turns import (
+    approved_quote,
+    enqueue,
+    executor_quote,
+    measured_turn,
+)
 from app.application.workbench.collaboration_runtime import runtime
 from app.application.workbench.operation_labels import personal_definition, reference
 from app.application.workbench.public_operations import complete_public
@@ -13,7 +17,6 @@ from app.domain.workbench.bounded_turn import MCP_WORDING
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
 from app.domain.workbench.operation_labels import Correction
-from app.domain.workbench.states import TASK_TERMINAL, TaskState
 from app.domain.workbench.wording_turn import (
     Approval,
     Offer,
@@ -56,25 +59,14 @@ def approval_basis(owner, sandbox, scope, spec, route, grant_basis):
 
 
 async def quote(svc, owner, scope, spec, grant=None):
-    sandbox = await svc.repo.current_sandbox(owner, for_update=True)
-    if not sandbox or not svc.instruction_service:
-        raise CapabilityError("No approved execution account")
-    engine = await svc.instruction_service(svc.formal_sources, owner)
+    pin = None
     if grant:
         pin = {
             "provider": grant.provider,
             "model": grant.model,
             "credential_id": str(grant.credential_id),
         }
-    else:
-        pin = (await svc.repo.get_prefs(owner))["role_bindings"].get(EXECUTOR.id)
-    chosen = await engine.account_quote(
-        owner, {"sandbox_id": sandbox["id"]}, "CNY", pin=pin, role=EXECUTOR
-    )
-    # Freeze the approved account even when it came from the role default.
-    route = {**chosen, "model_source": "task"}
-    if Decimal(route["maximum"]) <= 0:
-        raise CapabilityError("Check the current tariff")
+    route, sandbox, name = await executor_quote(svc, owner, pin=pin)
     if grant and (
         str(grant.sandbox) != str(sandbox["id"])
         or str(grant.owner) != owner
@@ -83,42 +75,17 @@ async def quote(svc, owner, scope, spec, grant=None):
     ):
         raise CapabilityError("Check maintenance authority")
     basis = approval_basis(owner, sandbox, scope, spec, route, fingerprint(grant))
-    account = engine.credentials[route["credential_id"]]
-    return route, basis, sandbox, account["connection_name"] or route["provider"]
+    return route, basis, sandbox, name
 
 
 async def result(repo, task):
     snap = WordingTurn.load(task)
-    attempts = await repo.list_attempts(str(task["id"]))
-    if len(attempts) > 1:
-        raise CapabilityError("Check original usage")
-    attempt = attempts[0] if attempts else None
-    refs = attempt["refs"] if attempt else {}
-    bill = refs.get("instruction_usage")
-    sent = bool(refs.get("instruction_request"))
-    state = "processing" if attempt else "queued"
-    if task["state"] in TASK_TERMINAL:
-        state = "failed"
-        if task["state"] == TaskState.SUCCEEDED and bill:
-            state = (
-                "saved"
-                if refs["formal_result"]["outputs"].get("saved")
-                else "unchanged"
-            )
-    if sent and not bill:
-        state = "unconfirmed"
-    return WordingReceipt(
-        operation_id=snap.request_id,
-        task_id=task["id"],
-        attempt_id=attempt["id"] if attempt else None,
-        meter="measured" if bill else "pending" if sent else "not_called",
-        state=state,
-        estimated=bill["amount"] if bill else None,
-        tokens=bill["tokens"] if bill else None,
-        request_time=task["created_at"],
-        revision=snap.request.revision,
-        **{k: snap.quote[k] for k in ("currency", "maximum", "provider", "model")},
-    )
+    record, refs = await measured_turn(repo, task, snap)
+    if record["state"] == "ready":
+        record["state"] = (
+            "saved" if refs["formal_result"]["outputs"].get("saved") else "unchanged"
+        )
+    return WordingReceipt.model_validate(record)
 
 
 async def personal(svc, owner, account, target: Target):

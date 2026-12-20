@@ -277,10 +277,6 @@
         "title": "Basis",
         "type": "string"
       },
-      "description": {
-        "title": "Description",
-        "type": "string"
-      },
       "role": {
         "const": "executor",
         "title": "Role",
@@ -323,11 +319,14 @@
         "const": "personal_external",
         "title": "Payer",
         "type": "string"
+      },
+      "description": {
+        "title": "Description",
+        "type": "string"
       }
     },
     "required": [
       "basis",
-      "description",
       "role",
       "version",
       "provider",
@@ -337,7 +336,8 @@
       "maximum",
       "currency",
       "price_as_of",
-      "payer"
+      "payer",
+      "description"
     ],
     "title": "Offer",
     "type": "object"
@@ -399,18 +399,6 @@
         ],
         "title": "Attempt Id"
       },
-      "state": {
-        "enum": [
-          "queued",
-          "processing",
-          "unconfirmed",
-          "saved",
-          "unchanged",
-          "failed"
-        ],
-        "title": "State",
-        "type": "string"
-      },
       "meter": {
         "enum": [
           "not_called",
@@ -466,6 +454,18 @@
         "format": "date-time",
         "title": "Request Time",
         "type": "string"
+      },
+      "state": {
+        "enum": [
+          "queued",
+          "processing",
+          "unconfirmed",
+          "saved",
+          "unchanged",
+          "failed"
+        ],
+        "title": "State",
+        "type": "string"
       }
     },
     "required": [
@@ -473,7 +473,6 @@
       "operation_id",
       "task_id",
       "attempt_id",
-      "state",
       "meter",
       "estimated",
       "currency",
@@ -481,7 +480,8 @@
       "provider",
       "model",
       "tokens",
-      "request_time"
+      "request_time",
+      "state"
     ],
     "title": "WordingReceipt",
     "type": "object"
@@ -7632,6 +7632,567 @@
       "status"
     ],
     "title": "ProgramInspection",
+    "type": "object"
+  },
+  "AssistanceApproval": {
+    "additionalProperties": false,
+    "properties": {
+      "revision": {
+        "maximum": 2147483647,
+        "minimum": 1,
+        "title": "Revision",
+        "type": "integer"
+      },
+      "stamp": {
+        "pattern": "^[0-9a-f]{64}$",
+        "title": "Stamp",
+        "type": "string"
+      },
+      "action": {
+        "enum": [
+          "compose",
+          "revise",
+          "explain"
+        ],
+        "title": "Action",
+        "type": "string"
+      },
+      "requirements": {
+        "maxLength": 4000,
+        "pattern": "^[^\\x00]*$",
+        "title": "Requirements",
+        "type": "string"
+      },
+      "first_line": {
+        "anyOf": [
+          {
+            "maximum": 262145,
+            "minimum": 1,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "First Line"
+      },
+      "last_line": {
+        "anyOf": [
+          {
+            "maximum": 262145,
+            "minimum": 1,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Last Line"
+      },
+      "include_interface": {
+        "title": "Include Interface",
+        "type": "boolean"
+      },
+      "operation_id": {
+        "format": "uuid",
+        "title": "Operation Id",
+        "type": "string"
+      },
+      "basis": {
+        "pattern": "^[0-9a-f]{64}$",
+        "title": "Basis",
+        "type": "string"
+      }
+    },
+    "required": [
+      "revision",
+      "stamp",
+      "action",
+      "requirements",
+      "first_line",
+      "last_line",
+      "include_interface",
+      "operation_id",
+      "basis"
+    ],
+    "title": "AssistanceApproval",
+    "type": "object"
+  },
+  "AssistanceChoice": {
+    "additionalProperties": false,
+    "properties": {
+      "decision_id": {
+        "format": "uuid",
+        "title": "Decision Id",
+        "type": "string"
+      },
+      "action": {
+        "enum": [
+          "adopt",
+          "dismiss"
+        ],
+        "title": "Action",
+        "type": "string"
+      },
+      "revision": {
+        "maximum": 2147483647,
+        "minimum": 1,
+        "title": "Revision",
+        "type": "integer"
+      },
+      "stamp": {
+        "pattern": "^[0-9a-f]{64}$",
+        "title": "Stamp",
+        "type": "string"
+      },
+      "proposal_digest": {
+        "pattern": "^[0-9a-f]{64}$",
+        "title": "Proposal Digest",
+        "type": "string"
+      }
+    },
+    "required": [
+      "decision_id",
+      "action",
+      "revision",
+      "stamp",
+      "proposal_digest"
+    ],
+    "title": "AssistanceChoice",
+    "type": "object"
+  },
+  "AssistanceQuote": {
+    "additionalProperties": false,
+    "properties": {
+      "basis": {
+        "pattern": "^[a-f0-9]{64}$",
+        "title": "Basis",
+        "type": "string"
+      },
+      "role": {
+        "const": "executor",
+        "title": "Role",
+        "type": "string"
+      },
+      "version": {
+        "title": "Version",
+        "type": "string"
+      },
+      "provider": {
+        "title": "Provider",
+        "type": "string"
+      },
+      "model": {
+        "title": "Model",
+        "type": "string"
+      },
+      "connection": {
+        "title": "Connection",
+        "type": "string"
+      },
+      "destination": {
+        "title": "Destination",
+        "type": "string"
+      },
+      "maximum": {
+        "title": "Maximum",
+        "type": "string"
+      },
+      "currency": {
+        "const": "CNY",
+        "title": "Currency",
+        "type": "string"
+      },
+      "price_as_of": {
+        "title": "Price As Of",
+        "type": "string"
+      },
+      "payer": {
+        "const": "personal_external",
+        "title": "Payer",
+        "type": "string"
+      },
+      "material": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "title": "Material",
+        "type": "object"
+      }
+    },
+    "required": [
+      "basis",
+      "role",
+      "version",
+      "provider",
+      "model",
+      "connection",
+      "destination",
+      "maximum",
+      "currency",
+      "price_as_of",
+      "payer",
+      "material"
+    ],
+    "title": "AssistanceQuote",
+    "type": "object"
+  },
+  "AssistanceReceipt": {
+    "$defs": {
+      "Code": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "maxLength": 262144,
+            "minLength": 1,
+            "pattern": "^[^\\x00]*\\S[^\\x00]*$",
+            "title": "Code",
+            "type": "string"
+          },
+          "changes": {
+            "maxLength": 2000,
+            "pattern": "^[^\\x00]*$",
+            "title": "Changes",
+            "type": "string"
+          },
+          "questions": {
+            "maxLength": 2000,
+            "pattern": "^[^\\x00]*$",
+            "title": "Questions",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "changes",
+          "questions"
+        ],
+        "title": "Code",
+        "type": "object"
+      },
+      "Explanation": {
+        "additionalProperties": false,
+        "properties": {
+          "purpose": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "pattern": "^[^\\x00]*\\S[^\\x00]*$",
+            "title": "Purpose",
+            "type": "string"
+          },
+          "parameters": {
+            "maxLength": 2000,
+            "pattern": "^[^\\x00]*$",
+            "title": "Parameters",
+            "type": "string"
+          },
+          "limitations": {
+            "maxLength": 2000,
+            "pattern": "^[^\\x00]*$",
+            "title": "Limitations",
+            "type": "string"
+          },
+          "questions": {
+            "maxLength": 2000,
+            "pattern": "^[^\\x00]*$",
+            "title": "Questions",
+            "type": "string"
+          }
+        },
+        "required": [
+          "purpose",
+          "parameters",
+          "limitations",
+          "questions"
+        ],
+        "title": "Explanation",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "revision": {
+        "title": "Revision",
+        "type": "integer"
+      },
+      "operation_id": {
+        "format": "uuid",
+        "title": "Operation Id",
+        "type": "string"
+      },
+      "task_id": {
+        "format": "uuid",
+        "title": "Task Id",
+        "type": "string"
+      },
+      "attempt_id": {
+        "anyOf": [
+          {
+            "format": "uuid",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Attempt Id"
+      },
+      "meter": {
+        "enum": [
+          "not_called",
+          "pending",
+          "measured"
+        ],
+        "title": "Meter",
+        "type": "string"
+      },
+      "estimated": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Estimated"
+      },
+      "currency": {
+        "const": "CNY",
+        "title": "Currency",
+        "type": "string"
+      },
+      "maximum": {
+        "title": "Maximum",
+        "type": "string"
+      },
+      "provider": {
+        "title": "Provider",
+        "type": "string"
+      },
+      "model": {
+        "title": "Model",
+        "type": "string"
+      },
+      "tokens": {
+        "anyOf": [
+          {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Tokens"
+      },
+      "request_time": {
+        "format": "date-time",
+        "title": "Request Time",
+        "type": "string"
+      },
+      "draft_id": {
+        "format": "uuid",
+        "title": "Draft Id",
+        "type": "string"
+      },
+      "action": {
+        "enum": [
+          "compose",
+          "revise",
+          "explain"
+        ],
+        "title": "Action",
+        "type": "string"
+      },
+      "state": {
+        "enum": [
+          "queued",
+          "processing",
+          "unconfirmed",
+          "ready",
+          "failed",
+          "adopted",
+          "dismissed"
+        ],
+        "title": "State",
+        "type": "string"
+      },
+      "current": {
+        "title": "Current",
+        "type": "boolean"
+      },
+      "proposal": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Code"
+          },
+          {
+            "$ref": "#/$defs/Explanation"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Proposal"
+      },
+      "proposal_digest": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Proposal Digest"
+      },
+      "first_line": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "First Line"
+      },
+      "last_line": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Last Line"
+      },
+      "decision_id": {
+        "anyOf": [
+          {
+            "format": "uuid",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Decision Id"
+      },
+      "applied_revision": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Applied Revision"
+      }
+    },
+    "required": [
+      "revision",
+      "operation_id",
+      "task_id",
+      "attempt_id",
+      "meter",
+      "estimated",
+      "currency",
+      "maximum",
+      "provider",
+      "model",
+      "tokens",
+      "request_time",
+      "draft_id",
+      "action",
+      "state",
+      "current",
+      "proposal",
+      "proposal_digest",
+      "first_line",
+      "last_line",
+      "decision_id",
+      "applied_revision"
+    ],
+    "title": "AssistanceReceipt",
+    "type": "object"
+  },
+  "AssistanceRequest": {
+    "additionalProperties": false,
+    "properties": {
+      "revision": {
+        "maximum": 2147483647,
+        "minimum": 1,
+        "title": "Revision",
+        "type": "integer"
+      },
+      "stamp": {
+        "pattern": "^[0-9a-f]{64}$",
+        "title": "Stamp",
+        "type": "string"
+      },
+      "action": {
+        "enum": [
+          "compose",
+          "revise",
+          "explain"
+        ],
+        "title": "Action",
+        "type": "string"
+      },
+      "requirements": {
+        "maxLength": 4000,
+        "pattern": "^[^\\x00]*$",
+        "title": "Requirements",
+        "type": "string"
+      },
+      "first_line": {
+        "anyOf": [
+          {
+            "maximum": 262145,
+            "minimum": 1,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "First Line"
+      },
+      "last_line": {
+        "anyOf": [
+          {
+            "maximum": 262145,
+            "minimum": 1,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Last Line"
+      },
+      "include_interface": {
+        "title": "Include Interface",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "revision",
+      "stamp",
+      "action",
+      "requirements",
+      "first_line",
+      "last_line",
+      "include_interface"
+    ],
+    "title": "AssistanceRequest",
     "type": "object"
   },
   "DraftEdit": {

@@ -4,7 +4,11 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Literal
 
-from app.domain.workbench.bounded_turn import MCP_WORDING, SERVICE_ANSWER
+from app.domain.workbench.bounded_turn import (
+    MCP_WORDING,
+    PROGRAM_ASSISTANCE,
+    SERVICE_ANSWER,
+)
 from app.domain.workbench.errors import RuntimeCapabilityGap
 from app.domain.workbench.review_routes import RouteKey
 
@@ -89,7 +93,7 @@ def role_models() -> list[dict[str, str]]:
 
 
 def instruction_role(phase: str | None, *, purpose: str | None = None) -> Role:
-    if purpose == MCP_WORDING:
+    if purpose in (MCP_WORDING, PROGRAM_ASSISTANCE):
         if phase is not None:
             raise RoleUnavailable()
         return EXECUTOR

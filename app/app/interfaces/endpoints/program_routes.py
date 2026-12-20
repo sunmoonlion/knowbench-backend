@@ -6,12 +6,20 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
 from pydantic import AwareDatetime
 
 from app.application.workbench import (
+    program_assistance,
     program_controls,
     program_drafts,
     program_environment_requests,
 )
 from app.domain.security import Principal
 from app.domain.workbench.errors import WorkbenchError
+from app.domain.workbench.program_assistance import (
+    AssistanceApproval,
+    AssistanceChoice,
+    AssistanceQuote,
+    AssistanceReceipt,
+    AssistanceRequest,
+)
 from app.domain.workbench.program_controls import (
     ProgramChange,
     ProgramControl,
@@ -39,7 +47,10 @@ from app.domain.workbench.registry_sources import (
     SourceRevision,
 )
 from app.domain.workbench.source_tasks import SourceTaskConfirmation, SourceTaskInput
-from app.interfaces.endpoints.capability_dependencies import service
+from app.interfaces.endpoints.capability_dependencies import (
+    method_read_service,
+    service,
+)
 from app.interfaces.endpoints.workbench_routes import _actor, _http
 from app.interfaces.http.middleware.auth import get_web_current_user
 
@@ -66,6 +77,81 @@ async def program_versions(
 
 
 _DRAFTS = "/workbench/method-skill-center/program-drafts"
+_ASSISTANCE = _DRAFTS + "/{draft}/assistance"
+
+
+@router.post(_ASSISTANCE + "/review")
+async def program_review(
+    draft: UUID,
+    body: AssistanceRequest,
+    response: Response,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(method_read_service),
+) -> AssistanceQuote | AssistanceReceipt:
+    """The editor displays the exact outgoing excerpt and cost before any inference."""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await program_assistance.review(svc, _actor(user), draft, body)
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.post(_ASSISTANCE)
+async def authorize_program_assistance(
+    draft: UUID,
+    body: AssistanceApproval,
+    response: Response,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(method_read_service),
+) -> AssistanceReceipt:
+    """The author approves a single bounded executor request in the current draft."""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return AssistanceReceipt.model_validate(
+            await program_assistance.review(svc, _actor(user), draft, body)
+        )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.get(_ASSISTANCE)
+async def program_suggestion(
+    draft: UUID,
+    response: Response,
+    operation: UUID | None = None,
+    before: UUID | None = None,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(method_read_service),
+) -> AssistanceReceipt | None:
+    """Reopen the last suggestion, inspect a pending charge or page to an older one."""
+    response.headers["Cache-Control"] = "private, no-store"
+    if operation and before:
+        raise HTTPException(status_code=422, detail="Choose one position")
+    try:
+        return await program_assistance.history(
+            svc.repo, _actor(user), draft, operation, before
+        )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.post(_ASSISTANCE + "/{operation}/decisions")
+async def decide_program_suggestion(
+    draft: UUID,
+    operation: UUID,
+    body: AssistanceChoice,
+    response: Response,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(method_read_service),
+) -> AssistanceReceipt:
+    """The author applies a checked proposal to a draft or dismisses only the proposal."""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await program_assistance.choose(
+            svc.repo, _actor(user), draft, operation, body
+        )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
 
 
 @router.post(

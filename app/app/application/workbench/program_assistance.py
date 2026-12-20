@@ -1,0 +1,254 @@
+"""The draft owns its content. A metered suggestion cannot edit or register it."""
+
+import asyncio
+from uuid import UUID
+
+from pydantic import ValidationError
+
+from app.application.workbench import program_drafts
+from app.application.workbench.bounded_turns import (
+    approved_quote,
+    enqueue,
+    executor_quote,
+    measured_turn,
+)
+from app.application.workbench.collaboration_runtime import runtime
+from app.domain.workbench.ai_roles import EXECUTOR
+from app.domain.workbench.bounded_turn import PROGRAM_ASSISTANCE
+from app.domain.workbench.capabilities import CapabilityError, digest
+from app.domain.workbench.errors import IdempotencyConflict, StaleStateVersion
+from app.domain.workbench.program_assistance import (
+    AssistanceApproval,
+    AssistanceChoice,
+    AssistanceQuote,
+    AssistanceReceipt,
+    AssistanceRequest,
+    Code,
+    Explanation,
+    ProgramTurn,
+)
+from app.domain.workbench.program_drafts import (
+    DraftEdit,
+    IncompleteProgram,
+    ProgramFields,
+)
+from app.domain.workbench.program_inspection import InspectionRequest, inspect_candidate
+
+
+def _matches(row, request):
+    return (
+        row.fields is not None
+        and row.revision == request.revision
+        and row.stamp == request.stamp
+        and row.origin == row.latest
+    )
+
+
+async def _released(repo, owner, row, request: AssistanceRequest):
+    if not _matches(row, request):
+        raise StaleStateVersion("Review the current draft before sending")
+    if row.origin:
+        await repo.check_draft_origin(owner, row.origin)
+    material = request.material(row.fields)
+    if request.action == "explain":
+        report = await asyncio.to_thread(
+            inspect_candidate,
+            InspectionRequest(
+                candidate_id=row.draft_id,
+                revision=row.revision,
+                filename=row.fields.filename,
+                content=row.fields.content,
+            ),
+        )
+        if report.status != "parsed" or report.purpose:
+            raise CapabilityError("Check the existing static review first")
+    return material
+
+
+def _basis(owner, draft, request: AssistanceRequest, material, route, sandbox):
+    definition = runtime.select()
+    return digest(
+        [
+            PROGRAM_ASSISTANCE,
+            str(owner),
+            str(draft),
+            request.model_dump(mode="json"),
+            material,
+            str(sandbox["id"]),
+            str(sandbox["provision_revision"]),
+            definition.definition_id,
+            definition.version,
+            EXECUTOR.id,
+            EXECUTOR.version,
+            route,
+        ]
+    )
+
+
+async def _receipt(repo, owner, row, task, decision=None):
+    snap = ProgramTurn.load(task)
+    if snap.draft_id != row.draft_id or str(snap.owner) != owner:
+        raise CapabilityError("Invalid program request scope")
+    record, refs = await measured_turn(repo, task, snap)
+    proposal = None
+    proof = None
+    if record["state"] == "ready":
+        decision = decision or await repo.program_decision(
+            owner, row.draft_id, task["id"]
+        )
+        if decision:
+            record["state"] = "adopted" if decision.applied_revision else "dismissed"
+        elif row.fields:
+            result = refs["formal_result"]
+            proposal = snap.validate_output(result["outputs"])
+            if digest(result["outputs"]) != result["outputs_digest"]:
+                raise CapabilityError("Invalid proposal receipt")
+            proof = digest([task["pack_digest"], result["outputs_digest"]])
+    return AssistanceReceipt.model_validate(
+        dict(
+            **record,
+            action=snap.request.action,
+            draft_id=snap.draft_id,
+            first_line=snap.request.first_line,
+            last_line=snap.request.last_line,
+            current=_matches(row, snap.request),
+            proposal=proposal,
+            proposal_digest=proof,
+            decision_id=decision.decision_id if decision else None,
+            applied_revision=decision.applied_revision if decision else None,
+        )
+    )
+
+
+async def history(repo, owner, draft, operation=None, before=None):
+    row = await program_drafts.read(repo, owner, draft)
+    task = await repo.program_request(owner, draft, operation=operation, before=before)
+    return await _receipt(repo, owner, row, task) if task else None
+
+
+async def review(svc, owner, draft, body: AssistanceRequest):
+    repo = svc.repo
+    request = body.request() if isinstance(body, AssistanceApproval) else body
+    async with repo.transaction(independent=True):
+        if isinstance(body, AssistanceApproval):
+            await repo.lock_program_request(owner, body.operation_id)
+        await repo.lock_draft(owner, draft)
+        row = await program_drafts.read(repo, owner, draft)
+        if isinstance(body, AssistanceApproval):
+            prior = await repo.find_task_by_idempotency(
+                tenant="default",
+                owner_actor_id=owner,
+                profile_id=PROGRAM_ASSISTANCE,
+                idempotency_key=str(body.operation_id),
+            )
+            if prior:
+                snap = ProgramTurn.load(prior)
+                if snap.draft_id != draft or snap.request != body:
+                    raise IdempotencyConflict("Check the original request")
+                return await _receipt(repo, owner, row, prior)
+        material = await _released(repo, owner, row, request)
+        route, sandbox, name = await executor_quote(svc, owner)
+        basis = _basis(owner, draft, request, material, route, sandbox)
+        prior = await repo.program_request(owner, draft, basis=basis)
+        if prior:
+            if isinstance(body, AssistanceApproval):
+                raise IdempotencyConflict("This request already has an operation")
+            return await _receipt(repo, owner, row, prior)
+        if not isinstance(body, AssistanceApproval):
+            return AssistanceQuote(
+                basis=basis,
+                material=material,
+                role="executor",
+                version=EXECUTOR.version,
+                connection=name,
+                destination=route["base_url"] + "/responses",
+                price_as_of=route["as_of"],
+                payer="personal_external",
+                **{k: route[k] for k in ("provider", "model", "currency", "maximum")},
+            )
+        if basis != body.basis:
+            raise StaleStateVersion("Review the exact release and price again")
+        snapshot = ProgramTurn(
+            owner=UUID(owner),
+            sandbox=sandbox["id"],
+            quote=route,
+            draft_id=draft,
+            request=body,
+        )
+        await enqueue(
+            repo,
+            snapshot,
+            {"operation": str(body.operation_id), "action": request.action},
+        )
+        task = await repo.program_request(owner, draft, operation=body.operation_id)
+        return await _receipt(repo, owner, row, task)
+
+
+async def approved_job(engine, owner, task, caller):
+    snap = ProgramTurn.load(task)
+    repo = engine.repo
+    await repo.lock_draft(owner, snap.draft_id)
+    row = await program_drafts.read(repo, owner, snap.draft_id)
+    try:
+        material = await _released(repo, owner, row, snap.request)
+    except StaleStateVersion:
+        raise CapabilityError("The approved draft has changed") from None
+    sandbox = await repo.current_sandbox(owner, for_update=True)
+    if not sandbox or snap.request.basis != _basis(
+        owner, snap.draft_id, snap.request.request(), material, snap.quote, sandbox
+    ):
+        raise CapabilityError("The approved release changed")
+    route = await approved_quote(engine, owner, task, caller, snap, EXECUTOR)
+    return route, snap.job(material)
+
+
+def _adopt(fields, request, proposal):
+    values = fields.model_dump()
+    if isinstance(proposal, Explanation):
+        if fields.purpose.strip() or "purpose" in fields.manual:
+            raise StaleStateVersion("Keep the author's description")
+        values.update(purpose=proposal.purpose, manual=[*fields.manual, "purpose"])
+    elif isinstance(proposal, Code):
+        values.update(content=request.replace(fields, proposal.code))
+    else:
+        raise CapabilityError("No confirmed proposal")
+    try:
+        return ProgramFields.model_validate(values)
+    except ValidationError:
+        raise IncompleteProgram("Check proposed draft size") from None
+
+
+async def choose(repo, owner, draft, operation, body: AssistanceChoice):
+    async with repo.transaction(independent=True):
+        await repo.lock_draft(owner, draft)
+        row = await program_drafts.read(repo, owner, draft)
+        task = await repo.program_request(owner, draft, operation=operation)
+        decision = await repo.program_decision(owner, draft, task["id"])
+        proof = digest(body.model_dump(mode="json"))
+        if decision:
+            if decision.request_digest != proof:
+                raise IdempotencyConflict("A proposal decision was already recorded")
+            return await _receipt(repo, owner, row, task, decision)
+        receipt = await _receipt(repo, owner, row, task)
+        if not receipt.proposal or receipt.proposal_digest != body.proposal_digest:
+            raise StaleStateVersion("Check original proposal")
+        if row.stamp != body.stamp or row.revision != body.revision:
+            raise StaleStateVersion("Compare the current draft")
+        revision = None
+        if body.action == "adopt":
+            snap = ProgramTurn.load(task)
+            if not receipt.current:
+                raise StaleStateVersion("This suggestion belongs to an earlier draft")
+            if row.origin:
+                await repo.check_draft_origin(owner, row.origin)
+            edit = DraftEdit(
+                revision=row.revision,
+                origin=row.origin,
+                fields=_adopt(row.fields, snap.request, receipt.proposal),
+            )
+            row = await program_drafts.write(repo, owner, draft, edit)
+            revision = row.revision
+        await repo.record_program_choice(
+            owner, draft, task["id"], body.decision_id, proof, revision
+        )
+        return await _receipt(repo, owner, row, task)

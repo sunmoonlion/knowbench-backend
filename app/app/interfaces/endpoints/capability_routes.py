@@ -21,7 +21,6 @@ from fastapi.responses import (
     StreamingResponse,
 )
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.workbench import (
     connection_changes,
@@ -60,11 +59,7 @@ from app.application.workbench.resource_permissions import (
     resource_page,
     resource_receipt,
 )
-from app.bootstrap.workbench import (
-    capability_service,
-    knowbase_v2,
-    workbench_store,
-)
+from app.bootstrap.workbench import knowbase_v2
 from app.domain.security import Principal
 from app.domain.workbench.capabilities import (
     ActionDecision,
@@ -174,8 +169,10 @@ from app.domain.workbench.wording_turn import (
 from app.domain.workbench.wording_turn import (
     WordingReceipt,
 )
-from app.infrastructure.storage.postgres import get_db_session
-from app.interfaces.endpoints.capability_dependencies import service
+from app.interfaces.endpoints.capability_dependencies import (
+    method_read_service,
+    service,
+)
 from app.interfaces.endpoints.program_routes import router as program_router
 from app.interfaces.endpoints.workbench_routes import (
     _actor,
@@ -190,12 +187,6 @@ from app.interfaces.http.middleware.auth import (
 router = APIRouter(
     tags=["Capabilities"], dependencies=[Depends(require_workbench_enabled)]
 )
-
-
-def method_read_service(db: AsyncSession = Depends(get_db_session)):
-    # The owner can manage a specific pending trial action; test Tasks stay
-    # hidden from the ordinary browser task/session listing.
-    return capability_service(workbench_store(db))
 
 
 def formal_service(svc=Depends(service)):
