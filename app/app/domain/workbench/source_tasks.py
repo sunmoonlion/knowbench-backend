@@ -149,6 +149,9 @@ class TrialReceipt(_TrialEntry):
     event_id: UUID | None
     created_at: AwareDatetime
     state: TrialState
+    waiting_for_capacity: bool = Field(
+        default=False, exclude_if=lambda value: not value
+    )
     source: ProgramTarget | DraftTarget
     entry: Literal["script_file", "cli", "function"]
     requested_python: RequestedPython

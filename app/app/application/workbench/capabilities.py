@@ -2403,9 +2403,13 @@ class Capabilities:
             await check_control(
                 self.repo, owner, current, revision=call.get("dispatch_revision")
             )
-            await self._verified_adapter(owner, current, intent, grants=grants)
+            await self._verified_adapter(
+                owner, current, intent, grants=grants, collecting=collecting
+            )
 
-    async def _verified_adapter(self, owner, current, intent, *, grants):
+    async def _verified_adapter(
+        self, owner, current, intent, *, grants, collecting=False
+    ):
         selected = await self.repo.capability_selection(
             owner, current["session_id"], lock=True
         )
@@ -2440,7 +2444,7 @@ class Capabilities:
             )
 
             return await check_formal_dispatch(
-                self, owner, current, intent, grants=grants
+                self, owner, current, intent, grants=grants, collecting=collecting
             )
         asset = await self.repo.capability_asset(
             owner, current["source_asset_id"], lock=True

@@ -32,6 +32,29 @@ async def _entry(repo, task, call, kind, amount, evidence):
     )
 
 
+async def check_reservation(repo, task, call, *, collecting):
+    """The caller holds the original task lock. Never reserve the maximum twice."""
+    entries = await repo.script_budget_entries(call["id"])
+    hold = entries.get("reserve")
+    quote = call["detail"]["script_quote"]
+    budget = Budget.model_validate(task["budget"])
+    if (
+        hold is None
+        or set(entries) != {"reserve"}
+        or str(hold["task_id"]) != str(task["id"])
+        or str(hold["attempt_id"]) != str(call["attempt_id"])
+        or hold["script_evidence"] != quote
+        or hold["amount"] != Decimal(quote["maximum"])
+        or budget.currency != quote["currency"]
+        or budget.reserved < hold["amount"]
+    ):
+        raise IdempotencyConflict("The approved script reservation changed")
+    if not collecting:
+        # The maximum is already held. A reduced ceiling can block launch,
+        # but cannot invalidate the receipt of work that already ran.
+        (await repo.commission_budget(str(task["id"]))).authorize(budget, Decimal(0))
+
+
 async def reserve(repo, owner, call_id, quote):
     """The approved quote and reservation commit before the first billable action."""
     async with repo.transaction():

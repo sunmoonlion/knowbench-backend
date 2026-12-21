@@ -3,6 +3,7 @@
 from datetime import UTC, datetime
 from decimal import Decimal
 
+from app.application.workbench import script_preparation
 from app.domain.workbench.capabilities import (
     CapabilityError,
     external_account,
@@ -132,7 +133,7 @@ async def record_dispatch(repo, owner, call, status):
 async def dispatch(svc, owner, call_id):
     repo = svc.repo
     peek = await repo.capability_call(owner, call_id)
-    if peek["status"] != "pending_dispatch":
+    if peek["status"] != "pending_dispatch" or script_preparation.deferred(peek):
         return public_call(peek)
     if peek["detail"].get("execution_kind") == "registry_script":
         from app.application.workbench.source_tasks import dispatch_script
@@ -153,7 +154,7 @@ async def dispatch(svc, owner, call_id):
             if held(task):
                 return public_call(call)
             call["dispatch_revision"] = task["control_revision"]
-        if call["status"] != "pending_dispatch":
+        if call["status"] != "pending_dispatch" or script_preparation.deferred(call):
             return public_call(call)
         try:
             if grants is None or any(
@@ -184,7 +185,7 @@ async def dispatch(svc, owner, call_id):
         ):
             return public_call(call)
         await record_dispatch(repo, owner, call, "dispatching")
-    # Never recover past the committed claim. Adapters recheck again just before I/O.
+    # Only the live adapter can prove it never sent input or reserved a Job.
     call["status"] = "dispatching"
     if script_input is not None:
         return await svc._dispatch_call(

@@ -5,16 +5,15 @@ from uuid import uuid4
 
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 
-from app.application.workbench import program_inbox
+from app.application.workbench import program_inbox, script_preparation
 from app.application.workbench.formal_orchestration_execution import save_step_output
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.program_drafts import candidate
 from app.application.workbench.program_environment_requests import pinned_image
-from app.application.workbench.script_budget import reserve
+from app.application.workbench.script_budget import check_reservation, reserve
 from app.domain.workbench.ai_roles import NO_AI
 from app.domain.workbench.capabilities import (
     CapabilityError,
-    ScriptNotProvisioned,
     digest,
 )
 from app.domain.workbench.errors import (
@@ -397,6 +396,7 @@ async def check_script_call(svc, owner, call, *, collecting=False):
         raise CapabilityError(
             "Script execution no longer matches its approved source and tariff"
         )
+    await check_reservation(repo, task, call, collecting=collecting)
     return snap, program
 
 
@@ -549,6 +549,7 @@ async def dispatch_script(svc, owner, peek):
         intent = call["detail"]
         if (
             call["status"] != "pending_dispatch"
+            or script_preparation.deferred(call)
             or not call.get("attempt_id")
             or held(task)
             or task.get("cancel_requested_at")
@@ -562,7 +563,6 @@ async def dispatch_script(svc, owner, peek):
         await record_dispatch(repo, owner, call, "dispatching")
         call["status"] = "dispatching"
     # Only this committed claim may prepare the container.
-    prepared = False
     try:
         async with repo.transaction():
             snap, revision = await check_script_call(svc, owner, call)
@@ -597,22 +597,17 @@ async def dispatch_script(svc, owner, peek):
                 originals=originals,
                 entry_key=snap.entry_key,
             )
-        prepared = True
-        await svc.script_executor.prepare(owner, cid, payload)
+    except Exception:
+        await script_preparation.unstarted(svc, owner, call)
+        return
+    try:
+        if not await script_preparation.prepare(svc, owner, call, payload):
+            return
         async with repo.transaction():
             current = await repo.capability_call(owner, cid)
             await check_script_call(svc, owner, current)
         await svc.script_executor.start(owner, cid, payload)
-    except Exception as exc:
-        from app.application.workbench.formal_script_execution import fail_unstarted
+    except Exception:
         from app.application.workbench.script_stops import request_stop
 
-        if not prepared or isinstance(exc, ScriptNotProvisioned):
-            stage = (
-                exc.stage
-                if isinstance(exc, ScriptNotProvisioned)
-                else "before_provisioning"
-            )
-            await fail_unstarted(svc, owner, call, stage)
-        else:
-            await request_stop(svc, owner, call)
+        await request_stop(svc, owner, call)

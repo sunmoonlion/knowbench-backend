@@ -1,17 +1,12 @@
 """Metered host dispatch. Collector reads one Job and never resubmits input."""
 
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
 
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 
-from app.application.workbench import script_stops
+from app.application.workbench import script_preparation, script_stops
 from app.application.workbench.script_budget import settle
-from app.domain.workbench.capabilities import (
-    CapabilityError,
-    ScriptNotProvisioned,
-    digest,
-)
+from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.errors import WorkbenchError
 from app.domain.workbench.formal_adapter import check_program_caller
 from app.domain.workbench.formal_execution import (
@@ -117,14 +112,13 @@ async def dispatch(svc, owner, call, intent, asset):
     except DeferredBeforeSend:
         raise
     except Exception:
-        await fail_unstarted(svc, owner, call, "before_provisioning")
+        await script_preparation.unstarted(svc, owner, call)
         return
     try:
-        await svc.script_executor.prepare(owner, call["id"], payload)
+        if not await script_preparation.prepare(svc, owner, call, payload):
+            return
         await svc._check_before_send(owner, call, intent)
         await svc.script_executor.start(owner, call["id"], payload)
-    except ScriptNotProvisioned as exc:
-        await fail_unstarted(svc, owner, call, exc.stage)
     except Exception as exc:
         # The reservation itself may start a billable container. Do not
         # release its budget or lose the stop request if delivery is unclear.
@@ -132,32 +126,6 @@ async def dispatch(svc, owner, call, intent, asset):
             await script_stops.request_stop(svc, owner, call)
         elif await _missing_receipt(svc, call, stopping=True):
             await script_stops.signal_stop(svc, owner, call["id"])
-
-
-async def fail_unstarted(svc, owner, call, stage):
-    """Settle a proven pre-creation failure and preserve a concurrent stop atomically."""
-    repo, cid = svc.repo, call["id"]
-    async with repo.transaction():
-        await svc._locked_call_session(owner, call)
-        current = await repo.capability_call(owner, cid, lock=True)
-        await settle(
-            repo,
-            owner,
-            cid,
-            amount=Decimal("0"),
-            evidence={"run_id": cid, "stage": stage},
-        )
-        if current["status"] != "dispatching":
-            return
-        detail = current["detail"]
-        result = {
-            **script_stops.stop_marker(detail),
-            "isError": True,
-            "message": "Script did not start",
-        }
-        await svc.finish_dispatch(
-            owner, current, digest(detail), {**detail, "result": result}, "failed"
-        )
 
 
 async def reconcile(svc):

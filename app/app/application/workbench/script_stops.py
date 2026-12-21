@@ -28,9 +28,15 @@ def merge_skill_stop(claim, original_digest, receipt):
 
 async def request_stop(svc, owner, call, *, observed=False):
     """Persist before signalling. Only the collector may retry a missing acknowledgement."""
+    from app.application.workbench import script_preparation
+    from app.application.workbench.commission_control import close_unsent_call
+
     async with svc.repo.transaction():
         await svc._locked_call_session(owner, call)
         current = await svc.repo.capability_call(owner, call["id"], lock=True)
+        if not observed and script_preparation.waiting(current):
+            await close_unsent_call(svc.repo, owner, current)
+            return
         status = current["status"]
         detail = current["detail"]
         metered = detail.get("execution_kind") in ("formal_script", "registry_script")

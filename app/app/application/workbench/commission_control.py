@@ -162,11 +162,30 @@ def bind_request(task, history, body: ControlRequest):
     return request, None
 
 
-async def close_unsent(repo, task):
-    """Task is locked. Only close work for which the adapter has no send claim."""
+async def close_unsent_call(repo, owner, call):
+    """Task and call are locked and no adapter has an outstanding claim."""
     from app.application.workbench.approved_dispatch import record_dispatch
     from app.application.workbench.script_budget import settle
 
+    approved = call["status"] == "pending_dispatch"
+    if approved and call["detail"].get("execution_kind") in (
+        "formal_script",
+        "registry_script",
+    ):
+        await settle(
+            repo,
+            owner,
+            call["id"],
+            amount=Decimal(0),
+            evidence={"run_id": call["id"], "stage": "before_provisioning"},
+        )
+    await record_dispatch(
+        repo, owner, call, "not_dispatched" if approved else "expired"
+    )
+
+
+async def close_unsent(repo, task):
+    """Task is locked. Only close work for which the adapter has no send claim."""
     owner, task_id = str(task["owner_actor_id"]), str(task["id"])
     count = await repo.cancel_task_commands(str(task["session_id"]), task_id)
     unsent = {"awaiting_approval", "pending_dispatch"}
@@ -180,21 +199,7 @@ async def close_unsent(repo, task):
         call = await repo.capability_call(owner, row["id"], lock=True)
         if call["status"] not in unsent or str(call["task_id"]) != task_id:
             continue
-        approved = call["status"] == "pending_dispatch"
-        if approved and call["detail"].get("execution_kind") in (
-            "formal_script",
-            "registry_script",
-        ):
-            await settle(
-                repo,
-                owner,
-                call["id"],
-                amount=Decimal(0),
-                evidence={"run_id": call["id"], "stage": "before_provisioning"},
-            )
-        await record_dispatch(
-            repo, owner, call, "not_dispatched" if approved else "expired"
-        )
+        await close_unsent_call(repo, owner, call)
     return len(count)
 
 

@@ -3,6 +3,7 @@
 from datetime import UTC, datetime
 
 from app.application.workbench.call_policy import authorize_operation
+from app.application.workbench.script_budget import check_reservation
 from app.application.workbench.tool_registry import registered_call
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.formal_host import host_intent_digest
@@ -13,7 +14,9 @@ from app.domain.workbench.method_authorization import (
 from app.domain.workbench.states import TaskState
 
 
-async def check_formal_dispatch(svc, owner, call, intent, *, grants=None):
+async def check_formal_dispatch(
+    svc, owner, call, intent, *, grants=None, collecting=False
+):
     repo = svc.repo
     from app.domain.workbench.formal_model import is_probe_call
 
@@ -86,15 +89,13 @@ async def check_formal_dispatch(svc, owner, call, intent, *, grants=None):
             bind_model_intent(
                 context, await FormalModelCalls(svc).existing_model(owner, call)
             )
-        reservations = await repo.script_budget_entries(call["id"])
+        await check_reservation(repo, context.task, call, collecting=collecting)
         asset = context.asset
         if (
             call["source_asset_id"] != context.intent["source_asset_id"]
             or context.identity != call["digest"]
             or not svc.script_executor
-            or reservations.get("reserve", {}).get("script_evidence")
-            != intent.get("script_quote")
-            or "consume" in reservations
+            or call["detail"]["script_quote"] != intent.get("script_quote")
         ):
             raise CapabilityError(
                 "Formal script approval or root budget reservation changed"

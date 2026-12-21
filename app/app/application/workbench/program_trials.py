@@ -7,7 +7,7 @@ from uuid import UUID
 
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 
-from app.application.workbench import program_inbox
+from app.application.workbench import program_inbox, script_preparation
 from app.application.workbench.execution_evidence import (
     ExecutionEvidence,
     read_operation,
@@ -224,6 +224,9 @@ async def history(repo, owner, pin, *, trial_id=None, before=None, workdraft=Non
         event_id=events[0] if len(events) == 1 else None,
         created_at=task["created_at"],
         state=state,
+        waiting_for_capacity=state == "queued"
+        and call is not None
+        and script_preparation.waiting(call),
         source=trial_target(snap.source),
         entry=contract.resolve_entry(snap.entry_key).kind,
         entry_key=snap.entry_key,

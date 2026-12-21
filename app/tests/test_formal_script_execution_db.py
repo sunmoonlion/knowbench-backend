@@ -1053,7 +1053,14 @@ async def test_real_container_in_three_step_expert(db, registered):
 
 @pytest.mark.parametrize(
     "failure",
-    ["busy", "invalid_package", "unstarted", "failed", "missing_meter", "insufficient"],
+    [
+        "isolation",
+        "invalid_package",
+        "unstarted",
+        "failed",
+        "missing_meter",
+        "insufficient",
+    ],
 )
 async def test_script_budget_failure_paths(db, failure):
     from app.domain.workbench.capabilities import ScriptNotProvisioned
@@ -1070,9 +1077,10 @@ async def test_script_budget_failure_paths(db, failure):
                 await SkillExecutor("http://127.0.0.1:1", "unused").prepare(
                     owner, run, {**body, "files": [*body["files"], nested]}
                 )
-            if failure == "busy":
+            if failure == "isolation":
                 raise ScriptNotProvisioned(
-                    "slot_occupied_before_creation", "Slot already occupied"
+                    "isolation_unavailable_before_creation",
+                    "Isolation is not available",
                 )
 
         async def start(self, owner, run, body):
@@ -1118,7 +1126,7 @@ async def test_script_budget_failure_paths(db, failure):
         assert rows["consume"]["amount"] == cost
         assert rows["release"]["amount"] + cost == rows["reserve"]["amount"]
         assert len(executor.calls) == (
-            0 if failure in {"busy", "invalid_package"} else 1
+            0 if failure in {"isolation", "invalid_package"} else 1
         )
         if failure == "invalid_package":
             assert (
