@@ -83,6 +83,44 @@ _REFERENCES = (
 class ProgramReferenceRepository:
     session: AsyncSession
 
+    async def program_checks(
+        self, owner, subject, request_id, method_id, workdraft_id, after
+    ):
+        # Scope both sides of the cursor, including when an author has several
+        # tools in one incubation. A governance-only check has no test run.
+        rows = await self.session.execute(
+            text("""
+            WITH scoped AS NOT MATERIALIZED (
+                SELECT v.run_id,v.created_at,v.request,v.result,v.request_digest
+                FROM workbench_formal_validations v
+                WHERE v.owner_actor_id=:owner AND v.caller='knowlab'
+                  AND v.request_id=:request_id
+                  AND v.request->>'owner_subject'=:subject
+                  AND v.request->>'method_id'=:method
+                  AND v.request->>'workdraft_id'=:draft
+                  AND v.request#>>'{draft,source,kind}'='registered_script'
+            ), page AS (
+                SELECT * FROM scoped
+                WHERE CAST(:after AS uuid) IS NULL OR
+                  (created_at,run_id) < (SELECT created_at,run_id FROM scoped WHERE run_id=:after)
+                ORDER BY created_at DESC,run_id DESC LIMIT 9
+            )
+            SELECT p.*,r.request AS trial,r.digest AS trial_digest
+            FROM page p LEFT JOIN workbench_test_runs r
+              ON r.run_id=p.run_id::text AND r.caller='knowlab' AND r.owner_subject=:subject
+            ORDER BY p.created_at DESC,p.run_id DESC
+        """),
+            dict(
+                owner=owner,
+                subject=subject,
+                request_id=request_id,
+                method=str(method_id),
+                draft=str(workdraft_id),
+                after=after,
+            ),
+        )
+        return rows.mappings().all()
+
     async def program_references(self, owner, target):
         rows = await self.session.execute(
             text(_REFERENCES),

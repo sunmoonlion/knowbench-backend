@@ -1267,10 +1267,14 @@ async def advance_formal(conductor, run_id):
         except WorkbenchError as exc:
             await svc.finish(run, request, forced="failed", detail=str(exc)[:1000])
             return
-        if not account.online or await repo.current_sandbox(account.actor_id) is None:
-            await repo.update_test_run(
-                run_id, blocked_reason="execution_environment_unavailable"
-            )
+        blocked = None
+        if not account.online:
+            blocked = "computer_offline"
+        elif await repo.current_sandbox(account.actor_id) is None:
+            blocked = "sandbox_unavailable"
+        if blocked:
+            if run.get("blocked_reason") != blocked:
+                await repo.update_test_run(run_id, blocked_reason=blocked)
             return
         if run["started_at"] is None:
             await repo.update_test_run(

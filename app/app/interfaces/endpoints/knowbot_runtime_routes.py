@@ -458,6 +458,29 @@ async def submit_formal_validation(
         raise _http(exc) from exc
 
 
+@router.get("/formal-method-validations")
+async def program_checks(
+    _: FormalCaller,
+    svc: FormalService,
+    owner_subject: str,
+    request_id: UUID,
+    method_id: UUID,
+    workdraft_id: UUID,
+    after: UUID | None = None,
+):
+    """KnowLab step ④ lists this tool draft's original program checks."""
+    from app.application.workbench.program_checks import program_checks as history
+
+    try:
+        return _out(
+            await history(
+                svc, owner_subject, request_id, method_id, workdraft_id, after
+            )
+        )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
 @router.get("/formal-method-validations/{run_id}")
 async def formal_validation(
     caller: FormalCaller, run_id: UUID, owner_subject: str, svc: FormalService

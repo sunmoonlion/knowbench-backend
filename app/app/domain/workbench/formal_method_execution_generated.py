@@ -204,6 +204,78 @@ class FormalTestSuiteRef(Strict):
     digest: Digest
 
 
+class ProgramTrialRecord(Strict):
+    """Trusted index entry for a submitted program check. Excludes test material."""
+
+    submitted_at: AwareDatetime
+    revision: int = Field(strict=True, ge=1)
+    source_id: UUID
+    version: int = Field(strict=True, ge=1)
+    source_digest: Digest
+    definition_digest: Digest
+    callers: tuple[Caller, ...] = Field(min_length=1, max_length=2)
+    validation: FormalMethodValidationResult
+    suite: FormalTestSuiteRef | None
+    request_digest: Digest | None
+
+    @model_validator(mode="after")
+    def bound(self):
+        if (self.suite is None) != (self.request_digest is None) or len(
+            set(self.callers)
+        ) != len(self.callers):
+            raise ValueError("Invalid trial reference")
+        receipt = self.validation.receipt
+        if not receipt:
+            return self
+        execution = receipt.execution
+        if (
+            not self.suite
+            or not execution
+            or receipt.dependencies
+            or receipt.revision != self.revision
+            or receipt.source_digest != self.source_digest
+            or receipt.definition_digest != self.definition_digest
+            or execution.request_digest != self.request_digest
+            or execution.suite_id != self.suite.suite_id
+            or execution.suite_version != self.suite.version
+            or execution.suite_digest != self.suite.digest
+            or not execution.covers_callers(self.callers)
+        ):
+            raise ValueError("Different program evidence")
+        return self
+
+
+class ProgramTrialPage(Strict):
+    owner_subject: str = Field(min_length=1, max_length=512)
+    request_id: UUID
+    workdraft_id: UUID
+    method_id: UUID
+    rows: tuple[ProgramTrialRecord, ...] = Field(max_length=8)
+    after: UUID | None
+
+    @model_validator(mode="after")
+    def scoped(self):
+        ids = [row.validation.run_id for row in self.rows]
+        if (
+            len(ids) != len(set(ids))
+            or (self.after is not None and (len(ids) != 8 or self.after != ids[-1]))
+            or any(
+                (a.submitted_at, a.validation.run_id)
+                <= (b.submitted_at, b.validation.run_id)
+                for a, b in zip(self.rows, self.rows[1:], strict=False)
+            )
+        ):
+            raise ValueError("Invalid trial order")
+        for row in self.rows:
+            receipt = row.validation.receipt
+            if receipt and any(
+                getattr(receipt, k) != getattr(self, k)
+                for k in ("owner_subject", "request_id", "workdraft_id", "method_id")
+            ):
+                raise ValueError("Wrong workdraft")
+        return self
+
+
 class FormalTestSuiteDraft(Strict):
     suite_id: UUID
     version: int = Field(strict=True, ge=1)

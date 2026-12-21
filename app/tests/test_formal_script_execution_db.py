@@ -772,6 +772,102 @@ async def mixed_expert(
         return expert, frozen, leaves, factory, conductor
 
 
+async def test_formal_trial_waits_for_device_and_sandbox_without_dispatch(
+    db, monkeypatch
+):
+    req, factory, conductor, executor = await script_setup(db, registered=True)
+    run_id = str(req.run_id)
+
+    async def waiting(reason):
+        await conductor.advance(run_id)
+        view = await status(db, req, factory)
+        assert view["status"] == "waiting" and not view["actions"]
+        async with db() as session:
+            repo = WorkbenchRepository(session)
+            run = await repo.get_test_run(run_id)
+            assert run and run["started_at"] is None and run["blocked_reason"] == reason
+            assert not any(c["task_id"] for c in await repo.list_test_cases(run_id))
+
+    async with db() as session, session.begin():
+        repo = WorkbenchRepository(session)
+        (env,) = await repo.list_environments(owner_actor_id=OWNER)
+        assert await repo.set_environments_offline(OWNER) == 1
+    await waiting("computer_offline")
+    async with db() as session, session.begin():
+        await WorkbenchRepository(session).report_environment(
+            owner_actor_id=OWNER,
+            name=env["name"],
+            device_id=env["device_id"],
+            agent_version=env["agent_version"],
+            codex_version=env["codex_version"],
+            roots=env["roots"],
+            ceiling=env["ceiling"],
+        )
+
+    async def unavailable(self, owner_actor_id, *, for_update=False):
+        return None
+
+    with monkeypatch.context() as patch:
+        patch.setattr(WorkbenchRepository, "current_sandbox", unavailable)
+        await waiting("sandbox_unavailable")
+    await conductor.advance(run_id)
+    assert len((await status(db, req, factory))["actions"]) == 1
+    assert not executor.calls
+    async with db() as session:
+        run = await WorkbenchRepository(session).get_test_run(run_id)
+        assert run and run["started_at"] and not run["blocked_reason"]
+
+
+async def test_program_check_history_is_scoped_and_read_only(db):
+    from app.application.workbench.program_checks import program_checks
+    from app.domain.workbench.errors import NotFound
+
+    req, factory, conductor, executor = await script_setup(db, registered=True)
+    scope = (req.owner_subject, req.request_id, req.method_id, req.workdraft_id)
+    async with db() as session:
+        svc = factory(WorkbenchRepository(session)).formal_sources
+        page = await program_checks(svc, *scope, None)
+        (row,) = page["rows"]
+        assert row["validation"]["status"] == "pending"
+        assert row["suite"]["digest"] == req.execution.suite.digest
+        assert row["request_digest"] == req.fingerprint()
+        assert req.draft.source is not None
+        assert row["source_digest"] == req.draft.source.fingerprint()
+        assert "execution_input" not in json.dumps(page) and "cases" not in row["suite"]
+        for i in (1, 2, 3):
+            foreign = list(scope)
+            foreign[i] = uuid4()
+            assert not (
+                await program_checks(
+                    svc, foreign[0], foreign[1], foreign[2], foreign[3], None
+                )
+            )["rows"]
+        with pytest.raises(NotFound):
+            await program_checks(svc, *scope, uuid4())
+        assert not executor.calls
+
+    await conductor.advance(str(req.run_id))
+    await approve(db, req, factory, await status(db, req, factory))
+    await collect_script(db, factory)
+    await settle(conductor, req)
+    async with db() as session:
+        svc = factory(WorkbenchRepository(session)).formal_sources
+        checked = await program_checks(svc, *scope, None)
+        assert checked["rows"][0]["validation"]["status"] == "passed"
+        assert checked["rows"][0]["validation"]["receipt"]["revision"] == req.revision
+        for _ in range(8):
+            command = req.admission_request().model_copy(update={"run_id": uuid4()})
+            await svc.validate(command, caller="knowlab")
+        first = await program_checks(svc, *scope, None)
+        assert len(first["rows"]) == 8 and all(
+            r["suite"] is None for r in first["rows"]
+        )
+        from uuid import UUID
+
+        assert await program_checks(svc, *scope, UUID(first["after"])) == checked
+        assert len(executor.calls) == 1
+
+
 async def test_registered_script_confirmation_requires_same_bytes_and_contract(
     db, monkeypatch
 ):
