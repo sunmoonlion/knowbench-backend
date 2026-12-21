@@ -370,10 +370,10 @@ async def test_withdrawal_holds_environment_decision_before_rechecking_impact(
         original = controls.review_version
         observed = []
 
-        async def inspect(*args, lock=False):
+        async def inspect(*args, lock=False, inventory=None):
             if lock:
                 observed.append(await available())
-            return await original(*args, lock=lock)
+            return await original(*args, lock=lock, inventory=inventory)
 
         monkeypatch.setattr(controls, "review_version", inspect)
         await withdraw(repo, OWNER, key, 1, command.digest)
