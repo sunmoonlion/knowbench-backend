@@ -132,14 +132,18 @@ class ProgramInbox:
         return [OriginalReceipt.model_validate(dict(row)) for row in rows]
 
     async def release_trial_originals(self, owner, task_id, verified):
-        # Set all evidence and erase all staged content with the original settlement.
+        # A late confirmation can fill a gap, never rewrite cleanup or another receipt.
         await self.session.execute(
             text("""
             UPDATE workbench_program_inbox SET
-               status='discarded',cleared_at=clock_timestamp(),sealed=NULL,
+               status=CASE WHEN status='staged' THEN 'discarded' ELSE status END,
+               cleared_at=coalesce(cleared_at,clock_timestamp()),sealed=NULL,
                program_received_at=CASE WHEN call_id=ANY(CAST(:received AS uuid[]))
-                                        THEN clock_timestamp() END
-             WHERE owner_actor_id=:o AND trial_task_id=:task AND status='staged'
+                                        THEN coalesce(program_received_at,clock_timestamp())
+                                        ELSE program_received_at END
+             WHERE owner_actor_id=:o AND trial_task_id=:task
+               AND (status='staged' OR (cleared_at IS NOT NULL AND program_received_at IS NULL
+                    AND call_id=ANY(CAST(:received AS uuid[]))))
         """),
             dict(o=owner, task=task_id, received=verified),
         )

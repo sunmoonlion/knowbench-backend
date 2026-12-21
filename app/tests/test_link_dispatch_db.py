@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 import pytest
 from mcp_services_fixture import directory
 from sqlalchemy import text
-from test_browser_operations_db import ORDER, SPEC
+from test_browser_operations_db import LISTING, ORDER, SPEC
 from test_capabilities_db import Remote, approval, service
 from test_link_inventory_db import report
 from test_link_operations import receipt_factory
@@ -40,12 +40,6 @@ MANIFEST = dict(
     version_label="Revision",
     bytes_label="Bytes",
     sha256_label="SHA-256",
-)
-SHIPMENTS = dict(
-    name="shipments.csv",
-    version="r13",
-    bytes=544,
-    sha256="c69056675267b8c936480a3123426540ce092daf463bb5a00f032a80c0359f60",
 )
 
 
@@ -96,8 +90,9 @@ SITE = SPEC.model_copy(
 class Link:
     svc: Capabilities
 
-    def __init__(self, mode):
+    def __init__(self, mode, *, listing=LISTING):
         self.mode = mode
+        self.listing = listing
         self.starts = 0
         self.reads = 0
         self.probes = 0
@@ -150,7 +145,7 @@ class Link:
             "verified",
             revision=15,
             status="completed",
-            value=SHIPMENTS if self.mode.startswith("manifest") else "2026-04-18",
+            value=self.listing if self.mode.startswith("manifest") else "2026-04-18",
         )
         if self.mode in ("loss", "manifest_loss"):
             raise TimeoutError
@@ -374,7 +369,7 @@ async def test_device_approval_controls_and_recovery(db, monkeypatch, mode):
             result = await control(svc, OWNER, cid, inspect)
         assert result["status"] == "succeeded", result["detail"]["result"]
         assert result["detail"]["result"]["structuredContent"] == dict(
-            order="ABC", received=SHIPMENTS if listing else "2026-04-18"
+            order="ABC", received=LISTING if listing else "2026-04-18"
         )
         view = Call.model_validate(result)
         assert view.local_progress and view.local_progress.status == "completed"

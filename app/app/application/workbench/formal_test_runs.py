@@ -315,13 +315,23 @@ class FormalExecutions:
         cases, actions = [], []
         for case, n in expanded(request):
             row = rows[case_key(case.case_id, n)]
-            result = row.get("result") or initial_case(case, n, row)
-            if not row.get("result") and row.get("task_id"):
-                task = await self.repo.get_task(str(row["task_id"]))
+            result: dict = row.get("result") or initial_case(case, n, row)
+            pending = not row.get("result")
+            # Refresh only outstanding file evidence, never the sealed trial decision.
+            outstanding = any(
+                not f["program_received_at"] for f in result.get("program_files", [])
+            )
+            task = None
+            if row.get("task_id") and (pending or outstanding):
+                task = await self.repo.get_task(
+                    str(row["task_id"]), owner_actor_id=owner
+                )
                 if request.execution.files_for(case.case_id, n):
-                    result["program_files"] = await program_inbox.formal_receipts(
-                        self.repo, task, snapshot_for_task(task)
+                    files = await program_inbox.formal_receipts(
+                        self.repo, task, request, case.case_id, n
                     )
+                    result = {**result, "program_files": files}
+            if task and pending:
                 attempts = await self.repo.list_attempts(str(task["id"]))
                 result = {
                     **result,
@@ -718,10 +728,9 @@ class FormalExecutions:
                 str(task["owner_actor_id"]), task["id"], []
             )
             try:
-                pinned = snapshot_for_task(task)
-                if not pinned.matches_originals(request.execution):
-                    raise ValueError("Original assignment changed")
-                files = await program_inbox.formal_receipts(self.repo, task, pinned)
+                files = await program_inbox.formal_receipts(
+                    self.repo, task, request, case.case_id, n
+                )
                 result["program_files"] = files
                 if outcome == "succeeded" and any(
                     not f["program_received_at"] or not f["cleared_at"] for f in files

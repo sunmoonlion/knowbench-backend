@@ -134,7 +134,18 @@ def trial(source, contract, env, values, expected, field=None, *, files=()):
 
 
 @pytest.mark.parametrize(
-    "failure", ["cancel", "decline", "missing", "replaced", "revoked", "expired"]
+    "failure",
+    [
+        "cancel",
+        "decline",
+        "missing",
+        "replaced",
+        "revoked",
+        "expired",
+        "late",
+        "late_partial",
+        "late_wrong_environment",
+    ],
 )
 async def test_formal_original_assignment_fails_closed(db, monkeypatch, failure):
     from app.domain.workbench.capabilities import CapabilityError
@@ -197,6 +208,9 @@ async def test_formal_original_assignment_fails_closed(db, monkeypatch, failure)
                 )
         elif failure == "decline":
             await approve(db, req, factory, pending, decision="decline")
+        elif failure.startswith("late"):
+            await approve(db, req, factory, pending)
+            await late_receipt(db, req, conductor, factory, executor, cid, failure)
         elif failure in ("revoked", "expired"):
             if failure == "revoked":
                 async with db.begin() as s:
@@ -238,12 +252,67 @@ async def test_formal_original_assignment_fails_closed(db, monkeypatch, failure)
         [row] = report["cases"]
         assert row["outcome"] != "succeeded"
         assert all(f["cleared_at"] for f in row["program_files"])
-        transferred = failure in ("missing", "replaced")
-        assert sum(bool(f["program_received_at"]) for f in row["program_files"]) == (
-            3 if transferred else 0
-        )
+        transferred = failure in ("missing", "replaced") or failure.startswith("late")
+        received = {"missing": 3, "replaced": 3, "late": 4, "late_partial": 3}
+        assert sum(
+            bool(f["program_received_at"]) for f in row["program_files"]
+        ) == received.get(failure, 0)
         assert len(executor.calls) == int(transferred)
         assert source.sent == 4
+
+
+async def late_receipt(db, req, conductor, factory, executor, cid, failure):
+    """Cleanup can finish before an already dispatched job returns its evidence."""
+    final = executor.receipts.pop(cid)
+    if failure == "late_partial":
+        final["result"]["received_inputs"].pop()
+    if failure == "late_wrong_environment":
+        final["result"]["environment"]["fingerprint"] = "0" * 64
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        svc = factory(repo)
+        await svc.cancel_script(OWNER, cid)
+        await svc.reconcile_scripts()
+        assert (await repo.capability_call(OWNER, cid))["status"] == "unknown"
+        assert set(await repo.script_budget_entries(cid)) == {"reserve"}
+    await settle(conductor, req)
+    pending = await status(db, req, factory)
+    [before] = pending["cases"]
+    assert before["outcome"] != "succeeded"
+    files = before["program_files"]
+    assert all(f["cleared_at"] and not f["program_received_at"] for f in files)
+    executor.receipts[cid] = final
+    await collect_script(db, factory)
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        await factory(repo).reconcile_scripts()
+        call = await repo.capability_call(OWNER, cid)
+        assert (
+            call["status"] == "unknown" and call["detail"]["result"]["stop_requested"]
+        )
+        assert "artifacts" not in call["detail"]["result"]
+        assert (await repo.script_budget_entries(cid))["consume"]["amount"] == Decimal(
+            "0.04"
+        )
+        assert not await repo.pending_metered_scripts()
+        rows = await repo.trial_originals(OWNER, call["task_id"])
+        assert len(rows) == len(files) == 4
+        assert (
+            await s.execute(text("select count(sealed) from workbench_program_inbox"))
+        ).scalar_one() == 0
+    after = await status(db, req, factory)
+    [case] = after["cases"]
+    assert (case["status"], case["outcome"]) == (before["status"], before["outcome"])
+    actual = final["result"]["received_inputs"]
+    for file, row, view in zip(files, rows, case["program_files"], strict=True):
+        assert view["cleared_at"] == file["cleared_at"]
+        assert view["call_id"] == file["call_id"] == str(row.target.call_id)
+        confirmed = failure != "late_wrong_environment" and any(
+            f["name"] == file["name"] for f in actual
+        )
+        assert bool(row.program_received_at) == confirmed
+        assert bool(view["program_received_at"]) == confirmed
+    assert (await status(db, req, factory)) == after
 
 
 async def exercise(db, req, conductor, factory, values, runner=None):

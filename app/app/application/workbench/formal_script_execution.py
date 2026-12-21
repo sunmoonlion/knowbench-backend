@@ -187,18 +187,21 @@ async def _program_job(repo, call):
         source_owner = intent.get("registered_source_owner")
         if intent.get("program_files"):
             from app.domain.workbench.formal_execution import snapshot_for_task
+            from app.domain.workbench.formal_host import validate_host_call
             from app.domain.workbench.program_extraction import program_trace
 
             task = await repo.get_task(
                 str(call["task_id"]), owner_actor_id=call["owner_actor_id"]
             )
+            attempt = await repo.get_attempt(str(call["attempt_id"]))
+            approved = validate_host_call(task, attempt, call)
             snapshot = snapshot_for_task(task)
-            program_trace(snapshot, intent)
+            if not snapshot.program_excerpt:
+                program_trace(snapshot, intent)
             if (
                 str(source_owner) != str(call["owner_actor_id"])
-                or not snapshot.draft.source
-                or registered != snapshot.draft.source.model_dump(mode="json")
-                or intent["formal_host"]["snapshot_digest"] != task["pack_digest"]
+                or registered != approved.model_dump(mode="json")
+                or approved != snapshot.draft.source
             ):
                 raise CapabilityError("Program files are outside the approved trial")
             originals = snapshot.originals
@@ -274,12 +277,17 @@ async def _collect(svc, call):
             authorized = False
     contract_error: ProgramFailure | None = None
     job = None
-    if authorized and receipt["state"] == "finished":
+    # A stopped job may still attest files it received. Never publish its outputs.
+    tracks_files = intent.get("execution_kind") == "registry_script" or bool(
+        intent.get("program_files")
+    )
+    finished = receipt.get("result") if receipt["state"] == "finished" else None
+    if (authorized or tracks_files) and receipt["state"] == "finished":
         try:
             job = await _program_job(svc.repo, call)
-            if job:
+            if job and authorized:
                 revision, arguments, originals, image = job
-                received = receipt.get("result") or {}
+                received = finished or {}
                 program_input_receipt(received, arguments, originals)
                 program_outputs(received, revision, image)
         except OutputError as exc:
@@ -300,9 +308,7 @@ async def _collect(svc, call):
             except WorkbenchError:
                 authorized = False
         await settle(svc.repo, owner, cid, amount=amount, evidence=evidence)
-        if intent.get("execution_kind") == "registry_script" or intent.get(
-            "program_files"
-        ):
+        if tracks_files:
             from app.application.workbench.program_inbox import settle_originals
 
             await settle_originals(
@@ -310,16 +316,12 @@ async def _collect(svc, call):
                 owner,
                 current["task_id"],
                 job,
-                receipt.get("result")
-                if authorized and receipt["state"] == "finished"
-                else None,
+                finished if current["digest"] == call["digest"] else None,
             )
         if current["status"] == "dispatching":
             result = (
-                receipt.get("result")
-                if authorized
-                and not script_stops.stop_marker(intent)
-                and receipt["state"] == "finished"
+                finished
+                if authorized and not script_stops.stop_marker(intent)
                 else None
             )
             if result is None:

@@ -186,15 +186,23 @@ async def test_each_original_is_attested_separately(db, monkeypatch, case):
     reason="requires local isolated provisioner",
 )
 @pytest.mark.parametrize("mixed", [False, True], ids=["web", "paired-and-web"])
+@pytest.mark.parametrize("wrong_period", [False, True], ids=["current", "stale"])
 async def test_multi_warehouse_trial_reads_four_separate_originals(
-    db, monkeypatch, mixed
+    db, monkeypatch, mixed, wrong_period
 ):
     draft = program()
     params = dict(source_mode="originals", batch="DEMO-12", as_of="2026-12-20")
+    # The provider attests the correct bytes, but the export itself is out of period.
+    files = [
+        (name, raw.replace(b"2026-12-20", b"2026-12-19", 1))
+        if wrong_period and name == "shipments.csv"
+        else (name, raw)
+        for name, raw in BATCH
+    ]
     async with staged(
         db,
         monkeypatch,
-        files=BATCH,
+        files=files,
         mixed=mixed,
         script=draft.content,
         contract=draft.program_contract,
@@ -215,10 +223,14 @@ async def test_multi_warehouse_trial_reads_four_separate_originals(
         result = (
             await web.get(PATH, params=dict(row["source"], trial_id=row["trial_id"]))
         ).json()
-        assert result["state"] == "succeeded" and result["comparison"] == "matched", (
-            result
-        )
-        assert result["arguments"] == params and result["actual"] == expected
+        assert result["arguments"] == params
+        if wrong_period:
+            assert result["state"] == "failed" and result["failure"] == "exit"
+            assert result["comparison"] == "unavailable" and result["actual"] is None
+            assert result["exit_code"] and result["exit_code"] != 0
+        else:
+            assert result["state"] == "succeeded" and result["comparison"] == "matched"
+            assert result["actual"] == expected
         assert {f["name"] for f in result["received_inputs"]} == {
             "arguments.json",
             *(name for name, _ in BATCH),

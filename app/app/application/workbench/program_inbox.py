@@ -220,7 +220,17 @@ async def formal_selection(svc, owner, files, arguments):
     return tuple(await review(svc, owner, refs, sandbox, arguments))
 
 
-async def formal_receipts(repo, task, snapshot):
+async def formal_receipts(repo, task, request, case_id, repetition):
+    from app.domain.workbench.formal_execution import snapshot_for_task
+
+    snapshot = snapshot_for_task(task)
+    if (
+        snapshot.run_id != request.run_id
+        or snapshot.case_id != case_id
+        or snapshot.repetition != repetition
+        or not snapshot.matches_originals(request.execution)
+    ):
+        raise NotFound("Original assignment changed")
     rows = await history(
         repo, str(task["owner_actor_id"]), task["id"], snapshot.originals
     )

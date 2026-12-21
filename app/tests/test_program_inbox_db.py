@@ -66,18 +66,25 @@ def file_operations(mixed):
     return SHIPMENTS, operation("local_manifest", APP.local.target, listing=True)
 
 
-async def attach_desktop(svc, source, sid):
+def manifest(name, raw):
+    return dict(
+        name=name, sha256=sha256(raw).hexdigest(), version="r13", bytes=len(raw)
+    )
+
+
+async def attach_desktop(svc, source, sid, raw):
     class Transfer(Link):
         async def collect_original(self, request, authorize):
             assert (
-                request.file.model_dump() == LISTING and request.request == self.request
+                request.file.model_dump() == self.listing
+                and request.request == self.request
             )
             await authorize()
             source.local_sent += 1
             source.sent += 1
-            return RAW
+            return raw
 
-    svc.link_service = Transfer("manifest")
+    svc.link_service = Transfer("manifest", listing=manifest("shipments.csv", raw))
     async with svc.repo.transaction():
         env = (await svc.repo.get_session(sid, owner_actor_id=OWNER))["environment_id"]
         device = (await svc.repo.get_environment(env, owner_actor_id=OWNER))[
@@ -121,7 +128,7 @@ async def listings(db, monkeypatch, files, *, mixed=False):
         chosen = {key: installed["revision"]}
         local_key = None
         if mixed:
-            local = await attach_desktop(svc, source, sid)
+            local = await attach_desktop(svc, source, sid, dict(files)["shipments.csv"])
             local_key = tool_key(local["id"], "local_manifest")
             chosen[local_key] = local["revision"]
         selected = await svc.selection(OWNER, sid)
@@ -141,9 +148,7 @@ async def listings(db, monkeypatch, files, *, mixed=False):
         claims: list[tuple[tuple[str, str, str], OriginalDecision]] = []
         for index, (name, raw) in enumerate(files):
             order = f"DEMO-{12 + index}"
-            listing = dict(
-                name=name, sha256=sha256(raw).hexdigest(), version="r13", bytes=len(raw)
-            )
+            listing = manifest(name, raw)
             source.files[order] = (listing, raw)
             worker.value = listing
             svc.browser_executor = worker
