@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from selection_fixture import selected_proofs
 from sqlalchemy import text
 from test_capabilities_db import OWNER, SCHEMA, TOOLS, URL, approval, service
 from test_formal_script_execution_db import mixed_expert
@@ -166,17 +167,12 @@ async def test_same_connection_across_chat_work_and_expert(db, connector):
             assert (await repo.get_session(sid))["kind"] == scene
             keys = {name: tool_key(asset_id, name) for name in ("lookup", "send")}
             view = await svc.selection(OWNER, sid)
-            [revision] = [
-                a["revision"]
-                for a in view["operation_accounts"]
-                if a["connection_id"] == asset_id
-            ]
             await svc.save_selection(
                 OWNER,
                 sid,
                 SelectionPut(
                     revision=view["revision"],
-                    tool_revisions={key: revision for key in keys.values()},
+                    tool_proofs=selected_proofs(view, *keys.values()),
                     purpose="Read and deliver synthetic records",
                 ),
             )

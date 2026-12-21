@@ -10,6 +10,7 @@ from uuid import uuid4
 import pytest
 from connection_change_fixture import confirm
 from resource_support import decide_current
+from selection_fixture import selected_proofs
 from sqlalchemy import text
 from test_capabilities_db import (
     OPERATION,
@@ -142,12 +143,13 @@ async def setup(
         svc = service(WorkbenchRepository(session), remote, operations=policies)
         a = await svc.create_connection(OWNER, body())
         key = tool_key(a["id"], tool["name"])
+        current = await svc.selection(OWNER, sid)
         await svc.save_selection(
             OWNER,
             sid,
             SelectionPut(
-                revision=(await svc.selection(OWNER, sid))["revision"],
-                tool_revisions={key: a["revision"]},
+                revision=current["revision"],
+                tool_proofs=selected_proofs(current, key),
                 purpose=purpose,
             ),
         )
@@ -249,7 +251,7 @@ async def test_read_scope_cannot_outlive_or_expand_its_authority(db, change):
                 sid,
                 SelectionPut(
                     revision=sel["revision"],
-                    tool_revisions={key: 1},
+                    tool_proofs=selected_proofs(sel, key),
                     purpose="Another purpose",
                 ),
             )
@@ -461,7 +463,7 @@ async def test_oauth_account_switch_cannot_inherit_another_accounts_read_approva
                 sid,
                 SelectionPut(
                     revision=current["revision"],
-                    tool_revisions={key: asset["revision"]},
+                    tool_proofs=selected_proofs(current, key),
                     purpose="Read one task",
                 ),
             )

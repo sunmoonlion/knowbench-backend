@@ -4,6 +4,7 @@ import json
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from selection_fixture import selected_proofs
 from sqlalchemy import text
 from test_capabilities_db import OPERATION, OWNER, approval, prepared, service
 from test_capability_routes_db import application
@@ -28,9 +29,90 @@ def restricted(*values):
     return McpOperation.model_validate(data)
 
 
+async def test_same_operation_name_and_account_label_do_not_transfer_between_providers(
+    db,
+):
+    import mcp_services_fixture as directory
+    from test_capabilities_db import body
+
+    from app.domain.workbench.capabilities import tool_key
+    from app.domain.workbench.errors import StaleStateVersion
+
+    sid, original, key, token, remote = await prepared(db)
+    other = directory.service(directory.RECORDS)
+    policy = OPERATION.model_copy(update={"service_url": other.url})
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        svc = service(repo, remote, operations=(OPERATION, policy))
+        second = await svc.create_connection(
+            OWNER,
+            body("other-provider").model_copy(update={"service_id": other.service_id}),
+        )
+        assert original["detail"]["account_label"] == second["detail"]["account_label"]
+        other_key = tool_key(second["id"], policy.tool_name)
+        view = await svc.selection(OWNER, sid)
+        assert view["tools"] == [key] and not view["issues"]
+        args = {"to": "approved@example.test"}
+        request = await request_call(svc, sid, token, key, args)
+        call = await repo.capability_call(OWNER, request["call_id"])
+        with pytest.raises(StaleStateVersion):
+            await svc.save_selection(
+                OWNER,
+                sid,
+                SelectionPut(
+                    revision=view["revision"],
+                    tool_proofs={other_key: selected_proofs(view, key)[key]},
+                ),
+            )
+        [active] = await svc.calls(OWNER, sid)
+        assert "accept" in active["business_decision"]["options"]
+        chosen = await svc.save_selection(
+            OWNER,
+            sid,
+            SelectionPut(
+                revision=view["revision"],
+                tool_proofs=selected_proofs(view, other_key),
+                purpose="Review the other provider",
+            ),
+        )
+        assert chosen["tools"] == [other_key] and not chosen["issues"]
+        [prior] = await svc.calls(OWNER, sid)
+        assert prior["connection_id"] == original["id"]
+        assert prior["business_decision"]["options"] == ["decline"]
+        with pytest.raises(CapabilityError):
+            await svc.decide(OWNER, call["id"], approval(call))
+        await svc.decide(OWNER, call["id"], approval(call, "decline"))
+        runtime = await svc.prepare(OWNER, sid)
+        config = runtime["config"]["mcp_servers.sunmoon_capabilities"]
+        assert (
+            key not in config["enabled_tools"] and other_key in config["enabled_tools"]
+        )
+        fresh = config["http_headers"]["Authorization"].split()[1]
+        next_request = await request_call(svc, sid, fresh, other_key, args)
+        next_call = await repo.capability_call(OWNER, next_request["call_id"])
+        assert next_call["status"] == "awaiting_approval" and not remote.calls
+        assert next_call["connection_id"] == second["id"]
+        assert next_call["digest"] != call["digest"]
+        result = await svc.decide(OWNER, next_call["id"], approval(next_call))
+        assert result["status"] == "succeeded"
+        assert [item[0] for item in remote.calls] == [other.url]
+
+
 async def use_policy(db, sid, remote, policy):
     async with db() as session:
         svc = service(WorkbenchRepository(session), remote, operations=(policy,))
+        review = await svc.selection(OWNER, sid)
+        [key] = review["tools"]
+        assert review["issues"] == [{"ref": key, "code": "operation_changed"}]
+        await svc.save_selection(
+            OWNER,
+            sid,
+            SelectionPut(
+                revision=review["revision"],
+                tool_proofs=selected_proofs(review, key),
+                purpose=review["purpose"],
+            ),
+        )
         runtime = await svc.prepare(OWNER, sid)
         return runtime["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
             "Authorization"
@@ -46,6 +128,7 @@ async def test_unreviewed_tool_is_retained_but_cannot_be_exposed_or_selected(db)
         assert {"ref": key, "code": "operation_unavailable"} in selection["issues"]
         tool = selection["operation_accounts"][0]["tools"][0]
         assert tool["effect"] is None and tool["eligibility"] == "unverified"
+        assert tool["selection_proof"] is None
         assert (await svc.repo.capability_assets(OWNER))[0]["id"] == asset["id"]
         with pytest.raises(CapabilityError, match="reviewed"):
             await svc.save_selection(
@@ -53,7 +136,7 @@ async def test_unreviewed_tool_is_retained_but_cannot_be_exposed_or_selected(db)
                 sid,
                 SelectionPut(
                     revision=selection["revision"],
-                    tool_revisions={key: asset["revision"]},
+                    tool_proofs={key: "f" * 64},
                 ),
             )
         # Even a previously prepared scope cannot bypass a removed operator policy.
@@ -199,6 +282,11 @@ async def test_changed_policy_invalidates_prepared_scope_and_pending_approval(
             data[change] = "read" if change == "effect" else "2"
             policies = (McpOperation.model_validate(data),)
         changed = service(repo, remote, operations=policies)
+        [original] = await svc.calls(OWNER, sid, call["id"])
+        assert "accept" in original["business_decision"]["options"]
+        [unavailable] = await changed.calls(OWNER, sid, call["id"])
+        assert unavailable["business_decision"]["options"] == ["decline"]
+        assert original["digest"] == unavailable["digest"]
         with pytest.raises(CapabilityError):
             await request_call(changed, sid, token, key, {"to": "a@example.test"})
         with pytest.raises(CapabilityError):

@@ -1,6 +1,7 @@
 """Real model qualification gates explicit per-conversation method exposure."""
 
 import pytest
+from selection_fixture import selected_proofs
 from sqlalchemy import text
 from test_capabilities_db import OWNER
 from test_formal_method_catalog_db import admitted
@@ -142,7 +143,7 @@ async def test_two_entries_from_one_installation_survive_reload_and_revoke_indep
             sid,
             SelectionPut(
                 revision=current["revision"],
-                tool_revisions={raw: 1},
+                tool_proofs=selected_proofs(current, raw),
                 formal_methods=(frozen.reference,),
                 purpose="Send a synthetic notice",
             ),

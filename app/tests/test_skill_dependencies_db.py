@@ -5,6 +5,7 @@ from pathlib import Path
 
 from connection_change_fixture import confirm
 from httpx import ASGITransport, AsyncClient
+from selection_fixture import selected_proofs
 from skill_import_fixture import Example, install_example
 from test_capabilities_db import URL, Remote, body, service
 from test_capability_routes_db import application
@@ -113,13 +114,14 @@ async def test_install_before_connecting_then_bind_current_account_and_revoke(db
                         json.dumps(data, ensure_ascii=False, indent=2),
                     )
         second_key = tool_key(second["id"], "send")
+        selection = await svc.selection(OWNER, sid)
         selected = await svc.save_selection(
             OWNER,
             sid,
             SelectionPut(
                 revision=selection["revision"],
                 skill_revisions={skill["id"]: skill["revision"]},
-                tool_revisions={second_key: second["revision"]},
+                tool_proofs=selected_proofs(selection, second_key),
             ),
         )
         dependency = selected["available_skills"][0]["detail"]["dependency_status"][0]

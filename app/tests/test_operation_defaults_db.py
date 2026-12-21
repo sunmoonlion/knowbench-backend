@@ -122,6 +122,50 @@ def reviewed(tool):
     )
 
 
+async def test_only_revised_policy_loses_default_and_needs_explicit_selection(db):
+    from app.domain.workbench.operation_needs import MissingOperation, choices
+
+    remote = Remote()
+    remote.tools.append(dict(TOOLS[0], name="other"))
+    original = tuple(reviewed(t) for t in remote.tools)
+    changed = (original[0].model_copy(update={"version": "2"}), original[1])
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        svc = service(repo, remote, operations=original)
+        asset = await svc.create_connection(OWNER, body())
+        send, other = [tool_key(asset["id"], name) for name in ("send", "other")]
+        await choose_defaults(svc, OWNER, asset, work=[send, other])
+        _, _, sid = await seed(db, operations=original)
+        before = await svc.selection(OWNER, sid)
+        assert before["tools"] == [send, other] and not before["issues"]
+        updated = service(repo, remote, operations=changed)
+        view = await updated.selection(OWNER, sid)
+        assert view["issues"] == [{"ref": send, "code": "operation_changed"}]
+        prepared = await updated.prepare(OWNER, sid)
+        enabled = prepared["config"]["mcp_servers.sunmoon_capabilities"][
+            "enabled_tools"
+        ]
+        assert other in enabled and send not in enabled
+        saved = (await repo.capability_selection(OWNER, sid))["detail"]
+        accounts = await repo.capability_assets(OWNER)
+        services = await repo.personal_mcp_services(OWNER)
+        need = MissingOperation(operation="send", reason="Test the original session")
+        options, reason = choices(
+            updated.operations, accounts, services, need, None, saved
+        )
+        assert not reason and {v.key: v.selected for v in options} == {
+            send: False,
+            other: True,
+        }
+        _, _, second = await seed(db, operations=changed, root="/home/u/research/new")
+        future = await updated.selection(OWNER, second)
+        assert future["tools"] == [other]
+        assert future["issues"] == [
+            {"ref": asset["id"], "code": "default_operation_changed"}
+        ]
+        assert not remote.calls
+
+
 async def test_limit_never_truncates_a_new_scope_and_policy_change_cannot_expand_it(db):
     remote = Remote()
     remote.tools = [dict(TOOLS[0], name="send_" + str(i)) for i in range(51)]

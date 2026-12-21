@@ -89,6 +89,8 @@ async def test_manual_lookup_preserves_account_contracts_and_stops_at_discovery(
         for tool in project_tools:
             evidence = check["operation_evidence"][tool.key]
             assert evidence["effect"] == tool.effect
+            assert evidence["operation_version"] == tool.operation_version
+            assert evidence["verified_zero_cost"] == tool.verified_zero_cost
             assert evidence["eligibility"] == tool.eligibility
             assert evidence["label"] == tool.label
             assert evidence["resource_fields"] == [
@@ -115,12 +117,13 @@ async def test_manual_lookup_preserves_account_contracts_and_stops_at_discovery(
         assert held.eligibility == "held" and held.effect == "write"
         assert "account-private" not in view.model_dump_json()
         for blocked in (held, shadow):
+            assert blocked.selection_proof is None
             with pytest.raises(CapabilityError):
                 await svc.save_selection(
                     OWNER,
                     sid,
                     SelectionPut(
-                        revision=view.revision, tool_revisions={blocked.key: 1}
+                        revision=view.revision, tool_proofs={blocked.key: "0" * 64}
                     ),
                 )
         assert await svc.selection(OWNER, sid) == initial

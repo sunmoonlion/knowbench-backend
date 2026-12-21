@@ -44,7 +44,7 @@ from app.application.workbench.tool_registry import (
     registered_call,
 )
 from app.application.workbench.turn_operations import turn_operations
-from app.domain.workbench.call_approval import action_digest, read_offer, scoped_result
+from app.domain.workbench.call_approval import read_offer, scoped_result
 from app.domain.workbench.capabilities import (
     SESSION_TOOL_LIMIT,
     CapabilityError,
@@ -66,7 +66,11 @@ from app.domain.workbench.method_capabilities import (
     matches_tool,
 )
 from app.domain.workbench.models import InteractionPrompt
-from app.domain.workbench.operation_defaults import reviewed_operation
+from app.domain.workbench.operation_defaults import (
+    operation_pin,
+    reviewed_operation,
+    selection_proof,
+)
 from app.domain.workbench.operation_needs import HELPER
 from app.domain.workbench.platform_tools import DATA_PLANNING_TOOLS
 from app.domain.workbench.projects import ExecutionScene
@@ -645,6 +649,10 @@ class Capabilities:
                 issues.append({"ref": key, "code": "revision_changed"})
             elif key not in reviewed.policies:
                 issues.append({"ref": key, "code": "operation_unavailable"})
+            elif not scope and detail.get("operation_pins", {}).get(
+                key
+            ) != operation_pin(pair[0], reviewed.policies[key]):
+                issues.append({"ref": key, "code": "operation_changed"})
             else:
                 bound_tools.add(key)
         for key in skill_ids:
@@ -837,15 +845,17 @@ class Capabilities:
             }
             by_id = {a["id"]: a for a in assets if a["kind"] == "skill"}
             chosen = []
-            for key, revision in body.tool_revisions.items():
+            operation_pins = {}
+            for key, proof in body.tool_proofs.items():
                 if key not in by_tool:
                     raise CapabilityError("Unknown or inaccessible tool")
                 asset, tool = by_tool[key]
-                if asset["revision"] != revision:
+                pin = operation_pin(asset, self.operation(asset, tool))
+                if selection_proof(key, asset, pin) != proof:
                     raise StaleStateVersion(
                         "Review the current account and operation before selecting"
                     )
-                self.operation(asset, tool)
+                operation_pins[key] = pin
                 chosen.append(asset)
             skill_pins = {str(k): v for k, v in body.skill_revisions.items()}
             for key, revision in skill_pins.items():
@@ -861,10 +871,11 @@ class Capabilities:
             # Selecting a guide only pins its version. Connections are a separate
             # choice, even when the guide declares operations for optional steps.
             detail = body.model_dump(
-                mode="json", exclude={"revision", "skill_revisions", "tool_revisions"}
+                mode="json", exclude={"revision", "skill_revisions", "tool_proofs"}
             )
             detail.update(
-                tools=list(body.tool_revisions),
+                tools=list(operation_pins),
+                operation_pins=operation_pins,
                 skill_mode="explicit",
                 skills=list(skill_pins),
                 skill_snapshot={k: skill_snapshot(by_id[k]) for k in skill_pins},
@@ -2073,9 +2084,9 @@ class Capabilities:
     async def calls(self, owner, session_id, call_id=None):
         from app.application.workbench.business_approval import calls_for_review
 
-        await self.repo.get_session(session_id, owner_actor_id=owner)
+        session = await self.repo.get_session(session_id, owner_actor_id=owner)
         calls = await self.repo.capability_calls(owner, session_id, call_id)
-        return await calls_for_review(self.repo, owner, self.operations, calls)
+        return await calls_for_review(self.repo, owner, session, self.operations, calls)
 
     async def method_call_result(self, session_id, token, call_id):
         """Short polling transaction; no connection is held while the HTTP stream sleeps."""
@@ -2209,37 +2220,10 @@ class Capabilities:
                 )
 
     async def _check_managed_action(self, owner, call, connection, selected, intent):
-        if not intent.get("operation"):
-            raise CapabilityError("Operation policy changed; request approval again")
-        if action_digest(intent) != call["digest"]:
-            raise Forbidden("The approved action content changed")
-        key = tool_key(connection["id"], intent["tool"]["name"])
+        from app.application.workbench.business_approval import require_action_context
+
         session = await self.repo.get_session(call["session_id"], owner_actor_id=owner)
-        if (
-            not intent.get("invocation")
-            or intent["invocation"]["session_id"] != call["session_id"]
-            or intent["invocation"]["thread_id"] != session.get("thread_id")
-            or intent["invocation"]["turn_id"] != selected["runtime"].get("turn_id")
-            or connection["status"] != "active"
-            or connection["revision"] != intent["revision"]
-            or key not in selected["runtime"].get("tools", {})
-            or selected["revision"] != intent["selection_revision"]
-            or selected["runtime"].get("token_hash") != intent["runtime"]
-            or selected["runtime"].get("aborted")
-            or (
-                intent.get("method")
-                and intent["method"]["task_id"] != str(session.get("active_task_id"))
-            )
-            or (
-                intent.get("method")
-                and selected["runtime"].get("status") not in ("prepared", "applied")
-            )
-            or datetime.fromisoformat(
-                selected["runtime"].get("expires_at", "1970-01-01T00:00:00+00:00")
-            )
-            <= datetime.now(UTC)
-        ):
-            raise CapabilityError("Authorization changed; request the operation again")
+        key = require_action_context(session, selected, connection, call, intent)
         if not intent.get("method") and (
             session["wheel"] != Wheel.user
             or session.get("active_task_id")

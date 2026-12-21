@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from mcp_services_fixture import directory
+from selection_fixture import selected_proofs
 from sqlalchemy import text
 from test_browser_operations_db import LISTING, ORDER, SPEC
 from test_capabilities_db import Remote, approval, service
@@ -323,7 +324,7 @@ async def paired_call(db, monkeypatch, mode):
             sid,
             SelectionPut(
                 revision=selected["revision"],
-                tool_revisions={key: installed["revision"]},
+                tool_proofs=selected_proofs(selected, key),
                 purpose="Check delivery",
             ),
         )

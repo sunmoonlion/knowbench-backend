@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from selection_fixture import selected_proofs
 from sqlalchemy import text
 from test_capabilities_db import Remote, body, service
 from test_capability_routes_db import application
@@ -43,9 +44,9 @@ async def original(
                     sid,
                     SelectionPut(
                         revision=current["revision"],
-                        tool_revisions={
-                            tool_key(asset["id"], "send"): asset["revision"]
-                        },
+                        tool_proofs=selected_proofs(
+                            current, tool_key(asset["id"], "send")
+                        ),
                         purpose="Office only",
                     ),
                 )
@@ -284,9 +285,9 @@ async def test_operation_confirmation_never_substitutes_another_account(db, case
                     SelectionPut(
                         revision=item["revision"],
                         purpose="other tab",
-                        tool_revisions={
-                            item["options"][1]["key"]: item["options"][1]["revision"]
-                        },
+                        tool_proofs=selected_proofs(
+                            await svc.selection(OWNER, sid), item["options"][1]["key"]
+                        ),
                     ),
                 )
             assert (await http.post(url, json=pick)).status_code == 409

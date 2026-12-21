@@ -1,8 +1,11 @@
 """Bind either business decision route to the same locked action and question."""
 
+from datetime import UTC, datetime
+
 from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench.tool_registry import registered_call
-from app.domain.workbench.capabilities import ActionDecision, CapabilityError
+from app.domain.workbench.call_approval import action_digest
+from app.domain.workbench.capabilities import ActionDecision, CapabilityError, tool_key
 from app.domain.workbench.errors import Forbidden, InteractionRejected
 from app.domain.workbench.native_approval import approval_options, business_subject
 from app.domain.workbench.script_pricing import script_preview_matches
@@ -10,46 +13,81 @@ from app.domain.workbench.skill_execution import public_call
 from app.domain.workbench.tokens import token_hash
 
 
-async def calls_for_review(repo: WorkbenchStore, owner: str, operations, calls):
+def require_action_context(session, selected, connection, call, intent):
+    """Review and dispatch must refer to the same selection, account and live turn."""
+    if not intent.get("operation"):
+        raise CapabilityError("Operation policy changed; request approval again")
+    if action_digest(intent) != call["digest"]:
+        raise Forbidden("The approved action content changed")
+    key = tool_key(connection["id"], intent["tool"]["name"])
+    if (
+        not selected
+        or not intent.get("invocation")
+        or intent["invocation"]["session_id"] != call["session_id"]
+        or intent["invocation"]["thread_id"] != session.get("thread_id")
+        or intent["invocation"]["turn_id"] != selected["runtime"].get("turn_id")
+        or connection["status"] != "active"
+        or connection["revision"] != intent["revision"]
+        or key not in selected["runtime"].get("tools", {})
+        or selected["revision"] != intent["selection_revision"]
+        or selected["runtime"].get("token_hash") != intent["runtime"]
+        or selected["runtime"].get("aborted")
+        or (
+            intent.get("method")
+            and intent["method"]["task_id"] != str(session.get("active_task_id"))
+        )
+        or (
+            intent.get("method")
+            and selected["runtime"].get("status") not in ("prepared", "applied")
+        )
+        or datetime.fromisoformat(
+            selected["runtime"].get("expires_at", "1970-01-01T00:00:00+00:00")
+        )
+        <= datetime.now(UTC)
+    ):
+        raise CapabilityError("Authorization changed; request the operation again")
+    return key
+
+
+async def calls_for_review(
+    repo: WorkbenchStore, owner: str, session, operations, calls
+):
     """Hide stale approvals without changing the original question or its reply."""
     views = [public_call(call) for call in calls]
     pending = []
     for call, view in zip(calls, views, strict=True):
-        op = call["detail"].get("operation") or {}
         decision = view.get("business_decision")
         if (
             view["status"] == "awaiting_approval"
             and decision
             and decision["status"] == "pending"
-            and (op.get("local") or op.get("browser"))
+            and view["detail"].get("approval")
+            and call["connection_id"]
         ):
             pending.append((call, decision))
     if not pending:
         return views
-    ids = sorted({c["connection_id"] for c, _ in pending if c["connection_id"]})
+    selected = await repo.capability_runtime_by_session(str(session["id"]))
+    ids = sorted({c["connection_id"] for c, _ in pending})
     assets = {a["id"]: a for a in await repo.capability_assets(owner, asset_ids=ids)}
     for call, decision in pending:
         asset = assets.get(call["connection_id"])
-        if not _lookup_current(operations, asset, call):
+        if not _operation_current(session, selected, operations, asset, call):
             decision["options"] = [v for v in decision["options"] if v == "decline"]
     return views
 
 
-def _lookup_current(operations, asset, call):
+def _operation_current(session, selected, operations, asset, call):
     intent = call["detail"]
-    if (
-        not asset
-        or asset["status"] != "active"
-        or asset["revision"] != intent["revision"]
-        or asset["id"] != call["source_asset_id"]
-    ):
+    if not asset or asset["id"] != call["source_asset_id"]:
         return False
     try:
+        require_action_context(session, selected, asset, call, intent)
         policy = operations.require(registered_call(asset, intent))
         policy.require_location(asset["detail"])
-    except CapabilityError:
+    except (CapabilityError, Forbidden):
         return False
-    return policy.policy_digest == intent["operation"]["policy_digest"]
+    return policy.policy_digest == intent["operation"].get("policy_digest")
 
 
 def matches_business_request(it: dict, call: dict, token: str) -> bool:

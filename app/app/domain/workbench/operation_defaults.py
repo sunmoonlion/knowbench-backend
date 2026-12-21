@@ -81,7 +81,8 @@ def reviewed_operation(catalog, asset, tool):
     return policy
 
 
-def options(catalog, asset):
+def operation_pin(asset, policy):
+    """Bind a choice to an account and the reviewed policy across listing refreshes."""
     detail = asset["detail"]
     oauth = detail.get("oauth") or {}
     # A bearer replacement explicitly clears this connection's preferences.
@@ -96,6 +97,16 @@ def options(catalog, asset):
             oauth.get("account_id"),
         ]
     )
+    return digest([account, policy.descriptor_digest, policy.policy_digest])
+
+
+def selection_proof(key, asset, pin):
+    """A page can confirm only the exact operation it saw at this revision."""
+    return digest([key, asset["revision"], asset["detail"].get("paired"), pin])
+
+
+def options(catalog, asset):
+    detail = asset["detail"]
     entries = {}
     for tool in detail.get("tools", []):
         name = tool["name"]
@@ -108,9 +119,7 @@ def options(catalog, asset):
                 pass
             else:
                 if not policy.lookup:
-                    pin = digest(
-                        [account, policy.descriptor_digest, policy.policy_digest]
-                    )
+                    pin = operation_pin(asset, policy)
         entries[key] = {"key": key, "name": name, "pin": pin}
     return entries
 
@@ -158,11 +167,11 @@ def present(catalog, asset, records):
 
 
 def initial_operations(catalog, assets, records, mode):
-    tools = []
+    pins = {}
     issues = []
     bindings = {}
     if mode not in ("chat", "work"):
-        return tools, bindings, issues
+        return pins, bindings, issues
     by_id = {
         a["id"]: a
         for a in assets
@@ -178,7 +187,7 @@ def initial_operations(catalog, assets, records, mode):
             issues.append({"ref": key, "code": "default_operation_changed"})
         if asset and allowed:
             bindings[key] = asset["revision"]
-            tools.extend(allowed)
-    if len(tools) > SESSION_TOOL_LIMIT:
-        return [], {}, [{"ref": "tools", "code": "default_limit"}]
-    return tools, bindings, issues
+            pins.update({k: eligible[k]["pin"] for k in allowed})
+    if len(pins) > SESSION_TOOL_LIMIT:
+        return {}, {}, [{"ref": "tools", "code": "default_limit"}]
+    return pins, bindings, issues

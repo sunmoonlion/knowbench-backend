@@ -233,6 +233,8 @@ class DependencyOption(OperationTerms):
 
 class OperationReview(OperationTerms):
     label: Label | None = None
+    operation_version: str | None
+    verified_zero_cost: bool
     effect: Literal["read", "write", "send"] | None
     eligibility: Literal["active", "inactive", "unverified", "held"]
 
@@ -258,7 +260,7 @@ class InstallationView(Strict):
 
 
 class AvailableTool(RegisteredTool, OperationReview):
-    pass
+    selection_proof: str | None = Field(pattern=r"^[a-f0-9]{64}$")
 
 
 class OperationAccount(Strict):

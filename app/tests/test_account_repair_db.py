@@ -4,6 +4,7 @@ import mcp_services_fixture as mcp
 import pytest
 from connection_change_fixture import confirm
 from httpx import ASGITransport, AsyncClient
+from selection_fixture import selected_proofs
 from test_capabilities_db import approval, body
 from test_capabilities_db import service as basic_service
 from test_capability_routes_db import application, routes
@@ -40,7 +41,7 @@ async def account_pair(db, monkeypatch):
             sid,
             SelectionPut(
                 revision=current["revision"],
-                tool_revisions={key: project["revision"]},
+                tool_proofs=selected_proofs(current, key),
                 purpose="Project receipt",
             ),
         )

@@ -9,6 +9,7 @@ from pydantic import Field, model_validator
 
 from app.domain.workbench.capabilities import SESSION_TOOL_LIMIT, Strict
 from app.domain.workbench.capability_contract import BrowserScope, LocalScope
+from app.domain.workbench.operation_defaults import operation_pin, reviewed_operation
 from app.domain.workbench.turn_budget import TurnBudget
 
 HELPER = "request_session_operation"
@@ -182,7 +183,6 @@ def choices(catalog, assets, directory, demand, targets, detail):
     from app.domain.workbench.capabilities import CapabilityError, digest, tool_key
     from app.domain.workbench.mcp_refresh import selection_current
     from app.domain.workbench.mcp_services import current_service
-    from app.domain.workbench.operation_defaults import reviewed_operation
 
     selector = normalized(demand.operation)
     requested = normalized(demand.service or "")
@@ -230,8 +230,16 @@ def choices(catalog, assets, directory, demand, targets, detail):
                     policy.descriptor_digest,
                 ]
             )
-            selected = key in detail.get("tools", []) and selection_current(
-                asset, tool["name"], detail.get("bindings", {}).get(uid), personal=True
+            selected = (
+                key in detail.get("tools", [])
+                and detail.get("operation_pins", {}).get(key)
+                == operation_pin(asset, policy)
+                and selection_current(
+                    asset,
+                    tool["name"],
+                    detail.get("bindings", {}).get(uid),
+                    personal=True,
+                )
             )
             available.append(
                 OperationOption(
@@ -252,7 +260,7 @@ def choices(catalog, assets, directory, demand, targets, detail):
     return available, None if available else "operation" if seen else "account"
 
 
-def append_operation(detail, choice, asset):
+def append_operation(detail, choice, asset, catalog):
     """Preserve manual selections and Skill mode, including any unrelated unresolved items."""
     from app.domain.workbench.capabilities import connection_prefix, tool_key
     from app.domain.workbench.errors import StaleStateVersion
@@ -278,10 +286,13 @@ def append_operation(detail, choice, asset):
             raise StaleStateVersion("Review the selection before adding an operation")
         tools.append(choice.key)
     bindings[uid] = choice.revision
+    tool = next(t for t in asset["detail"]["tools"] if t["name"] == choice.operation)
+    pin = operation_pin(asset, reviewed_operation(catalog, asset, tool))
     return {
         **detail,
         "tools": tools,
         "bindings": bindings,
+        "operation_pins": {**detail.get("operation_pins", {}), choice.key: pin},
         "default_issues": [
             v for v in detail.get("default_issues", []) if v.get("ref") != choice.key
         ],

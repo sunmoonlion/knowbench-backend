@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
+from selection_fixture import selected_proofs
 from sqlalchemy import text
 from test_browser_operations_db import LISTING, SHIPMENTS, SPEC, browser_connection
 from test_capabilities_db import approval, service
@@ -174,7 +175,7 @@ async def listings(db, monkeypatch, files, *, desktop=None):
     ):
         key = tool_key(installed["id"], "lookup")
         source = Source()
-        chosen = {key: installed["revision"]}
+        chosen = [key]
         local_key = None
         local_name = None
         local_args = {}
@@ -188,14 +189,14 @@ async def listings(db, monkeypatch, files, *, desktop=None):
             assert policy.local
             local_args = {policy.local.argument_field: "DEMO-12"}
             local_key = tool_key(local["id"], policy.tool_name)
-            chosen[local_key] = local["revision"]
+            chosen.append(local_key)
         selected = await svc.selection(OWNER, sid)
         await svc.save_selection(
             OWNER,
             sid,
             SelectionPut(
                 revision=selected["revision"],
-                tool_revisions=chosen,
+                tool_proofs=selected_proofs(selected, *chosen),
                 purpose="Check file listing",
             ),
         )

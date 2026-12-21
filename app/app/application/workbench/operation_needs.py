@@ -318,7 +318,9 @@ async def decide(svc, owner, sid, uid, body):
                 raise StaleStateVersion("The account, permissions or operation changed")
             asset = next(a for a in assets if a["id"] == str(choice.connection_id))
             if not choice.selected:
-                detail = append_operation(selected["detail"], choice, asset)
+                detail = append_operation(
+                    selected["detail"], choice, asset, svc.operations
+                )
                 selected = await repo.capability_save_selection(
                     owner, sid, body.revision, detail
                 )

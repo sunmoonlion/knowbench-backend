@@ -12,6 +12,7 @@ import pytest
 from connection_change_fixture import confirm
 from cryptography.fernet import Fernet
 from operation_defaults_fixture import choose_defaults
+from selection_fixture import selected_proofs
 from skill_import_fixture import Example, decide_example, install_example
 from sqlalchemy import text
 from test_workbench_ledger_db import OTHER, OWNER, seed
@@ -123,7 +124,7 @@ async def prepared(db, *, kind="work"):
             sid,
             SelectionPut(
                 revision=selection["revision"],
-                tool_revisions={key: a["revision"]},
+                tool_proofs=selected_proofs(selection, key),
                 purpose="Notify one recipient",
             ),
         )
@@ -228,7 +229,7 @@ async def test_selection_conflicts_dependencies_disabled_revision_and_method_bou
             sid,
             SelectionPut(
                 revision=selection["revision"],
-                tool_revisions={key: a["revision"]},
+                tool_proofs=selected_proofs(selection, key),
                 skill_revisions={skill["id"]: skill["revision"]},
             ),
         )
@@ -630,7 +631,7 @@ async def test_new_runner_closes_persisted_scope_without_in_memory_scope(
             sid,
             SelectionPut(
                 revision=selected["revision"],
-                tool_revisions={key: selected["operation_accounts"][0]["revision"]},
+                tool_proofs=selected_proofs(selected, key),
                 skill_revisions={skill["id"]: skill["revision"]},
             ),
         )

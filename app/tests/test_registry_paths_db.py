@@ -3,6 +3,7 @@
 import pytest
 from formal_plan_support import advance, setup_plan
 from httpx import ASGITransport, AsyncClient
+from selection_fixture import selected_proofs
 from sqlalchemy import text
 from test_capabilities_db import OTHER, OWNER, approval, service
 from test_formal_execution_db import approve
@@ -87,7 +88,7 @@ async def test_installed_send_and_expert_leaf_share_source_and_require_separate_
             sid,
             SelectionPut(
                 revision=current["revision"],
-                tool_revisions={key: ctx.asset["revision"]},
+                tool_proofs=selected_proofs(current, key),
                 purpose="Notify the report recipient",
             ),
         )
@@ -221,7 +222,7 @@ async def test_installation_and_two_derived_methods_in_one_turn(db):
                 sid,
                 SelectionPut(
                     revision=current["revision"],
-                    tool_revisions={raw: 1},
+                    tool_proofs=selected_proofs(current, raw),
                     formal_methods=tuple(refs),
                     purpose="Two registered notices",
                 ),
@@ -328,7 +329,7 @@ async def test_link_writes_report_and_work_session_delivers_approved_content(
             sid,
             SelectionPut(
                 revision=selection["revision"],
-                tool_revisions={key: asset["revision"]},
+                tool_proofs=selected_proofs(selection, key),
                 purpose="Send the approved report",
             ),
         )

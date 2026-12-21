@@ -6,6 +6,7 @@ from uuid import UUID
 import pytest
 from method_access_support import ACCESS
 from operation_defaults_fixture import choose_defaults
+from selection_fixture import selected_proofs
 from skill_import_fixture import Example
 from test_capabilities_db import OTHER, OWNER, URL, approval, service
 from test_connector_approval_scopes_db import READ_POLICY, Records
@@ -78,7 +79,7 @@ async def receipt_scopes(db):
                     sid,
                     SelectionPut(
                         revision=view["revision"],
-                        tool_revisions={key: connection["revision"]},
+                        tool_proofs=selected_proofs(view, key),
                         purpose=PURPOSE,
                         skill_revisions={UUID(skill["id"]): skill["revision"]},
                     ),

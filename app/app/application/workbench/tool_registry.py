@@ -7,6 +7,7 @@ from app.domain.workbench.capabilities import (
     tool_key,
 )
 from app.domain.workbench.native_functions import BINDINGS, native_registration
+from app.domain.workbench.operation_defaults import operation_pin, selection_proof
 from app.domain.workbench.skill_execution import script_tool
 from app.domain.workbench.tool_registry import (
     ToolRegistration,
@@ -54,6 +55,12 @@ def _review(catalog, asset, tool, policies=None):
             policy = None
     return {
         "descriptor_digest": digest,
+        "operation_version": policy.version if policy else None,
+        "verified_zero_cost": bool(
+            policy
+            and policy.formal_execution_cost
+            and policy.formal_execution_cost.incremental_cost == "0"
+        ),
         "effect": policy.effect if policy else None,
         **(
             policy.resource_terms()
@@ -93,10 +100,16 @@ def operation_accounts(catalog, assets, policies, labels, requirements):
             if requirements is not None and not matches_tool(requirements, asset, tool):
                 continue
             key = tool_key(asset["id"], tool["name"])
+            policy = policies.get(key)
             tools.append(
                 {
                     **tool,
                     "key": key,
+                    "selection_proof": selection_proof(
+                        key, asset, operation_pin(asset, policy)
+                    )
+                    if policy
+                    else None,
                     "label": labels.get(key),
                     **_review(catalog, asset, tool, policies),
                 }

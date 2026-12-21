@@ -161,6 +161,8 @@
             ],
             "attachment_field": null,
             "descriptor_digest": "a4b4973975cd8f73a7bfc396672b6c3506fe5a69c2fcf15aca80cf9a131ea778",
+            "operation_version": "1",
+            "verified_zero_cost": false,
             "effect": "send",
             "eligibility": "active",
             "name": "send",
@@ -185,7 +187,8 @@
                 }
               }
             },
-            "key": "c_11111111111141118111111111111111_27ce1d1bf4270020"
+            "key": "c_11111111111141118111111111111111_27ce1d1bf4270020",
+            "selection_proof": "418139d6ef0533c61e9284b23d96990b4884ead9b4991759265c303d59898c67"
           }
         ]
       }
@@ -1657,6 +1660,8 @@
             "local": null,
             "descriptor_digest": "a4b4973975cd8f73a7bfc396672b6c3506fe5a69c2fcf15aca80cf9a131ea778",
             "label": null,
+            "operation_version": "1",
+            "verified_zero_cost": false,
             "effect": "send",
             "eligibility": "active",
             "name": "send",
@@ -1681,7 +1686,8 @@
                 }
               }
             },
-            "key": "c_11111111111141118111111111111111_27ce1d1bf4270020"
+            "key": "c_11111111111141118111111111111111_27ce1d1bf4270020",
+            "selection_proof": "418139d6ef0533c61e9284b23d96990b4884ead9b4991759265c303d59898c67"
           }
         ]
       }
@@ -1747,7 +1753,7 @@
   },
   "FormalModelSelectionPut": {
     "revision": 1,
-    "tool_revisions": {},
+    "tool_proofs": {},
     "skill_revisions": {},
     "formal_methods": [
       {
@@ -2051,6 +2057,8 @@
             "local": null,
             "descriptor_digest": "a4b4973975cd8f73a7bfc396672b6c3506fe5a69c2fcf15aca80cf9a131ea778",
             "label": null,
+            "operation_version": "1",
+            "verified_zero_cost": false,
             "effect": "send",
             "eligibility": "active",
             "name": "send",
@@ -2075,7 +2083,8 @@
                 }
               }
             },
-            "key": "c_11111111111141118111111111111111_27ce1d1bf4270020"
+            "key": "c_11111111111141118111111111111111_27ce1d1bf4270020",
+            "selection_proof": "418139d6ef0533c61e9284b23d96990b4884ead9b4991759265c303d59898c67"
           }
         ]
       }

@@ -14,6 +14,7 @@ from alembic.operations import Operations
 from bound_session_fixture import seed_bound_project, seed_bound_session
 from connection_change_fixture import confirm
 from environment_fixture import simulate_presence
+from selection_fixture import selected_proofs
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import IntegrityError
 from test_workbench_ledger_db import OTHER, OWNER, ROOT, seed
@@ -1103,7 +1104,7 @@ async def test_work_conversion_keeps_only_reviewed_tools_and_rechecks_withdrawal
                 sid,
                 SelectionPut(
                     revision=selection["revision"],
-                    tool_revisions={key: asset["revision"]},
+                    tool_proofs=selected_proofs(selection, key),
                     purpose="Review",
                 ),
             )

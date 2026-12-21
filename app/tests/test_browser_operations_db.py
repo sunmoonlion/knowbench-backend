@@ -9,6 +9,7 @@ import pytest
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from mcp_services_fixture import MAIL, directory
 from mcp_services_fixture import service as registered_service
+from selection_fixture import selected_proofs
 from sqlalchemy import text
 from test_capabilities_db import Remote, approval, service
 from test_workbench_ledger_db import OWNER, seed
@@ -374,7 +375,7 @@ async def test_only_approved_listing_and_no_repeat_after_verification(
             sid,
             SelectionPut(
                 revision=selected["revision"],
-                tool_revisions={key: installed["revision"]},
+                tool_proofs=selected_proofs(selected, key),
                 purpose="Check file listing",
             ),
         )
@@ -490,7 +491,7 @@ async def test_owner_approval_and_no_replay_after_dispatch(db, monkeypatch, mode
             sid,
             SelectionPut(
                 revision=selected["revision"],
-                tool_revisions={key: installed["revision"]},
+                tool_proofs=selected_proofs(selected, key),
                 purpose="Check delivery",
             ),
         )

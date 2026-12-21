@@ -13,6 +13,7 @@ import httpx
 import mcp_services_fixture as mcp_fixture
 import pytest
 from connection_change_fixture import confirm
+from selection_fixture import selected_proofs
 from sqlalchemy import text
 from test_capabilities_db import CIPHER, OPERATION, TOOLS, URL, Remote, approval, body
 from test_capability_routes_db import application, principal
@@ -455,7 +456,7 @@ async def test_actual_approved_operation_uses_bound_account(db, monkeypatch):
             sid,
             SelectionPut(
                 revision=current["revision"],
-                tool_revisions={key: asset["revision"]},
+                tool_proofs=selected_proofs(current, key),
                 purpose="Get one result",
             ),
         )
@@ -865,7 +866,7 @@ async def test_provider_revocation_unconfirmed_still_disables_account_and_old_pr
             sid,
             SelectionPut(
                 revision=selected["revision"],
-                tool_revisions={key: asset["revision"]},
+                tool_proofs=selected_proofs(selected, key),
                 purpose="Notify",
             ),
         )
@@ -1131,7 +1132,7 @@ async def test_closed_a2a_rejects_new_and_queued_actions(db, monkeypatch):
                     sid,
                     SelectionPut(
                         revision=selected["revision"],
-                        tool_revisions={key: asset["revision"]},
+                        tool_proofs={key: "f" * 64},
                         purpose="closed",
                     ),
                 )

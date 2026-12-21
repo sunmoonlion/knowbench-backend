@@ -3,6 +3,7 @@
 from uuid import UUID
 
 import pytest
+from selection_fixture import selected_proofs
 from skill_import_fixture import decide_example
 from test_browser_operations_db import browser_connection
 from test_capabilities_db import OTHER, OWNER, approval
@@ -45,7 +46,7 @@ async def test_adoption_requires_the_same_version_full_read_intent_and_receipt(
             sid,
             SelectionPut(
                 revision=selected["revision"],
-                tool_revisions={key: installed["revision"]},
+                tool_proofs=selected_proofs(selected, key),
                 purpose="Delivery",
                 skill_revisions={UUID(a["id"]): a["revision"] for a in [web, desk]},
             ),
@@ -174,7 +175,7 @@ async def test_dependency_contract_is_checked_before_approval_and_dispatch(db, c
             sid,
             SelectionPut(
                 revision=selected["revision"],
-                tool_revisions={key: conn["revision"]},
+                tool_proofs=selected_proofs(selected, key),
                 purpose="Weekly",
                 skill_revisions={UUID(skill["id"]): skill["revision"]},
             ),

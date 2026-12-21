@@ -135,7 +135,7 @@ SESSION_TOOL_LIMIT = 50
 
 class SelectionPut(Strict):
     revision: int = Field(ge=0)
-    tool_revisions: dict[str, Annotated[int, Field(ge=1, strict=True)]] = Field(
+    tool_proofs: dict[str, Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]] = Field(
         default_factory=dict, max_length=SESSION_TOOL_LIMIT
     )
     skill_revisions: dict[UUID, int] = Field(default_factory=dict, max_length=100)
@@ -237,7 +237,7 @@ def default_selection(
     assets: list[dict], kind: str, settings: DiscoverySettings, operations
 ) -> dict:
     """Freeze defaults once, when the conversation is created."""
-    tools, bindings, issues = operations
+    pins, bindings, issues = operations
     discover = (kind == "chat" and settings.chat) or (kind == "work" and settings.work)
     skills = {
         a["id"]: skill_snapshot(a)
@@ -245,7 +245,8 @@ def default_selection(
         if discover and a["kind"] == "skill" and a["status"] == "active"
     }
     return {
-        "tools": tools,
+        "tools": list(pins),
+        "operation_pins": pins,
         "skills": list(skills),
         "skill_snapshot": skills,
         "skill_mode": "auto" if discover else "explicit",

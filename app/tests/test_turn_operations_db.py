@@ -3,6 +3,7 @@
 from unittest.mock import AsyncMock
 
 import pytest
+from selection_fixture import selected_proofs
 from test_capabilities_db import OWNER, prepared, required_runtime, service
 from test_workbench_ledger_db import db as db
 from tool_invocation_support import request_call
@@ -20,6 +21,96 @@ def server(*names):
         "runtimeStatus": "connected",
         "tools": {str(i): {"name": name} for i, name in enumerate(names)},
     }
+
+
+async def test_missing_approval_basis_is_never_rebuilt_from_the_current_policy(db):
+    from sqlalchemy import text
+
+    sid, _, key, _, remote = await prepared(db)
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        svc = service(repo, remote)
+        async with repo.transaction():
+            await session.execute(
+                text("""UPDATE workbench_capability_selections
+                    SET detail=detail-'operation_pins' WHERE session_id=:sid"""),
+                {"sid": sid},
+            )
+        view = await svc.selection(OWNER, sid)
+        assert view["issues"] == [{"ref": key, "code": "operation_changed"}]
+        await svc.prepare(OWNER, sid)
+        assert key not in (await required_runtime(repo, sid))["tools"]
+        assert (
+            "operation_pins"
+            not in (await repo.capability_selection(OWNER, sid))["detail"]
+        )
+        assert not remote.calls
+
+
+@pytest.mark.parametrize("change", ["scope", "effect", "version", "price"])
+async def test_same_account_and_descriptor_cannot_rebind_an_existing_selection(
+    db, change
+):
+    from test_capabilities_db import OPERATION
+
+    from app.domain.workbench.tool_operations import FormalExecutionCost
+
+    sid, _, key, _, remote = await prepared(db)
+    updates = {
+        "scope": {
+            "resources": (
+                OPERATION.resources[0].model_copy(update={"resource_role": "list"}),
+            )
+        },
+        "effect": {"effect": "write"},
+        "version": {"version": "v2"},
+        "price": {
+            "formal_execution_cost": FormalExecutionCost(
+                incremental_cost="0",
+                currency="CNY",
+                evidence_reference="review-2026",
+                evidence_digest="sha256:" + "a" * 64,
+            )
+        },
+    }
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        before = await service(repo, remote).selection(OWNER, sid)
+        replacement = OPERATION.model_copy(update=updates[change])
+        svc = service(repo, remote, operations=(replacement,))
+        after = await svc.selection(OWNER, sid)
+        assert (
+            after["operation_accounts"][0]["revision"]
+            == before["operation_accounts"][0]["revision"]
+        )
+        assert after["tools"] == [key]
+        [operation] = after["operation_accounts"][0]["tools"]
+        assert operation["operation_version"] == replacement.version
+        assert operation["verified_zero_cost"] is (change == "price")
+        assert after["issues"] == [{"ref": key, "code": "operation_changed"}]
+        await svc.prepare(OWNER, sid)
+        assert key not in (await required_runtime(repo, sid))["tools"]
+        with pytest.raises(StaleStateVersion):
+            await svc.save_selection(
+                OWNER,
+                sid,
+                SelectionPut(
+                    revision=before["revision"],
+                    tool_proofs=selected_proofs(before, key),
+                ),
+            )
+        confirmed = await svc.save_selection(
+            OWNER,
+            sid,
+            SelectionPut(
+                revision=after["revision"], tool_proofs=selected_proofs(after, key)
+            ),
+        )
+        assert not confirmed["issues"]
+        await svc.prepare(OWNER, sid)
+        active = await required_runtime(repo, sid)
+        assert active["tools"][key]["operation_digest"] == replacement.policy_digest
+        assert not remote.calls
 
 
 @pytest.mark.parametrize(
@@ -115,7 +206,7 @@ async def test_turn_keeps_original_revision_and_records_after_selection_changes(
                 OWNER,
                 sid,
                 SelectionPut(
-                    revision=view["revision"], tool_revisions={key: asset["revision"]}
+                    revision=view["revision"], tool_proofs=selected_proofs(view, key)
                 ),
             )
         async with repo.transaction():
@@ -127,7 +218,8 @@ async def test_turn_keeps_original_revision_and_records_after_selection_changes(
             OWNER,
             sid,
             SelectionPut(
-                revision=selected["revision"], tool_revisions={key: asset["revision"]}
+                revision=selected["revision"],
+                tool_proofs=selected_proofs(selected, key),
             ),
         )
         second = await svc.prepare(OWNER, sid)
@@ -201,9 +293,13 @@ async def test_old_page_cannot_rebind_a_revised_connection_with_the_same_native_
         first = (await http.get(path)).json()
         old = {
             "revision": first["revision"],
-            "tool_revisions": {key: asset["revision"]},
+            "tool_proofs": selected_proofs(first, key),
         }
-        for invalid in ({"tools": [key]}, {"tool_revisions": {key: True}}):
+        for invalid in (
+            {"tools": [key]},
+            {"tool_revisions": {key: 1}},
+            {"tool_proofs": {key: True}},
+        ):
             bad = await http.put(path, json={"revision": first["revision"], **invalid})
             assert bad.status_code == 422
         async with db() as session:
@@ -222,7 +318,7 @@ async def test_old_page_cannot_rebind_a_revised_connection_with_the_same_native_
         assert view["issues"] == [{"ref": key, "code": "revision_changed"}]
         new = {
             "revision": first["revision"],
-            "tool_revisions": {key: view["operation_accounts"][0]["revision"]},
+            "tool_proofs": selected_proofs(view, key),
         }
         accepted = await http.put(path, json=new)
         assert accepted.status_code == 200 and not accepted.json()["issues"]

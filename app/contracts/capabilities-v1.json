@@ -7683,13 +7683,13 @@
         "title": "Revision",
         "type": "integer"
       },
-      "tool_revisions": {
+      "tool_proofs": {
         "additionalProperties": {
-          "minimum": 1,
-          "type": "integer"
+          "pattern": "^[a-f0-9]{64}$",
+          "type": "string"
         },
         "maxProperties": 50,
-        "title": "Tool Revisions",
+        "title": "Tool Proofs",
         "type": "object"
       },
       "skill_revisions": {
@@ -14840,6 +14840,21 @@
             ],
             "default": null
           },
+          "operation_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operation Version"
+          },
+          "verified_zero_cost": {
+            "title": "Verified Zero Cost",
+            "type": "boolean"
+          },
           "effect": {
             "anyOf": [
               {
@@ -14876,6 +14891,8 @@
           "resource_fields",
           "attachment_field",
           "descriptor_digest",
+          "operation_version",
+          "verified_zero_cost",
           "effect",
           "eligibility"
         ],
@@ -16717,6 +16734,21 @@
             ],
             "default": null
           },
+          "operation_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operation Version"
+          },
+          "verified_zero_cost": {
+            "title": "Verified Zero Cost",
+            "type": "boolean"
+          },
           "effect": {
             "anyOf": [
               {
@@ -16772,18 +16804,33 @@
           "key": {
             "title": "Key",
             "type": "string"
+          },
+          "selection_proof": {
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selection Proof"
           }
         },
         "required": [
           "resource_fields",
           "attachment_field",
           "descriptor_digest",
+          "operation_version",
+          "verified_zero_cost",
           "effect",
           "eligibility",
           "name",
           "description",
           "inputSchema",
-          "key"
+          "key",
+          "selection_proof"
         ],
         "title": "AvailableTool",
         "type": "object"
