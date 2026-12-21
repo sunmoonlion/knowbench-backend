@@ -70,6 +70,7 @@ async def test_queued_trial_rechecks_one_approval_before_start(db, action):
             web, dict(req.model_dump(mode="json"), expected={"receipt": "office"})
         )
         submitted = (await web.post(PATH, json=body)).json()
+        assert submitted["waiting_for_capacity"] is False
         task = submitted["task_id"]
         async with db() as s:
             repo = WorkbenchRepository(s)
@@ -126,7 +127,7 @@ async def test_queued_trial_rechecks_one_approval_before_start(db, action):
                 == budget["reserve"]["amount"]
             )
         after = (await web.get(PATH, params=key)).json()
-        assert not after.get("waiting_for_capacity")
+        assert after["waiting_for_capacity"] is False
         assert (
             after["state"]
             == {

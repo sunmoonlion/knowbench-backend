@@ -4,7 +4,7 @@ from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import AwareDatetime, Field, ValidationError, field_validator
+from pydantic import AwareDatetime, ConfigDict, Field, ValidationError, field_validator
 
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.conversation_programs import ProgramPick
@@ -140,6 +140,35 @@ class TrialEnvironment(Strict):
 
 
 class TrialReceipt(_TrialEntry):
+    # The editor consumes this schema before it can adopt a verified trial.
+    # A capacity reservation has no execution or charge evidence yet.
+    model_config = ConfigDict(
+        json_schema_extra={
+            "if": {"properties": {"waiting_for_capacity": {"const": True}}},
+            "then": {
+                "properties": {
+                    "state": {"const": "queued"},
+                    "attempt_id": {"type": "string"},
+                    "comparison": {"enum": ["none", "pending"]},
+                    "fee_confirmed": {"const": False},
+                    **{
+                        key: {"type": "null"}
+                        for key in (
+                            "verified_environment",
+                            "received_inputs",
+                            "actual",
+                            "seconds",
+                            "amount",
+                            "failure",
+                            "exit_code",
+                            "capture",
+                        )
+                    },
+                }
+            },
+        }
+    )
+
     originals: list[TrialOriginal] = Field(
         default_factory=list, max_length=7, exclude_if=lambda value: not value
     )
@@ -149,9 +178,7 @@ class TrialReceipt(_TrialEntry):
     event_id: UUID | None
     created_at: AwareDatetime
     state: TrialState
-    waiting_for_capacity: bool = Field(
-        default=False, exclude_if=lambda value: not value
-    )
+    waiting_for_capacity: bool = Field(strict=True)
     source: ProgramTarget | DraftTarget
     entry: Literal["script_file", "cli", "function"]
     requested_python: RequestedPython

@@ -901,6 +901,13 @@
       }
     },
     "additionalProperties": false,
+    "if": {
+      "properties": {
+        "waiting_for_capacity": {
+          "const": true
+        }
+      }
+    },
     "properties": {
       "entry_key": {
         "anyOf": [
@@ -974,6 +981,10 @@
         ],
         "title": "State",
         "type": "string"
+      },
+      "waiting_for_capacity": {
+        "title": "Waiting For Capacity",
+        "type": "boolean"
       },
       "source": {
         "anyOf": [
@@ -1175,6 +1186,7 @@
       "event_id",
       "created_at",
       "state",
+      "waiting_for_capacity",
       "source",
       "entry",
       "requested_python",
@@ -1196,6 +1208,49 @@
       "can_stop",
       "has_older"
     ],
+    "then": {
+      "properties": {
+        "state": {
+          "const": "queued"
+        },
+        "attempt_id": {
+          "type": "string"
+        },
+        "comparison": {
+          "enum": [
+            "none",
+            "pending"
+          ]
+        },
+        "fee_confirmed": {
+          "const": false
+        },
+        "verified_environment": {
+          "type": "null"
+        },
+        "received_inputs": {
+          "type": "null"
+        },
+        "actual": {
+          "type": "null"
+        },
+        "seconds": {
+          "type": "null"
+        },
+        "amount": {
+          "type": "null"
+        },
+        "failure": {
+          "type": "null"
+        },
+        "exit_code": {
+          "type": "null"
+        },
+        "capture": {
+          "type": "null"
+        }
+      }
+    },
     "title": "TrialReceipt",
     "type": "object"
   },
