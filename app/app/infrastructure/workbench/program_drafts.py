@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
 from app.domain.workbench.program_controls import ProgramTarget
-from app.domain.workbench.program_drafts import DraftPage, ProgramDraft
+from app.domain.workbench.program_drafts import DraftHead, DraftPage, ProgramDraft
 from app.domain.workbench.registry_sources import RegisteredSource
 
 
@@ -78,12 +78,15 @@ class ProgramDrafts:
                 await self.session.execute(
                     text("""
             SELECT d.*,h.version AS head_version,h.digest AS head_digest,
+                h.removed AS head_removed,c.digest AS compared_digest,
                 s.name,s.digest,s.kind,s.program_contract
             FROM workbench_program_drafts d
             LEFT JOIN workbench_registry_sources s ON s.owner_actor_id=d.owner_actor_id
               AND s.source_id=d.saved_id AND s.version=d.saved_version
+            LEFT JOIN workbench_registry_sources c ON c.owner_actor_id=d.owner_actor_id
+              AND c.source_id=d.origin_id AND c.version=d.compared_version
             LEFT JOIN LATERAL (
-                SELECT version,digest FROM workbench_registry_sources
+                SELECT version,digest,deletion_id IS NOT NULL AS removed FROM workbench_registry_sources
                 WHERE owner_actor_id=d.owner_actor_id AND source_id=d.origin_id
                   AND d.operation_id IS NULL ORDER BY version DESC LIMIT 1
             ) h ON true
@@ -110,12 +113,21 @@ class ProgramDrafts:
             )
             if row.origin_id
             else None,
-            latest=ProgramTarget(
+            latest=DraftHead(
                 source_id=row.origin_id,
                 version=row.head_version,
                 digest=row.head_digest,
+                removed=row.head_removed,
             )
             if row.head_version
+            else None,
+            compared=DraftHead(
+                source_id=row.origin_id,
+                version=row.compared_version,
+                digest=row.compared_digest,
+                removed=row.compared_removed,
+            )
+            if row.compared_version
             else None,
             fields=row.fields,
             operation_id=row.operation_id,
@@ -131,17 +143,28 @@ class ProgramDrafts:
             else None,
         )
 
-    async def check_draft_origin(self, owner, origin, *, latest=True):
+    async def check_draft_origin(self, owner, origin, reviewed):
+        # A removed revision still occupies its number. Never read its content.
         ok = await self.session.scalar(
             text("""
-            SELECT s.version=:version AND s.kind='script' AND s.digest=:digest
+            SELECT s.kind='script' AND s.digest=:digest
               AND s.deletion_id IS NULL
               AND s.digest='sha256:' || encode(sha256(convert_to(s.content,'UTF8')),'hex')
-            FROM workbench_registry_sources s WHERE s.owner_actor_id=:owner
-              AND s.source_id=:source_id AND (:latest OR s.version=:version)
-            ORDER BY s.version DESC LIMIT 1 FOR SHARE OF s
+              AND (CAST(:head AS integer) IS NULL OR
+                  (h.version=:head AND h.digest=:head_digest
+                    AND (h.deletion_id IS NOT NULL)=:removed))
+            FROM workbench_registry_sources s
+            JOIN workbench_registry_sources h USING(owner_actor_id,source_id)
+            WHERE s.owner_actor_id=:owner AND s.source_id=:source_id AND s.version=:version
+            ORDER BY h.version DESC LIMIT 1 FOR SHARE OF s,h
         """),
-            dict(owner=owner, latest=latest, **origin.model_dump()),
+            dict(
+                owner=owner,
+                head=reviewed.version if reviewed else None,
+                head_digest=reviewed.digest if reviewed else None,
+                removed=reviewed.removed if reviewed else None,
+                **origin.model_dump(),
+            ),
         )
         if not ok:
             raise StaleStateVersion("Compare with the current program version")
@@ -164,16 +187,20 @@ class ProgramDrafts:
         changed = await self.session.scalar(
             text("""
             INSERT INTO workbench_program_drafts
-                (owner_actor_id,draft_id,revision,stamp,origin_id,origin_version,origin_digest,fields,workdraft_id)
-            VALUES (:owner,:draft,:revision,:stamp,:source,:version,:digest,CAST(:fields AS jsonb),:workdraft)
+                (owner_actor_id,draft_id,revision,stamp,origin_id,origin_version,origin_digest,
+                 compared_version,compared_removed,fields,workdraft_id)
+            VALUES (:owner,:draft,:revision,:stamp,:source,:version,:digest,
+                    :compared,:removed,CAST(:fields AS jsonb),:workdraft)
             ON CONFLICT (owner_actor_id,draft_id) DO UPDATE SET
                 revision=excluded.revision,stamp=excluded.stamp,updated_at=clock_timestamp(),
-                origin_version=excluded.origin_version,origin_digest=excluded.origin_digest,
+                compared_version=excluded.compared_version,compared_removed=excluded.compared_removed,
                 fields=excluded.fields
             WHERE workbench_program_drafts.operation_id IS NULL
               AND workbench_program_drafts.workdraft_id IS NOT DISTINCT FROM excluded.workdraft_id
               AND workbench_program_drafts.revision=excluded.revision-1
-              AND workbench_program_drafts.origin_id IS NOT DISTINCT FROM excluded.origin_id
+              AND (workbench_program_drafts.origin_id,workbench_program_drafts.origin_version,
+                   workbench_program_drafts.origin_digest) IS NOT DISTINCT FROM
+                  (excluded.origin_id,excluded.origin_version,excluded.origin_digest)
             RETURNING revision
         """),
             dict(
@@ -185,6 +212,8 @@ class ProgramDrafts:
                 source=origin.source_id if origin else None,
                 version=origin.version if origin else None,
                 digest=origin.digest if origin else None,
+                compared=edit.compared.version if edit.compared else None,
+                removed=edit.compared.removed if edit.compared else None,
                 fields=edit.fields.model_dump_json(),
             ),
         )

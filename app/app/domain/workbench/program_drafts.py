@@ -4,7 +4,7 @@ import json
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import AwareDatetime, Field, field_validator
+from pydantic import AwareDatetime, Field, StrictBool, field_validator, model_validator
 
 from app.domain.workbench.errors import WorkbenchError
 from app.domain.workbench.formal_method_generated import Digest, Strict
@@ -183,10 +183,27 @@ class ProgramFields(CandidateText):
             ) from exc
 
 
+class DraftHead(ProgramTarget):
+    removed: StrictBool
+
+
 class DraftEdit(Strict):
     revision: int = Field(ge=0, le=2147483646, strict=True)
     origin: ProgramTarget | None
+    # Only an actual comparison contributes to the immutable trial stamp.
+    compared: DraftHead | None = Field(default=None, exclude_if=lambda v: v is None)
     fields: ProgramFields
+
+    @model_validator(mode="after")
+    def later_version(self):
+        if self.compared and (
+            self.revision == 0
+            or not self.origin
+            or self.compared.source_id != self.origin.source_id
+            or self.compared.version <= self.origin.version
+        ):
+            raise ValueError("Compare a later version of this draft's program")
+        return self
 
 
 class DraftDecision(Strict):
@@ -211,10 +228,17 @@ class ProgramDraft(Strict):
     stamp: str
     updated_at: AwareDatetime
     origin: ProgramTarget | None
-    latest: ProgramTarget | None
+    latest: DraftHead | None
+    compared: DraftHead | None
     fields: ProgramFields | None
     operation_id: UUID | None
     saved: RegisteredSource | None
+
+    @property
+    def reviewed(self) -> DraftHead | None:
+        if self.compared or not self.origin:
+            return self.compared
+        return DraftHead(**self.origin.model_dump(), removed=False)
 
 
 class DraftSummary(Strict):

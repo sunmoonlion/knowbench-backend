@@ -39,15 +39,13 @@ async def write(repo, owner, draft, edit, *, workdraft=None):
                 return current
         if (current.revision if current else 0) != edit.revision:
             raise StaleStateVersion("Review the other draft revision")
-        if current and getattr(current.origin, "source_id", None) != getattr(
-            edit.origin, "source_id", None
-        ):
-            raise StaleStateVersion("The draft belongs to another program")
-        if edit.origin and (not current or edit.origin != current.origin):
+        if current and current.origin != edit.origin:
+            raise StaleStateVersion("The starting program revision cannot change")
+        if edit.origin and (not current or edit.compared != current.compared):
             await repo.lock_direct_source(owner, edit.origin.source_id)
-            await repo.check_draft_origin(
-                owner, edit.origin, latest=current is not None
-            )
+            if current and not edit.compared:
+                raise StaleStateVersion("Review the latest version")
+            await repo.check_draft_origin(owner, edit.origin, edit.compared)
         await repo.save_draft(owner, draft, edit, stamp, workdraft=workdraft)
         return await read(repo, owner, draft, workdraft=workdraft)
 
@@ -56,7 +54,12 @@ async def checked_program(owner, row):
     draft = row.draft_id
     if row.operation_id or not row.fields:
         raise StaleStateVersion("This draft is closed")
-    edit = DraftEdit(revision=row.revision - 1, origin=row.origin, fields=row.fields)
+    edit = DraftEdit(
+        revision=row.revision - 1,
+        origin=row.origin,
+        compared=row.compared,
+        fields=row.fields,
+    )
     if _stamp(owner, draft, edit) != row.stamp:
         raise StaleStateVersion("Draft no longer matches the checked content")
     program = row.fields.program()
@@ -84,7 +87,7 @@ async def candidate(repo, owner, draft, revision, stamp, *, workdraft=None):
     program = await checked_program(owner, row)
     epoch = 0
     if row.origin:
-        await repo.check_draft_origin(owner, row.origin)
+        await repo.check_draft_origin(owner, row.origin, row.reviewed)
         epoch = await repo.program_epoch(owner, row.origin)
     source = DraftSource(
         draft_id=draft,
@@ -160,11 +163,11 @@ async def decide(
                 await _check_trial(repo, owner, row, program, adoption, workdraft)
             if row.origin:
                 await repo.lock_direct_source(owner, row.origin.source_id)
-                await repo.check_draft_origin(owner, row.origin)
+                await repo.check_draft_origin(owner, row.origin, row.reviewed)
             saved = await repo.register_direct_revision(
                 owner,
                 row.origin.source_id if row.origin else uuid4(),
-                row.origin.version + 1 if row.origin else 1,
+                row.reviewed.version + 1 if row.reviewed else 1,
                 program,
             )
         await repo.close_draft(

@@ -8,6 +8,7 @@ from uuid import uuid4
 import pytest
 from program_control_fixture import command_for
 from program_draft_fixture import fields
+from pydantic import ValidationError
 from sqlalchemy import text
 from test_program_environment_requests_db import draft
 from test_workbench_ledger_db import OWNER
@@ -72,14 +73,31 @@ async def test_concurrent_new_versions_require_explicit_comparison(db):
             and latest.latest.version == 2
         )
         assert (await controls.preview(repo, OWNER, pin)).deletion_blocks == ["drafts"]
-        rebased = await editor.write(
+        with pytest.raises(StaleStateVersion):
+            await editor.write(
+                repo,
+                OWNER,
+                latest.draft_id,
+                DraftEdit(
+                    revision=1,
+                    origin=ProgramTarget(
+                        **latest.latest.model_dump(exclude={"removed"})
+                    ),
+                    fields=latest.fields,
+                ),
+            )
+        reviewed = await editor.write(
             repo,
             OWNER,
             latest.draft_id,
-            DraftEdit(revision=1, origin=latest.latest, fields=latest.fields),
+            DraftEdit(
+                revision=1, origin=pin, compared=latest.latest, fields=latest.fields
+            ),
         )
+        assert "drafts" in (await controls.preview(repo, OWNER, pin)).deletion_blocks
+        saved = await editor.decide(repo, OWNER, latest.draft_id, decision(reviewed))
+        assert saved.origin == pin and saved.compared == latest.latest
         assert "delete" in (await controls.preview(repo, OWNER, pin)).allowed
-        saved = await editor.decide(repo, OWNER, latest.draft_id, decision(rebased))
         assert (
             saved.saved
             and saved.saved.version == 3
@@ -87,6 +105,108 @@ async def test_concurrent_new_versions_require_explicit_comparison(db):
         )
         assert (
             await s.scalar(text("select count(*) from workbench_registry_sources")) == 3
+        )
+
+
+async def test_original_version_is_preserved_when_the_head_moves_or_is_removed(db):
+    source = uuid4()
+    form = draft("3.13")
+    pin = ProgramTarget(source_id=source, version=1, digest=form.content_digest())
+    key = uuid4()
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        async with repo.transaction():
+            for v in [1, 2]:
+                await repo.register_direct_revision(OWNER, source, v, form)
+        first = await editor.write(
+            repo, OWNER, key, edit(origin=pin, name="Historical")
+        )
+        assert first.latest and first.latest.version == 2 and not first.compared
+        assert first.fields
+        with pytest.raises(StaleStateVersion):
+            await editor.decide(repo, OWNER, key, decision(first))
+        with pytest.raises(StaleStateVersion):
+            await editor.candidate(repo, OWNER, key, first.revision, first.stamp)
+        with pytest.raises(ValidationError):
+            DraftEdit(
+                revision=0, origin=pin, compared=first.latest, fields=first.fields
+            )
+        with pytest.raises(ValidationError):
+            DraftEdit(
+                revision=1,
+                origin=pin,
+                compared=first.latest.model_copy(update={"source_id": uuid4()}),
+                fields=first.fields,
+            )
+        for invalid in (
+            {"version": 3},
+            {"digest": "sha256:" + "1" * 64},
+            {"removed": True},
+        ):
+            with pytest.raises(StaleStateVersion):
+                await editor.write(
+                    repo,
+                    OWNER,
+                    key,
+                    DraftEdit(
+                        revision=1,
+                        origin=pin,
+                        compared=first.latest.model_copy(update=invalid),
+                        fields=first.fields,
+                    ),
+                )
+        second = await editor.write(
+            repo,
+            OWNER,
+            key,
+            DraftEdit(
+                revision=1, origin=pin, compared=first.latest, fields=first.fields
+            ),
+        )
+        assert second.stamp != first.stamp
+        candidate, _, _ = await editor.candidate(
+            repo, OWNER, key, second.revision, second.stamp
+        )
+        assert candidate.origin == pin
+        async with repo.transaction():
+            await repo.register_direct_revision(OWNER, source, 3, form)
+        third = await editor.read(repo, OWNER, key)
+        assert third.latest and third.latest.version == 3 and not third.latest.removed
+        with pytest.raises(StaleStateVersion):
+            await editor.decide(repo, OWNER, key, decision(second))
+        await controls.change(
+            SimpleNamespace(repo=repo),
+            OWNER,
+            await command_for(
+                repo, OWNER, pin.model_copy(update={"version": 3}), "delete"
+            ),
+        )
+        with pytest.raises(StaleStateVersion):
+            await editor.write(
+                repo,
+                OWNER,
+                key,
+                DraftEdit(
+                    revision=2, origin=pin, compared=third.latest, fields=first.fields
+                ),
+            )
+        refreshed = await editor.read(repo, OWNER, key)
+        assert refreshed.latest and refreshed.latest.removed
+        final = await editor.write(
+            repo,
+            OWNER,
+            key,
+            DraftEdit(
+                revision=2, origin=pin, compared=refreshed.latest, fields=first.fields
+            ),
+        )
+        cmd = decision(final)
+        receipt = await editor.decide(repo, OWNER, key, cmd)
+        assert receipt.origin == pin and receipt.compared == refreshed.latest
+        assert receipt.saved and receipt.saved.version == 4
+        assert receipt == await editor.decide(repo, OWNER, key, cmd)
+        assert (
+            await s.scalar(text("SELECT count(*) FROM workbench_registry_sources")) == 4
         )
 
 

@@ -40,7 +40,7 @@ def matches(row, request):
         row.fields is not None
         and row.revision == request.revision
         and row.stamp == request.stamp
-        and row.origin == row.latest
+        and row.reviewed == row.latest
     )
 
 
@@ -48,7 +48,7 @@ async def _released(repo, owner, row, request: AssistanceRequest):
     if not matches(row, request):
         raise StaleStateVersion("Review the current draft before sending")
     if row.origin:
-        await repo.check_draft_origin(owner, row.origin)
+        await repo.check_draft_origin(owner, row.origin, row.reviewed)
     material = request.material(row.fields)
     if request.action == "explain":
         report = await asyncio.to_thread(
@@ -250,10 +250,11 @@ async def choose(
             if not receipt.current:
                 raise StaleStateVersion("This suggestion belongs to an earlier draft")
             if row.origin:
-                await repo.check_draft_origin(owner, row.origin)
+                await repo.check_draft_origin(owner, row.origin, row.reviewed)
             edit = DraftEdit(
                 revision=row.revision,
                 origin=row.origin,
+                compared=row.compared,
                 fields=_adopt(row.fields, snap.request, receipt.proposal),
             )
             row = await program_drafts.write(
