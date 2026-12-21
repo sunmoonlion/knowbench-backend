@@ -62,6 +62,8 @@ async def test_concurrent_trial_recovery_and_owner_scope(db):
         assert queued["state"] == "queued" and queued["comparison"] == "pending"
         assert (await web.post(PATH, json=change)).status_code == 409
         tid = queued["task_id"]
+        assert queued["requested_python"] == "3.13"
+        assert "environment" not in queued and queued["verified_environment"] is None
         key = dict(pin, trial_id=body["trial_id"])
         async with db() as s:
             repo = WorkbenchRepository(s)
@@ -142,6 +144,12 @@ async def test_concurrent_trial_recovery_and_owner_scope(db):
             old.json()["actual"] == {"receipt": "office"}
             and old.json()["expected"] == sample["expected"]
         )
+        observed = executor.receipts[executor.calls[0]]["result"]["environment"]
+        assert old.json()["requested_python"] == "3.13"
+        assert old.json()["verified_environment"] == {
+            "version": "3.13.14",
+            "fingerprint": observed["fingerprint"],
+        }
         assert old.json()["seconds"] == "4" and old.json()["amount"] == "0.040000"
         assert old.json()["exit_code"] == 0 and not any(
             x in old.text for x in ("diagnostic", "print(1)", "data_base64")
@@ -226,6 +234,7 @@ async def test_correct_business_output_cannot_replace_input_receipt(db, change):
             row = (await web.get(PATH, params=key)).json()
             assert row["state"] == "failed" and row["failure"] == "delivery"
             assert row["received_inputs"] is None and row["actual"] is None
+            assert row["verified_environment"] is None
             assert row["comparison"] == "unavailable" and row["amount"] == "0.040000"
         assert executor.calls == [run]
 

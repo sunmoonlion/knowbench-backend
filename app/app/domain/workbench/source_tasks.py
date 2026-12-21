@@ -15,8 +15,10 @@ from app.domain.workbench.program_controls import ProgramTarget
 from app.domain.workbench.program_drafts import DraftSource, DraftTarget, ProgramSource
 from app.domain.workbench.program_inbox import OriginalPin, OriginalRef, TrialOriginal
 from app.domain.workbench.script_contract_generated import (
+    ExactPython,
     ProgramImage,
     ReceivedInput,
+    RequestedPython,
     ScriptCapture,
 )
 from app.domain.workbench.script_io import ProgramFailure
@@ -121,6 +123,13 @@ TrialState = Literal[
 TrialFailure = ProgramFailure | Literal["authority", "execution", "unconfirmed"]
 
 
+class TrialEnvironment(Strict):
+    """Return the observed interpreter and verified identity, never the image or packages."""
+
+    version: ExactPython
+    fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
 class TrialReceipt(Strict):
     originals: list[TrialOriginal] = Field(
         default_factory=list, max_length=7, exclude_if=lambda value: not value
@@ -133,7 +142,8 @@ class TrialReceipt(Strict):
     state: TrialState
     source: ProgramTarget | DraftTarget
     entry: Literal["script_file", "cli", "function"]
-    environment: str
+    requested_python: RequestedPython
+    verified_environment: TrialEnvironment | None
     arguments: dict[str, Any]
     expected: dict[str, Any] | None
     actual: dict[str, Any] | None

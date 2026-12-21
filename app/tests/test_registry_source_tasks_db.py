@@ -351,7 +351,15 @@ async def test_invalid_program_result_fails_the_call_before_publication(
         assert receipt is not None
         assert receipt.failure == reason and receipt.actual is None
         assert "private diagnostic" not in str(call["detail"]["result"])
-        if reason != "environment":
+        if reason == "environment":
+            assert receipt.verified_environment is None
+        else:
+            assert receipt.verified_environment is not None
+            assert receipt.verified_environment.version == "3.13.14"
+            assert (
+                receipt.verified_environment.fingerprint
+                == result["environment"]["fingerprint"]
+            )
             assert receipt.exit_code == result["exit_code"]
             assert receipt.capture and receipt.capture.stderr == "truncated"
         assert receipt.comparison in ("none", "unavailable")

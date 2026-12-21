@@ -224,7 +224,8 @@ def _failed_delivery(reason: ProgramFailure, result: dict):
         "message": "Program result did not satisfy its pinned return contract",
     }
     if reason not in ("delivery", "environment"):
-        # These failures occur after the runtime has verified file delivery.
+        # Input and environment checks both passed before the entry or output failed.
+        failure["environment"] = result["environment"]
         failure["received_inputs"] = result["received_inputs"]
         code = result.get("exit_code")
         if type(code) is int:

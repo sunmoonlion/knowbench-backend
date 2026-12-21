@@ -15,11 +15,15 @@ from app.application.workbench.ledger import Ledger
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import NotFound, StaleStateVersion, WorkbenchError
 from app.domain.workbench.program_drafts import DraftTarget
-from app.domain.workbench.program_execution import program_outputs
+from app.domain.workbench.program_execution import (
+    program_outputs,
+    validate_program_environment,
+)
 from app.domain.workbench.script_contract_generated import ScriptCapture
 from app.domain.workbench.script_io import ProgramFailure, program_input_receipt
 from app.domain.workbench.source_tasks import (
     SourceTask,
+    TrialEnvironment,
     TrialFailure,
     TrialReceipt,
     TrialState,
@@ -158,8 +162,20 @@ async def history(repo, owner, pin, *, trial_id=None, before=None, workdraft=Non
     )
     result = await _outcome(repo, task, snap, attempt, record, call)
     received = None
+    verified = None
     if call and call["status"] in ("succeeded", "failed"):
         receipt = call["detail"].get("result")
+        if isinstance(receipt, dict) and "environment" in receipt:
+            try:
+                resolved = validate_program_environment(
+                    receipt, snap.source, snap.program_image
+                )
+            except ValueError:
+                result = _Result("unknown", "unconfirmed")
+            else:
+                verified = TrialEnvironment(
+                    version=resolved.version, fingerprint=resolved.fingerprint
+                )
         if isinstance(receipt, dict) and "received_inputs" in receipt:
             try:
                 received = program_input_receipt(
@@ -195,7 +211,8 @@ async def history(repo, owner, pin, *, trial_id=None, before=None, workdraft=Non
         state=state,
         source=trial_target(snap.source),
         entry=contract.entrypoint.kind,
-        environment=contract.environment.version,
+        requested_python=contract.environment.version,
+        verified_environment=verified,
         arguments=snap.arguments,
         expected=expected,
         actual=actual,

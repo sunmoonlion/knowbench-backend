@@ -250,6 +250,10 @@ async def test_multi_warehouse_trial_reads_four_separate_originals(
             await web.get(PATH, params=dict(row["source"], trial_id=row["trial_id"]))
         ).json()
         assert result["arguments"] == params
+        assert result["requested_python"] == "3.13"
+        version = result["verified_environment"]["version"]
+        assert version.startswith("3.13.") and version.split(".")[-1].isdigit()
+        assert set(result["verified_environment"]) == {"version", "fingerprint"}
         if problem:
             assert result["state"] == "failed" and result["failure"] == "exit"
             assert result["comparison"] == "unavailable" and result["actual"] is None

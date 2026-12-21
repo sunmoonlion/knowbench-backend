@@ -110,7 +110,9 @@ def program_environment_fingerprint(environment: ProgramEnvironment, image=None)
     return program_environment(environment, image).fingerprint()
 
 
-def validate_program_environment(receipt, source, image=None):
+def validate_program_environment(
+    receipt, source, image=None
+) -> ResolvedScriptEnvironment:
     if source.program_contract is None:
         raise ValueError("Program contract is unavailable")
     expected = source.program_contract.environment
@@ -124,6 +126,7 @@ def validate_program_environment(receipt, source, image=None):
         raise ValueError(mismatch) from exc
     if resolved.fingerprint != program_environment_fingerprint(expected, image):
         raise ValueError(mismatch)
+    return resolved
 
 
 def program_outputs(
