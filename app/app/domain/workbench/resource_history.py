@@ -135,6 +135,7 @@ class UsageDetail(UsageItem):
     cost_receipts: list[UUID]
     billing_receipts: list[BillingReceipt]
     billing_pending: bool
+    provider_fee: Literal["no_increment", "unverified"] | None
     input_count: int | None
     output_count: int | None
     delivery: str | None

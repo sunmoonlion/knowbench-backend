@@ -82,6 +82,16 @@ class FormalExecutionCost(BaseModel):
     evidence_digest: str = Field(pattern=r"^sha256:[a-f0-9]{64}$")
 
 
+def reviewed_zero_cost(terms: object) -> bool:
+    """Only a complete, operator-reviewed fee record can support this claim."""
+    if not isinstance(terms, dict):
+        return False
+    try:
+        return FormalExecutionCost.model_validate(terms).incremental_cost == "0"
+    except ValueError:
+        return False
+
+
 class McpOperation(BaseModel):
     """A reviewed adapter definition, supplied only through operator settings.
 

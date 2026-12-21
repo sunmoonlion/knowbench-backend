@@ -16,6 +16,7 @@ from app.domain.workbench.resource_grants import Grant, GrantGap, GrantPath, Gra
 from app.domain.workbench.skill_dependencies import SkillOperations
 from app.domain.workbench.skill_execution import script_tool
 from app.domain.workbench.states import TASK_TERMINAL
+from app.domain.workbench.tool_operations import reviewed_zero_cost
 
 
 def _installation(svc, asset, reviewed: SkillOperations):
@@ -422,7 +423,7 @@ def _session_grant(row, index, now):
                 fields=list(req.data_transfer.argument_fields),
                 entry=", ".join(req.operations),
                 effect=row["effect"],
-                verified_zero=bool(row["zero"]),
+                verified_zero=reviewed_zero_cost(row["cost_terms"]),
             )
         ],
     )
@@ -480,10 +481,7 @@ def _read(svc, row, asset, decisions, now):
                 effect="read",
                 destination=op["data_transfer"]["destination"],
                 changed_at=row["read_revoked_at"],
-                verified_zero=(op.get("formal_execution_cost") or {}).get(
-                    "incremental_cost"
-                )
-                == "0",
+                verified_zero=reviewed_zero_cost(op.get("formal_execution_cost")),
             )
         ],
     )

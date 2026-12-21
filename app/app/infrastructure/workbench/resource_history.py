@@ -16,19 +16,19 @@ _USAGE = """WITH source_rows AS (
     SELECT c.id AS record_id,c.session_id,c.task_id,c.attempt_id,c.created_at AS at,
            c.updated_at AS receipt_at,c.detail AS d,c.origin,c.source_asset_id::text AS asset_key,
            c.status AS raw_status,c.interaction_id,c.registration_digest,
-           c.read_scope_until,c.read_revoked_at,c.parent_call_id
+           c.read_scope_until,c.read_revoked_at,c.parent_call_id,c.digest AS action_digest
     FROM workbench_calls c
     WHERE c.owner_actor_id=:owner AND c.kind='tool' AND c.origin IN ('managed','platform')
     UNION ALL
     SELECT e.id,e.session_id,e.task_id,e.attempt_id,e.created_at,e.created_at,
-           e.payload,'skill',e.payload->>'skill_id','read',NULL,NULL,NULL,NULL,NULL
+           e.payload,'skill',e.payload->>'skill_id','read',NULL,NULL,NULL,NULL,NULL,NULL
     FROM workbench_session_events e
     JOIN workbench_sessions s ON s.id=e.session_id AND s.owner_actor_id=:owner
     WHERE e.event_type='capability/skill_read'
     UNION ALL
     SELECT t.id,t.session_id,t.id,NULL,t.created_at,t.updated_at,
            jsonb_build_object('source',t.pack_snapshot->'source'),'registered',NULL,
-           t.state,NULL,NULL,NULL,NULL,NULL
+           t.state,NULL,NULL,NULL,NULL,NULL,NULL
     FROM workbench_tasks t
     WHERE t.pack_source IN ('registry-source','program-trial') AND t.owner_actor_id=:owner
       AND NOT EXISTS(SELECT FROM workbench_calls c WHERE c.task_id=t.id AND c.kind='tool'

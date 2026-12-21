@@ -82,7 +82,7 @@ class ResourceGrantsRepository:
             SELECT c.session_id,c.status, c.source_asset_id,c.parent_call_id,
                    c.detail->>'account_label' AS account,c.detail->>'connection_name' AS name,
                    c.detail#>>'{{operation,effect}}' AS effect,
-                   c.detail#>>'{{operation,formal_execution_cost,incremental_cost}}'='0' AS zero,
+                   c.detail#>'{{operation,formal_execution_cost}}' AS cost_terms,
                    e.created_at,e.payload->'authorization' AS original,a.document AS current
             FROM workbench_calls c JOIN workbench_sessions s ON s.id=c.session_id AND s.owner_actor_id=:owner
             JOIN workbench_calls parent ON parent.id=c.parent_call_id AND parent.owner_actor_id=:owner

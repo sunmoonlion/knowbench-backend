@@ -6,6 +6,7 @@ from datetime import datetime
 
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.method_authorization import MethodAuthorization
+from app.domain.workbench.tool_operations import reviewed_zero_cost
 
 
 async def read_offer(repo, owner, intent, runtime, tool_key):
@@ -117,6 +118,18 @@ def scoped_result(operation, result):
     }
 
 
+def recorded_zero_cost(detail: dict, identity: str | None) -> bool:
+    """Use the terms frozen for this action, even if the service has changed."""
+    op = detail.get("operation") or {}
+    if not reviewed_zero_cost(op.get("formal_execution_cost")) or not identity:
+        return False
+    if detail.get("execution_kind") == "formal_method_model":
+        from app.domain.workbench.formal_model import model_intent_digest
+
+        return model_intent_digest(detail) == identity
+    return action_digest(detail) == identity
+
+
 def approval_preview(call):
     detail = call["detail"]
     op = detail.get("operation") or {}
@@ -124,10 +137,7 @@ def approval_preview(call):
         return None
     return {
         **{key: op[key] for key in ("browser", "local", "paired") if op.get(key)},
-        "verified_zero_cost": (op.get("formal_execution_cost") or {}).get(
-            "incremental_cost"
-        )
-        == "0",
+        "verified_zero_cost": recorded_zero_cost(detail, call.get("digest")),
         "effect": op["effect"],
         "operation": op["operation"],
         "resources": op["resources"],

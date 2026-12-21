@@ -362,6 +362,11 @@ async def test_device_approval_controls_and_recovery(db, monkeypatch, mode):
     async with paired_call(db, monkeypatch, mode) as (svc, link, remote, call):
         cid = call["id"]
         result = await svc.decide(OWNER, cid, approval(call))
+        from app.application.workbench.resource_history import detail
+
+        history = await detail(svc.repo, OWNER, cid)
+        assert history.provider_fee == "no_increment" and history.amount is None
+        assert history.billing_pending and not history.billing_receipts
         if mode in ("stop", "stale"):
             assert result["status"] == "failed" and not remote.calls
             assert link.starts == int(mode == "stop")
@@ -374,8 +379,11 @@ async def test_device_approval_controls_and_recovery(db, monkeypatch, mode):
             assert result["status"] == "unknown", result
             with pytest.raises(WorkbenchError):
                 await control(svc, str(uuid4()), cid, inspect)
-            assert link.reads == 0
+            assert link.reads == 0 and history.status == "unknown"
             result = await control(svc, OWNER, cid, inspect)
+            recovered = await detail(svc.repo, OWNER, cid)
+            assert recovered.status == "succeeded"
+            assert recovered.provider_fee == history.provider_fee
         assert result["status"] == "succeeded", result["detail"]["result"]
         assert result["detail"]["result"]["structuredContent"] == dict(
             order="ABC", received=LISTING if listing else "2026-04-18"

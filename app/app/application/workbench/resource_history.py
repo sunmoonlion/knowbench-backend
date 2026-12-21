@@ -272,7 +272,7 @@ async def detail(repo, owner, record_id):
             if row["installed_id"] or row["origin"] == "platform"
             else None
         )
-    from app.domain.workbench.call_approval import approval_preview
+    from app.domain.workbench.call_approval import approval_preview, recorded_zero_cost
     from app.domain.workbench.capability_contract import ConnectorApproval
 
     preview = None
@@ -285,12 +285,22 @@ async def detail(repo, owner, record_id):
         raw = approval_preview(
             {
                 "detail": d,
+                "digest": row["action_digest"],
                 "read_scope_key": row["read_scope_until"],
                 "origin_read_revoked_at": row["revoked"],
             }
         )
         if raw:
             preview = ConnectorApproval.model_validate(raw)
+    provider_fee = None
+    if row["origin"] == "managed" and row["resource"] == "mcp":
+        # Losing access removes private terms, not the original fee basis.
+        zero = (
+            preview.verified_zero_cost
+            if preview
+            else recorded_zero_cost(d, row["action_digest"])
+        )
+        provider_fee = "no_increment" if zero else "unverified"
     permission = permission_id(row)
     charges = await confirmed_charges(
         repo, owner, [row["record_id"]] if row["script_debit"] else []
@@ -337,6 +347,7 @@ async def detail(repo, owner, record_id):
         native_permission_id=permission,
         cost_receipts=row["cost_receipts"] or [],
         billing_receipts=receipts,
+        provider_fee=provider_fee,
         billing_pending=not receipts
         or len(receipts) != len(meters)
         or any(m["ack"]["nature"] == "unverified" for m in meters),

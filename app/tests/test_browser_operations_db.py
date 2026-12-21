@@ -534,6 +534,13 @@ async def test_owner_approval_and_no_replay_after_dispatch(db, monkeypatch, mode
         [row] = await repo.capability_calls(OWNER, sid)
         view = Call.model_validate(public_call(row))
         assert Call.model_validate(result).browser_steps == view.browser_steps
+        from app.application.workbench.resource_history import detail
+
+        history = await detail(repo, OWNER, call["id"])
+        assert history.provider_fee == "no_increment" and history.amount is None
+        assert history.approval and history.approval.verified_zero_cost
+        assert history.billing_pending and not history.billing_receipts
+        assert "evidence_reference" not in history.model_dump_json()
         events = [e.event for e in view.browser_steps or []]
         assert events[0] == "claimed"
         assert (
@@ -552,3 +559,34 @@ async def test_owner_approval_and_no_replay_after_dispatch(db, monkeypatch, mode
         assert isinstance(svc.remote, Remote)
         assert worker.opens == 2 and not svc.remote.calls
         assert worker.docs == ([] if mode == "changed" else [1, 3])
+        if mode == "ok":
+            from connection_change_fixture import confirm
+
+            await confirm(svc, OWNER, installed["id"], "pause", installed["revision"])
+            after_pause = await detail(repo, OWNER, call["id"])
+            assert after_pause.approval is None and after_pause.current == "withdrawn"
+            assert after_pause.provider_fee == history.provider_fee
+            assert after_pause.status == history.status == "succeeded"
+            assert worker.opens == 2 and worker.docs == [1, 3]
+
+
+def test_reviewed_fee_requires_the_complete_original_terms():
+    from app.domain.workbench.call_approval import action_digest, recorded_zero_cost
+    from app.domain.workbench.tool_operations import reviewed_zero_cost
+
+    terms = ORDER.formal_execution_cost
+    assert terms
+    record = terms.model_dump()
+    frozen = {"operation": {"formal_execution_cost": record}}
+    identity = action_digest(frozen)
+    assert recorded_zero_cost({**frozen, "result": {"isError": False}}, identity)
+    assert not recorded_zero_cost(frozen, "0" * 64)
+    for broken in (
+        {"incremental_cost": "0"},
+        dict(record, evidence_digest="incomplete"),
+        dict(record, currency="USD"),
+        dict(record, incremental_cost="1"),
+        dict(record, unreviewed=True),
+        None,
+    ):
+        assert not reviewed_zero_cost(broken)

@@ -92,7 +92,11 @@ from app.domain.workbench.states import (
     WaitingReason,
     Wheel,
 )
-from app.domain.workbench.tool_operations import McpOperation, OperationCatalog
+from app.domain.workbench.tool_operations import (
+    McpOperation,
+    OperationCatalog,
+    reviewed_zero_cost,
+)
 from app.domain.workbench.tool_registry import (
     ToolRegistration,
     check_session_entry,
@@ -2011,10 +2015,9 @@ class Capabilities:
                 **(
                     {
                         "data_transfer": operation["data_transfer"],
-                        "verified_zero_cost": (
-                            operation.get("formal_execution_cost") or {}
-                        ).get("incremental_cost")
-                        == "0",
+                        "verified_zero_cost": reviewed_zero_cost(
+                            operation.get("formal_execution_cost")
+                        ),
                     }
                     if "data_transfer" in operation
                     else {}

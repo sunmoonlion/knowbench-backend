@@ -56,11 +56,8 @@ def _review(catalog, asset, tool, policies=None):
     return {
         "descriptor_digest": digest,
         "operation_version": policy.version if policy else None,
-        "verified_zero_cost": bool(
-            policy
-            and policy.formal_execution_cost
-            and policy.formal_execution_cost.incremental_cost == "0"
-        ),
+        "verified_zero_cost": policy is not None
+        and policy.formal_execution_cost is not None,
         "effect": policy.effect if policy else None,
         **(
             policy.resource_terms()
