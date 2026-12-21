@@ -5,8 +5,8 @@ from decimal import Decimal
 from pydantic import TypeAdapter
 
 from app.application.workbench.script_usage import confirmed_charges
-from app.application.workbench.usage_reporting import verified_receipt
 from app.domain.billing_usage import Amount
+from app.domain.workbench.billing_receipt import verified_receipt
 from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.formal_method_execution_generated import (
     ProgramCharges,
@@ -41,21 +41,18 @@ def _metered(rows, *, extraction, charges):
             if str(ref) != row["call_id"] or fact["terms"] != fact["approved"]:
                 raise ValueError("Another program or tariff")
             program += amount
-            nature = "runtime_estimate"
             if row["live"] and charges.get(ref) != amount:
                 pending = True
             if row["settled"] is not None and row["settled"] != amount:
                 pending = True
         elif fact["kind"] == "conversation" and extraction:
             model += amount
-            nature = "provider_estimate"
         else:
             raise ValueError("Unexpected usage for a direct program")
         if (
             row["issue"]
             or not verified_receipt(row)
-            or row["ack"]["nature"] != nature
-            or Decimal(row["ack"]["amount"]) != amount
+            or row["ack"]["nature"] == "unverified"
         ):
             pending = True
     return program, model, pending

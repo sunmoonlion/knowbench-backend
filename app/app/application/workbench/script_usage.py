@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.application.workbench.script_budget import cost_proof, verify_proof
-from app.application.workbench.usage_reporting import verified_receipt
+from app.domain.workbench.billing_receipt import verified_receipt
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import WorkbenchError
 from app.domain.workbench.source_tasks import PROGRAM_TASKS, SourceTask

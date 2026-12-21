@@ -76,11 +76,78 @@ async def search(http, **query):
     return page.json()
 
 
+async def turn_receipts(s, session, task, attempt):
+    from datetime import UTC, datetime
+
+    from app.application.workbench.usage_reporting import project
+    from app.domain.billing_usage import UsageAck
+
+    repo = WorkbenchRepository(s)
+    tokens = dict(input=4, cached_input=0, cache_write=0, output=2, total=6)
+    refs = {}
+    for thread, turn, amount in (
+        ("thread-a", "turn-a", "0.07"),
+        ("thread-a", "turn-a", "0.10"),
+        ("thread-b", "turn-a", "0.17"),
+        ("thread-a", "turn-b", "0.17"),
+        ("thread-a", "unmetered", "0.17"),
+    ):
+        event = await repo.append_event(
+            session_id=session,
+            task_id=task,
+            attempt_id=attempt,
+            kind="usage",
+            event_type="thread/tokenUsage/updated",
+            meter_connection_id=str(uuid4()),
+            payload=dict(
+                threadId=thread,
+                turnId=turn,
+                prompt="private-input",
+                cost=dict(
+                    price=dict(source=str(uuid4()), provider="demo"),
+                    currency="CNY",
+                    model="m1",
+                    call=amount,
+                    turn_tokens=tokens,
+                    call_tokens=tokens,
+                ),
+            ),
+        )
+        rid = event["id"]
+        row = (
+            (
+                await s.execute(
+                    text("SELECT * FROM workbench_usage_outbox WHERE ref=:id"),
+                    dict(id=rid),
+                )
+            )
+            .mappings()
+            .one()
+        )
+        record = project(dict(**row, issuer="https://issuer.test", subject="owner"))
+        ack = UsageAck(
+            reference=record.reference,
+            evidence=record.evidence,
+            recorded=datetime.now(UTC),
+            nature="provider_estimate",
+            amount=amount,
+        )
+        await s.execute(
+            text(
+                "UPDATE workbench_usage_outbox SET ack=cast(:ack AS jsonb),next_check=null WHERE ref=:id"
+            ),
+            dict(id=rid, ack=ack.model_dump_json()),
+        )
+        if thread == "thread-a" and turn != "unmetered":
+            refs.setdefault(turn, []).append(rid)
+    return refs
+
+
 async def test_usage_correlates_model_receipts_by_exact_turn(db):
     from app.domain.workbench.ai_roles import NO_AI
     from app.domain.workbench.states import AttemptState, TaskState
 
-    _, task = await populate(db, count=5)
+    sid, task = await populate(db, count=5)
     async with db() as s:
         repo = WorkbenchRepository(s)
         ledger = Ledger(repo)
@@ -110,7 +177,7 @@ async def test_usage_correlates_model_receipts_by_exact_turn(db):
                 await s.execute(
                     text("""
             UPDATE workbench_calls SET attempt_id=:attempt,
-              detail=jsonb_set(detail,'{invocation,turn_id}',to_jsonb(
+              detail=jsonb_set(jsonb_set(detail,'{invocation,thread_id}','"thread-a"'),'{invocation,turn_id}',to_jsonb(
                 CASE call_key WHEN 'lookup-3' THEN 'turn-b' WHEN 'lookup-4' THEN 'unmetered' ELSE 'turn-a' END))
             WHERE task_id=:task RETURNING call_key,id
         """),
@@ -124,6 +191,7 @@ async def test_usage_correlates_model_receipts_by_exact_turn(db):
             if row["entry"] == "consume"
         }
         assert set(charges) == {"turn-a", "turn-b"}
+        refs = await turn_receipts(s, sid, task, attempt)
     app = application(db, service)
     async with AsyncClient(
         transport=ASGITransport(app), base_url="http://testserver"
@@ -138,6 +206,11 @@ async def test_usage_correlates_model_receipts_by_exact_turn(db):
             assert row["amount"] is None and items[rid]["amount"] is None
             expected = [] if key == "lookup-4" else [charges[row["turn_id"]]]
             assert row["cost_receipts"] == expected
+            assert row["billing_pending"] is (not expected)
+            assert sorted(r["reference"] for r in row["billing_receipts"]) == sorted(
+                refs.get(row["turn_id"], [])
+            )
+            assert "private-" not in result.text
             assert (
                 row["fee"]
                 == items[rid]["fee"]
@@ -145,6 +218,34 @@ async def test_usage_correlates_model_receipts_by_exact_turn(db):
             )
             seen[key] = row["cost_receipts"]
         assert seen["lookup-1"] == seen["lookup-5"] != seen["lookup-3"]
+
+    # A second meter for the same turn must not hide a missing or invalid receipt.
+    from app.application.workbench.resource_history import detail
+
+    async with db.begin() as s:
+        repo = WorkbenchRepository(s)
+        first, second = refs["turn-a"]
+        for fault in (
+            "DELETE FROM workbench_usage_outbox",
+            "UPDATE workbench_usage_outbox SET ack=NULL,next_check=now()",
+            "UPDATE workbench_usage_outbox SET ack=jsonb_set(ack,'{amount}','\"0.10\"')",
+            "UPDATE workbench_usage_outbox SET ack=jsonb_set(ack,'{nature}','\"runtime_estimate\"')",
+            "UPDATE workbench_usage_outbox SET fact=fact-'attempt'",
+        ):
+            async with s.begin_nested() as point:
+                await s.execute(text(fault + " WHERE ref=:ref"), dict(ref=first))
+                partial = await detail(repo, OWNER, calls["lookup-1"])
+                assert partial.billing_pending
+                assert [str(r.reference) for r in partial.billing_receipts] == [second]
+                await point.rollback()
+        await s.execute(
+            text("""UPDATE workbench_usage_outbox SET ack=ack ||
+            '{"amount": null,"nature":"unverified"}'::jsonb WHERE ref=:ref"""),
+            dict(ref=first),
+        )
+        unknown = await detail(repo, OWNER, calls["lookup-1"])
+        assert unknown.billing_pending
+        assert {str(r.reference) for r in unknown.billing_receipts} == {first, second}
 
 
 def apply(sync, operation):

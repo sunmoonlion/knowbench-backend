@@ -8,8 +8,8 @@ from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench import collaboration_runtime
 from app.application.workbench.project_service import ProjectService
 from app.application.workbench.turn_models import TurnChoice, turn_models
-from app.application.workbench.usage_reporting import verified_receipt
 from app.domain.workbench.ai_roles import INTERACTOR
+from app.domain.workbench.billing_receipt import verified_receipt
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import (
     ConversationChangeRefused,

@@ -431,9 +431,6 @@ async def test_confirmed_metered_leaf(
         async with db() as session:
             repo = WorkbenchRepository(session)
             budget = (await repo.get_task(task))["budget"]
-            await check_step_receipts(
-                repo, task, expect_reported=instruction and not registered
-            )
             rows = (
                 await session.execute(
                     text("""
@@ -454,6 +451,24 @@ async def test_confirmed_metered_leaf(
             for r in bills:
                 assert r.meter.estimate is not None
                 estimates.append(Decimal(r.meter.estimate))
+            if instruction:
+                for bill in bills:
+                    ack = UsageAck(
+                        reference=bill.reference,
+                        evidence=bill.evidence,
+                        recorded=datetime.now(UTC),
+                        nature="provider_estimate",
+                        amount=bill.meter.estimate,
+                    )
+                    await session.execute(
+                        text(
+                            """UPDATE workbench_usage_outbox SET ack=cast(:ack AS jsonb),next_check=null WHERE ref=:id AND ack IS NULL"""
+                        ),
+                        dict(ack=ack.model_dump_json(), id=bill.reference),
+                    )
+            await check_step_receipts(
+                repo, task, expect_reported=instruction and not registered
+            )
             assert sum(estimates) == Decimal(budget["used"])
             assert Decimal(budget["reserved"]) == 0
             if instruction:
@@ -533,6 +548,12 @@ async def check_step_receipts(repo, task_id, *, expect_reported):
             if expect_reported:
                 assert evidence.model == "provider-snapshot-1" != attempt["model"]
             assert evidence.fee == record.fee == "task"
+            assert not evidence.billing_pending
+            assert [r.reference for r in evidence.billing_receipts] == [
+                record.attempt_id
+            ]
+            [origin] = await repo.usage_origins(OWNER, reference=str(record.attempt_id))
+            assert origin["ref"] == record.attempt_id
             assert evidence.cost_receipts == [charges[record.attempt_id]]
             # Mismatched call or provider turn cannot borrow a sibling's receipt.
             for broken in (
@@ -555,6 +576,7 @@ async def check_step_receipts(repo, task_id, *, expect_reported):
                     )
                     unmatched = await detail(repo, OWNER, record.record_id)
                     assert unmatched.mode == "codex"
+                    assert unmatched.billing_pending and not unmatched.billing_receipts
                     assert unmatched.turn_id is None and unmatched.model is None
                     assert (
                         unmatched.fee == "unconfirmed" and not unmatched.cost_receipts
@@ -566,6 +588,9 @@ async def check_step_receipts(repo, task_id, *, expect_reported):
             if kind == "formal_script":
                 assert record.resource == "program"
                 assert evidence.fee == record.fee == "confirmed"
+                assert [r.reference for r in evidence.billing_receipts] == [
+                    record.record_id
+                ]
                 assert evidence.cost_receipts == [charges[record.attempt_id]]
 
 

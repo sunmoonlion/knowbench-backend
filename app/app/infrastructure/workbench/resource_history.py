@@ -37,7 +37,7 @@ _USAGE = """WITH source_rows AS (
     SELECT r.*,CASE WHEN t.pack_source='program-trial' THEN 'trial' ELSE s.kind END scene,
            CASE WHEN t.pack_source='program-trial' THEN t.idempotency_key END trial_id,
            s.project_id,s.environment_id,t.profile_id,t.state AS task_state,
-           t.cancel_requested_at,t.budget->>'currency' AS task_currency,a.step_id,a.role,a.turn_ids,
+           t.cancel_requested_at,t.budget->>'currency' AS task_currency,a.step_id,a.role,a.turn_ids,a.thread_id AS attempt_thread,
            CASE WHEN d->>'execution_kind'='formal_instruction'
                 THEN NULLIF(a.refs#>>'{{instruction_usage,model}}','') ELSE a.model END AS model,
            -- A formal instruction starts its own Codex turn outside the invoking tool channel.

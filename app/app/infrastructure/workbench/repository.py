@@ -82,7 +82,6 @@ from app.infrastructure.workbench.owner_visibility import (
     task_row,
     visible_browser_event,
     visible_delegation,
-    visible_session_entry,
 )
 from app.infrastructure.workbench.program_repository import (
     ProgramRepositoryMixin,
@@ -92,6 +91,7 @@ from app.infrastructure.workbench.resource_handoffs import ResourceHandoffReposi
 from app.infrastructure.workbench.resource_history import ResourceHistoryRepository
 from app.infrastructure.workbench.resource_returns import ResourceReturnRepository
 from app.infrastructure.workbench.script_holds import ScriptHolds, outcome, request_hold
+from app.infrastructure.workbench.usage_origins import UsageOrigins
 from app.infrastructure.workbench.usage_outbox import capture
 from app.infrastructure.workbench.workspace_lookups import WorkspaceLookups
 
@@ -422,6 +422,7 @@ class WorkbenchRepository(
     CommissionBudgets,
     ModelConnections,
     ResourceHistoryRepository,
+    UsageOrigins,
     ResourceReturnRepository,
     ResourceHandoffRepository,
     OperationNeedRepository,
@@ -1418,88 +1419,6 @@ class WorkbenchRepository(
         )
         row = result.mappings().first()
         return dict(row) if row else None
-
-    async def usage_origins(
-        self,
-        owner: str,
-        *,
-        reference: str | None = None,
-        session_id: str | None = None,
-        event: str | None = None,
-    ) -> list[dict]:
-        """Read one original receipt, or the visible meters of one session or event."""
-        if (reference is None) == (session_id is None) or (event and not session_id):
-            raise ValueError("Specify one receipt or session")
-        # The immutable outbox must still match the event, task and attempt.
-        # Duplicate turn acknowledgements never pick a winner.
-        where = "o.ref=:ref" if reference else "s.id=:session"
-        if event:
-            where += " AND origin.id=:event"
-        rows = await self.session.execute(
-            text(f"""
-            SELECT o.ref,o.occurred,o.fact,o.ack,s.archived_at IS NOT NULL AS archived,
-                origin.id AS opening
-            FROM workbench_usage_outbox o
-            JOIN workbench_meter_facts m ON m.ref=o.ref AND m.owner=o.owner
-                AND m.fact=o.fact-'connection'
-            JOIN workbench_sessions s ON s.id::text=o.fact->>'session'
-                AND s.owner_actor_id=o.owner
-            LEFT JOIN workbench_session_events u ON u.id=o.ref AND u.session_id=s.id
-                AND u.event_type='thread/tokenUsage/updated'
-            LEFT JOIN LATERAL (SELECT (array_agg(e.id))[1] AS id FROM workbench_session_events e WHERE e.session_id=s.id
-                AND {visible_session_entry("e")} AND (
-                    (o.fact->>'attempt' IS NOT NULL AND e.event_type='attempt/opened'
-                        AND e.attempt_id::text=o.fact->>'attempt'
-                        AND e.task_id::text=o.fact->>'task')
-                    OR (o.fact->>'attempt' IS NULL AND o.fact->>'task' IS NULL
-                        AND e.event_type='turn/accepted' AND e.kind='turn'
-                        AND e.payload->>'by'='user'
-                        AND e.payload->>'thread_id'=nullif(u.payload->>'threadId','')
-                        AND e.payload#>>'{{turn,id}}'=nullif(u.payload->>'turnId','')
-                        AND EXISTS (
-                            SELECT 1 FROM workbench_turn_requests r
-                            WHERE r.session_id=e.session_id AND r.owner_actor_id=o.owner
-                            AND r.request_id=e.payload->>'request_id'
-                            AND r.command_id::text=e.payload->>'command_id'
-                            AND r.cursor<u.cursor
-                        ))
-                )
-                HAVING count(*)=1) origin ON true
-            WHERE {where} AND o.owner=:owner
-                AND o.fact->>'source'='knowbench' AND NOT {hidden_session("s")}
-                AND (o.fact->>'kind'<>'conversation'
-                    OR (u.id IS NOT NULL AND {visible_session_entry("u")}))
-            ORDER BY o.occurred,o.ref
-            """),
-            dict(owner=owner, ref=reference, event=event, session=session_id),
-        )
-        return [dict(r) for r in rows.mappings()]
-
-    async def usage_history(
-        self, session_id: str, thread_id: str, turn_id: str | None
-    ) -> list[dict[str, Any]]:
-        """Locked by the writer. Return the last thread total and this turn's receipts."""
-        rows = await self.session.execute(
-            text("""
-                WITH reports AS NOT MATERIALIZED (
-                    SELECT cursor, payload->>'turnId' AS turn_id,
-                           coalesce(payload->'tokenUsage',payload->'usage') AS report,
-                           payload#>'{cost,call_tokens}' AS call_tokens,
-                           payload#>'{cost,price}' AS price
-                    FROM workbench_session_events
-                    WHERE session_id=:session AND event_type='thread/tokenUsage/updated'
-                      AND coalesce(payload->>'threadId',payload#>>'{thread,id}',
-                                   payload#>>'{turn,threadId}',payload#>>'{item,threadId}')=:thread
-                )
-                SELECT turn_id,report,call_tokens,price FROM reports
-                WHERE turn_id IS NOT DISTINCT FROM CAST(:turn AS text)
-                   OR cursor=(SELECT max(cursor) FROM reports
-                              WHERE jsonb_typeof(report->'total')='object')
-                ORDER BY cursor DESC
-            """),
-            {"session": session_id, "thread": thread_id, "turn": turn_id},
-        )
-        return [dict(row) for row in rows.mappings()]
 
     async def native_change_events(
         self, session_id: str, thread: str, turn: str, item: str

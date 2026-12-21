@@ -6,6 +6,7 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
+from app.domain.workbench.billing_receipt import BillingReceipt
 from app.domain.workbench.capability_contract import ConnectorApproval
 from app.domain.workbench.program_drafts import DraftTarget
 
@@ -132,6 +133,8 @@ class UsageDetail(UsageItem):
     native: Literal["not_applicable", "allowed_once", "unknown"]
     native_permission_id: UUID | None
     cost_receipts: list[UUID]
+    billing_receipts: list[BillingReceipt]
+    billing_pending: bool
     input_count: int | None
     output_count: int | None
     delivery: str | None

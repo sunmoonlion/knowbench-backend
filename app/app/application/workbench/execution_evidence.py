@@ -26,7 +26,6 @@ from app.application.workbench.script_usage import (
     ScriptUsage,
     script_reading,
 )
-from app.application.workbench.usage_reporting import BillingReceipt, verified_receipt
 from app.domain.workbench.ai_roles import (
     INTERACTOR,
     NO_AI,
@@ -34,6 +33,7 @@ from app.domain.workbench.ai_roles import (
     RoleUnavailable,
     instruction_role,
 )
+from app.domain.workbench.billing_receipt import BillingReceipt, verified_receipt
 from app.domain.workbench.errors import NotFound, StaleStateVersion, WorkbenchError
 from app.domain.workbench.instruction_requests import receipt_reused
 from app.domain.workbench.operation_evidence import OperationStatus, operation_evidence

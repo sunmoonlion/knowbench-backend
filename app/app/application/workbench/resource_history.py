@@ -6,6 +6,7 @@ from uuid import UUID
 
 from app.application.workbench.native_mcp import permission_id
 from app.application.workbench.script_usage import confirmed_charges
+from app.domain.workbench.billing_receipt import verified_receipt
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import StaleStateVersion, WorkbenchError
 from app.domain.workbench.program_drafts import DraftSource
@@ -294,6 +295,14 @@ async def detail(repo, owner, record_id):
     charges = await confirmed_charges(
         repo, owner, [row["record_id"]] if row["script_debit"] else []
     )
+    meters = await repo.resource_meters(owner, row)
+    receipts = [
+        receipt
+        for meter in meters
+        if not meter["issue"]
+        and (receipt := verified_receipt(meter))
+        and (receipt.kind != "script" or receipt.reference in charges)
+    ]
     return UsageDetail(
         **_item(row, charges),
         trial_id=row.get("trial_id"),
@@ -327,6 +336,10 @@ async def detail(repo, owner, record_id):
         else "unknown",
         native_permission_id=permission,
         cost_receipts=row["cost_receipts"] or [],
+        billing_receipts=receipts,
+        billing_pending=not receipts
+        or len(receipts) != len(meters)
+        or any(m["ack"]["nature"] == "unverified" for m in meters),
         input_count=len(args) if isinstance(args, dict) else None,
         output_count=len(result) if isinstance(result, (dict, list)) else None,
         delivery=delivery,

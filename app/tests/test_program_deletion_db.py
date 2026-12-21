@@ -200,6 +200,10 @@ async def test_new_work_blocks_delete_until_settled_and_keeps_the_old_result(db)
         assert item.fee == detail.fee == ("confirmed" if confirmed else "unconfirmed")
         assert item.amount == detail.amount == ("0.040000" if confirmed else None)
         assert len(detail.cost_receipts) == 1
+        assert detail.billing_pending is not confirmed
+        assert [r.reference for r in detail.billing_receipts] == (
+            [item.record_id] if confirmed else []
+        )
         trial = await program_trials.history(store, OWNER, req, trial_id=req.trial_id)
         assert (
             trial
