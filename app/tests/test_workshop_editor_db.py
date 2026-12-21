@@ -39,7 +39,7 @@ async def test_exchange_cannot_use_center_or_service_identity(db, monkeypatch):
     settings = center_owner.get_settings().model_copy(
         update=dict(
             knowservice_user_audience="center",
-            workshop_editor_client="lab",
+            knowlab_user_audience="lab",
             web_casdoor_client_id="bench",
             web_casdoor_organizations="members",
         )

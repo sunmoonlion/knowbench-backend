@@ -167,6 +167,7 @@ from app.interfaces.endpoints.capability_dependencies import (
     method_read_service,
     service,
 )
+from app.interfaces.endpoints.program_reference_routes import router as reference_router
 from app.interfaces.endpoints.program_routes import router as program_router
 from app.interfaces.endpoints.skill_import_routes import router as skill_import_router
 from app.interfaces.endpoints.workbench_routes import (
@@ -191,6 +192,7 @@ def formal_service(svc=Depends(service)):
 
 
 router.include_router(program_router)
+router.include_router(reference_router)
 router.include_router(skill_import_router)
 
 

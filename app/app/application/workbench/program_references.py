@@ -1,0 +1,59 @@
+"""The same immutable pin is checked before opening either side of a binding."""
+
+from app.domain.workbench.capabilities import digest
+from app.domain.workbench.errors import NotFound, StaleStateVersion
+from app.domain.workbench.program_references import ProgramReference, ProgramReferences
+from app.domain.workbench.registry_sources import RegisteredSource
+
+
+async def _owned(repo, owner, target):
+    row = await repo.program_control(owner, target)
+    if not row.program_contract:
+        raise NotFound("Program contract not found")
+    return RegisteredSource(
+        **target.model_dump(),
+        kind="script",
+        name=row.name,
+        program_contract=row.program_contract,
+    ).program_pin()
+
+
+async def check_owner(repo, owner, target):
+    async with repo.transaction():
+        await _owned(repo, owner, target)
+
+
+async def related(repo, owner, target, page, revision):
+    async with repo.transaction():
+        pin = await _owned(repo, owner, target)
+        settings = await repo.discovery_settings(owner)
+        rows = await repo.program_references(owner, pin)
+        defaults = tuple(kind for kind in ("chat", "work") if getattr(settings, kind))
+        items = [
+            ProgramReference.model_validate(
+                {
+                    **{k: v for k, v in r.items() if k != "current_skill"},
+                    "defaults": defaults if r["current_skill"] else (),
+                }
+            )
+            for r in rows
+        ]
+        stamp = digest(
+            [
+                str(owner),
+                pin.model_dump(mode="json"),
+                [r.model_dump(mode="json") for r in items],
+            ]
+        )
+        start = (page - 1) * 12
+        if (start and (not revision or start >= len(items))) or (
+            revision and revision != stamp
+        ):
+            raise StaleStateVersion("Review program references from the first page")
+        return ProgramReferences(
+            **target.model_dump(),
+            items=items[start : start + 12],
+            total=len(items),
+            page=page,
+            revision=stamp,
+        )

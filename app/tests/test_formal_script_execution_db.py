@@ -905,6 +905,16 @@ async def test_registered_script_in_private_fixed_expert(db):
         svc = factory(repo)
         frozen = freeze(req, run)
         await svc.formal_sources.register(frozen, caller="knowlab")
+        from app.application.workbench.program_references import related
+        from app.domain.workbench.program_controls import ProgramTarget
+
+        target = ProgramTarget(source_id=source.source, version=1, digest=source.digest)
+        links = await related(repo, OWNER, target, 1, None)
+        assert {(item.kind, item.id, item.via_id) for item in links.items} == {
+            ("tool", leaves[1].reference.method_id, None),
+            ("expert", child.reference.method_id, leaves[1].reference.method_id),
+            ("expert", frozen.reference.method_id, leaves[1].reference.method_id),
+        }
         deps = {
             (v.reference.method_id, v.reference.version): v for v in [*leaves, child]
         }

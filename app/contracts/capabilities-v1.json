@@ -12695,6 +12695,278 @@
     "title": "RecommendationReceipt",
     "type": "object"
   },
+  "DraftReferences": {
+    "$defs": {
+      "ProgramDraftLink": {
+        "additionalProperties": false,
+        "properties": {
+          "method_id": {
+            "format": "uuid",
+            "title": "Method Id",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "title": {
+            "maxLength": 160,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "method_id",
+          "revision",
+          "title"
+        ],
+        "title": "ProgramDraftLink",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "source_id": {
+        "format": "uuid",
+        "title": "Source Id",
+        "type": "string"
+      },
+      "version": {
+        "maximum": 2147483647,
+        "minimum": 1,
+        "title": "Version",
+        "type": "integer"
+      },
+      "digest": {
+        "pattern": "^sha256:[a-f0-9]{64}$",
+        "title": "Digest",
+        "type": "string"
+      },
+      "items": {
+        "items": {
+          "$ref": "#/$defs/ProgramDraftLink"
+        },
+        "maxItems": 12,
+        "title": "Items",
+        "type": "array"
+      },
+      "after": {
+        "anyOf": [
+          {
+            "format": "uuid",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "After"
+      }
+    },
+    "required": [
+      "source_id",
+      "version",
+      "digest",
+      "items",
+      "after"
+    ],
+    "title": "DraftReferences",
+    "type": "object"
+  },
+  "ProgramReferences": {
+    "$defs": {
+      "ProgramReference": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "tool",
+              "expert",
+              "skill",
+              "session"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          },
+          "via": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Via"
+          },
+          "via_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Via Version"
+          },
+          "via_kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "tool",
+                  "expert",
+                  "skill"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Via Kind"
+          },
+          "via_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Via Id"
+          },
+          "session_kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "chat",
+                  "work"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Kind"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
+          "defaults": {
+            "default": [],
+            "items": {
+              "enum": [
+                "chat",
+                "work"
+              ],
+              "type": "string"
+            },
+            "title": "Defaults",
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "title",
+          "version",
+          "via",
+          "via_version",
+          "via_kind",
+          "via_id",
+          "session_kind",
+          "project_id"
+        ],
+        "title": "ProgramReference",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "source_id": {
+        "format": "uuid",
+        "title": "Source Id",
+        "type": "string"
+      },
+      "version": {
+        "maximum": 2147483647,
+        "minimum": 1,
+        "title": "Version",
+        "type": "integer"
+      },
+      "digest": {
+        "pattern": "^sha256:[a-f0-9]{64}$",
+        "title": "Digest",
+        "type": "string"
+      },
+      "items": {
+        "items": {
+          "$ref": "#/$defs/ProgramReference"
+        },
+        "maxItems": 12,
+        "title": "Items",
+        "type": "array"
+      },
+      "total": {
+        "title": "Total",
+        "type": "integer"
+      },
+      "page": {
+        "title": "Page",
+        "type": "integer"
+      },
+      "revision": {
+        "pattern": "^[0-9a-f]{64}$",
+        "title": "Revision",
+        "type": "string"
+      }
+    },
+    "required": [
+      "source_id",
+      "version",
+      "digest",
+      "items",
+      "total",
+      "page",
+      "revision"
+    ],
+    "title": "ProgramReferences",
+    "type": "object"
+  },
   "ResourceReceipt": {
     "additionalProperties": false,
     "properties": {

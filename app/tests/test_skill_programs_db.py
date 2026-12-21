@@ -182,6 +182,31 @@ async def test_live_read_rechecks_disable_without_regrant_or_code(db):
             status["available_skills"][0]["detail"]["program_status"][0]["status"]
             == "matched"
         )
+        route = (
+            f"/api/workbench/method-skill-center/sources/{pin.source_id}/1/references"
+        )
+        params = {"digest": pin.digest}
+        async with browser(db) as client:
+            response = await client.get(route, params=params)
+            assert response.status_code == 200, response.text
+            data = response.json()
+            assert data["total"] == 2
+            session, skill = data["items"]
+            assert session["kind"] == "session" and session["id"] == str(sid)
+            assert session["via_kind"] == "skill" and session["via_id"] == asset["id"]
+            assert skill["kind"] == "skill" and skill["id"] == asset["id"]
+            assert skill["defaults"] == ["chat", "work"]
+            assert (
+                "def reconcile" not in response.text and "SKILL.md" not in response.text
+            )
+            assert (
+                await client.get(route, params=params | {"page": 2})
+            ).status_code == 409
+            assert (
+                await client.get(route, params={"digest": "sha256:" + "0" * 64})
+            ).status_code == 404
+        async with browser(db, OTHER) as client:
+            assert (await client.get(route, params=params)).status_code == 404
         prepared = await svc.prepare(OWNER, sid)
         assert '"unmatched_program_dependencies": 0' in prepared["inputs"][0]["text"]
         token = prepared["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][

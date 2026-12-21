@@ -82,6 +82,7 @@ from app.domain.workbench.program_inbox import (
     OriginalReceipt,
 )
 from app.domain.workbench.program_inspection import InspectionRequest, ProgramInspection
+from app.domain.workbench.program_references import DraftReferences, ProgramReferences
 from app.domain.workbench.read_approvals import (
     ReadApproval,
     ReadWithdrawal,
@@ -198,6 +199,8 @@ MODELS = (
     ProgramReceipt,
     Recommendation,
     RecommendationReceipt,
+    DraftReferences,
+    ProgramReferences,
     ResourceReceipt,
     Asset,
     InstallationView,

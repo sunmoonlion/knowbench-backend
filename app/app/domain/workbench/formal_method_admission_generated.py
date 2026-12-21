@@ -152,6 +152,32 @@ class FormalMethodSource(ImplementationIdentity):
         )
 
 
+class ProgramDraftLink(Strict):
+    method_id: UUID
+    revision: int = Field(strict=True, ge=0)
+    title: str = Field(max_length=160)
+
+
+class ProgramDraftLinks(Strict):
+    """Only the author's current draft headings, scoped to one exact program."""
+
+    source_id: UUID
+    version: int = Field(strict=True, ge=1, le=2147483647)
+    digest: Digest
+    owner_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+    items: tuple[ProgramDraftLink, ...] = Field(max_length=12)
+    after: UUID | None
+
+    @model_validator(mode="after")
+    def ensure_order(self):
+        ids = [item.method_id for item in self.items]
+        if ids != sorted(set(ids)) or (
+            self.after is not None and (len(ids) != 12 or ids[-1] != self.after)
+        ):
+            raise ValueError("Invalid program draft page")
+        return self
+
+
 class FormalMethodDraft(Strict):
     definition: FormalMethodDefinition
     source: FormalMethodSource | None

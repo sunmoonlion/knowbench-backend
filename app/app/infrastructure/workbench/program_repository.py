@@ -25,6 +25,7 @@ from app.infrastructure.workbench.program_recommendations import (
     VALID_CONTENT,
     ProgramRecommendations,
 )
+from app.infrastructure.workbench.program_references import ProgramReferenceRepository
 from app.infrastructure.workbench.program_selections import ProgramSelections
 from app.infrastructure.workbench.program_trials import ProgramTrials
 
@@ -49,6 +50,7 @@ class ProgramRepositoryMixin(
     ProgramSelections,
     ProgramControls,
     ProgramRecommendations,
+    ProgramReferenceRepository,
     EnvironmentRestrictions,
 ):
     async def program_options(self, owner):

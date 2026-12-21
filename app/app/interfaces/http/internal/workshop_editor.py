@@ -34,7 +34,7 @@ async def author(
 ) -> str:
     response.headers["Cache-Control"] = "private, no-store"
     user = await exchanged_user(
-        session, authorization, x_owner_digest, get_settings().workshop_editor_client
+        session, authorization, x_owner_digest, get_settings().knowlab_user_audience
     )
     if not user:
         raise ForbiddenError()

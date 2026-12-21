@@ -1,0 +1,102 @@
+"""Reverse joins on owner-visible references, excluding code and session content."""
+
+import json
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.infrastructure.workbench.owner_visibility import hidden_session
+
+# Traverse only the current owner's frozen graph. UNION closes a cycle and
+# collapses duplicate paths through the same tool revision. Never expose
+# another author's method, a trial session or a disconnected installation.
+_REFERENCES = (
+    """
+    WITH RECURSIVE methods AS (
+        SELECT m.method_id AS id, m.version, m.digest,
+               m.document->'reference' AS ref,
+               m.document#>'{validation,dependencies}' AS dependencies,
+               m.document#>'{draft,source}' AS source,
+               m.document#>>'{draft,definition,procedure,kind}' AS kind,
+               left(m.document#>>'{draft,definition,capability_declaration,title}',160) AS title
+        FROM workbench_formal_methods m
+        WHERE m.owner_actor_id=:owner AND m.caller='knowlab'
+          AND m.document->'reference'=jsonb_build_object(
+              'method_id',m.method_id,'version',m.version,'digest',m.digest)
+    ), chain AS (
+        SELECT m.id,m.title,m.version,m.ref, 'tool'::text AS kind,
+               m.id AS tool_id,m.title AS tool_title,m.version AS tool_version
+        FROM methods m WHERE m.kind='direct' AND m.source @> CAST(:source AS jsonb)
+        UNION
+        SELECT e.id,e.title,e.version,e.ref,'expert',c.tool_id,c.tool_title,c.tool_version
+        FROM methods e JOIN chain c ON e.dependencies @> jsonb_build_array(c.ref)
+        WHERE e.kind='orchestration'
+    ), editions AS (
+        SELECT a.id,coalesce(nullif(a.detail->>'display_name',''),a.name) AS title,
+               a.detail->>'version' AS version,
+               i.current_id=a.id AND a.status='active' AS current_skill
+        FROM workbench_skill_versions v
+        JOIN workbench_skill_installations i ON i.id=v.installation_id
+        JOIN workbench_capability_assets a ON a.id=v.asset_id
+        JOIN workbench_capability_assets root ON root.id=i.id
+        WHERE a.owner_actor_id=:owner AND root.owner_actor_id=:owner
+          AND a.kind='skill' AND root.kind='skill'
+          AND a.status<>'disconnected' AND root.status<>'disconnected'
+          AND a.detail->'program_requirements' @> jsonb_build_array(CAST(:program AS jsonb))
+    ), linked AS (
+        SELECT DISTINCT id,title,version::text,kind,ref FROM chain
+        UNION ALL
+        SELECT id,title,version,'skill',NULL FROM editions
+    ), uses AS (
+        SELECT kind,id,title,version::text,
+               CASE WHEN kind='expert' THEN tool_id END AS via_id,
+               CASE WHEN kind='expert' THEN 'tool' END AS via_kind,
+               CASE WHEN kind='expert' THEN tool_title END AS via,
+               CASE WHEN kind='expert' THEN tool_version::text END AS via_version,
+               false AS current_skill,NULL::text AS session_kind,NULL::uuid AS project_id
+        FROM chain
+        UNION ALL
+        SELECT 'skill',id,title,version,NULL,NULL,NULL,NULL,current_skill,NULL,NULL FROM editions
+        UNION ALL
+        SELECT 'session',s.id,left(coalesce(s.title,''),160),NULL,
+            p.id,p.kind,p.title,p.version,false,s.kind,s.project_id
+        FROM workbench_capability_selections c
+        JOIN workbench_sessions s ON s.id=c.session_id
+        JOIN linked p ON
+            CASE WHEN p.kind='skill' THEN jsonb_exists(c.detail->'skills',p.id::text)
+            ELSE c.detail->'formal_methods' @> jsonb_build_array(p.ref) END
+        WHERE c.owner_actor_id=:owner AND s.owner_actor_id=:owner
+          AND s.archived_at IS NULL AND s.wheel='user' AND s.kind IN ('chat','work')
+          AND NOT """
+    + hidden_session("s")
+    + """
+          AND (s.project_id IS NULL OR EXISTS (
+            SELECT FROM workbench_projects project
+            WHERE project.id=s.project_id AND project.owner_actor_id=:owner
+              AND project.purpose<>'knowlab-test'))
+    )
+    SELECT * FROM uses ORDER BY kind,id,version,via_kind,via_id,via_version
+"""
+)
+
+
+class ProgramReferenceRepository:
+    session: AsyncSession
+
+    async def program_references(self, owner, target):
+        rows = await self.session.execute(
+            text(_REFERENCES),
+            {
+                "owner": owner,
+                "source": json.dumps(
+                    dict(
+                        kind="registered_script",
+                        source=str(target.source_id),
+                        version=str(target.version),
+                        digest=target.digest,
+                    )
+                ),
+                "program": target.model_dump_json(),
+            },
+        )
+        return rows.mappings().all()
