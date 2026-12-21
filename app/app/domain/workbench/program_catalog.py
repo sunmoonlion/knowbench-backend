@@ -25,7 +25,9 @@ def summary(row, *, expected: ConversationVersion | None = None) -> ProgramSumma
     status = row.state
     if status in {"deleting", "deleted"}:
         status = "deleted"
-    elif not row.verified:
+    elif not row.verified or (
+        status == "active" and contract.caller_limit == "runtime"
+    ):
         status = "unavailable"
     elif status == "active" and expected is not None and current != expected:
         status = "changed"

@@ -38,6 +38,9 @@ class Resource(Strict):
     account: str | None = None
     revision: int | None = None
     version: str | None = None
+    program_callers: Literal["codex", "runtime", "both", "varies"] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     version_count: int | None = Field(
         default=None, ge=1, exclude_if=lambda v: v is None
     )

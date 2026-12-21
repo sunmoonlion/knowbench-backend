@@ -572,7 +572,7 @@
       }
     },
     "additionalProperties": false,
-    "description": "One private version for the authoring picker. No code or launch command.",
+    "description": "One visible version for the authoring picker. No code or launch command.",
     "properties": {
       "source_id": {
         "format": "uuid",
@@ -594,6 +594,21 @@
         "pattern": "^sha256:[a-f0-9]{64}$",
         "title": "Contract Digest",
         "type": "string"
+      },
+      "caller_limit": {
+        "anyOf": [
+          {
+            "enum": [
+              "runtime",
+              "codex"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Caller Limit"
       },
       "name": {
         "maxLength": 200,
@@ -661,6 +676,7 @@
       "version",
       "digest",
       "contract_digest",
+      "caller_limit",
       "name",
       "purpose",
       "entry",

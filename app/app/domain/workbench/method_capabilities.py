@@ -119,9 +119,19 @@ class ProgramPin(Requirement):
     contract_digest: str = Field(pattern=r"^sha256:[a-f0-9]{64}$")
 
 
-class ProgramInterface(ProgramPin):
-    """One private version for the authoring picker. No code or launch command."""
+ProgramCaller = Literal["runtime", "codex"]
 
+
+def verify_program_caller(limit: ProgramCaller | None, *, extraction: bool):
+    """The author selects a recipe in the workshop. A version can narrow it."""
+    if limit is not None and limit != ("codex" if extraction else "runtime"):
+        raise ValueError("This program version does not support the selected caller")
+
+
+class ProgramInterface(ProgramPin):
+    """One visible version for the authoring picker. No code or launch command."""
+
+    caller_limit: ProgramCaller | None
     name: str = Field(min_length=1, max_length=200)
     purpose: str = Field(min_length=1, max_length=1000)
     entry: str = Field(min_length=1, max_length=200)

@@ -27,6 +27,7 @@ async def _terms(svc, owner, pin):
     contract = source.program_contract
     if (
         not contract
+        or contract.caller_limit == "runtime"
         or source.program_pin().model_dump()
         != choice.pin().model_dump(exclude={"control_revision"})
         or await svc.repo.program_epoch(owner, source) != choice.control_revision

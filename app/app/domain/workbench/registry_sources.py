@@ -9,7 +9,7 @@ from pydantic import Field, field_validator, model_validator
 
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.formal_method_generated import Digest, Strict
-from app.domain.workbench.method_capabilities import ProgramPin
+from app.domain.workbench.method_capabilities import ProgramCaller, ProgramPin
 from app.domain.workbench.script_contract_generated import (
     PinnedDependencies,
     ProgramEntrypoint,
@@ -45,6 +45,11 @@ class ProgramEnvironment(Strict):
 
 
 class ProgramContract(Strict):
+    # Unrestricted contracts bind both callers. A restriction is part of the
+    # immutable contract digest, never a preference on the program as a whole.
+    caller_limit: ProgramCaller | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     purpose: str = Field(min_length=1, max_length=1000)
     input_schema: dict[str, Any]
     output_schema: dict[str, Any]

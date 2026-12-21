@@ -15,6 +15,15 @@ from app.domain.workbench.resource_catalog import (
 from app.domain.workbench.skill_dependencies import SkillOperations
 
 
+def _callers(limits):
+    available = set(limits or ())
+    if not available:
+        return None
+    if len(available) > 1:
+        return "varies"
+    return available.pop() or "both"
+
+
 def _fold(text):
     return normalize("NFKC", text).strip().casefold()
 
@@ -90,6 +99,9 @@ def _item(row, reviewed: SkillOperations, enabled, locale):
         revision=row["revision"],
         version=version,
         version_count=detail.get("version_count") if kind == "program" else None,
+        program_callers=_callers(detail.get("caller_limits"))
+        if kind == "program"
+        else None,
         recommended_version=detail.get("recommended_version")
         if kind == "program"
         else None,
@@ -152,6 +164,11 @@ async def search(svc, owner: str, query: ResourceSearch) -> PersonalResourcePage
                     status="active",
                     revision=src.version,
                     version_count=len(group),
+                    program_callers=_callers(
+                        r.source.program_contract.caller_limit
+                        for r in group
+                        if r.source.program_contract
+                    ),
                     changed_at=first.registered_at,
                 )
             )

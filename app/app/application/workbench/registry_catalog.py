@@ -144,6 +144,7 @@ class SceneRegistry:
             if row.kind != "script" or contract is None:
                 raise CapabilityError("This version cannot be selected as a program")
             return ProgramInterface(
+                caller_limit=contract.caller_limit,
                 program_access=ScriptOperation.author_access(
                     self.methods.operations.script_tariff, contract
                 ),

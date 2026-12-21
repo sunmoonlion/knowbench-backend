@@ -13,6 +13,7 @@ from app.domain.workbench.capabilities import (
     digest,
 )
 from app.domain.workbench.errors import WorkbenchError
+from app.domain.workbench.formal_adapter import check_program_caller
 from app.domain.workbench.formal_execution import (
     FormalTaskSnapshot,
     dependency_for_step,
@@ -85,6 +86,7 @@ async def dispatch(svc, owner, call, intent, asset):
                 revision = await svc.formal_sources.registry.read_direct_source(
                     source_owner, source
                 )
+                check_program_caller(draft, revision)
                 files = []
                 if isinstance(snapshot, FormalTaskSnapshot) and snapshot.originals:
                     from app.application.workbench.program_inbox import inputs

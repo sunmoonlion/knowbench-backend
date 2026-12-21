@@ -1,6 +1,7 @@
 """Resolve the identity of a frozen direct implementation and its reviewed policy."""
 
 from app.domain.workbench.capabilities import CapabilityError, require_open_protocol
+from app.domain.workbench.method_capabilities import verify_program_caller
 from app.domain.workbench.tool_registry import (
     ToolRegistration,
     connection_registration,
@@ -79,6 +80,19 @@ def retained_registration(draft, tool):
     return registration
 
 
+def check_program_caller(draft, registration):
+    contract = registration.program_contract if registration else None
+    if contract is None:
+        raise CapabilityError("A registered program requires its pinned interface")
+    try:
+        verify_program_caller(
+            contract.caller_limit,
+            extraction=draft.definition.procedure.program_extraction is not None,
+        )
+    except ValueError as exc:
+        raise CapabilityError(str(exc)) from exc
+
+
 def live_registration(draft, asset):
     source = draft.source
     require_open_protocol(source.kind)
@@ -87,6 +101,7 @@ def live_registration(draft, asset):
 
         return registration(source, descriptor(asset["function"]))
     if source.kind == "registered_script" and asset["kind"] == source.kind:
+        check_program_caller(draft, asset.get("program"))
         return script_registration(draft)
     if source.kind == "skill_script" and asset["kind"] == "skill":
         # The licensed manifest and exact asset revision are verified by FormalMethods._source.

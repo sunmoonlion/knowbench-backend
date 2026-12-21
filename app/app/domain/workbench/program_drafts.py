@@ -8,6 +8,7 @@ from pydantic import AwareDatetime, Field, StrictBool, field_validator, model_va
 
 from app.domain.workbench.errors import WorkbenchError
 from app.domain.workbench.formal_method_generated import Digest, Strict
+from app.domain.workbench.method_capabilities import ProgramCaller
 from app.domain.workbench.program_controls import ProgramTarget
 from app.domain.workbench.registry_sources import (
     ProgramContract,
@@ -109,6 +110,9 @@ class DraftFunction(Strict):
 
 
 class ProgramFields(CandidateText):
+    caller_limit: ProgramCaller | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     # Launch choices are always made by the author, never inferred on save.
     launch: DraftFile | DraftCli | DraftFunction = Field(discriminator="kind")
     manual: list[EditableDetail] = Field(max_length=7)
@@ -157,6 +161,7 @@ class ProgramFields(CandidateText):
                     name=self.name,
                     content=self.content,
                     program_contract=dict(
+                        caller_limit=self.caller_limit,
                         purpose=self.purpose,
                         input_schema=json.loads(
                             self.input_schema, object_pairs_hook=_unique

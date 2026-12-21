@@ -11449,6 +11449,22 @@
             "title": "Content",
             "type": "string"
           },
+          "caller_limit": {
+            "anyOf": [
+              {
+                "enum": [
+                  "runtime",
+                  "codex"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Caller Limit"
+          },
           "launch": {
             "discriminator": {
               "mapping": {
@@ -11944,6 +11960,22 @@
       "ProgramContract": {
         "additionalProperties": false,
         "properties": {
+          "caller_limit": {
+            "anyOf": [
+              {
+                "enum": [
+                  "runtime",
+                  "codex"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Caller Limit"
+          },
           "purpose": {
             "maxLength": 1000,
             "minLength": 1,
@@ -12046,6 +12078,22 @@
             "maxLength": 262144,
             "title": "Content",
             "type": "string"
+          },
+          "caller_limit": {
+            "anyOf": [
+              {
+                "enum": [
+                  "runtime",
+                  "codex"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Caller Limit"
           },
           "launch": {
             "discriminator": {
@@ -12944,6 +12992,22 @@
       "ProgramContract": {
         "additionalProperties": false,
         "properties": {
+          "caller_limit": {
+            "anyOf": [
+              {
+                "enum": [
+                  "runtime",
+                  "codex"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Caller Limit"
+          },
           "purpose": {
             "maxLength": 1000,
             "minLength": 1,
@@ -22573,6 +22637,22 @@
       "ProgramContract": {
         "additionalProperties": false,
         "properties": {
+          "caller_limit": {
+            "anyOf": [
+              {
+                "enum": [
+                  "runtime",
+                  "codex"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Caller Limit"
+          },
           "purpose": {
             "maxLength": 1000,
             "minLength": 1,
@@ -25835,6 +25915,22 @@
       "ProgramContract": {
         "additionalProperties": false,
         "properties": {
+          "caller_limit": {
+            "anyOf": [
+              {
+                "enum": [
+                  "runtime",
+                  "codex"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Caller Limit"
+          },
           "purpose": {
             "maxLength": 1000,
             "minLength": 1,
@@ -29349,6 +29445,22 @@
       "ProgramContract": {
         "additionalProperties": false,
         "properties": {
+          "caller_limit": {
+            "anyOf": [
+              {
+                "enum": [
+                  "runtime",
+                  "codex"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Caller Limit"
+          },
           "purpose": {
             "maxLength": 1000,
             "minLength": 1,
@@ -32529,6 +32641,22 @@
       "ProgramContract": {
         "additionalProperties": false,
         "properties": {
+          "caller_limit": {
+            "anyOf": [
+              {
+                "enum": [
+                  "runtime",
+                  "codex"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Caller Limit"
+          },
           "purpose": {
             "maxLength": 1000,
             "minLength": 1,

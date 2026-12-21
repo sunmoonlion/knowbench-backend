@@ -180,6 +180,8 @@ class CapabilityRepositoryMixin(
                     greatest(registered_at,withdrawn_at,control_changed_at,erased_at,choice.decided_at),
                     jsonb_build_object('purpose', COALESCE(program_contract->>'purpose',''),
                       'version_count', count(*) OVER (PARTITION BY s.source_id),
+                      'caller_limits', array_agg(program_contract->>'caller_limit')
+                        FILTER (WHERE program_contract IS NOT NULL) OVER (PARTITION BY s.source_id),
                       'recommended_version', max(s.version) FILTER (WHERE """
                 + RECOMMENDED
                 + """)
