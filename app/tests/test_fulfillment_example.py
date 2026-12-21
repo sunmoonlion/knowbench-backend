@@ -154,6 +154,54 @@ worker = pytest.mark.skipif(
 )
 
 
+def multiple_entries():
+    source = program()
+    contract = source.program_contract
+    assert contract
+    path = contract.entrypoint.path
+    fields = contract.input_schema["properties"]
+    return SourceDraft.model_validate(
+        dict(
+            source.model_dump(),
+            program_contract={
+                **contract.model_dump(),
+                "alternatives": [
+                    dict(
+                        kind="cli",
+                        path=path,
+                        input_mode="file",
+                        file_option="--input",
+                        bindings={},
+                        result="json_stdout",
+                    ),
+                    dict(
+                        kind="function",
+                        path=path,
+                        name="fulfillment",
+                        bindings={field: field for field in fields},
+                        result_field=None,
+                    ),
+                ],
+            },
+        )
+    )
+
+
+@worker
+@pytest.mark.parametrize("key", ["script_file", "cli", "function:fulfillment"])
+async def test_same_release_never_accepts_results_from_another_entry(key):
+    source = multiple_entries()
+    assert source.program_contract
+    receipt = await run_script_image(
+        program_input(source, arguments(packs=True), entry_key=key)
+    )
+    assert program_outputs(receipt, source, entry_key=key) == expectation(packs=True)
+    for other in source.program_contract.entries():
+        if key != other:
+            with pytest.raises(ValueError, match="entrypoint"):
+                program_outputs(receipt, source, entry_key=other)
+
+
 @worker
 async def test_full_raw_exports_in_the_isolated_worker():
     source = program()

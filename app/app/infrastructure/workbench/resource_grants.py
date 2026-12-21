@@ -16,7 +16,8 @@ class ResourceGrantsRepository:
                     text("""
             SELECT source_id,version,kind,name,withdrawn_at,disabled_at,
                    registered_at,control_changed_at,
-                   program_contract #>> '{entrypoint,path}' AS program_entry
+                   program_contract->'entrypoint' AS program_entry,
+                   program_contract->'alternatives' AS alternatives
             FROM workbench_registry_sources WHERE owner_actor_id=:owner
         """),
                     {"owner": owner},

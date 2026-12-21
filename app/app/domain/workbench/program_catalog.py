@@ -19,8 +19,13 @@ def summary(row, *, expected: ConversationVersion | None = None) -> ProgramSumma
     contract = source.program_contract
     if contract is None:
         raise ValueError("No program interface for this version")
+    entries = contract.entries()
+    key = expected.entry_key if expected else None
+    valid = key in entries if contract.alternatives else key is None
     current = ConversationVersion(
-        **source.program_pin().model_dump(), control_revision=row.control_revision
+        **source.program_pin().model_dump(),
+        control_revision=row.control_revision,
+        entry_key=key,
     )
     status = row.state
     if status in {"deleting", "deleted"}:
@@ -29,13 +34,18 @@ def summary(row, *, expected: ConversationVersion | None = None) -> ProgramSumma
         status == "active" and contract.caller_limit == "runtime"
     ):
         status = "unavailable"
-    elif status == "active" and expected is not None and current != expected:
+    elif (
+        status == "active"
+        and expected is not None
+        and (not valid or current != expected)
+    ):
         status = "changed"
     return ProgramSummary(
         pin=expected or current,
         name=source.name,
         purpose=contract.purpose,
-        entry=contract.entrypoint.kind,
+        entry=entries[key].kind if key in entries else contract.entrypoint.kind,
+        entries=tuple(entries) if contract.alternatives else (),
         status=status,
     )
 

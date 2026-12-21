@@ -573,7 +573,9 @@ class FormalHostCalls:
             image = await pinned_image(
                 self.capabilities, owner, source_owner, asset["program"]
             )
-            admit_program_input(asset["program"], arguments, image)
+            admit_program_input(
+                asset["program"], arguments, image, entry_key=source.entry
+            )
             if originals:
                 intent["program_files"] = [o.program_file() for o in originals]
             if image:

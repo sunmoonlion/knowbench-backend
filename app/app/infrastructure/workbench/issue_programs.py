@@ -156,7 +156,11 @@ async def observe_program(db, actor, task_id, attempt_id, *, expected_status=Non
             details.get("result"),
             (image or program_baseline()).fingerprint(),
         )
-        entry = contract.entrypoint
+        entry = contract.resolve_entry(
+            details.get("entry_key")
+            if isinstance(source, RegisteredSource)
+            else source.entry
+        )
         expected = None if entry.kind == "script_file" else entry.fingerprint()
         if python and details["result"].get("invocation_fingerprint") != expected:
             result, python = "unverified", None

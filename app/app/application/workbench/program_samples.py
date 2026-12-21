@@ -17,6 +17,7 @@ def _summary(row: TrialReceipt | None):
     if row is None:
         return None
     return SampleEvidence(
+        entry_key=row.entry_key,
         trial_id=row.trial_id,
         created_at=row.created_at,
         state=row.state,

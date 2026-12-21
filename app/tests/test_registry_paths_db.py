@@ -404,7 +404,7 @@ async def test_registry_scenes_share_versions_but_not_grants(db):
         )
         get_interface = methods.registry.program_interface
         program = await get_interface(
-            "author", direct["source_id"], 1, direct["digest"]
+            "author", direct["source_id"], 1, direct["digest"], item["entry"]
         )
         assert program.program_access is None
         assert program.entry == item["entry"]
@@ -418,7 +418,9 @@ async def test_registry_scenes_share_versions_but_not_grants(db):
             ("author", 1, "sha256:" + "b" * 64),
         ):
             with pytest.raises(NotFound):
-                await get_interface(subject, direct["source_id"], version, expected)
+                await get_interface(
+                    subject, direct["source_id"], version, expected, item["entry"]
+                )
 
         def refs(rows):
             return [methods.registry.reference(r) for r in rows]

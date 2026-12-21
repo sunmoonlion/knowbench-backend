@@ -13,6 +13,7 @@ from app.domain.workbench.errors import (
     StaleStateVersion,
     WorkbenchError,
 )
+from app.domain.workbench.method_capabilities import program_entry_key
 from app.domain.workbench.resource_grants import Grant, GrantGap, GrantPath, Grants
 from app.domain.workbench.skill_dependencies import SkillOperations
 from app.domain.workbench.skill_execution import script_tool
@@ -92,9 +93,20 @@ async def _qualifications(svc, owner, subject, now, assets) -> AsyncIterator[Gra
     for row in await svc.repo.grant_registrations(owner):
         key = row["source_id"]
         v = str(row["version"])
+        entries = [row["name"]]
+        if row["kind"] == "script":
+            primary = row["program_entry"]
+            more = row["alternatives"] or ()
+            entries = (
+                [
+                    program_entry_key(launch, multiple=bool(more))
+                    for launch in (primary, *more)
+                ]
+                if primary
+                else [None]
+            )
         path = GrantPath(
             name=row["name"],
-            entry=row["program_entry"] if row["kind"] == "script" else row["name"],
             asset_id=key,
             version=v,
             effect=row["kind"],
@@ -113,7 +125,7 @@ async def _qualifications(svc, owner, subject, now, assets) -> AsyncIterator[Gra
             reference=str(key),
             revision=v,
             decided_at=row["registered_at"],
-            paths=[path],
+            paths=[path.model_copy(update={"entry": entry}) for entry in entries],
         )
     licenses = svc.formal_sources.source_licenses
     issued = licenses.issued_to(subject)

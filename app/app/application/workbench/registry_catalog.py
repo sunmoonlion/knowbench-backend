@@ -5,6 +5,7 @@ from app.domain.workbench.capabilities import (
     CapabilityError,
     require_open_protocol,
 )
+from app.domain.workbench.errors import NotFound
 from app.domain.workbench.formal_method_admission_generated import (
     FormalMethodSource,
     FrozenFormalMethod,
@@ -29,11 +30,17 @@ class SceneRegistry:
         return self.methods.market
 
     @staticmethod
-    def direct_source(revision: RegisteredSource, *, basis="owner"):
+    def direct_source(
+        revision: RegisteredSource, *, basis="owner", entry_key: str | None = None
+    ):
         if revision.kind == "script":
             if revision.program_contract is None:
                 raise CapabilityError("Registered program lacks a pinned contract")
-            entry = revision.program_contract.entrypoint.path
+            try:
+                launch = revision.program_contract.resolve_entry(entry_key)
+            except ValueError as exc:
+                raise CapabilityError("Unavailable program entry") from exc
+            entry = entry_key or launch.path
         else:
             entry = revision.name
         return FormalMethodSource(
@@ -48,7 +55,7 @@ class SceneRegistry:
         )
 
     def _require_matching_source(self, source, revision):
-        if self.direct_source(revision) != source:
+        if self.direct_source(revision, entry_key=source.entry) != source:
             raise CapabilityError(
                 "Direct implementation differs from its registered revision"
             )
@@ -122,7 +129,9 @@ class SceneRegistry:
             owner = await self.methods._owner(subject)
             return await program_samples.review(self.repo, owner, query)
 
-    async def program_interface(self, subject, source_id, version, source_digest):
+    async def program_interface(
+        self, subject, source_id, version, source_digest, entry_key: str
+    ):
         async with self.repo.transaction():
             owner = await self.methods._owner(subject)
             edition = await platform_programs.resolve(
@@ -142,7 +151,13 @@ class SceneRegistry:
             )
             contract = row.program_contract
             if row.kind != "script" or contract is None:
-                raise CapabilityError("This version cannot be selected as a program")
+                raise NotFound("Unavailable program entry")
+            if edition and edition.license.source.entry != entry_key:
+                raise NotFound("Unavailable program entry")
+            try:
+                entry = contract.resolve_entry(entry_key)
+            except ValueError as exc:
+                raise NotFound("Unavailable program entry") from exc
             return ProgramInterface(
                 caller_limit=contract.caller_limit,
                 program_access=ScriptOperation.author_access(
@@ -151,8 +166,8 @@ class SceneRegistry:
                 **row.program_pin().model_dump(),
                 name=row.name,
                 purpose=contract.purpose,
-                entry=contract.entrypoint.path,
-                kind=contract.entrypoint.kind,
+                entry=entry_key,
+                kind=entry.kind,
                 python=contract.environment.version,
                 dependencies=tuple(contract.environment.dependencies),
                 input_schema=contract.input_schema,
@@ -198,6 +213,7 @@ class SceneRegistry:
                     ),
                     row["recommended"],
                     "owner",
+                    None,
                 )
                 for row in await self.repo.program_options(owner)
             ]
@@ -205,17 +221,29 @@ class SceneRegistry:
                 await platform_programs.published(self.methods, subject)
             ).values():
                 if edition.license.program and edition.license.program.reference:
-                    programs.append((edition.source, False, edition.license.basis))
-            for revision, recommended, basis in programs:
-                source = self.direct_source(revision, basis=basis)
-                if revision.program_contract:
+                    programs.append(
+                        (
+                            edition.source,
+                            False,
+                            edition.license.basis,
+                            edition.license.source.entry,
+                        )
+                    )
+            for revision, recommended, basis, licensed_entry in programs:
+                contract = revision.program_contract
+                if not contract:
+                    continue
+                for key in contract.entries():
+                    if licensed_entry is not None and key != licensed_entry:
+                        continue
+                    source = self.direct_source(revision, basis=basis, entry_key=key)
                     captions[len(candidates)] = {
                         "title": revision.name[:100],
-                        "purpose": revision.program_contract.purpose[:280],
+                        "purpose": contract.purpose[:280],
                         "recommended": recommended,
                         "category": "",
                     }
-                candidates.append(source)
+                    candidates.append(source)
             licenses = self.methods.source_licenses.incubation_functions(
                 subject, now=now
             )
@@ -478,7 +506,6 @@ class SceneRegistry:
         return result
 
     async def planning_definition(self, owner, reference, *, experts_only=False):
-        from app.domain.workbench.errors import NotFound
 
         result = await self.planning_definitions(
             owner, [reference], experts_only=experts_only

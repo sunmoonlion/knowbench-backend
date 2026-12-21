@@ -123,6 +123,9 @@ async def _check_trial(
         not receipt
         or receipt.state != "succeeded"
         or receipt.comparison != "matched"
+        or adoption.entry not in program.program_contract.entries()
+        or receipt.entry_key
+        != (adoption.entry if program.program_contract.alternatives else None)
         or not receipt.received_inputs
     ):
         raise StaleStateVersion(

@@ -128,13 +128,23 @@ def verify_program_caller(limit: ProgramCaller | None, *, extraction: bool):
         raise ValueError("This program version does not support the selected caller")
 
 
-class ProgramInterface(ProgramPin):
+def program_entry_key(entry: dict, *, multiple: bool) -> str:
+    """The file identifies a single entry. Multiple launch modes need distinct keys."""
+    if not multiple:
+        return entry["path"]
+    return "function:" + entry["name"] if entry["kind"] == "function" else entry["kind"]
+
+
+class ProgramSelection(ProgramPin):
+    entry: str = Field(min_length=1, max_length=200)
+
+
+class ProgramInterface(ProgramSelection):
     """One visible version for the authoring picker. No code or launch command."""
 
     caller_limit: ProgramCaller | None
     name: str = Field(min_length=1, max_length=200)
     purpose: str = Field(min_length=1, max_length=1000)
-    entry: str = Field(min_length=1, max_length=200)
     kind: Literal["script_file", "cli", "function"]
     python: str = Field(min_length=1, max_length=32)
     dependencies: tuple[str, ...]
@@ -178,6 +188,11 @@ class SampleQuery(Requirement):
 
 
 class SampleEvidence(Requirement):
+    entry_key: str | None = Field(
+        default=None,
+        pattern=r"^(?:script_file|cli|function:[A-Za-z][A-Za-z0-9_]{0,99})$",
+        exclude_if=lambda v: v is None,
+    )
     trial_id: UUID
     created_at: AwareDatetime
     state: TrialState

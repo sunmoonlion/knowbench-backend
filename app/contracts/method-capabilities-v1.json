@@ -595,6 +595,12 @@
         "title": "Contract Digest",
         "type": "string"
       },
+      "entry": {
+        "maxLength": 200,
+        "minLength": 1,
+        "title": "Entry",
+        "type": "string"
+      },
       "caller_limit": {
         "anyOf": [
           {
@@ -620,12 +626,6 @@
         "maxLength": 1000,
         "minLength": 1,
         "title": "Purpose",
-        "type": "string"
-      },
-      "entry": {
-        "maxLength": 200,
-        "minLength": 1,
-        "title": "Entry",
         "type": "string"
       },
       "kind": {
@@ -676,10 +676,10 @@
       "version",
       "digest",
       "contract_digest",
+      "entry",
       "caller_limit",
       "name",
       "purpose",
-      "entry",
       "kind",
       "python",
       "dependencies",
@@ -695,6 +695,19 @@
       "SampleEvidence": {
         "additionalProperties": false,
         "properties": {
+          "entry_key": {
+            "anyOf": [
+              {
+                "pattern": "^(?:script_file|cli|function:[A-Za-z][A-Za-z0-9_]{0,99})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Entry Key"
+          },
           "trial_id": {
             "format": "uuid",
             "title": "Trial Id",

@@ -453,11 +453,12 @@ async def formal_program_interface(
     version: Annotated[int, Path(ge=1, le=2147483647)],
     digest: Annotated[str, Query(pattern=r"^sha256:[a-f0-9]{64}$")],
     svc: FormalService,
+    entry: Annotated[str, Query(min_length=1, max_length=200)],
 ):
-    """KnowLab tool editor rechecks the author's exact version on select and save."""
+    """KnowLab tool editor rechecks the selected version and entry on select and save."""
     try:
         program = await svc.registry.program_interface(
-            subject, source_id, version, digest
+            subject, source_id, version, digest, entry
         )
         return _out(program.model_dump(mode="json"))
     except WorkbenchError as exc:

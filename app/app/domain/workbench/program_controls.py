@@ -42,6 +42,12 @@ RESULT: dict[Action | Intervention, State] = {
 
 
 class PlatformAccess(Strict):
+    entry_key: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=200,
+        exclude_if=lambda value: value is None,
+    )
     reference: bool
     trial: bool
     expires_at: AwareDatetime

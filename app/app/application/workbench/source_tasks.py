@@ -54,7 +54,7 @@ async def resolve(repo, owner, ref):
     return await repo.source_metadata(owner, ref.source_id, ref.version, ref.digest)
 
 
-async def _trial_program(svc, owner, ref, *, workdraft=None):
+async def _trial_program(svc, owner, ref, *, entry_key, workdraft=None):
     repo = svc.repo
     if isinstance(ref, DraftTarget):
         source, program, epoch = await candidate(
@@ -79,6 +79,12 @@ async def _trial_program(svc, owner, ref, *, workdraft=None):
     )
     if edition:
         source = edition.source
+        if (
+            source.program_contract
+            and source.program_contract.alternatives
+            and entry_key != edition.license.source.entry
+        ):
+            raise TrialUnavailable("The entry is not available under this license")
         if (
             not source.program_contract
             or not source.program_contract.environment.is_baseline()
@@ -126,11 +132,13 @@ async def _plan(svc, owner, body, *, workdraft=None):
 
     repo = svc.repo
     source, epoch, image, _, license_basis = await _trial_program(
-        svc, owner, body, workdraft=workdraft
+        svc, owner, body, entry_key=body.entry_key, workdraft=workdraft
     )
+    if body.entry_key is not None and not source.program_contract.alternatives:
+        raise InvalidTrialInput("A single-entry trial is pinned by its version")
     quote = script_quote(svc)
     try:
-        admit_program_input(source, body.arguments, image)
+        admit_program_input(source, body.arguments, image, entry_key=body.entry_key)
     except CapabilityError as exc:
         raise InvalidTrialInput("Sample does not satisfy the input contract") from exc
     if body.expected is not None:
@@ -159,6 +167,7 @@ async def _plan(svc, owner, body, *, workdraft=None):
             definition.definition_id,
             definition.version,
             source.model_dump(mode="json"),
+            *([{"entry_key": body.entry_key}] if body.entry_key else []),
             *([license_basis] if license_basis else []),
             epoch,
             image.model_dump(mode="json") if image else None,
@@ -169,6 +178,7 @@ async def _plan(svc, owner, body, *, workdraft=None):
         ]
     )
     offer = TrialOffer(
+        entry_key=body.entry_key,
         originals=originals,
         trial_id=body.trial_id,
         basis=basis,
@@ -216,6 +226,7 @@ async def submit(svc, owner, body: TrialApproval | DraftApproval, *, workdraft=N
             if (
                 not original.trial
                 or original.trial.basis != body.basis
+                or original.entry_key != body.entry_key
                 or [o.reference() for o in original.trial.originals]
                 != _original_refs(body)
                 or trial_target(original.source) != trial_target(body)
@@ -260,6 +271,7 @@ async def submit(svc, owner, body: TrialApproval | DraftApproval, *, workdraft=N
             quote=quote,
             trial=TrialScope(
                 platform_basis=license_basis,
+                entry_key=body.entry_key,
                 originals=offer.originals,
                 trial_id=body.trial_id,
                 sandbox=sandbox["id"],
@@ -348,7 +360,7 @@ async def _active_program(svc, owner, task, *, collecting=False):
         else None
     )
     source, epoch, image, program, license_basis = await _trial_program(
-        svc, owner, snap.source, workdraft=scope
+        svc, owner, snap.source, entry_key=snap.entry_key, workdraft=scope
     )
     if license_basis != snap.trial.platform_basis:
         raise CapabilityError("Program license changed after approval")
@@ -398,7 +410,9 @@ async def finish_script(repo, task, attempt, call):
                 from app.domain.workbench.script_io import program_input_receipt
 
                 program_input_receipt(result, snap.arguments, snap.trial.originals)
-            outputs = program_outputs(result, snap.source, snap.program_image)
+            outputs = program_outputs(
+                result, snap.source, snap.program_image, entry_key=snap.entry_key
+            )
         except (WorkbenchError, ValueError, JsonSchemaValidationError):
             outputs = None
     artifacts = []
@@ -577,7 +591,11 @@ async def dispatch_script(svc, owner, peek):
                 else []
             )
             payload = program_input(
-                revision, snap.arguments, snap.program_image, originals=originals
+                revision,
+                snap.arguments,
+                snap.program_image,
+                originals=originals,
+                entry_key=snap.entry_key,
             )
         prepared = True
         await svc.script_executor.prepare(owner, cid, payload)

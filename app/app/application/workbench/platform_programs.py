@@ -20,9 +20,19 @@ class Edition:
     def listing(self):
         rights = self.license.program
         assert rights
+        info = self.source.model_dump()
+        contract = self.source.program_contract
+        assert contract
+        key = None
+        if contract.alternatives:
+            key = self.license.source.entry
+            info["program_contract"] = contract.model_copy(
+                update={"entrypoint": contract.resolve_entry(key), "alternatives": ()}
+            )
         return ProgramListing(
-            **self.source.model_dump(),
+            **info,
             access=PlatformAccess(
+                entry_key=key,
                 reference=rights.reference,
                 trial=rights.trial,
                 expires_at=self.license.expires_at,
@@ -69,7 +79,7 @@ async def published(methods, subject, *, source_id=None, version=None, lock=Fals
         )
         if (
             not source.program_contract
-            or source.program_contract.entrypoint.path != record.source.entry
+            or record.source.entry not in source.program_contract.entries()
             or source.release_digest() != row["platform_release"]
             or not record.active(methods.now())
         ):

@@ -20,7 +20,11 @@ from app.domain.workbench.formal_execution import (
     execution_steps,
     host_snapshot,
 )
-from app.domain.workbench.program_execution import program_input, program_outputs
+from app.domain.workbench.program_execution import (
+    ProgramJob,
+    program_input,
+    program_outputs,
+)
 from app.domain.workbench.script_contract_generated import ProgramImage, ScriptCapture
 from app.domain.workbench.script_io import (
     OutputError,
@@ -95,7 +99,11 @@ async def dispatch(svc, owner, call, intent, asset):
                     program_trace(snapshot, intent)
                     files = await inputs(svc, owner, task["id"], snapshot.originals)
                 payload = program_input(
-                    revision, intent["arguments"], _image(intent), originals=files
+                    revision,
+                    intent["arguments"],
+                    _image(intent),
+                    originals=files,
+                    entry_key=source.entry,
                 )
             else:
                 resources = await repo.skill_package_files(source_owner, asset["id"])
@@ -179,6 +187,7 @@ async def _program_job(repo, call):
         if not snap.matches_script_call(task, call):
             raise CapabilityError("Program receipt is outside the approved trial")
         revision = snap.source
+        entry_key = snap.entry_key
         arguments = snap.arguments
         originals = snap.trial.originals if snap.trial else ()
     else:
@@ -186,6 +195,7 @@ async def _program_job(repo, call):
         if not registered or registered.get("kind") != "registered_script":
             return
         arguments = intent["arguments"]
+        entry_key = registered["entry"]
         source_owner = intent.get("registered_source_owner")
         if intent.get("program_files"):
             from app.domain.workbench.formal_execution import snapshot_for_task
@@ -215,7 +225,13 @@ async def _program_job(repo, call):
             int(registered["version"]),
             registered["digest"],
         )
-    return revision, arguments, originals, _image(intent)
+    return ProgramJob(
+        source=revision,
+        arguments=arguments,
+        originals=originals,
+        image=_image(intent),
+        entry_key=entry_key,
+    )
 
 
 def _failed_delivery(reason: ProgramFailure, result: dict):
@@ -289,10 +305,11 @@ async def _collect(svc, call):
         try:
             job = await _program_job(svc.repo, call)
             if job and authorized:
-                revision, arguments, originals, image = job
                 received = finished or {}
-                program_input_receipt(received, arguments, originals)
-                program_outputs(received, revision, image)
+                program_input_receipt(received, job.arguments, job.originals)
+                program_outputs(
+                    received, job.source, job.image, entry_key=job.entry_key
+                )
         except OutputError as exc:
             contract_error = exc.reason
         except (WorkbenchError, ValueError, JsonSchemaValidationError):

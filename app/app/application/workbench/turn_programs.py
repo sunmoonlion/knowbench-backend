@@ -28,11 +28,16 @@ async def _terms(svc, owner, pin):
     if (
         not contract
         or contract.caller_limit == "runtime"
+        or bool(contract.alternatives) != (choice.entry_key is not None)
         or source.program_pin().model_dump()
-        != choice.pin().model_dump(exclude={"control_revision"})
+        != choice.pin().model_dump(exclude={"control_revision", "entry_key"})
         or await svc.repo.program_epoch(owner, source) != choice.control_revision
     ):
         raise CapabilityError("Check the selected program and its version again")
+    try:
+        contract.resolve_entry(choice.entry_key)
+    except ValueError as exc:
+        raise CapabilityError("The selected program entry is unavailable") from exc
     image = await pinned_image(svc, owner, owner, source)
     quote = script_quote(svc)
     if Decimal(quote["maximum"]) <= 0:
@@ -111,7 +116,7 @@ async def _snapshot(
     spec, source, image, quote = await _terms(svc, owner, pin)
     if digest(spec) != digest(runtime.get("tools", {}).get(key)):
         raise Forbidden("The selected program or its execution terms changed")
-    admit_program_input(source, arguments, image)
+    admit_program_input(source, arguments, image, entry_key=pin.get("entry_key"))
     return SourceTask(
         owner=owner,
         session_id=session["id"],
@@ -333,5 +338,7 @@ async def result(svc, selected, call):
     output = None
     if status == "succeeded":
         snap = await check(svc, selected["owner_actor_id"], call, accepted=True)
-        output = program_outputs(detail["result"], snap.source, snap.program_image)
+        output = program_outputs(
+            detail["result"], snap.source, snap.program_image, entry_key=snap.entry_key
+        )
     return {"call_id": call["id"], "status": status, "result": output}

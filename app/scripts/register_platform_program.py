@@ -73,7 +73,7 @@ def main():
         json.dumps(
             dict(
                 **source.program_pin().model_dump(mode="json"),
-                entry=manifest.draft.program_contract.entrypoint.path,
+                entries=list(manifest.draft.program_contract.entries()),
                 release=stamp,
                 state=state,
             )

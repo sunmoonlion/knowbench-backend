@@ -17,6 +17,7 @@ from app.domain.workbench.errors import (
     WorkbenchError,
 )
 from app.domain.workbench.link_operations import PickOriginal
+from app.domain.workbench.program_execution import ProgramJob
 from app.domain.workbench.program_inbox import (
     AvailableOriginals,
     OriginalPin,
@@ -316,21 +317,22 @@ async def history(repo, owner, task_id, pins):
     return result
 
 
-async def settle_originals(repo, owner, task_id, job, result):
+async def settle_originals(repo, owner, task_id, job: ProgramJob | None, result):
     """Clear once. Only attest exact rows from the pinned job, even on partial delivery."""
     from app.domain.workbench.program_execution import validate_program_environment
     from app.domain.workbench.script_contract_generated import ScriptResult
 
     received = []
     if result and job:
-        revision, _, originals, image = job
         try:
-            validate_program_environment(result, revision, image)
+            validate_program_environment(result, job.source, job.image)
             actual = ScriptResult.model_validate(result).received_inputs
         except ValueError:
             pass
         else:
-            received = [o.target.call_id for o in originals if o.expected() in actual]
+            received = [
+                o.target.call_id for o in job.originals if o.expected() in actual
+            ]
     await repo.release_trial_originals(owner, task_id, received)
 
 

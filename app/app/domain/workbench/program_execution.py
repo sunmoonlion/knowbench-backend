@@ -2,6 +2,8 @@
 
 import base64
 import json
+from collections.abc import Sequence
+from dataclasses import dataclass
 
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 from pydantic import ValidationError
@@ -9,6 +11,7 @@ from pydantic import ValidationError
 from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.environment_checks import satisfies
 from app.domain.workbench.program_drafts import ProgramSource
+from app.domain.workbench.program_inbox import OriginalPin
 from app.domain.workbench.registry_sources import (
     ProgramEnvironment,
     SourceDraft,
@@ -29,6 +32,17 @@ from app.domain.workbench.script_io import (
 from app.domain.workbench.tool_schema import schema_validator
 
 
+@dataclass(frozen=True, slots=True)
+class ProgramJob:
+    """Execution evidence shared by result checks and original file accounting."""
+
+    source: ProgramSource
+    arguments: dict
+    originals: Sequence[OriginalPin]
+    image: ProgramImage | None
+    entry_key: str | None
+
+
 def program_environment(environment: ProgramEnvironment, image: ProgramImage | None):
     if image is None and environment.is_baseline():
         return ScriptEnvironment.model_validate(environment.model_dump())
@@ -38,14 +52,18 @@ def program_environment(environment: ProgramEnvironment, image: ProgramImage | N
 
 
 def validate_program_input(
-    source: ProgramSource | SourceDraft, arguments: dict, image=None
+    source: ProgramSource | SourceDraft,
+    arguments: dict,
+    image=None,
+    *,
+    entry_key: str | None = None,
 ):
     contract = source.program_contract
     if source.kind != "script" or contract is None:
         raise ValueError("Program contract is unavailable")
     environment = program_environment(contract.environment, image)
     schema_validator(contract.input_schema, program=True).validate(arguments)
-    entry = contract.entrypoint
+    entry = contract.resolve_entry(entry_key)
     if entry.kind == "cli":
         if entry.input_mode == "stdin" and len(argument_bytes(arguments)) > 32000:
             raise ValueError("Program input exceeds the stdin limit")
@@ -58,15 +76,19 @@ def validate_program_input(
                 )
                 if "\x00" in text or len(entry.bindings[field]) + 1 + len(text) > 2000:
                     raise ValueError("Invalid CLI argument")
-    return contract, environment
+    return entry, environment
 
 
 def admit_program_input(
-    source: ProgramSource | SourceDraft, arguments: dict, image=None
+    source: ProgramSource | SourceDraft,
+    arguments: dict,
+    image=None,
+    *,
+    entry_key: str | None = None,
 ):
     """Use the same admission check for trial and method before reserving a job."""
     try:
-        validate_program_input(source, arguments, image)
+        validate_program_input(source, arguments, image, entry_key=entry_key)
     except (ValueError, JsonSchemaValidationError) as exc:
         raise CapabilityError(
             "Program arguments do not satisfy the fixed input contract"
@@ -74,10 +96,17 @@ def admit_program_input(
 
 
 def program_input(
-    revision: SourceRevision | SourceDraft, arguments: dict, image=None, *, originals=()
+    revision: SourceRevision | SourceDraft,
+    arguments: dict,
+    image=None,
+    *,
+    originals=(),
+    entry_key: str | None = None,
 ) -> dict:
-    contract, environment = validate_program_input(revision, arguments, image)
-    entry = contract.entrypoint.path
+    launch, environment = validate_program_input(
+        revision, arguments, image, entry_key=entry_key
+    )
+    entry = launch.path
     # The provider contract verifies the attached bytes against the original
     # content digest, never against a digest supplied by the caller.
     checksum = (
@@ -88,9 +117,7 @@ def program_input(
     return ScriptExecution.model_validate(
         {
             "path": entry,
-            "invocation": None
-            if contract.entrypoint.kind == "script_file"
-            else contract.entrypoint,
+            "invocation": None if launch.kind == "script_file" else launch,
             "environment": environment.model_dump(mode="json"),
             "files": [
                 {
@@ -130,7 +157,12 @@ def validate_program_environment(
 
 
 def program_outputs(
-    receipt: dict, source: ProgramSource | SourceDraft, image=None, *, archived=False
+    receipt: dict,
+    source: ProgramSource | SourceDraft,
+    image=None,
+    *,
+    archived=False,
+    entry_key: str | None = None,
 ) -> dict:
     """Validate the same evidence before publishing a call and delivering its output."""
     if source.program_contract is None:
@@ -142,7 +174,10 @@ def program_outputs(
             "environment",
             "Execution receipt does not match the pinned program environment",
         ) from exc
-    entry = source.program_contract.entrypoint
+    try:
+        entry = source.program_contract.resolve_entry(entry_key)
+    except ValueError as exc:
+        raise OutputError("entry", "Unrecognized program entrypoint") from exc
     expected = None if entry.kind == "script_file" else entry.fingerprint()
     if receipt.get("invocation_fingerprint") != expected:
         raise OutputError(

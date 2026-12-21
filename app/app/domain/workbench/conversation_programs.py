@@ -9,6 +9,12 @@ from app.domain.workbench.method_capabilities import ProgramPin, Requirement
 
 
 class ConversationVersion(ProgramPin):
+    entry_key: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=200,
+        exclude_if=lambda value: value is None,
+    )
     control_revision: int = Field(strict=True, ge=0)
 
 
@@ -51,6 +57,9 @@ class ProgramDefaultReceipt(Requirement):
 
 
 class ProgramSummary(Requirement):
+    entries: tuple[str, ...] = Field(
+        default=(), max_length=16, exclude_if=lambda rows: not rows
+    )
     pin: ConversationVersion
     name: str
     purpose: str

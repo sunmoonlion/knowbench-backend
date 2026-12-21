@@ -2,6 +2,7 @@
 用途：核对批次截止日的签收、在途与退货，依承诺日分配可用库存，列出缺货、逾期和待核原件。
 """
 
+import argparse
 import csv
 import io
 import json
@@ -315,10 +316,26 @@ def read_tables(folder, params):
     return {name: path.read_bytes().decode("utf-8") for name, path in files.items()}
 
 
-def main():
+def fulfillment(*, batch, as_of, source_mode, stock_format, tables=None):
+    params = dict(
+        batch=batch, as_of=as_of, source_mode=source_mode, stock_format=stock_format
+    )
+    if tables is not None:
+        params["tables"] = tables
     folder = Path(os.environ["SUNMOON_INPUT_DIR"])
-    params = json.loads((folder / "arguments.json").read_text(encoding="utf-8"))
-    result = reconcile(params, read_tables(folder, params))
+    return reconcile(params, read_tables(folder, params))
+
+
+def main():
+    source = Path(os.environ["SUNMOON_INPUT_DIR"]) / "arguments.json"
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("--input", type=Path)
+    requested = parser.parse_args().input
+    require(requested is None or requested == source, "输入必须是本次交接的参数文件")
+    result = fulfillment(**json.loads(source.read_text(encoding="utf-8")))
+    if requested is not None:
+        print(json.dumps(result, ensure_ascii=False))
+        return
     Path(os.environ["SUNMOON_OUTPUT_DIR"], "result.json").write_text(
         json.dumps(result, ensure_ascii=False), encoding="utf-8"
     )

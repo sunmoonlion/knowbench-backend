@@ -27,7 +27,8 @@ _USAGE = """WITH source_rows AS (
     WHERE e.event_type='capability/skill_read'
     UNION ALL
     SELECT t.id,t.session_id,t.id,NULL,t.created_at,t.updated_at,
-           jsonb_build_object('source',t.pack_snapshot->'source'),'registered',NULL,
+           jsonb_build_object('source',t.pack_snapshot->'source',
+               'entry_key',t.pack_snapshot#>>'{{trial,entry_key}}'),'registered',NULL,
            t.state,NULL,NULL,NULL,NULL,NULL,NULL
     FROM workbench_tasks t
     WHERE t.pack_source IN ('registry-source','program-trial') AND t.owner_actor_id=:owner
@@ -105,7 +106,12 @@ _USAGE = """WITH source_rows AS (
            COALESCE(d->>'version',CASE WHEN reg.source_id IS NOT NULL OR origin='platform' OR execution='formal_function'
              THEN src->>'version' END,CASE WHEN x.kind='skill' THEN x.detail->>'version'
                   WHEN x.kind='connection' THEN d->>'revision' END, reference->>'version') AS version,
-           CASE WHEN scene='trial' AND src ? 'draft_id' THEN 'draft_trial'
+           CASE WHEN (reg.source_id IS NOT NULL OR (scene='trial' AND src ? 'draft_id'))
+                     AND src->>'kind'='script' AND src->'program_contract' ? 'alternatives'
+                     AND d->>'entry_key' IS NOT NULL THEN d->>'entry_key'
+                WHEN reg.source_id IS NOT NULL AND reg.program_contract ? 'alternatives'
+                     AND src->>'kind'='registered_script' THEN src->>'entry'
+                WHEN scene='trial' AND src ? 'draft_id' THEN 'draft_trial'
                 WHEN origin='skill' THEN 'skill_read' WHEN reg.source_id IS NOT NULL THEN reg.name
                 WHEN (asset_key IS NOT NULL AND x.id IS NULL) OR src->>'kind' IN ('registered_script','registered_instruction')
                  THEN 'method'

@@ -14,7 +14,7 @@ from test_formal_execution_db import approve, settle, status
 from test_formal_method_admission_db import setup as admission_setup
 from test_formal_method_admission_db import validation_request
 from test_formal_script_execution_db import TARIFF, collect_script, script_setup
-from test_fulfillment_example import document, expectation, program
+from test_fulfillment_example import document, expectation, multiple_entries, program
 from test_program_contracts import DATE_DIFFERENCE_PROGRAM, date_difference_contract
 from test_program_inbox_db import file_operations, listings
 from test_trial_originals_db import BATCH, PACKS
@@ -39,6 +39,9 @@ from app.infrastructure.workbench.skill_executor import SkillExecutor
 def example(name):
     if name == "fulfillment":
         return program(), arguments(), document("expected"), "as_of"
+    if name in ("cli", "function:fulfillment"):
+        return multiple_entries(), arguments(), document("expected"), "as_of"
+    assert name == "dates"
     return (
         SourceDraft(
             kind="script",
@@ -359,6 +362,7 @@ async def exercise(db, req, conductor, factory, values, runner=None):
         )
     assert req.draft.source
     assert subject["registered_source"]["digest"] == req.draft.source.digest
+    assert subject["registered_source"]["entry"] == req.draft.source.entry
     await approve(db, req, factory, waiting)
     await collect_script(db, factory)
     if runner:
@@ -400,7 +404,9 @@ async def exercise(db, req, conductor, factory, values, runner=None):
     not os.environ.get("SCRIPT_TEST_PROVISIONER_URL"),
     reason="requires local isolated provisioner",
 )
-@pytest.mark.parametrize("name", ["dates", "fulfillment", "originals"])
+@pytest.mark.parametrize(
+    "name", ["dates", "fulfillment", "originals", "cli", "function:fulfillment"]
+)
 async def test_registered_program_paths(db, name, monkeypatch):
     await admission_setup(db)
     if name != "originals":
@@ -461,13 +467,21 @@ async def paths(db, name, env, sandbox, *, refs=(), downloads=None):
         async with repo.transaction():
             await repo.register_direct_revision(OWNER, uuid4(), 1, draft)
         svc = factory(repo)
-        [source] = [
+        assert draft.program_contract
+        entries = draft.program_contract.entries()
+        rows = [
             r
             for r in (await svc.formal_sources.sources("author"))["items"]
             if r["kind"] == "registered_script"
         ]
-        assert draft.program_contract
-        assert source["entry"] == draft.program_contract.entrypoint.path
+        assert {r["entry"] for r in rows} == set(entries)
+        assert len({(r["source"], r["version"], r["digest"]) for r in rows}) == 1
+        selected = (
+            name
+            if draft.program_contract.alternatives
+            else draft.program_contract.entrypoint.path
+        )
+        [source] = [r for r in rows if r["entry"] == selected]
         direct = trial(
             source, draft.program_contract, env, values, expected, files=refs[:4]
         )

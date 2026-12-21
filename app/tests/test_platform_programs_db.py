@@ -4,9 +4,11 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
+from examples.fulfillment.prepare import arguments
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 from test_formal_method_use_routes_db import application
+from test_fulfillment_example import multiple_entries
 from test_program_contracts import program_contract
 from test_registry_source_tasks_db import setup
 from test_source_licenses import license_record
@@ -37,14 +39,14 @@ ROOT = "/api/workbench/method-skill-center"
 SUBJECT = principal(OWNER).subject
 
 
-def license_for(source, reference=True, trial=True, **changes):
+def license_for(source, reference=True, trial=True, entry="run.py", **changes):
     return license_record(
         source=dict(
             kind="registered_script",
             source=str(source.source_id),
             version=str(source.version),
             digest=source.digest,
-            entry="run.py",
+            entry=entry,
         ),
         subject=SUBJECT,
         rights={"execute": False, "deliver": False},
@@ -58,7 +60,7 @@ def license_for(source, reference=True, trial=True, **changes):
     )
 
 
-async def world(db):
+async def world(db, *, multi=False):
     _, sample, factory, executor = await setup(db, "script")
     pid, private = uuid4(), uuid4()
     async with db() as s:
@@ -72,15 +74,19 @@ async def world(db):
             )
             releases = []
             for v in (1, 2, 3):
-                draft = SourceDraft(
-                    kind="script",
-                    name="同名履约",
-                    content=f"print('protected edition {v}')",
-                    program_contract=program_contract(
-                        {"to": {"type": "string"}},
-                        {"receipt": {"type": "string"}},
-                        entry="run.py",
-                    ),
+                draft = (
+                    multiple_entries()
+                    if multi
+                    else SourceDraft(
+                        kind="script",
+                        name="同名履约",
+                        content=f"print('protected edition {v}')",
+                        program_contract=program_contract(
+                            {"to": {"type": "string"}},
+                            {"receipt": {"type": "string"}},
+                            entry="run.py",
+                        ),
+                    )
                 )
                 publication = PlatformPublication(source_id=pid, version=v, draft=draft)
                 stamp = publication.metadata().release_digest()
@@ -97,7 +103,7 @@ async def world(db):
             with pytest.raises(IdempotencyConflict):
                 await repo.register_direct_revision(OWNER, pid, 1, draft)
     target = releases[1]
-    licenses = [license_for(target)]
+    licenses = [license_for(target, entry="cli" if multi else "run.py")]
 
     def build(repo):
         svc = factory(repo)
@@ -109,6 +115,45 @@ async def world(db):
         update=dict(source_id=pid, version=target.version, digest=target.digest)
     )
     return build, executor, sample, licenses, releases
+
+
+async def test_multi_entry_license_never_exposes_another_launch(db):
+    from app.application.workbench.platform_programs import versions
+
+    factory, executor, sample, _, _ = await world(db, multi=True)
+    async with db() as s:
+        svc = factory(WorkbenchRepository(s))
+        registry = svc.formal_sources.registry
+        visible = await versions(svc, OWNER, SUBJECT, sample.source_id, 2)
+        [listing] = visible
+        assert listing.access.entry_key == "cli"
+        assert listing.program_contract.entrypoint.kind == "cli"
+        assert not listing.program_contract.alternatives
+        rows = (await registry.sources(SUBJECT))["items"]
+        assert [
+            item["entry"] for item in rows if item["source"] == str(sample.source_id)
+        ] == ["cli"]
+        own = [
+            item["entry"]
+            for item in rows
+            if item["source"] != str(sample.source_id) and item["version"] == "2"
+        ]
+        assert set(own) == {"cli", "function:fulfillment", "script_file"}
+        sample = sample.model_copy(update={"arguments": arguments()})
+        for entry in ("function:fulfillment", "script_file", "fulfillment.py"):
+            with pytest.raises(NotFound):
+                await registry.program_interface(
+                    SUBJECT, sample.source_id, 2, sample.digest, entry
+                )
+            with pytest.raises(WorkbenchError):
+                await preview(
+                    svc, OWNER, sample.model_copy(update={"entry_key": entry})
+                )
+        approved = await preview(
+            svc, OWNER, sample.model_copy(update={"entry_key": "cli"})
+        )
+        assert approved.entry_key == "cli"
+        assert not executor.calls
 
 
 async def test_authorized_versions_only_and_no_management(db):
@@ -213,14 +258,14 @@ async def test_platform_program_actions_are_independent(db, case):
             assert not matches
             with pytest.raises(NotFound):
                 await registry.program_interface(
-                    SUBJECT, sample.source_id, 2, sample.digest
+                    SUBJECT, sample.source_id, 2, sample.digest, "run.py"
                 )
         else:
             [entry] = matches
             assert entry["license_basis"] == records[0].basis
             assert entry["version"] == "2"
             public = await registry.program_interface(
-                SUBJECT, sample.source_id, 2, sample.digest
+                SUBJECT, sample.source_id, 2, sample.digest, "run.py"
             )
             assert public.program_access is not None
             assert "protected edition" not in public.model_dump_json()

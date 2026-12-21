@@ -98,7 +98,13 @@ async def _outcome(repo, task, snap, attempt, record, call):
             failure = "timeout" if result.get("timed_out") is True else "execution"
         return _Result("failed", failure, exit_code=code, capture=capture)
     try:
-        actual = program_outputs(result, snap.source, snap.program_image, archived=True)
+        actual = program_outputs(
+            result,
+            snap.source,
+            snap.program_image,
+            archived=True,
+            entry_key=snap.entry_key,
+        )
         await read_step_output(
             repo,
             str(task["id"]),
@@ -219,7 +225,8 @@ async def history(repo, owner, pin, *, trial_id=None, before=None, workdraft=Non
         created_at=task["created_at"],
         state=state,
         source=trial_target(snap.source),
-        entry=contract.entrypoint.kind,
+        entry=contract.resolve_entry(snap.entry_key).kind,
+        entry_key=snap.entry_key,
         requested_python=contract.environment.version,
         verified_environment=verified,
         arguments=snap.arguments,

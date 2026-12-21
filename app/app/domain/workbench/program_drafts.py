@@ -109,12 +109,18 @@ class DraftFunction(Strict):
     result_field: str | None = Field(max_length=128)
 
 
+Launch = Annotated[DraftFile | DraftCli | DraftFunction, Field(discriminator="kind")]
+
+
 class ProgramFields(CandidateText):
     caller_limit: ProgramCaller | None = Field(
         default=None, exclude_if=lambda v: v is None
     )
     # Launch choices are always made by the author, never inferred on save.
-    launch: DraftFile | DraftCli | DraftFunction = Field(discriminator="kind")
+    launch: Launch
+    alternatives: tuple[Launch, ...] = Field(
+        default=(), max_length=15, exclude_if=lambda rows: not rows
+    )
     manual: list[EditableDetail] = Field(max_length=7)
     name: str = Field(max_length=200)
     purpose: str = Field(max_length=1000)
@@ -144,11 +150,11 @@ class ProgramFields(CandidateText):
     def valid_text(cls, value):
         return cls.source_text(value)
 
-    def _entrypoint(self):
-        data = self.launch.model_dump()
-        if self.launch.kind != "script_file":
-            bindings = {row.field: row.target for row in self.launch.bindings}
-            if len(bindings) != len(self.launch.bindings):
+    def _entrypoint(self, launch: Launch):
+        data = launch.model_dump()
+        if launch.kind != "script_file":
+            bindings = {row.field: row.target for row in launch.bindings}
+            if len(bindings) != len(launch.bindings):
                 raise ValueError("Duplicate field mapping")
             data["bindings"] = bindings
         return dict(data, path=self.entrypoint_path)
@@ -169,7 +175,10 @@ class ProgramFields(CandidateText):
                         output_schema=json.loads(
                             self.output_schema, object_pairs_hook=_unique
                         ),
-                        entrypoint=self._entrypoint(),
+                        entrypoint=self._entrypoint(self.launch),
+                        alternatives=[
+                            self._entrypoint(entry) for entry in self.alternatives
+                        ],
                         environment=dict(
                             runtime="python",
                             version=self.python_version,
@@ -222,6 +231,7 @@ class WorkshopAdoption(Strict):
     """Identity of the trial and binding confirmed by the author in KnowLab."""
 
     trial_id: UUID
+    entry: str = Field(min_length=1, max_length=200)
     digest: Digest
     tool_revision: int = Field(strict=True, ge=0, le=2147483647)
     binding_digest: Digest

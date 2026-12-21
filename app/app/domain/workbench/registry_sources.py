@@ -9,7 +9,11 @@ from pydantic import Field, field_validator, model_validator
 
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.formal_method_generated import Digest, Strict
-from app.domain.workbench.method_capabilities import ProgramCaller, ProgramPin
+from app.domain.workbench.method_capabilities import (
+    ProgramCaller,
+    ProgramPin,
+    program_entry_key,
+)
 from app.domain.workbench.script_contract_generated import (
     PinnedDependencies,
     ProgramEntrypoint,
@@ -54,7 +58,32 @@ class ProgramContract(Strict):
     input_schema: dict[str, Any]
     output_schema: dict[str, Any]
     entrypoint: ProgramEntrypoint
+    alternatives: tuple[ProgramEntrypoint, ...] = Field(
+        default=(), max_length=15, exclude_if=lambda rows: not rows
+    )
     environment: ProgramEnvironment
+
+    def entries(self) -> dict[str, ProgramEntrypoint]:
+        """One implementation file. A path alone is never a multi-entry selection."""
+        result = {}
+        for entry in (self.entrypoint, *self.alternatives):
+            key = program_entry_key(
+                entry.model_dump(), multiple=bool(self.alternatives)
+            )
+            if entry.path != self.entrypoint.path or key in result:
+                raise ValueError(
+                    "Expected distinct entries in the same implementation file"
+                )
+            result[key] = entry
+        return result
+
+    def resolve_entry(self, key: str | None) -> ProgramEntrypoint:
+        if key is None and not self.alternatives:
+            return self.entrypoint
+        entry = self.entries().get(key) if key else None
+        if not entry:
+            raise ValueError("Select an available program entry")
+        return entry
 
     @field_validator("purpose")
     @classmethod
@@ -79,7 +108,12 @@ class ProgramContract(Strict):
 
     @model_validator(mode="after")
     def storable(self):
-        entry = self.entrypoint
+        for entry in self.entries().values():
+            self._check_mapping(entry)
+        check_contract_document(self.model_dump())
+        return self
+
+    def _check_mapping(self, entry: ProgramEntrypoint):
         if entry.kind == "function" or (
             entry.kind == "cli" and entry.input_mode == "options"
         ):
@@ -101,8 +135,6 @@ class ProgramContract(Strict):
                 != {entry.result_field}
             ):
                 raise ValueError("Map the return value to the single output field")
-        check_contract_document(self.model_dump())
-        return self
 
 
 class SourceDraft(Strict):

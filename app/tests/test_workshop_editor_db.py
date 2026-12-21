@@ -139,7 +139,10 @@ async def test_tool_scope_and_personal_decisions_are_disjoint(db):
         assert (await web.get(DRAFTS + personal)).json()["fields"] == values
 
 
-async def test_adoption_matches_only_original_successful_trial_and_binding(db):
+@pytest.mark.parametrize("multiple", [False, True])
+async def test_adoption_matches_only_original_successful_trial_and_binding(
+    db, multiple
+):
     _, _, service, executor = await setup(db, "script")
     app = application(db, service)
     app.dependency_overrides[workshop_editor.author] = lambda: OWNER
@@ -157,6 +160,18 @@ async def test_adoption_matches_only_original_successful_trial_and_binding(db):
             return reply.json()["result"]
 
         form = fields(example())
+        if multiple:
+            form = dict(
+                form,
+                alternatives=[
+                    dict(
+                        kind="function",
+                        name="other",
+                        bindings=[dict(field="to", target="to")],
+                        result_field=None,
+                    )
+                ],
+            )
         report = await send(
             "inspect",
             body=dict(
@@ -184,6 +199,8 @@ async def test_adoption_matches_only_original_successful_trial_and_binding(db):
             arguments={"to": "office"},
             expected={"receipt": "office"},
         )
+        if multiple:
+            sample["entry_key"] = "script_file"
         offer = await send("review_trial", body=sample)
         approval = dict(sample, basis=offer["basis"])
         assert (await web.post(PATH + "/review", json=sample)).status_code == 404
@@ -207,6 +224,9 @@ async def test_adoption_matches_only_original_successful_trial_and_binding(db):
             trial_id=trial,
             digest=source["digest"],
             tool_revision=2,
+            entry="script_file"
+            if multiple
+            else source["program_contract"]["entrypoint"]["path"],
             binding_digest="sha256:" + "a" * 64,
         )
         request = dict(query(row), operation_id=str(uuid4()), review=proof)
@@ -222,7 +242,11 @@ async def test_adoption_matches_only_original_successful_trial_and_binding(db):
             assert len(executor.calls) == 1
         result = await send("trials", body=pin, operation=trial)
         assert result["comparison"] == "matched" and result["source"] == pin
-        for change in [dict(digest="sha256:" + "0" * 64), dict(trial_id=str(uuid4()))]:
+        for change in [
+            dict(digest="sha256:" + "0" * 64),
+            dict(trial_id=str(uuid4())),
+            dict(entry="function:other"),
+        ]:
             wrong = {**request, "action": "adopt", "review": {**proof, **change}}
             assert (await web.post(path, json=wrong)).status_code in (404, 409)
         first, duplicate = await asyncio.gather(

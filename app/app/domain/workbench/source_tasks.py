@@ -44,7 +44,15 @@ class InvalidTrialInput(CapabilityError):
     code = "program_trial_input_invalid"
 
 
-class _Sample(Strict):
+class _TrialEntry(Strict):
+    entry_key: str | None = Field(
+        default=None,
+        pattern=r"^(?:script_file|cli|function:[A-Za-z][A-Za-z0-9_]{0,99})$",
+        exclude_if=lambda value: value is None,
+    )
+
+
+class _Sample(_TrialEntry):
     trial_id: UUID
     arguments: dict[str, Any]
     expected: dict[str, Any] | None = None
@@ -89,7 +97,7 @@ def trial_target(ref) -> ProgramTarget | DraftTarget:
     )
 
 
-class TrialScope(Strict):
+class TrialScope(_TrialEntry):
     platform_basis: str | None = Field(default=None, exclude_if=lambda v: v is None)
     originals: list[OriginalPin] = Field(
         default_factory=list, max_length=7, exclude_if=lambda value: not value
@@ -101,7 +109,7 @@ class TrialScope(Strict):
     basis: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
-class TrialOffer(Strict):
+class TrialOffer(_TrialEntry):
     originals: list[OriginalPin] = Field(
         default_factory=list, max_length=7, exclude_if=lambda value: not value
     )
@@ -131,7 +139,7 @@ class TrialEnvironment(Strict):
     fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
-class TrialReceipt(Strict):
+class TrialReceipt(_TrialEntry):
     originals: list[TrialOriginal] = Field(
         default_factory=list, max_length=7, exclude_if=lambda value: not value
     )
@@ -199,6 +207,12 @@ class SourceTask(Strict):
     )
 
     @property
+    def entry_key(self):
+        if self.turn:
+            return self.turn.selection.entry_key
+        return self.trial.entry_key if self.trial else None
+
+    @property
     def origin(self):
         if self.turn:
             return PROGRAM_TURN
@@ -219,6 +233,7 @@ class SourceTask(Strict):
     def script_intent(self, approval_digest: str) -> dict:
         return {
             "execution_kind": "registry_script",
+            **({"entry_key": self.entry_key} if self.entry_key else {}),
             **(
                 {
                     "program_turn": self.turn.model_dump(mode="json"),
@@ -298,6 +313,14 @@ class SourceTask(Strict):
             raise CapabilityError(
                 "Drafts require a private trial in the baseline environment"
             )
+        if snap.turn or snap.trial:
+            contract = snap.source.program_contract
+            if not contract or (
+                snap.entry_key not in contract.entries()
+                if contract.alternatives
+                else snap.entry_key is not None
+            ):
+                raise CapabilityError("Invalid program entry for this execution")
         if snap.turn and (
             snap.trial
             or task.get("profile_id") != PROGRAM_TURN

@@ -33,7 +33,7 @@ async def test_registered_comparison_requires_two_scoped_and_verified_samples(db
     from program_control_fixture import withdraw
     from test_program_contracts import program_contract
 
-    from app.domain.workbench.registry_sources import SourceDraft
+    from app.domain.workbench.registry_sources import ProgramContract, SourceDraft
 
     _, first, service, executor = await setup(db, "script")
     async with db() as session:
@@ -47,10 +47,23 @@ async def test_registered_comparison_requires_two_scoped_and_verified_samples(db
                     kind="script",
                     name="run.py",
                     content="print(2)",
-                    program_contract=program_contract(
-                        {"to": {"type": "string"}},
-                        {"receipt": {"type": "string"}},
-                        entry="run.py",
+                    program_contract=ProgramContract.model_validate(
+                        {
+                            **program_contract(
+                                {"to": {"type": "string"}},
+                                {"receipt": {"type": "string"}},
+                                entry="run.py",
+                            ).model_dump(),
+                            "alternatives": [
+                                dict(
+                                    kind="function",
+                                    path="run.py",
+                                    name="confirm",
+                                    bindings={"to": "to"},
+                                    result_field=None,
+                                )
+                            ],
+                        }
                     ),
                 ),
             )
@@ -72,6 +85,8 @@ async def test_registered_comparison_requires_two_scoped_and_verified_samples(db
                 arguments={"to": to},
                 expected={"receipt": expected},
             )
+            if trial["version"] == 2:
+                trial["entry_key"] = "script_file"
             appeared = await web.post(PATH, json=await review(web, trial))
             assert appeared.status_code == 200, appeared.text
             tid = appeared.json()["task_id"]
@@ -100,6 +115,8 @@ async def test_registered_comparison_requires_two_scoped_and_verified_samples(db
         evidence = same.json()
         assert evidence["baseline"]["comparison"] == "matched"
         assert evidence["candidate"]["comparison"] == "different"
+        assert "entry_key" not in evidence["baseline"]
+        assert evidence["candidate"]["entry_key"] == "script_file"
         assert evidence["same_inputs"] and evidence["same_outputs"]
         assert evidence["same_environment"] and not evidence["same_expectations"]
         different = await run(second, "other", "other")

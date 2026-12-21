@@ -440,6 +440,7 @@ class TurnProgramReview(Strict):
 
 
 class RegistryScriptDetail(Strict):
+    entry_key: str | None = Field(default=None, exclude_if=lambda v: v is None)
     review: TurnProgramReview | None = Field(
         default=None, exclude_if=lambda v: v is None
     )
