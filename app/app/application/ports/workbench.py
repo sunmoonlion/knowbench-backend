@@ -1121,6 +1121,7 @@ class WorkbenchStore(Protocol):
         tokens: dict | None = None,
         note: str | None = None,
         actor_id: str | None = None,
+        model_turn_id: str | None = None,
         script_call_id: str | None = None,
         script_evidence: dict | None = None,
     ) -> None: ...

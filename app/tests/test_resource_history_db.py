@@ -1,10 +1,16 @@
 """Current owner and trial boundaries apply before grouping, pages, detail and hiding."""
 
 import asyncio
+from decimal import Decimal
 from uuid import uuid4
 
+import pytest
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
+from test_calls_db import migration
 from test_capabilities_db import service
 from test_formal_method_use_routes_db import application
 from test_workbench_ledger_db import OTHER, OWNER, handover, seed
@@ -68,6 +74,133 @@ async def search(http, **query):
     assert page.status_code == 200, page.text[:400]
     assert "private-" not in page.text
     return page.json()
+
+
+async def test_usage_correlates_model_receipts_by_exact_turn(db):
+    from app.domain.workbench.ai_roles import NO_AI
+    from app.domain.workbench.states import AttemptState, TaskState
+
+    _, task = await populate(db, count=5)
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        ledger = Ledger(repo)
+        await ledger.transition(task, TaskState.VALIDATING)
+        await ledger.transition(task, TaskState.QUEUED)
+        attempt = (
+            await ledger.open_attempt(
+                task,
+                step_id="review",
+                step_version="1",
+                human_role="not_required",
+                ai_role=NO_AI,
+                reserve=Decimal("2"),
+            )
+        )["attempt_id"]
+        for turn, target in (
+            ("turn-a", AttemptState.SUSPENDED),
+            ("turn-b", AttemptState.COMPLETED),
+        ):
+            await ledger.attempt_transition(attempt, AttemptState.RUNNING)
+            await ledger.attempt_transition(
+                attempt, target, consumed=Decimal("0.17"), turn_id=turn
+            )
+    async with db.begin() as s:
+        calls = dict(
+            (
+                await s.execute(
+                    text("""
+            UPDATE workbench_calls SET attempt_id=:attempt,
+              detail=jsonb_set(detail,'{invocation,turn_id}',to_jsonb(
+                CASE call_key WHEN 'lookup-3' THEN 'turn-b' WHEN 'lookup-4' THEN 'unmetered' ELSE 'turn-a' END))
+            WHERE task_id=:task RETURNING call_key,id
+        """),
+                    dict(task=task, attempt=attempt),
+                )
+            ).all()
+        )
+        charges = {
+            row["model_turn_id"]: str(row["id"])
+            for row in await WorkbenchRepository(s).ledger_list(task)
+            if row["entry"] == "consume"
+        }
+        assert set(charges) == {"turn-a", "turn-b"}
+    app = application(db, service)
+    async with AsyncClient(
+        transport=ASGITransport(app), base_url="http://testserver"
+    ) as http:
+        items = {r["record_id"]: r for r in (await search(http, task_id=task))["items"]}
+        seen = {}
+        for key in ("lookup-3", "lookup-4", "lookup-5", "lookup-1"):
+            rid = str(calls[key])
+            result = await http.get(f"{PATH}/{rid}")
+            assert result.status_code == 200
+            row = result.json()
+            assert row["amount"] is None and items[rid]["amount"] is None
+            expected = [] if key == "lookup-4" else [charges[row["turn_id"]]]
+            assert row["cost_receipts"] == expected
+            assert (
+                row["fee"]
+                == items[rid]["fee"]
+                == ("task" if expected else "unconfirmed")
+            )
+            seen[key] = row["cost_receipts"]
+        assert seen["lookup-1"] == seen["lookup-5"] != seen["lookup-3"]
+
+
+def apply(sync, operation):
+    with Operations.context(MigrationContext.configure(sync)):
+        operation()
+
+
+async def test_turn_migration_only_binds_unambiguous_receipts(db):
+    from test_method_tools_db import context
+
+    module = migration("20261221_0159_model_budget_turn.py")
+    task, _, _, _, attempt = await context(db)
+
+    async with db.begin() as s:
+        conn = await s.connection()
+        await conn.run_sync(apply, module.downgrade)
+        await s.execute(
+            text("""
+            UPDATE workbench_attempts SET refs=refs||'{"runtime_turn_id":"one"}'::jsonb,
+              turn_ids='["one"]'::jsonb WHERE id=:id
+        """),
+            dict(id=attempt),
+        )
+        debit = text("""
+            INSERT INTO workbench_budget_ledger(task_id,attempt_id,entry,amount)
+            VALUES (:task,:attempt,'consume',0.17) RETURNING id
+        """)
+        params = dict(task=task, attempt=attempt)
+        original = await s.scalar(debit, params)
+        check = text("SELECT model_turn_id FROM workbench_budget_ledger WHERE id=:id")
+        for ambiguity in ("two debits", "two turns", "unrelated turn"):
+            async with conn.begin_nested() as rollback:
+                if ambiguity == "two debits":
+                    await s.scalar(debit, params)
+                else:
+                    await s.execute(
+                        text("""
+                        UPDATE workbench_attempts SET turn_ids=CAST(:turns AS jsonb)
+                        WHERE id=:id
+                    """),
+                        dict(
+                            id=attempt,
+                            turns='["one","two"]'
+                            if ambiguity == "two turns"
+                            else '["other"]',
+                        ),
+                    )
+                await conn.run_sync(apply, module.upgrade)
+                assert (await s.execute(check, dict(id=original))).scalar_one() is None
+                await rollback.rollback()
+        await conn.run_sync(apply, module.upgrade)
+        assert await s.scalar(check, dict(id=original)) == "one"
+        with pytest.raises(DBAPIError, match="Keep model turn receipts"):
+            async with conn.begin_nested():
+                await conn.run_sync(apply, module.downgrade)
+        assert await s.scalar(check, dict(id=original)) == "one"
 
 
 async def test_paginated_calls_group_by_task_only_after_scope_and_filter(db):
@@ -206,18 +339,7 @@ async def test_personal_display_idempotence_and_revoked_access(db):
 
 
 async def test_preference_schema_does_not_drop_the_original_choice(db):
-    import pytest
-    from alembic.migration import MigrationContext
-    from alembic.operations import Operations
-    from sqlalchemy.exc import DBAPIError
-    from test_calls_db import migration
-
     module = migration("20261216_0100_usage_preferences.py")
-
-    def apply(sync, operation):
-        with Operations.context(MigrationContext.configure(sync)):
-            operation()
-
     async with db.begin() as s:
         conn = await s.connection()
         await conn.run_sync(apply, module.downgrade)
@@ -264,7 +386,9 @@ async def test_same_account_read_evidence_survives_withdrawal_without_new_access
                 approval(call).model_copy(update={"remember_read": True}),
             )
         before = await read_approval(repo, OWNER, a["id"])
-        query = UsageFilters(approval_id=a["id"], asset_id=a["source_asset_id"])
+        query = UsageFilters.model_validate(
+            {"approval_id": a["id"], "asset_id": a["source_asset_id"]}
+        )
         [original] = (await history(repo, OWNER, query)).items
         assert str(original.record_id) == a["id"] and original.status == "succeeded"
         assert (await detail(repo, OWNER, a["id"])).current == "recorded"

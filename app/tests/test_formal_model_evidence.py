@@ -356,6 +356,7 @@ def facts():
             "id": str(uuid4()),
             "entry": "consume",
             "attempt_id": attempt["id"],
+            "model_turn_id": "turn",
             "amount": "0.1",
             "tokens": tokens,
         }
@@ -452,6 +453,7 @@ async def test_completed_provenance_reconciles_events_budget_and_isolation_witho
         "budget_limit",
         "model_allocation",
         "ledger",
+        "wrong_debit_turn",
         "feature",
         "version",
         "inventory",
@@ -521,6 +523,8 @@ async def test_missing_or_changed_model_facts_never_qualify(mutation):
         w.task["budget"]["limit"] = "0.1"
     elif mutation == "ledger":
         w.ledger.clear()
+    elif mutation == "wrong_debit_turn":
+        w.ledger[0]["model_turn_id"] = "other"
     elif mutation == "feature":
         w.isolation["startup_features"]["multi_agent"] = True
     elif mutation == "version":

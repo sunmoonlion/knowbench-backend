@@ -26,6 +26,8 @@ def instruction_charge(task, attempt, entries):
     if (
         not usage
         or charge.get("script_call_id") is not None
+        or not usage.get("turn_id")
+        or charge["model_turn_id"] != usage["turn_id"]
         or charge["amount"] != Decimal(usage["amount"])
         or charge["tokens"] != usage["tokens"]
         or spent.get("tokens") != usage["tokens"]

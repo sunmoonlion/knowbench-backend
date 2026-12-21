@@ -1444,6 +1444,7 @@ class Ledger:
                 attempt_id=attempt_id,
                 entry="consume",
                 amount=consumed,
+                model_turn_id=turn_id,
                 tokens=tokens or {},
             )
             await self.repo.append_event(
@@ -1675,6 +1676,7 @@ class Ledger:
                     attempt_id=attempt_id,
                     entry="consume",
                     amount=consumed,
+                    model_turn_id=turn_id,
                     tokens=tokens or {},
                 )
             if target in ATTEMPT_TERMINAL:

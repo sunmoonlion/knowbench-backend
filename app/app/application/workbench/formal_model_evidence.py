@@ -443,7 +443,9 @@ async def collect_model_provenance(
             and str(r.get("attempt_id")) == str(attempt["id"])
         ]
         require(
-            sum((_amount(r["amount"]) for r in consumed_rows), Decimal("0")) == cost,
+            all(r["model_turn_id"] == turn for r in consumed_rows)
+            and sum((_amount(r["amount"]) for r in consumed_rows), Decimal("0"))
+            == cost,
             "model_cost_ledger_mismatch",
         )
         evidence.update(

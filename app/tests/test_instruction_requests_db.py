@@ -40,7 +40,7 @@ PRICES = PriceList(
     "fixture",
     "CNY",
     {
-        pair: Price(*(Decimal(s) for s in ("2", "1", "3", "4")))
+        pair: Price(Decimal("2"), Decimal("1"), Decimal("3"), Decimal("4"))
         for pair in [
             (ROUTE.provider, ROUTE.model),
             ("other", ROUTE.model),
@@ -442,10 +442,15 @@ async def test_late_instruction_debit_matches_its_attempt_among_sibling_charges(
         entries = await svc.repo.ledger_list(task_id)
         assert Decimal(task["budget"]["used"]) == Decimal("0.000012")
         assert Decimal(task["budget"]["reserved"]) == 0
-        assert (
-            str(instruction_charge(task, attempt, entries)["attempt_id"]) == instruction
-        )
+        charge = instruction_charge(task, attempt, entries)
+        assert charge is not None and str(charge["attempt_id"]) == instruction
         # Even an equal-amount sibling debit cannot stand in for this receipt.
+        assert (
+            instruction_charge(
+                task, attempt, [{**r, "model_turn_id": "other-turn"} for r in entries]
+            )
+            is None
+        )
         assert (
             instruction_charge(
                 task,

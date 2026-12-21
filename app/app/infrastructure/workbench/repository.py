@@ -3974,12 +3974,14 @@ class WorkbenchRepository(
         tokens: dict | None = None,
         note: str | None = None,
         actor_id: str | None = None,
+        model_turn_id: str | None = None,
         script_call_id: str | None = None,
         script_evidence: dict | None = None,
     ) -> None:
         await self.session.execute(
-            text("""insert into workbench_budget_ledger (task_id, attempt_id, entry, amount, tokens, note, actor_id, script_call_id, script_evidence)
-                    values (:t, :a, :e, :m, cast(:k as jsonb), :n, :by, :call, cast(:evidence as jsonb))"""),
+            text("""insert into workbench_budget_ledger
+                    (task_id,attempt_id,entry,amount,tokens,note,actor_id,model_turn_id,script_call_id,script_evidence)
+                    values (:t,:a,:e,:m,cast(:k as jsonb),:n,:by,:turn,:call,cast(:evidence as jsonb))"""),
             {
                 "t": task_id,
                 "a": attempt_id,
@@ -3988,6 +3990,7 @@ class WorkbenchRepository(
                 "k": _j(tokens or {}),
                 "n": note,
                 "by": actor_id,
+                "turn": model_turn_id,
                 "call": script_call_id,
                 "evidence": _j(script_evidence)
                 if script_evidence is not None

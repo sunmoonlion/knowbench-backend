@@ -93,6 +93,11 @@ async def test_binding_and_cancelled_late_cost_once(db):
         task = await repo.get_task(tid)
         assert Decimal(task["budget"]["used"]) - before == Decimal(".25")
         assert (await repo.get_attempt(aid))["turn_ids"] == ["paid-turn"]
+        assert [
+            row["model_turn_id"]
+            for row in await repo.ledger_list(tid)
+            if row["entry"] == "consume" and str(row["attempt_id"]) == aid
+        ] == ["paid-turn"]
 
 
 @pytest.mark.parametrize("human_wait", [False, True])
@@ -129,7 +134,8 @@ async def test_hard_timeout_waits_but_human_approval_does_not_consume_idle_time(
             link._wait_ended(thread)
         result = await asyncio.wait_for(running, 5)
         assert result.idle_failure == ("no_progress" if human_wait else "time_limit")
-        assert not result.idle_stop_unconfirmed and result.cost > 0
+        assert not result.idle_stop_unconfirmed
+        assert result.cost is not None and result.cost > 0
     finally:
         if runner:
             await _close(runner)
