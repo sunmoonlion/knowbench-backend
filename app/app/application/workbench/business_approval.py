@@ -1,11 +1,55 @@
 """Bind either business decision route to the same locked action and question."""
 
 from app.application.ports.workbench import WorkbenchStore
+from app.application.workbench.tool_registry import registered_call
 from app.domain.workbench.capabilities import ActionDecision, CapabilityError
 from app.domain.workbench.errors import Forbidden, InteractionRejected
 from app.domain.workbench.native_approval import approval_options, business_subject
 from app.domain.workbench.script_pricing import script_preview_matches
+from app.domain.workbench.skill_execution import public_call
 from app.domain.workbench.tokens import token_hash
+
+
+async def calls_for_review(repo: WorkbenchStore, owner: str, operations, calls):
+    """Hide stale approvals without changing the original question or its reply."""
+    views = [public_call(call) for call in calls]
+    pending = []
+    for call, view in zip(calls, views, strict=True):
+        op = call["detail"].get("operation") or {}
+        decision = view.get("business_decision")
+        if (
+            view["status"] == "awaiting_approval"
+            and decision
+            and decision["status"] == "pending"
+            and (op.get("local") or op.get("browser"))
+        ):
+            pending.append((call, decision))
+    if not pending:
+        return views
+    ids = sorted({c["connection_id"] for c, _ in pending if c["connection_id"]})
+    assets = {a["id"]: a for a in await repo.capability_assets(owner, asset_ids=ids)}
+    for call, decision in pending:
+        asset = assets.get(call["connection_id"])
+        if not _lookup_current(operations, asset, call):
+            decision["options"] = [v for v in decision["options"] if v == "decline"]
+    return views
+
+
+def _lookup_current(operations, asset, call):
+    intent = call["detail"]
+    if (
+        not asset
+        or asset["status"] != "active"
+        or asset["revision"] != intent["revision"]
+        or asset["id"] != call["source_asset_id"]
+    ):
+        return False
+    try:
+        policy = operations.require(registered_call(asset, intent))
+        policy.require_location(asset["detail"])
+    except CapabilityError:
+        return False
+    return policy.policy_digest == intent["operation"]["policy_digest"]
 
 
 def matches_business_request(it: dict, call: dict, token: str) -> bool:

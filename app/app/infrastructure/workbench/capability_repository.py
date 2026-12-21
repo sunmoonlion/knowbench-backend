@@ -240,13 +240,25 @@ class CapabilityRepositoryMixin(
 
         return await personal_services(self.session, owner, lock=lock)
 
-    async def capability_assets(self, owner, *, lock=False, current_only=False):
+    async def capability_assets(
+        self, owner, *, lock=False, current_only=False, asset_ids=None
+    ):
+        params = {"o": owner}
+        if asset_ids is not None:
+            if not asset_ids:
+                return []
+            params["ids"] = list(asset_ids)
         rows = (
             await self.session.execute(
                 text(
                     "SELECT id,owner_actor_id,kind,name,revision,status,"
                     "detail,created_at,updated_at FROM workbench_capability_assets "
                     "WHERE owner_actor_id=:o "
+                    + (
+                        "AND id=ANY(CAST(:ids AS uuid[])) "
+                        if asset_ids is not None
+                        else ""
+                    )
                     + (
                         "AND (kind<>'skill' OR id IN (SELECT current_id FROM workbench_skill_installations)) "
                         if current_only
@@ -255,7 +267,7 @@ class CapabilityRepositoryMixin(
                     + "ORDER BY id"
                     + (" FOR UPDATE" if lock else "")
                 ),
-                {"o": owner},
+                params,
             )
         ).mappings()
         return await self._visible(owner, [row(r) for r in rows], lock=lock)

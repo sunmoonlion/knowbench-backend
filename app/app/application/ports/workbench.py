@@ -218,7 +218,12 @@ class WorkbenchStore(Protocol):
         self, owner: str, *, lock: bool = False
     ) -> dict: ...
     async def capability_assets(
-        self, owner: str, *, lock: bool = False, current_only: bool = False
+        self,
+        owner: str,
+        *,
+        lock: bool = False,
+        current_only: bool = False,
+        asset_ids: Sequence[str] | None = None,
     ) -> list[dict[str, Any]]: ...
     async def capability_asset(
         self, owner: str, asset_id: str, *, lock: bool = False

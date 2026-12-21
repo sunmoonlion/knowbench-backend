@@ -11,6 +11,7 @@ from app.domain.workbench.link_operations import (
     LocalEvent,
     LocalKey,
     LocalReceipt,
+    RecordedAction,
 )
 from scripts.link_contract import bundle
 
@@ -217,6 +218,28 @@ def test_manifest_observation_cannot_change_format_or_add_a_path():
     scalar = revise("date")
     with pytest.raises(CapabilityOutcomeUnknown):
         verify_receipt(scalar, verified(scalar, listing))
+
+
+async def test_replaced_driver_allows_history_but_cannot_start_a_stream(monkeypatch):
+    from unittest.mock import Mock
+
+    from test_workbench_agent_service import issuer
+
+    from app.domain.workbench import link_inventory
+    from app.infrastructure.workbench.agent_service_ws import WsAgentService
+
+    request = current_request()
+    monkeypatch.setattr(link_inventory, "DRIVER", "replacement")
+    original = RecordedAction.model_validate(request.model_dump())
+    assert original.task_digest == request.task_digest
+    with pytest.raises(ValidationError):
+        Begin.model_validate(original.model_dump())
+    service = WsAgentService("ws://127.0.0.1:1", issuer())
+    stream = Mock()
+    monkeypatch.setattr(service, "_stream", stream)
+    with pytest.raises(ValidationError):
+        await service.run_local(request, Mock())
+    stream.assert_not_called()
 
 
 async def test_real_socket_uses_one_connection_and_a_fresh_decision_for_every_send():

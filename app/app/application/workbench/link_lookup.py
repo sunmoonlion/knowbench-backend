@@ -17,12 +17,13 @@ from app.domain.workbench.link_operations import (
     LocalKey,
     LocalPage,
     LocalReceipt,
+    RecordedAction,
 )
 
 TERMINAL = {"unknown", "completed", "stopped"}
 
 
-def verify_receipt(request: Begin, receipt: LocalReceipt) -> None:
+def verify_receipt(request: RecordedAction, receipt: LocalReceipt) -> None:
     if (
         any(getattr(receipt, k) != getattr(request, k) for k in LocalKey.model_fields)
         or receipt.events[0].proof != request.task_digest
@@ -56,7 +57,7 @@ def verify_receipt(request: Begin, receipt: LocalReceipt) -> None:
             raise CapabilityOutcomeUnknown("Unexpected local result format") from exc
 
 
-async def recover(service, request: Begin) -> LocalReceipt:
+async def recover(service, request: RecordedAction) -> LocalReceipt:
     """Read by the old binding. No creation, decision or new dispatch."""
     try:
         key = LocalKey.for_task(

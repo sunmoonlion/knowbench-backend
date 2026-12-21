@@ -2071,11 +2071,11 @@ class Capabilities:
         return iid, approval_token
 
     async def calls(self, owner, session_id, call_id=None):
+        from app.application.workbench.business_approval import calls_for_review
+
         await self.repo.get_session(session_id, owner_actor_id=owner)
-        return [
-            public_call(c)
-            for c in await self.repo.capability_calls(owner, session_id, call_id)
-        ]
+        calls = await self.repo.capability_calls(owner, session_id, call_id)
+        return await calls_for_review(self.repo, owner, self.operations, calls)
 
     async def method_call_result(self, session_id, token, call_id):
         """Short polling transaction; no connection is held while the HTTP stream sleeps."""

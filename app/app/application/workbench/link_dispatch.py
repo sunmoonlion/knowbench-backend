@@ -17,6 +17,7 @@ from app.domain.workbench.link_operations import (
     LocalKey,
     LocalReceipt,
     LocalTask,
+    RecordedAction,
 )
 
 
@@ -66,7 +67,7 @@ def snapshot(call, intent, binding, user, device, *, issued: int | None = None):
         raise CapabilityError("The approved local task is incomplete") from exc
 
 
-def result_for(request: Begin, receipt: LocalReceipt, operation):
+def result_for(request: RecordedAction, receipt: LocalReceipt, operation):
     verify_receipt(request, receipt)
     if receipt.status == "stopped":
         raise CapabilityError("Link stopped before verification")
@@ -82,7 +83,7 @@ def result_for(request: Begin, receipt: LocalReceipt, operation):
     }
 
 
-async def record(repo, owner, request: Begin, receipt: LocalReceipt):
+async def record(repo, owner, request: RecordedAction, receipt: LocalReceipt):
     verify_receipt(request, receipt)
     action = await repo.link_action(owner, request.action_id)
     last = action["receipt"]

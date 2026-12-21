@@ -462,7 +462,7 @@ async def test_formal_catalog_pins_only_the_reviewed_read_and_never_the_account(
         assert worker.opens == 1 and worker.docs == []
 
 
-@pytest.mark.parametrize("mode", ["ok", "loss", "changed", "invalid"])
+@pytest.mark.parametrize("mode", ["ok", "loss", "changed", "invalid", "replaced"])
 async def test_owner_approval_and_no_replay_after_dispatch(db, monkeypatch, mode):
     async with browser_connection(db, monkeypatch) as (
         repo,
@@ -502,6 +502,19 @@ async def test_owner_approval_and_no_replay_after_dispatch(db, monkeypatch, mode
         call = await repo.capability_call(OWNER, requested["call_id"])
         assert public_call(call)["detail"]["approval"]["browser"]["site"] == MAIL
         assert worker.docs == []
+        if mode == "replaced":
+            [before] = await svc.calls(OWNER, sid)
+            assert "accept" in before["business_decision"]["options"]
+            data = ORDER.model_dump()
+            data["browser"]["inventory"]["version"] = "replacement"
+            current = service(repo, operations=(McpOperation.model_validate(data),))
+            current.browser_executor = worker
+            [after] = await current.calls(OWNER, sid, call["id"])
+            assert after["business_decision"]["options"] == ["decline"]
+            with pytest.raises(CapabilityError):
+                await current.decide(OWNER, call["id"], approval(call))
+            assert worker.opens == 1 and not worker.docs
+            return
         worker.corrupt = mode == "invalid"
         worker.loss = mode == "loss"
         worker.changed = mode == "changed"

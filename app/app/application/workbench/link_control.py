@@ -2,15 +2,29 @@
 
 from app.application.workbench.link_dispatch import record, result_for, route
 from app.application.workbench.link_lookup import TERMINAL, recover
+from app.domain.workbench.call_approval import action_digest
 from app.domain.workbench.capabilities import (
     CapabilityError,
     CapabilityOutcomeUnknown,
     digest,
 )
-from app.domain.workbench.link_operations import Begin, LocalReceipt
+from app.domain.workbench.link_operations import LocalReceipt, RecordedAction
 from app.domain.workbench.skill_execution import public_call
 
 TARGET = {"pause": "pause", "resume": "run", "stop": "stop"}
+
+
+def _saved_outcome(saved) -> LocalReceipt | None:
+    if saved is None:
+        return None
+    if not isinstance(saved, dict) or not isinstance(saved.get("status"), str):
+        raise CapabilityOutcomeUnknown("Invalid saved Link receipt")
+    if saved["status"] not in TERMINAL:
+        return None
+    try:
+        return LocalReceipt.model_validate(saved)
+    except ValueError:
+        raise CapabilityOutcomeUnknown("Invalid saved Link receipt") from None
 
 
 async def control(svc, owner, call_id, body):
@@ -59,26 +73,29 @@ async def control(svc, owner, call_id, body):
             return public_call(await repo.capability_call(owner, call_id))
 
         action = await repo.link_action(owner, call_id)
-        request = Begin.model_validate(action["request"])
+        try:
+            request = RecordedAction.model_validate(action["request"])
+        except ValueError:
+            raise CapabilityOutcomeUnknown("Invalid saved Link request") from None
         if (
-            request.task.request_digest != call["digest"]
+            request.action_id != str(call["id"])
+            or request.generation != body.generation
+            or request.task.request_digest != call["digest"]
+            or call["digest"] != action_digest(call["detail"])
+            or request.task.driver_version != op["local"]["version"]
+            or request.task.account != call["detail"]["account_label"]
             or request.task.session_id != call["session_id"]
             or request.device_id != op["paired"]["device_id"]
         ):
             raise CapabilityOutcomeUnknown("The original Link request changed")
-        saved = action["receipt"]
+        cached = _saved_outcome(action["receipt"])
         target = (request.task.relay_user, request.device_id)
-        cached = saved and saved["status"] in TERMINAL
         if not cached and (
             not svc.link_service or await route(repo, owner, op["paired"]) != target
         ):
             raise CapabilityOutcomeUnknown("Check the original paired device")
 
-    receipt = (
-        LocalReceipt.model_validate(saved)
-        if cached
-        else await recover(svc.link_service, request)
-    )
+    receipt = cached or await recover(svc.link_service, request)
     if receipt.status not in ("stopped", "completed"):
         raise CapabilityOutcomeUnknown("The original Link outcome remains unknown")
     async with repo.transaction(independent=True):

@@ -63,6 +63,7 @@ class WsAgentService:
 
     async def run_local(self, request: Begin, review) -> LocalReceipt:
         """One authenticated stream per task. Never reconnect to send an input."""
+        Begin.model_validate(request)
         async with self._stream(request.task.relay_user) as ws:
             command: Begin | Decision = request
             for sequence in range(1, 2001):

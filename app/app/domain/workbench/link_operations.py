@@ -15,7 +15,7 @@ from app.domain.workbench.browser_operations import (
 )
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.formal_method_generated import ManifestLabels
-from app.domain.workbench.link_inventory import DRIVER, FILES, PROTOCOL
+from app.domain.workbench.link_inventory import PROTOCOL, require_driver
 
 BEGIN = "ui/begin"
 DECIDE = "ui/decision"
@@ -114,11 +114,7 @@ class LinkBinding(LookupBinding[LookupForm]):
 
     @model_validator(mode="after")
     def pinned(self):
-        if (
-            self.driver_version != DRIVER
-            or self.driver_digest != FILES["cua-driver.exe"]
-        ):
-            raise ValueError("Review the local driver before enabling this operation")
+        require_driver(self.driver_version, self.driver_digest)
         return self
 
     @property
@@ -169,8 +165,7 @@ class LocalTask(Binding):
     def limited(self):
         if (
             not 0 < self.expires - self.issued <= 300
-            or self.driver_digest != FILES["cua-driver.exe"]
-            or self.driver_version != DRIVER
+            or not self.driver_version.strip()
             or self.account in self.form.labels()
         ):
             raise ValueError("Invalid local scope")
@@ -197,13 +192,22 @@ class LocalKey(Binding):
         )
 
 
-class Begin(LocalKey):
+class RecordedAction(LocalKey):
+    """Check a saved action against its own immutable task, even after an upgrade."""
+
     task: LocalTask
 
     @model_validator(mode="after")
     def bound(self):
         if self.task_digest != digest(self.task.model_dump()):
             raise ValueError("Mismatched local task")
+        return self
+
+
+class Begin(RecordedAction):
+    @model_validator(mode="after")
+    def current_driver(self):
+        require_driver(self.task.driver_version, self.task.driver_digest)
         return self
 
 

@@ -19,6 +19,7 @@ from app.application.workbench.capabilities import Capabilities
 from app.application.workbench.link_control import control
 from app.domain.workbench.capabilities import (
     CapabilityError,
+    CapabilityOutcomeUnknown,
     ConnectionCreate,
     LinkControl,
     PairedTarget,
@@ -29,7 +30,7 @@ from app.domain.workbench.capabilities import (
 from app.domain.workbench.capability_contract import Call
 from app.domain.workbench.errors import WorkbenchError
 from app.domain.workbench.link_inventory import DRIVER, FILES
-from app.domain.workbench.link_operations import LinkBinding
+from app.domain.workbench.link_operations import Begin, LinkBinding
 from app.domain.workbench.mcp_services import lookup_digest, verify_registry
 from app.domain.workbench.skill_execution import public_call
 from app.domain.workbench.tool_operations import McpOperation
@@ -268,7 +269,9 @@ async def paired_call(db, monkeypatch, mode):
             assert entry["asset_id"] is None and entry["asset_revision"] is None
             assert (
                 entry["local"]["location"] == policy.location
-                and entry["local"]["policy_digest"] == policy.policy_digest
+                and entry["local"]
+                == policy.formal_fields()["local"].model_dump(mode="json")
+                and entry["local"]["policy_digest"] != policy.policy_digest
             )
             assert all(
                 k not in json.dumps(entry)
@@ -390,3 +393,148 @@ async def test_device_approval_controls_and_recovery(db, monkeypatch, mode):
             and link.probes == 2
         )
         assert not remote.calls
+
+
+def change_driver(monkeypatch, policy, *, version=False):
+    from app.domain.workbench import link_inventory
+
+    spec = policy.model_dump()
+    if policy.local:
+        if version:
+            monkeypatch.setattr(link_inventory, "DRIVER", "reviewed-test-build")
+            spec["local"]["driver_version"] = link_inventory.DRIVER
+        else:
+            monkeypatch.setitem(link_inventory.FILES, "cua-driver.exe", "7" * 64)
+            spec["local"]["driver_digest"] = link_inventory.FILES["cua-driver.exe"]
+    else:
+        spec["browser"]["inventory"]["version"] = "replacement"
+    return McpOperation.model_validate(spec)
+
+
+@pytest.mark.parametrize(
+    ("policy", "version"),
+    [(ORDER, True), (APP, False), (APP, True), (WEB, False), (WEB, True)],
+)
+def test_driver_change_preserves_only_the_portable_lookup(monkeypatch, policy, version):
+    replacement = change_driver(monkeypatch, policy, version=version)
+    assert policy.descriptor_digest == replacement.descriptor_digest
+    assert policy.formal_fields() == replacement.formal_fields()
+    assert policy.resolve({"order": "ABC"}) != replacement.resolve({"order": "ABC"})
+    ops = (replacement,)
+    previous = SPEC.model_copy(
+        update=dict(locations=(policy.location,), lookup_digest=lookup_digest([policy]))
+    )
+    with pytest.raises(ValueError, match="without service review"):
+        verify_registry([previous], "test", [], ops)
+    reviewed = previous.model_copy(update=dict(lookup_digest=lookup_digest(ops)))
+    verify_registry([reviewed], "test", [], ops)
+
+
+@pytest.mark.parametrize("policy", [WEB, APP])
+def test_portable_lookup_still_pins_scope_and_target(policy):
+    for change in ("permission", "control", "target"):
+        spec = policy.model_dump()
+        if change == "permission":
+            spec["resources"][0]["allowed_values"] = ("ABC",)
+        elif change == "control":
+            spec["local"]["form"]["button"] = "Other"
+        elif policy.location == "local_browser":
+            spec["local"]["target"]["site"] = "https://store.example.test/other"
+        else:
+            spec["local"]["target"]["binary"] = "a" * 64
+        updated = McpOperation.model_validate(spec)
+        assert updated.descriptor_digest == policy.descriptor_digest
+        assert updated.formal_fields() != policy.formal_fields()
+
+
+@pytest.mark.parametrize("change", ["driver", "stopped"])
+async def test_superseded_lookup_offers_only_decline(db, monkeypatch, change):
+    async with paired_call(db, monkeypatch, "controls") as (svc, link, remote, call):
+        cid, sid = call["id"], call["session_id"]
+        [before] = await svc.calls(OWNER, sid)
+        assert "accept" in before["business_decision"]["options"]
+        policy = APP
+        if change == "driver":
+            policy = change_driver(monkeypatch, APP)
+        else:
+            async with db.begin() as s:
+                await s.execute(
+                    text(
+                        "UPDATE workbench_mcp_deployments SET status='stopped' WHERE service_id=:id"
+                    ),
+                    dict(id=SITE.service_id),
+                )
+        current = service(svc.repo, remote, operations=(policy,))
+        current.link_service = link
+        [after] = await current.calls(OWNER, sid, cid)
+        assert after["business_decision"]["options"] == ["decline"]
+        assert (
+            after["digest"] == before["digest"]
+            and after["status"] == "awaiting_approval"
+        )
+        with pytest.raises(CapabilityError):
+            await current.decide(OWNER, cid, approval(call))
+        denied = await current.decide(OWNER, cid, approval(call, "decline"))
+        assert denied["status"] == "declined"
+        assert link.starts == link.reads == 0 and link.probes == 1 and not remote.calls
+
+
+@pytest.mark.parametrize("damage", ["request", "account", "receipt"])
+async def test_invalid_saved_link_evidence_stays_unknown(db, monkeypatch, damage):
+    async with paired_call(db, monkeypatch, "loss") as (svc, link, remote, call):
+        cid = call["id"]
+        result = await svc.decide(OWNER, cid, approval(call))
+        assert result["status"] == "unknown"
+        request = link.request.model_dump()
+        request["task"]["account"] = "Changed"
+        if damage == "account":
+            request["task_digest"] = digest(request["task"])
+        receipt = None
+        if damage == "receipt":
+            request = link.request.model_dump()
+            receipt = link.result.model_dump()
+            del receipt["value"]
+        async with db.begin() as s:
+            await s.execute(
+                text("""
+                    UPDATE workbench_link_actions SET request=CAST(:request AS jsonb),
+                        receipt=CAST(:receipt AS jsonb) WHERE call_id=:id
+                """),
+                dict(
+                    id=cid,
+                    request=json.dumps(request),
+                    receipt=json.dumps(receipt) if receipt else None,
+                ),
+            )
+        with pytest.raises(CapabilityOutcomeUnknown):
+            await control(
+                svc,
+                OWNER,
+                cid,
+                LinkControl(command="inspect", generation=1, control_revision=0),
+            )
+        assert (await svc.repo.capability_call(OWNER, cid))["status"] == "unknown"
+        assert not link.reads and link.starts == 1 and not remote.calls
+
+
+@pytest.mark.parametrize("version", [False, True])
+async def test_unknown_link_after_driver_change_only_reads_original(
+    db, monkeypatch, version
+):
+    async with paired_call(db, monkeypatch, "loss") as (svc, link, remote, call):
+        cid = call["id"]
+        result = await svc.decide(OWNER, cid, approval(call))
+        assert result["status"] == "unknown"
+        replacement = change_driver(monkeypatch, APP, version=version)
+        current = service(svc.repo, remote, operations=(replacement,))
+        current.link_service = link
+        read = LinkControl(command="inspect", generation=1, control_revision=0)
+        with pytest.raises(ValueError):
+            Begin.model_validate(link.request.model_dump())
+        history = await control(current, OWNER, cid, read)
+        assert history["status"] == "succeeded"
+        assert (
+            history["detail"]["result"]["structuredContent"]["received"] == "2026-04-18"
+        )
+        assert history == await control(current, OWNER, cid, read)
+        assert link.reads == link.starts == 1 and link.probes == 2 and not remote.calls

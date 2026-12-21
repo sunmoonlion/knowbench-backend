@@ -178,9 +178,11 @@ class McpOperation(BaseModel):
             format=form.format,
         )
         if self.local:
-            common.update(
-                policy_digest=self.policy_digest, echo_label=self.local.form.echo
-            )
+            # The method pins the target application, controls and permissions.
+            # Only the reviewed driver build belongs exclusively to dispatch.
+            terms = self._policy_document()
+            del terms["local"]["driver_version"], terms["local"]["driver_digest"]
+            common.update(policy_digest=digest(terms), echo_label=self.local.form.echo)
             target = self.local.target
             if isinstance(target, LocalPage):
                 return PageLookup.model_validate(
@@ -261,8 +263,7 @@ class McpOperation(BaseModel):
             raise ValueError("Duplicate operation resource role or argument path")
         return self
 
-    @property
-    def policy_digest(self) -> str:
+    def _policy_document(self) -> dict[str, Any]:
         document = self.model_dump(mode="json")
         for field in (
             "formal_execution_cost",
@@ -274,7 +275,12 @@ class McpOperation(BaseModel):
                 document.pop(field)
         if not self.read_result_fields:
             document.pop("read_result_fields")
-        return digest(document)
+        return document
+
+    @property
+    def policy_digest(self) -> str:
+        """Bind service review, permissions and calls to the entire deployment."""
+        return digest(self._policy_document())
 
     def resolve(self, arguments: dict[str, Any]) -> dict[str, Any]:
         if self.lookup:

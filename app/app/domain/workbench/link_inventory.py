@@ -116,6 +116,11 @@ class NotInspected(Inspection):
     status: Literal["unsupported", "missing", "unverified", "unavailable", "busy"]
 
 
+def require_driver(version: str, binary: str) -> None:
+    if version != DRIVER or binary != FILES["cua-driver.exe"]:
+        raise ValueError("Unexpected Link driver build")
+
+
 class Inspected(Inspection):
     readback: Literal["scalar-and-manifest/v1"]
     transfer: Literal["picked-original/v1"]
@@ -128,10 +133,9 @@ class Inspected(Inspection):
 
     @model_validator(mode="after")
     def reviewed(self):
+        require_driver(self.version, self.binary)
         if (
-            self.version != DRIVER
-            or self.binary != FILES["cua-driver.exe"]
-            or self.mcp != MCP
+            self.mcp != MCP
             or len(set(self.tools)) != len(self.tools)
             or set(self.tools) - TOOLS.keys()
         ):
