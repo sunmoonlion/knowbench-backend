@@ -22,7 +22,7 @@ async def reconcile(queue, client):
             if (
                 not meter
                 or meter["id"] != request.reference
-                or not meter_matches(meter, settling=True)
+                or not meter_matches(meter, purpose="settle")
             ):
                 raise ValueError("Settlement has no matching script meter")
             proof = meter["ack"]["evidence"]

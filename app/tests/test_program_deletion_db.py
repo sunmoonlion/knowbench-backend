@@ -208,7 +208,7 @@ async def test_new_work_blocks_delete_until_settled_and_keeps_the_old_result(db)
     sid, req, service, executor = await setup(db, "script")
     pin = target(req)
 
-    async def check_cost(store, *, confirmed):
+    async def check_cost(store, *, confirmed, lookup=False):
         page = await resource_history.history(
             store, OWNER, UsageFilters.model_validate({"task_id": tid})
         )
@@ -219,6 +219,7 @@ async def test_new_work_blocks_delete_until_settled_and_keeps_the_old_result(db)
         assert item.amount == detail.amount == ("0.040000" if confirmed else None)
         assert len(detail.cost_receipts) == 1
         assert detail.billing_pending is not confirmed
+        assert detail.pending_script_currency == ("CNY" if lookup else None)
         assert [r.reference for r in detail.billing_receipts] == (
             [item.record_id] if confirmed else []
         )
@@ -247,7 +248,20 @@ async def test_new_work_blocks_delete_until_settled_and_keeps_the_old_result(db)
         assert (
             await controls.preview(repo, OWNER, pin, workshop=empty_workshop)
         ).deletion_blocks == ["unsettled"]
-        await check_cost(repo, confirmed=False)
+        await check_cost(repo, confirmed=False, lookup=True)
+        for change, lookup in (
+            ("issue='check_original'", True),
+            ("issue='invalid_evidence'", False),
+            ("fact=jsonb_set(fact,'{task}','\"another\"')", False),
+            ("fact=jsonb_set(fact,'{estimate}','\"99\"')", False),
+        ):
+            async with db() as altered:
+                await altered.execute(
+                    text("UPDATE workbench_usage_outbox SET " + change)
+                )
+                await check_cost(
+                    WorkbenchRepository(altered), confirmed=False, lookup=lookup
+                )
         async with db.begin() as account:
             await account.execute(
                 text("""

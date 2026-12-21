@@ -5,7 +5,7 @@ from datetime import datetime
 from uuid import UUID
 
 from app.application.workbench.native_mcp import permission_id
-from app.application.workbench.script_usage import confirmed_charges
+from app.application.workbench.script_usage import confirmed_charges, meter_matches
 from app.domain.workbench.billing_receipt import verified_receipt
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import StaleStateVersion, WorkbenchError
@@ -16,6 +16,37 @@ from app.domain.workbench.resource_history import (
     UsageItem,
     UsagePage,
 )
+
+
+async def _script_billing(repo, owner, row, meters):
+    if not row["script_debit"]:
+        return {}, None
+    ref = row["record_id"]
+    proofs = await repo.script_meters(owner, [ref])
+    if len(proofs) != 1 or proofs[0]["id"] != ref:
+        return {}, None
+    proof = proofs[0]
+    if meter_matches(proof):
+        return {ref: proof["amount"]}, None
+    # An acknowledged invoice and permission to look up a missing one are
+    # distinct. Match the authorized usage view to the debit and container.
+    if (
+        row["resource"] == "program"
+        and row["status"] in ("succeeded", "failed", "unknown", "cancelled")
+        and row["attempt_id"]
+        and row["task_id"]
+        and row["cost_receipts"]
+        and any(
+            m["ref"] == ref
+            and m["fact"] == proof["fact"]
+            and m["ack"] == proof["ack"]
+            and m["issue"] == proof["issue"]
+            for m in meters
+        )
+        and meter_matches(proof, purpose="lookup")
+    ):
+        return {}, proof["fact"]["currency"]
+    return {}, None
 
 
 def _item(row, charges):
@@ -308,10 +339,8 @@ async def detail(repo, owner, record_id, *, methods=None):
         )
         provider_fee = "no_increment" if zero else "unverified"
     permission = permission_id(row)
-    charges = await confirmed_charges(
-        repo, owner, [row["record_id"]] if row["script_debit"] else []
-    )
     meters = await repo.resource_meters(owner, row)
+    charges, pending_currency = await _script_billing(repo, owner, row, meters)
     receipts = [
         receipt
         for meter in meters
@@ -353,6 +382,7 @@ async def detail(repo, owner, record_id, *, methods=None):
         native_permission_id=permission,
         cost_receipts=row["cost_receipts"] or [],
         billing_receipts=receipts,
+        pending_script_currency=pending_currency,
         provider_fee=provider_fee,
         billing_pending=not receipts
         or len(receipts) != len(meters)

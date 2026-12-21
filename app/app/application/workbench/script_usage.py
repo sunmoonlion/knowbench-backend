@@ -13,8 +13,10 @@ from app.domain.workbench.errors import WorkbenchError
 from app.domain.workbench.source_tasks import PROGRAM_TASKS, SourceTask
 
 
-def meter_matches(row, *, settling=False):
-    """Settlement requires original evidence. Display and erasure also require its outcome."""
+def meter_matches(
+    row, *, purpose: Literal["confirmed", "settle", "lookup"] = "confirmed"
+):
+    """A read-only lookup can use the original debit before Billing acknowledges it."""
     try:
         proof = {key: row[key] for key in ("quote", "usage", "amount")}
         tariff = row["tariff"]
@@ -31,7 +33,7 @@ def meter_matches(row, *, settling=False):
                 or (not unstarted and not row["reservation"])
             ):
                 return False
-            if settling:
+            if purpose in ("settle", "lookup"):
                 if unstarted or row["funding"] != "settle":
                     return False
             elif (
@@ -40,17 +42,24 @@ def meter_matches(row, *, settling=False):
                 or (not unstarted and row["settled"] != amount)
             ):
                 return False
-        elif settling or tariff["payment"] != "budget" or row["funding"] is not None:
+        elif (
+            purpose == "settle"
+            or tariff["payment"] != "budget"
+            or row["funding"] is not None
+        ):
             return False
         if unstarted:
-            return amount == 0 and row["ref"] is None
-        if not row["original"] or row["issue"]:
+            return purpose == "confirmed" and amount == 0 and row["ref"] is None
+        if not row["original"] or row["ref"] != row["id"]:
             return False
-        ack = verified_receipt(row)
+        if purpose == "lookup" and row["ack"] is None:
+            if row["issue"] not in (None, "awaiting_ack", "check_original"):
+                return False
+        elif row["issue"] or not verified_receipt(row):
+            return False
         fact = row["fact"]
         return bool(
-            ack
-            and ack.kind == "script"
+            fact["kind"] == "script"
             and fact["session"] == str(row["session_id"])
             and fact["task"] == str(row["task_id"])
             and fact["attempt"] == str(row["attempt_id"])
