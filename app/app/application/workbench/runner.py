@@ -659,7 +659,12 @@ class SandboxLink:
                     )
 
     async def prepare_capabilities(
-        self, thread_id: str, *, scene: ExecutionScene, continuation: str | None = None
+        self,
+        thread_id: str,
+        *,
+        scene: ExecutionScene,
+        continuation: str | None = None,
+        result_recipient: str | None = None,
     ) -> list[dict[str, Any]]:
         if self.runner.capabilities is None:
             return []
@@ -698,6 +703,7 @@ class SandboxLink:
                 str(session["id"]),
                 scene=scene,
                 previous_gateway=gateway or None,
+                result_recipient=result_recipient,
                 **({"continuation": continuation} if continuation else {}),
             )
         self.capability_scopes[thread_id] = prepared.get("scope_id", "")
@@ -4170,6 +4176,7 @@ class Runner:
             capability_inputs = await link.prepare_capabilities(
                 session["thread_id"],
                 scene=ExecutionScene.CONVERSATION,
+                result_recipient=agent.assignment.result_recipient(),
                 **({"continuation": continuation} if continuation else {}),
             )
             prepared_scope = link.capability_scopes.get(session["thread_id"])

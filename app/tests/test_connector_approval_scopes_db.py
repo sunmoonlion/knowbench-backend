@@ -89,6 +89,7 @@ class Records(Remote):
         super().__init__()
         self.tools = [READ, SEND]
         self.before_dispatch: Callable[[], Awaitable[None]] | None = None
+        self.after_dispatch: Callable[[], Awaitable[None]] | None = None
         self.wrong_result = False
 
     async def call_checked(self, url, token, name, arguments, *, before_send):
@@ -97,6 +98,8 @@ class Records(Remote):
         if before_send:
             await before_send()
         self.calls.append((name, deepcopy(arguments)))
+        if self.after_dispatch:
+            await self.after_dispatch()
         if name == "send":
             return {"content": []}
         return {
@@ -212,6 +215,11 @@ async def test_reuse_is_per_exact_arguments_owner_and_selection_and_is_revocable
         revoked = await stop_read(svc, OWNER, first["id"])
         assert str(revoked.approval_id) == first["id"]
         assert (await read_approval(svc.repo, OWNER, first["id"])).receipt == revoked
+        for original in (first, new):
+            with pytest.raises(Forbidden):
+                await svc.method_call_result(sid, token, original["id"])
+        with pytest.raises(Forbidden):
+            await request_call(svc, sid, token, key, args, call_id="repeat")
         await prompt(svc, sid, token, key, args, "after-revocation")
         assert len(remote.calls) == 2
 
@@ -274,7 +282,8 @@ async def test_read_scope_cannot_outlive_or_expand_its_authority(db, change):
         assert len(remote.calls) == 1
 
 
-async def test_revocation_during_adapter_handshake_prevents_read(db):
+@pytest.mark.parametrize("sent", [False, True])
+async def test_revocation_during_read_blocks_dispatch_or_withholds_result(db, sent):
     remote = Records()
     sid, _, key, token = await setup(db, remote, READ)
     async with db() as s:
@@ -297,11 +306,18 @@ async def test_revocation_during_adapter_handshake_prevents_read(db):
                     first["id"],
                 )
 
-        remote.before_dispatch = revoke
+        if sent:
+            remote.after_dispatch = revoke
+        else:
+            remote.before_dispatch = revoke
         result = await request_call(
-            svc, sid, token, key, args, call_id="revoked-before-send"
+            svc, sid, token, key, args, call_id="revoked-during-read"
         )
-        assert result["status"] == "failed" and len(remote.calls) == 1
+        assert result["result"] is None
+        assert result["status"] == ("authorization_changed" if sent else "failed")
+        stored = await svc.repo.capability_call(OWNER, result["call_id"])
+        assert stored["status"] == ("succeeded" if sent else "failed")
+        assert len(remote.calls) == 1 + int(sent)
 
 
 async def test_write_approval_is_once_only_and_binds_recipient_body_and_bytes(db):

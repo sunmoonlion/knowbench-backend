@@ -110,7 +110,7 @@ def body(key="create-connection-1", **changes):
     )
 
 
-async def prepared(db, *, kind="work"):
+async def prepared(db, *, kind="work", result_recipient=None):
     _, _, sid = await seed(db, kind=kind)
     async with db() as s:
         repo = WorkbenchRepository(s)
@@ -128,7 +128,7 @@ async def prepared(db, *, kind="work"):
                 purpose="Notify one recipient",
             ),
         )
-        runtime = await svc.prepare(OWNER, sid)
+        runtime = await svc.prepare(OWNER, sid, result_recipient=result_recipient)
         assert runtime["config"]["mcp_servers.sunmoon_capabilities"]["enabled"] is True
         token = runtime["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
             "Authorization"

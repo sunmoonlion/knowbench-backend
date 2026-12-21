@@ -109,6 +109,21 @@ def authorize_operation(
     )
 
 
+def verify_managed_operation(operations, registered, connection, spec, intent):
+    """Dispatch and model receipt reads use the very same operation terms."""
+    decision = authorize_operation(
+        registered,
+        intent["arguments"],
+        paired=connection["detail"].get("paired"),
+        operations=operations,
+        method=bool(intent.get("method")),
+        access=spec.get("access"),
+        operation_digest=spec.get("operation_digest"),
+    )
+    if not decision.requires_approval or decision.operation != intent.get("operation"):
+        raise CapabilityError("Operation policy changed; request approval again")
+
+
 async def send_mcp(remote, url, token, name, arguments, *, before_send=None):
     """HTTP adapters recheck after session negotiation. Simple in-process adapters send immediately."""
     if before_send:

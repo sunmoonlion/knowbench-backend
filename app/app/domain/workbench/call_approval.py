@@ -36,7 +36,9 @@ async def read_offer(repo, owner, intent, runtime, tool_key):
     )
     until = datetime.fromisoformat(runtime["expires_at"])
     binding = intent.get("method")
-    if binding:
+    if not binding:
+        terms["result_recipient"] = runtime["result_recipient"]
+    else:
         raw = await repo.method_authorization(owner, binding["call_id"])
         if raw is None:
             raise CapabilityError("Method read authority is unavailable")

@@ -60,6 +60,94 @@ async def test_gateway_rejects_turn_generation_without_gateway_credential(db):
     assert not remote.calls
 
 
+@pytest.mark.parametrize(
+    "change", ["purpose", "account", "disconnect", "recipient", "unchanged"]
+)
+async def test_result_requires_original_selection_and_active_account(db, change):
+    from connection_change_fixture import confirm
+    from selection_fixture import selected_proofs
+    from test_capabilities_db import body, required_runtime
+    from tool_invocation_support import request_call
+
+    from app.domain.workbench.capabilities import SelectionPut, tool_key
+
+    sid, asset, key, token, remote = await prepared(db, result_recipient="8" * 64)
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        svc = service(repo, remote)
+        staged = await request_call(svc, sid, token, key, {"to": "r@example.test"})
+        call = await repo.capability_call(OWNER, staged["call_id"])
+        done = await svc.decide(OWNER, call["id"], approval(call))
+        assert done["status"] == "succeeded"
+        runtime = await required_runtime(repo, sid)
+        async with repo.transaction():
+            await repo.capability_runtime_event(
+                sid, runtime["scope_id"], runtime["turn_id"], started=False
+            )
+        if change == "account":
+            second = await svc.create_connection(
+                OWNER,
+                body("another-account").model_copy(
+                    update={
+                        "name": "Second",
+                        "account_label": "other@example.test",
+                        "token": "another-token",
+                    }
+                ),
+            )
+            key = tool_key(second["id"], "send")
+        selection = await svc.selection(OWNER, sid)
+        if change in ("purpose", "account"):
+            await svc.save_selection(
+                OWNER,
+                sid,
+                SelectionPut(
+                    revision=selection["revision"],
+                    tool_proofs=selected_proofs(selection, key),
+                    purpose="Another purpose"
+                    if change == "purpose"
+                    else "Notify one recipient",
+                ),
+            )
+        next_turn = await svc.prepare(
+            OWNER, sid, result_recipient=("9" if change == "recipient" else "8") * 64
+        )
+        headers = next_turn["config"]["mcp_servers.sunmoon_capabilities"][
+            "http_headers"
+        ]
+        if change == "disconnect":
+            await confirm(svc, OWNER, asset["id"], "disconnect", 1)
+    async with AsyncClient(
+        transport=ObservedCapabilityTransport(application(db, remote), db),
+        base_url="http://testserver",
+    ) as http:
+        response = await http.post(
+            f"/api/mcp/capabilities/{sid}",
+            headers=headers,
+            json={
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "action_result",
+                    "arguments": {"call_id": call["id"]},
+                },
+            },
+        )
+        if change == "unchanged":
+            assert response.status_code == 200
+            receipt = json.loads(response.json()["result"]["content"][0]["text"])
+            assert receipt["status"] == "succeeded"
+            assert receipt["result"]["content"][0]["text"] == "sent"
+        else:
+            assert "result" not in response.json() and "sent" not in response.text
+            assert response.status_code == 403
+        history = await http.get(f"/api/workbench/sessions/{sid}/capability-calls")
+        assert [(v["id"], v["status"]) for v in history.json()["calls"]] == [
+            (call["id"], "succeeded")
+        ]
+        assert len(remote.calls) == 1
+
+
 async def test_http_contract_authentication_approval_and_mcp_scope(db):
     sid, asset, key, token, remote = await prepared(db)
     app = application(db, remote)

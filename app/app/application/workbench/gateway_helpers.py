@@ -1,10 +1,28 @@
 """Registered conversation and resource helpers on the session-scoped MCP gateway."""
 
-from app.domain.workbench.capabilities import CapabilityError
+import secrets
+
+from app.application.workbench.call_policy import verify_managed_operation
+from app.application.workbench.tool_registry import registered_call
+from app.domain.workbench.call_approval import action_digest
+from app.domain.workbench.capabilities import CapabilityError, digest, tool_key
+from app.domain.workbench.errors import Forbidden, WorkbenchError
 from app.domain.workbench.operation_needs import HELPER, MissingOperation
 from app.domain.workbench.service_functions import FunctionRevision, ServiceFunction
+from app.domain.workbench.skill_execution import observed_status, public_result
 from app.domain.workbench.skill_package import SkillRead
 from app.domain.workbench.tool_schema import schema_validator
+
+
+def gateway_scope(token: str, result_recipient: str | None = None) -> dict[str, str]:
+    """A gateway credential may be reused. An approval's turn generation never is."""
+    return {
+        "scope_id": secrets.token_hex(16),
+        "token_hash": secrets.token_hex(32),
+        "gateway_hash": digest(token),
+        # Unassigned scopes cannot share a model recipient across turns.
+        "result_recipient": result_recipient or secrets.token_hex(32),
+    }
 
 
 def _object(properties, required):
@@ -156,6 +174,96 @@ def descriptor(revision):
             "openWorldHint": False,
         },
     }
+
+
+async def action_result(svc, selected, token, invocation, call_id):
+    """Resolve the selected operation before returning its result to the model."""
+    runtime = selected["runtime"]
+    if not runtime.get("tools") or runtime.get("formal_probe"):
+        raise Forbidden("Action result is outside the selected scope")
+    call = await svc.repo.capability_call(selected["owner_actor_id"], call_id)
+    detail = call["detail"]
+    if (
+        call["session_id"] != invocation.session_id
+        or detail.get("method") != runtime.get("method")
+        or detail.get("execution_kind") == "formal_probe"
+    ):
+        raise Forbidden("Call belongs to another execution")
+    if (
+        runtime.get("method")
+        or detail.get("program_turn")
+        or detail.get("execution_kind") in ("formal_method_model", "skill_script")
+    ):
+        return await svc.method_call_result(invocation.session_id, token, call_id)
+    # A chat can finish its original turn before approval. The gateway can be
+    # renewed, but the thread, selection, purpose and live registration must match.
+    if (
+        (detail.get("invocation") or {}).get("thread_id") != invocation.thread_id
+        or detail.get("purpose") != runtime.get("purpose")
+        or detail.get("execution_kind") is not None
+    ):
+        raise Forbidden("Action result is outside the selected scope")
+    return await managed_result(svc, selected, call)
+
+
+async def managed_result(svc, selected, call):
+    """Project chat and stream results under the locked session and selection."""
+    detail = call["detail"]
+    owner = selected["owner_actor_id"]
+    if call["session_id"] != str(selected["session_id"]):
+        raise Forbidden("Action result is outside the selected scope")
+    if detail.get("result") is not None or not selected["runtime"].get("method"):
+        try:
+            await _check_result_scope(svc, owner, selected, call)
+        except WorkbenchError:
+            raise Forbidden("Action result is outside the selected scope") from None
+    return {
+        "call_id": call["id"],
+        "status": observed_status(call),
+        "result": public_result(detail.get("result"), call["id"]),
+    }
+
+
+async def _check_result_scope(svc, owner, selected, call):
+    detail = call["detail"]
+    key = tool_key(call["source_asset_id"], detail["tool"]["name"])
+    spec = selected["runtime"]["tools"].get(key)
+    if (
+        not spec
+        or detail["selection_revision"] != selected["revision"]
+        or not selected["runtime"].get("result_recipient")
+        or detail.get("invocation", {}).get("result_recipient")
+        != selected["runtime"]["result_recipient"]
+        or action_digest(detail) != call["digest"]
+        or spec.get("source_asset_id") != call["source_asset_id"]
+        or spec.get("revision") != detail["revision"]
+        or spec.get("tool") != detail["tool"]
+        or spec.get("execution_kind") != detail.get("execution_kind")
+        or spec.get("access") != detail.get("access")
+        or call.get("read_revoked_at")
+    ):
+        raise Forbidden("The original operation is no longer selected")
+    asset = await svc.repo.capability_asset(owner, call["source_asset_id"], lock=True)
+    if asset["status"] != "active" or asset["revision"] != detail["revision"]:
+        raise Forbidden("The original account is unavailable")
+    if asset["kind"] == "connection":
+        await svc.require_service(owner, asset["detail"])
+    origin = detail.get("read_approval_id") or (
+        call["id"]
+        if call.get("read_scope_key") and call["status"] == "succeeded"
+        else None
+    )
+    if origin and not await svc.repo.active_call_read_scope(
+        owner,
+        call["session_id"],
+        detail["read_offer_key"],
+        detail["operation"]["resources"],
+        origin=origin,
+    ):
+        raise Forbidden("The read approval expired or was revoked")
+    verify_managed_operation(
+        svc.operations, registered_call(asset, spec), asset, spec, detail
+    )
 
 
 def check_output(revision, result):

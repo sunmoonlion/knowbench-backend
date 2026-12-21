@@ -11,9 +11,18 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
 from app.application.workbench import script_stops, skill_script_receipts, skill_use
-from app.application.workbench.call_policy import authorize_operation, send_mcp
+from app.application.workbench.call_policy import (
+    authorize_operation,
+    send_mcp,
+    verify_managed_operation,
+)
 from app.application.workbench.calls import call_context
-from app.application.workbench.gateway_helpers import check_output, registered_helpers
+from app.application.workbench.gateway_helpers import (
+    check_output,
+    gateway_scope,
+    managed_result,
+    registered_helpers,
+)
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.method_access import check_access, declared_access
 from app.application.workbench.method_authorizations import (
@@ -76,9 +85,7 @@ from app.domain.workbench.platform_tools import DATA_PLANNING_TOOLS
 from app.domain.workbench.projects import ExecutionScene
 from app.domain.workbench.skill_dependencies import SkillOperations
 from app.domain.workbench.skill_execution import (
-    observed_status,
     public_call,
-    public_result,
     script_tool,
 )
 from app.domain.workbench.skill_package import (
@@ -1125,6 +1132,7 @@ class Capabilities:
         *,
         scene: ExecutionScene = ExecutionScene.CONVERSATION,
         previous_gateway: str | None = None,
+        result_recipient: str | None = None,
         continuation: str | None = None,
     ):
         scene = ExecutionScene(scene)
@@ -1455,10 +1463,7 @@ class Capabilities:
             else:
                 token = secrets.token_urlsafe(32)
             runtime = {
-                "scope_id": secrets.token_hex(16),
-                # Existing approval rows compare this per-turn generation.
-                "token_hash": secrets.token_hex(32),
-                "gateway_hash": digest(token),
+                **gateway_scope(token, result_recipient),
                 "inventory": inventory,
                 "helper_digests": helper_digests,
                 "expires_at": (datetime.now(UTC) + timedelta(hours=24)).isoformat(),
@@ -1540,6 +1545,7 @@ class Capabilities:
             not token
             or not selected
             or runtime.get("selection_revision") != selected["revision"]
+            or not runtime.get("result_recipient")
             or runtime.get("status") not in ("prepared", "applied")
             or not secrets.compare_digest(
                 runtime.get("gateway_hash", ""), digest(token)
@@ -1870,7 +1876,10 @@ class Capabilities:
         if not decision.requires_approval:
             raise CapabilityError("Unexpected managed operation approval policy")
         intent = {
-            "invocation": invocation.snapshot(),
+            "invocation": {
+                **invocation.snapshot(),
+                "result_recipient": selected["runtime"]["result_recipient"],
+            },
             "source_asset_id": connection["id"],
             "connection_id": connection["id"]
             if connection["kind"] == "connection"
@@ -1933,13 +1942,7 @@ class Capabilities:
                     raise Forbidden(
                         "Invocation identity was reused for a different operation"
                     )
-                return {
-                    "call_id": existing["id"],
-                    "status": existing["status"],
-                    "result": public_result(
-                        existing["detail"].get("result"), existing["id"]
-                    ),
-                }
+                return await managed_result(self, locked, existing)
             binding = selected["runtime"].get("method")
             if binding:
                 session = await self.repo.get_session(session_id, owner_actor_id=owner)
@@ -2016,11 +2019,18 @@ class Capabilities:
             )
         if origin:
             done = await self._dispatch_call(owner, call, connection, detail)
-            return {
-                "call_id": call_id,
-                "status": done["status"],
-                "result": done["detail"]["result"],
-            }
+            # The user may withdraw the grant while the remote read is in flight.
+            # Keep its actual outcome, and release data only to the original scope.
+            try:
+                return await self.method_call_result(session_id, token, call_id)
+            except Forbidden:
+                return {
+                    "call_id": call_id,
+                    "status": "authorization_changed"
+                    if done["status"] == "succeeded"
+                    else done["status"],
+                    "result": None,
+                }
         return {
             "call_id": call_id,
             "status": "awaiting_approval",
@@ -2195,11 +2205,7 @@ class Capabilities:
                 or call["detail"]["runtime"] != selected["runtime"]["token_hash"]
             ):
                 raise Forbidden("Operation belongs to another method execution")
-            return {
-                "call_id": call_id,
-                "status": observed_status(call),
-                "result": public_result(call["detail"].get("result"), call["id"]),
-            }
+            return await managed_result(self, selected, call)
 
     async def decide(self, owner, call_id, body):
         # The caller supplies only the common approval decision. Dispatch identity
@@ -2341,19 +2347,7 @@ class Capabilities:
                 raise CapabilityError(
                     "The method read authorization or its term changed"
                 )
-        decision = authorize_operation(
-            registered,
-            intent["arguments"],
-            paired=connection["detail"].get("paired"),
-            operations=self.operations,
-            method=bool(intent.get("method")),
-            access=spec.get("access"),
-            operation_digest=spec.get("operation_digest"),
-        )
-        if not decision.requires_approval or decision.operation != intent.get(
-            "operation"
-        ):
-            raise CapabilityError("Operation policy changed; request approval again")
+        verify_managed_operation(self.operations, registered, connection, spec, intent)
 
     async def _dispatch_grants(self, owner, intent):
         # Remote eligibility probes never run while holding a session lock.

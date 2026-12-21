@@ -19,6 +19,7 @@ class BoundaryServer(ModelServer):
             connection = self.thread_configs[msg["params"]["threadId"]][
                 "mcp_servers." + PROBE_SERVER
             ]
+            assert self.app is not None
             async with AsyncClient(
                 transport=ASGITransport(self.app), base_url="http://testserver"
             ) as http:
@@ -60,6 +61,14 @@ async def test_probe_http_has_no_resources_or_foreign_tools(db):
         _, remote, _, _, runner, _, call = await drive_to_approval(db, fake)
         assert call is not None, fake.failures
         assert fake.boundaries_checked and len(remote.calls) == 1
+        async with db() as session:
+            selected = await WorkbenchRepository(session).capability_runtime_by_session(
+                call["session_id"]
+            )
+            assert selected is not None
+            runtime = selected["runtime"]
+            assert runtime["gateway_hash"] != runtime["token_hash"]
+            assert call["detail"]["runtime"] == runtime["token_hash"]
     finally:
         if runner:
             await close(runner)

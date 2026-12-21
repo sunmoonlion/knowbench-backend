@@ -4,6 +4,7 @@ import secrets
 from datetime import UTC, datetime, timedelta
 
 from app.application.workbench.formal_host_calls import FormalHostCalls
+from app.application.workbench.gateway_helpers import gateway_scope
 from app.application.workbench.tool_invocation import verify_tool_invocation
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.errors import Forbidden
@@ -115,8 +116,7 @@ class FormalModelCalls:
             )
             token = secrets.token_urlsafe(32)
             runtime = {
-                "scope_id": secrets.token_hex(16),
-                "token_hash": digest(token),
+                **gateway_scope(token),
                 "expires_at": (datetime.now(UTC) + timedelta(hours=1)).isoformat(),
                 "selection_revision": selected["revision"],
                 "status": "prepared",

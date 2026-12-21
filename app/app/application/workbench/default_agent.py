@@ -73,6 +73,29 @@ class Assignment(BaseModel):
             }
         )
 
+    def result_recipient(self) -> str:
+        """The interaction role and destination persist. Work and participant IDs rotate."""
+        return digest(
+            self.model_dump(
+                mode="json",
+                include={
+                    "definition_id",
+                    "definition_version",
+                    "collaboration",
+                    "agent_id",
+                    "human_role",
+                    "ai_role",
+                    "role_version",
+                    "role_phase",
+                    "planned_model",
+                    "model_connection",
+                    "credential_revision",
+                    "sandbox_revision",
+                    "platform_budget",
+                },
+            )
+        )
+
     def bind_instruction(self, quote: dict) -> Assignment:
         role = self.require_role()
         if (

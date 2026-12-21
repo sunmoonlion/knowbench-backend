@@ -14,6 +14,37 @@ from app.domain.workbench.ai_roles import (
 from app.domain.workbench.capabilities import CapabilityError
 
 
+def test_conversation_result_recipient_follows_authority_across_turns():
+    from uuid import UUID
+
+    from app.domain.workbench.review_routes import ModelConnection
+    from app.domain.workbench.turn_budget import TurnBudget
+
+    def recipient(*, basis="a", revision=2, account=1, model="model-a", limit="5"):
+        choice = ModelConnection(
+            credential_id=UUID(int=account), provider="kimi", model=model
+        )
+        return (
+            runtime.admit_conversation("knowbench.default", ai_role=INTERACTOR)
+            .bind_turn(
+                choice,
+                source="turn",
+                revision=revision,
+                basis=basis * 64,
+                sandbox_revision="1",
+                platform_budget=TurnBudget(scene="work", currency="CNY", limit=limit),
+            )
+            .result_recipient()
+        )
+
+    original = recipient()
+    assert original == recipient(basis="b")
+    assert original != recipient(revision=3)
+    assert original != recipient(account=2)
+    assert original != recipient(model="model-b")
+    assert original != recipient(limit="6")
+
+
 def test_registry_has_no_legacy_alias_or_unavailable_model():
     assert set(ROLES) == {
         "interactor",

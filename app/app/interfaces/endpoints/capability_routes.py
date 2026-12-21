@@ -44,6 +44,7 @@ from app.application.workbench.artifact_read_authority import (
 )
 from app.application.workbench.external_history import ExternalHistory
 from app.application.workbench.gateway_helpers import (
+    action_result,
     available_helpers,
     check_output,
     descriptor,
@@ -150,7 +151,6 @@ from app.domain.workbench.skill_changes import (
     SkillImpact,
     SkillReceipt,
 )
-from app.domain.workbench.skill_execution import observed_status, public_result
 from app.domain.workbench.wording_turn import (
     Approval as WordingApproval,
 )
@@ -1663,37 +1663,10 @@ async def capability_rpc(
             elif params.get("name") == "action_result":
                 async with svc.verified_helper(
                     str(session_id), token, "action_result", args, params.get("_meta")
-                ) as (selected, revision, _):
-                    if not selected["runtime"].get("tools") or selected["runtime"].get(
-                        "formal_probe"
-                    ):
-                        raise Forbidden("Action result is outside the selected scope")
-                    call = await svc.repo.capability_call(
-                        selected["owner_actor_id"], str(UUID(args["call_id"]))
+                ) as (selected, revision, invocation):
+                    value = await action_result(
+                        svc, selected, token, invocation, str(UUID(args["call_id"]))
                     )
-                    if call["session_id"] != str(session_id):
-                        raise Forbidden("Call belongs to another conversation")
-                    if (
-                        call["detail"].get("method")
-                        != selected["runtime"].get("method")
-                        or call["detail"].get("execution_kind") == "formal_probe"
-                    ):
-                        raise Forbidden("Call belongs to another method execution")
-                    if (
-                        call["detail"].get("program_turn")
-                        or call["detail"].get("execution_kind") == "formal_method_model"
-                    ):
-                        value = await svc.method_call_result(
-                            str(session_id), token, call["id"]
-                        )
-                    else:
-                        value = {
-                            "call_id": call["id"],
-                            "status": observed_status(call),
-                            "result": public_result(
-                                call["detail"].get("result"), call["id"]
-                            ),
-                        }
                     check_output(revision, value)
             else:
                 value = await svc.request_call(
