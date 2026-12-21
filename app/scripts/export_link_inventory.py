@@ -23,6 +23,7 @@ def generate(consumer):
     sample = ui.Inspected(
         **request.model_dump(),
         status="inspected",
+        readback="scalar-and-manifest/v1",
         driver="cua-driver",
         version=ui.DRIVER,
         mcp=ui.MCP,
@@ -37,6 +38,7 @@ def generate(consumer):
             "decide": local.DECIDE,
             "receipt": local.RECEIPT,
         },
+        "readback": sample.readback,
         "driver": sample.driver,
         "version": ui.DRIVER,
         "mcp": ui.MCP,

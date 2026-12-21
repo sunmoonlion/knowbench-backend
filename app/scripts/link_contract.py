@@ -25,6 +25,7 @@ def field(spec, value):
         "anyOf",
         "enum",
         "const",
+        "minLength",
         "maxLength",
         "pattern",
         "maximum",
@@ -69,6 +70,8 @@ def field(spec, value):
             )
         case "string":
             checks = [f'typeof {value} === "string"']
+            if "minLength" in spec:
+                checks.append(f"Array.from({value}).length >= {spec['minLength']}")
             if "maxLength" in spec:
                 checks.append(f"{value}.length <= {spec['maxLength']}")
             if "pattern" in spec:

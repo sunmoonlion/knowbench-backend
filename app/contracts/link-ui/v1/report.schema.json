@@ -18,6 +18,11 @@
           "title": "Challenge",
           "type": "string"
         },
+        "readback": {
+          "const": "scalar-and-manifest/v1",
+          "title": "Readback",
+          "type": "string"
+        },
         "status": {
           "const": "inspected",
           "title": "Status",
@@ -58,6 +63,7 @@
         "protocol",
         "device_id",
         "challenge",
+        "readback",
         "status",
         "driver",
         "version",

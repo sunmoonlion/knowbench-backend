@@ -32,6 +32,7 @@ def report(params) -> dict[str, Any]:
     return dict(
         **params,
         status="inspected",
+        readback="scalar-and-manifest/v1",
         driver="cua-driver",
         version=ui.DRIVER,
         mcp=ui.MCP,
@@ -65,6 +66,7 @@ def test_two_surfaces_are_independent_and_driver_output_never_reaches_the_web():
         dict(challenge=str(uuid4())),
         dict(device_id=str(uuid4())),
         dict(mcp="other"),
+        dict(readback="scalar"),
         dict(version="next"),
         dict(binary="f" * 64),
         dict(tools=["run_script"]),

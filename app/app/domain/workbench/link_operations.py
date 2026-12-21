@@ -1,5 +1,6 @@
 """Private, one-call form checks on a paired Link. No executable or path is sent."""
 
+import re
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -7,11 +8,13 @@ from pydantic import Field, model_validator
 
 from app.domain.workbench.browser_operations import (
     Binding,
+    FileListing,
     LookupBinding,
     LookupResult,
     Proof,
 )
-from app.domain.workbench.capabilities import digest
+from app.domain.workbench.capabilities import CapabilityError, digest
+from app.domain.workbench.formal_method_generated import ManifestLabels
 from app.domain.workbench.link_inventory import DRIVER, FILES, PROTOCOL
 
 BEGIN = "ui/begin"
@@ -33,23 +36,48 @@ Id = Annotated[
 ]
 
 
-class LookupForm(LookupResult):
+class LookupForm(LookupResult[ManifestLabels]):
     heading: Caption
     textbox: Caption
     button: Caption
     echo: Caption
     label: Caption
 
+    def labels(self):
+        fields = [self.heading, self.textbox, self.button, self.echo, self.label]
+        if isinstance(self.format, ManifestLabels):
+            fields.extend(
+                [
+                    self.format.version_label,
+                    self.format.bytes_label,
+                    self.format.sha256_label,
+                ]
+            )
+        return fields
+
     @model_validator(mode="after")
     def distinct(self):
-        labels = (self.heading, self.textbox, self.button, self.echo, self.label)
+        labels = self.labels()
+        if isinstance(self.format, ManifestLabels):
+            self.format.paired(self.echo, self.label)
         if (
-            len(set(labels)) != len(labels)
+            any(
+                re.search(r"[\x80-\x9f\u2028-\u202e\u2066-\u2069]", item)
+                for item in labels
+            )
+            or len(set(labels)) != len(labels)
             or self.echo.startswith(self.label)
             or self.label.startswith(self.echo)
         ):
             raise ValueError("Ambiguous form")
         return self
+
+    def check_value(self, value: str | FileListing):
+        super().check_value(value)
+        if isinstance(value, FileListing) and re.match(
+            r"^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)", value.name, re.I
+        ):
+            raise CapabilityError("Reserved device name")
 
 
 class LocalPage(Binding):
@@ -77,9 +105,8 @@ class LocalApp(Binding):
     version: str = Field(pattern=r"^[0-9]{1,5}(\.[0-9]{1,5}){1,3}$")
 
 
-class LinkBinding(LookupBinding):
+class LinkBinding(LookupBinding[LookupForm]):
     target: LocalPage | LocalApp
-    form: LookupForm
     driver_version: str
     driver_digest: Proof
 
@@ -112,7 +139,7 @@ class LinkBinding(LookupBinding):
             result_label=self.form.label,
             sends=self.argument_field,
             returns=self.result_field,
-            format=self.form.format,
+            format=self.form.model_dump(mode="json")["format"],
             driver="cua-driver",
             version=self.driver_version,
         )
@@ -142,7 +169,7 @@ class LocalTask(Binding):
             not 0 < self.expires - self.issued <= 300
             or self.driver_digest != FILES["cua-driver.exe"]
             or self.driver_version != DRIVER
-            or self.account in self.form.model_dump().values()
+            or self.account in self.form.labels()
         ):
             raise ValueError("Invalid local scope")
         return self
@@ -228,7 +255,7 @@ class LocalReceipt(LocalKey):
     events: list[LocalEvent] = Field(min_length=1, max_length=8)
     challenge: Id | None
     pending: Literal["launch", "fill", "query"] | None
-    value: str | None
+    value: Annotated[str, Field(max_length=32)] | FileListing | None
 
     @model_validator(mode="after")
     def ordered(self):
@@ -257,7 +284,7 @@ class LocalReceipt(LocalKey):
         ):
             raise ValueError("Missing local disposition")
         if self.status == "completed":
-            if current != "verified" or not self.value or len(self.value) > 32:
+            if current != "verified" or not self.value:
                 raise ValueError("Missing readback")
         elif self.value is not None or (
             self.status == "stopped" and current.endswith("_sent")

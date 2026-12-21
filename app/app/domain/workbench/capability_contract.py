@@ -10,7 +10,11 @@ from app.domain.workbench.capabilities import PairedTarget, Strict
 from app.domain.workbench.connection_changes import ConnectionReceipt
 from app.domain.workbench.connection_oauth import AuthorizationTerms
 from app.domain.workbench.formal_method_admission_generated import FormalMethodSource
-from app.domain.workbench.formal_method_generated import FileManifestFields, MethodRef
+from app.domain.workbench.formal_method_generated import (
+    FileManifestFields,
+    ManifestLabels,
+    MethodRef,
+)
 from app.domain.workbench.link_operations import LocalEvent, Reason, Status
 from app.domain.workbench.mcp_refresh import (
     AffectedSession,
@@ -142,7 +146,7 @@ class LocalScope(Strict):
     result_label: str
     sends: str
     returns: str
-    format: Literal["date", "decimal"]
+    format: Literal["date", "decimal"] | ManifestLabels
     driver: Literal["cua-driver"]
     version: str
 
@@ -262,6 +266,7 @@ class OperationAccount(Strict):
     connection_name: str
     account_label: str
     url: str
+    paired: PairedTarget | None
     listing: RefreshStatus | None
     tools: list[AvailableTool]
 

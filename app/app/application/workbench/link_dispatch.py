@@ -77,7 +77,7 @@ def result_for(request: Begin, receipt: LocalReceipt, operation):
         "isError": False,
         "structuredContent": {
             scope["sends"]: request.task.key,
-            scope["returns"]: receipt.value,
+            scope["returns"]: receipt.model_dump()["value"],
         },
     }
 

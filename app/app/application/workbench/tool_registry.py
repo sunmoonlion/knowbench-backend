@@ -111,6 +111,7 @@ def operation_accounts(catalog, assets, policies, labels, requirements):
                 "connection_name": asset["name"],
                 "account_label": detail["account_label"],
                 "url": detail["url"],
+                "paired": detail.get("paired"),
                 "listing": listing,
                 "tools": tools,
             }

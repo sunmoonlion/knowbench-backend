@@ -151,6 +151,74 @@ def receipt_factory(request):
     return result
 
 
+def test_manifest_observation_cannot_change_format_or_add_a_path():
+    from app.application.workbench.link_lookup import verify_receipt
+    from app.domain.workbench.capabilities import CapabilityOutcomeUnknown
+
+    raw = example()
+    form = raw["task"]["form"]
+    labels = dict(
+        kind="file_manifest",
+        version_label="版本",
+        bytes_label="字节数",
+        sha256_label="SHA-256",
+    )
+
+    def revise(fmt):
+        form.update(format=fmt, label="发货明细")
+        return Begin.model_validate(dict(raw, task_digest=digest(raw["task"])))
+
+    for change in (
+        dict(path="/export"),
+        dict(bytes_label="订单号"),
+        dict(version_label="单号"),
+        dict(sha256_label="测试员工 7"),
+        dict(version_label="版本\n"),
+        dict(bytes_label="SHA"),
+    ):
+        with pytest.raises(ValidationError):
+            revise(dict(labels, **change))
+    listing = dict(name="shipments.csv", bytes=544, sha256="f" * 64, version="r13")
+
+    def verified(request, value):
+        return receipt_factory(request)(
+            "launch_sent",
+            "launched",
+            "approved",
+            "fill_sent",
+            "filled",
+            "query_sent",
+            "verified",
+            revision=15,
+            status="completed",
+            value=value,
+        )
+
+    request = revise(labels)
+    receipt = verified(request, listing)
+    verify_receipt(request, receipt)
+    for change in (
+        dict(path="/any"),
+        dict(name="../file"),
+        dict(bytes="544"),
+        dict(bytes=0),
+        dict(bytes=524289),
+        dict(name="ARGUMENTS.json"),
+    ):
+        with pytest.raises(ValidationError):
+            verified(request, dict(listing, **change))
+    for value in ["2026-10-02", dict(listing, name="COM1.csv")]:
+        with pytest.raises(CapabilityOutcomeUnknown):
+            verify_receipt(request, verified(request, value))
+    tampered = receipt.model_dump()
+    tampered["value"]["bytes"] += 1
+    with pytest.raises(CapabilityOutcomeUnknown):
+        verify_receipt(request, LocalReceipt.model_validate(tampered))
+    scalar = revise("date")
+    with pytest.raises(CapabilityOutcomeUnknown):
+        verify_receipt(scalar, verified(scalar, listing))
+
+
 async def test_real_socket_uses_one_connection_and_a_fresh_decision_for_every_send():
     import json
     from unittest.mock import AsyncMock

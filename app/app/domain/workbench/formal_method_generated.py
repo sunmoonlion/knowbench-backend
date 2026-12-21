@@ -461,24 +461,43 @@ class Lookup(Strict):
         return self
 
 
-class FileManifestFields(Strict):
-    """A visible listing. The link is checked but never followed during lookup."""
+class ManifestLabels(Strict):
+    """Visible metadata only. A paired lookup never accepts a filesystem path."""
 
     kind: Literal["file_manifest"]
-    path: str = Field(max_length=512, pattern=r"^/[a-zA-Z0-9_/-]*$")
     version_label: BrowserLabel
     bytes_label: BrowserLabel
     sha256_label: BrowserLabel
 
     @model_validator(mode="after")
     def controls(self):
-        labels = [self.version_label, self.bytes_label, self.sha256_label]
-        if "//" in self.path or any(
+        self.validate_labels()
+        return self
+
+    def validate_labels(self, *extra: str):
+        labels = [*extra, self.version_label, self.bytes_label, self.sha256_label]
+        if any(
             a != a.strip()
             or any(b.startswith(a) for j, b in enumerate(labels) if i != j)
             for i, a in enumerate(labels)
         ):
-            raise ValueError("Expected a single file path and distinct metadata labels")
+            raise ValueError("Expected distinct metadata labels")
+
+    def paired(self, echo: str, label: str):
+        if type(self) is not ManifestLabels:
+            raise ValueError("Local file paths are not part of a lookup")
+        self.validate_labels(echo, label)
+
+
+class FileManifestFields(ManifestLabels):
+    """A same-site link is checked but never followed during lookup."""
+
+    path: str = Field(max_length=512, pattern=r"^/[a-zA-Z0-9_/-]*$")
+
+    @model_validator(mode="after")
+    def single_path(self):
+        if "//" in self.path:
+            raise ValueError("Expected a single file path")
         return self
 
 
@@ -501,9 +520,15 @@ class BrowserLookup(Lookup):
 class PairedLookup(Lookup):
     """Pin the reviewed controls and binary or site, never a device or login."""
 
-    format: Literal["date", "decimal"]
+    format: Literal["date", "decimal"] | ManifestLabels
     policy_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
     echo_label: BrowserLabel
+
+    @model_validator(mode="after")
+    def paired_controls(self):
+        if isinstance(self.format, ManifestLabels):
+            self.format.paired(self.echo_label, self.result_label)
+        return self
 
 
 class PageLookup(PairedLookup):

@@ -5,14 +5,17 @@ from __future__ import annotations
 import re
 from datetime import date
 from hashlib import sha256
-from typing import Annotated, Literal
+from typing import Annotated, Generic, Literal, TypeVar
 from urllib.parse import urlencode, urlsplit
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.domain.workbench.capabilities import CapabilityError
-from app.domain.workbench.formal_method_generated import FileManifestFields
+from app.domain.workbench.formal_method_generated import (
+    FileManifestFields,
+    ManifestLabels,
+)
 from app.domain.workbench.script_contract_generated import InputName
 
 Proof = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
@@ -43,23 +46,8 @@ class BrowserInventory(Binding):
     tools: BrowserTools
 
 
-class LookupResult(Binding):
-    format: Literal["date", "decimal"]
-
-    def check_value(self, value: str):
-        if self.format == "date":
-            try:
-                if date.fromisoformat(value).isoformat() == value:
-                    return
-            except ValueError:
-                pass
-        elif re.fullmatch(r"-?(0|[1-9][0-9]{0,19})(\.[0-9]{1,10})?", value):
-            return
-        raise CapabilityError("Invalid result format")
-
-
 class FileListing(Binding):
-    """Metadata observed on the source page. No document has been transferred."""
+    """Metadata observed in a verified view. No document has been transferred."""
 
     name: InputName
     bytes: int = Field(ge=1, le=512 * 1024)
@@ -77,8 +65,29 @@ class FileListing(Binding):
         return self
 
 
-class ReadForm(Binding):
-    format: Literal["date", "decimal"] | FileManifestFields
+Manifest = TypeVar("Manifest", bound=ManifestLabels)
+
+
+class LookupResult(Binding, Generic[Manifest]):
+    format: Literal["date", "decimal"] | Manifest
+
+    def check_value(self, value: str | FileListing):
+        if isinstance(self.format, ManifestLabels):
+            if isinstance(value, FileListing):
+                return
+        elif isinstance(value, str):
+            if self.format == "date":
+                try:
+                    if date.fromisoformat(value).isoformat() == value:
+                        return
+                except ValueError:
+                    pass
+            elif re.fullmatch(r"-?(0|[1-9][0-9]{0,19})(\.[0-9]{1,10})?", value):
+                return
+        raise CapabilityError("Result differs from the approved format")
+
+
+class ReadForm(LookupResult[FileManifestFields]):
     entry: str = Field(min_length=10, max_length=512)
     result_path: str = Field(min_length=1, max_length=512)
     parameter: FieldName
@@ -116,14 +125,6 @@ class ReadForm(Binding):
             raise ValueError("A file must have its own reviewed path")
         return self
 
-    def check_value(self, value: str | FileListing):
-        if isinstance(self.format, FileManifestFields):
-            if isinstance(value, FileListing):
-                return
-        elif isinstance(value, str):
-            return LookupResult(format=self.format).check_value(value)
-        raise CapabilityError("Result differs from the approved format")
-
     def target(self, key: str):
         if not isinstance(key, str) or not KEY.fullmatch(key):
             raise CapabilityError("Invalid lookup key")
@@ -133,7 +134,11 @@ class ReadForm(Binding):
         )
 
 
-class LookupBinding(Binding):
+Form = TypeVar("Form", bound=LookupResult)
+
+
+class LookupBinding(Binding, Generic[Form]):
+    form: Form
     description: Caption
     argument_field: FieldName
     result_field: FieldName
@@ -145,6 +150,12 @@ class LookupBinding(Binding):
         return self
 
     def result_schema(self) -> dict:
+        if isinstance(self.form.format, ManifestLabels):
+            schema = FileListing.model_json_schema()
+            schema["description"] = (
+                "Source listing only. No file downloaded or delivered."
+            )
+            return schema
         return dict(type="string")
 
     def descriptor(self, name):
@@ -181,16 +192,8 @@ class LookupBinding(Binding):
         return key
 
 
-class BrowserBinding(LookupBinding):
+class BrowserBinding(LookupBinding[ReadForm]):
     inventory: BrowserInventory
-    form: ReadForm
-
-    def result_schema(self) -> dict:
-        if not isinstance(self.form.format, FileManifestFields):
-            return super().result_schema()
-        schema = FileListing.model_json_schema()
-        schema["description"] = "Source listing only. No file downloaded or delivered."
-        return schema
 
     def preview(self):
         return dict(

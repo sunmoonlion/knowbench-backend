@@ -177,7 +177,7 @@
     "$defs": {
       "FileListing": {
         "additionalProperties": false,
-        "description": "Metadata observed on the source page. No document has been transferred.",
+        "description": "Metadata observed in a verified view. No document has been transferred.",
         "properties": {
           "name": {
             "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$",
@@ -409,7 +409,7 @@
       },
       "FileListing": {
         "additionalProperties": false,
-        "description": "Metadata observed on the source page. No document has been transferred.",
+        "description": "Metadata observed in a verified view. No document has been transferred.",
         "properties": {
           "name": {
             "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$",
@@ -916,7 +916,7 @@
     "$defs": {
       "FileListing": {
         "additionalProperties": false,
-        "description": "Metadata observed on the source page. No document has been transferred.",
+        "description": "Metadata observed in a verified view. No document has been transferred.",
         "properties": {
           "name": {
             "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$",
@@ -1095,7 +1095,7 @@
     "$defs": {
       "FileListing": {
         "additionalProperties": false,
-        "description": "Metadata observed on the source page. No document has been transferred.",
+        "description": "Metadata observed in a verified view. No document has been transferred.",
         "properties": {
           "name": {
             "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$",
@@ -3083,17 +3083,11 @@
       },
       "FileManifestFields": {
         "additionalProperties": false,
-        "description": "A visible listing. The link is checked but never followed during lookup.",
+        "description": "A same-site link is checked but never followed during lookup.",
         "properties": {
           "kind": {
             "const": "file_manifest",
             "title": "Kind",
-            "type": "string"
-          },
-          "path": {
-            "maxLength": 512,
-            "pattern": "^/[a-zA-Z0-9_/-]*$",
-            "title": "Path",
             "type": "string"
           },
           "version_label": {
@@ -3116,14 +3110,20 @@
             "pattern": "^[^\\x00-\\x1f\\x7f]+$",
             "title": "Sha256 Label",
             "type": "string"
+          },
+          "path": {
+            "maxLength": 512,
+            "pattern": "^/[a-zA-Z0-9_/-]*$",
+            "title": "Path",
+            "type": "string"
           }
         },
         "required": [
           "kind",
-          "path",
           "version_label",
           "bytes_label",
-          "sha256_label"
+          "sha256_label",
+          "path"
         ],
         "title": "FileManifestFields",
         "type": "object"
@@ -3179,12 +3179,19 @@
             "type": "string"
           },
           "format": {
-            "enum": [
-              "date",
-              "decimal"
+            "anyOf": [
+              {
+                "enum": [
+                  "date",
+                  "decimal"
+                ],
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/ManifestLabels"
+              }
             ],
-            "title": "Format",
-            "type": "string"
+            "title": "Format"
           },
           "driver": {
             "const": "cua-driver",
@@ -3211,6 +3218,46 @@
           "version"
         ],
         "title": "LocalScope",
+        "type": "object"
+      },
+      "ManifestLabels": {
+        "additionalProperties": false,
+        "description": "Visible metadata only. A paired lookup never accepts a filesystem path.",
+        "properties": {
+          "kind": {
+            "const": "file_manifest",
+            "title": "Kind",
+            "type": "string"
+          },
+          "version_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Version Label",
+            "type": "string"
+          },
+          "bytes_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Bytes Label",
+            "type": "string"
+          },
+          "sha256_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Sha256 Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "version_label",
+          "bytes_label",
+          "sha256_label"
+        ],
+        "title": "ManifestLabels",
         "type": "object"
       },
       "MissingOperation": {
@@ -3643,17 +3690,11 @@
       },
       "FileManifestFields": {
         "additionalProperties": false,
-        "description": "A visible listing. The link is checked but never followed during lookup.",
+        "description": "A same-site link is checked but never followed during lookup.",
         "properties": {
           "kind": {
             "const": "file_manifest",
             "title": "Kind",
-            "type": "string"
-          },
-          "path": {
-            "maxLength": 512,
-            "pattern": "^/[a-zA-Z0-9_/-]*$",
-            "title": "Path",
             "type": "string"
           },
           "version_label": {
@@ -3676,14 +3717,20 @@
             "pattern": "^[^\\x00-\\x1f\\x7f]+$",
             "title": "Sha256 Label",
             "type": "string"
+          },
+          "path": {
+            "maxLength": 512,
+            "pattern": "^/[a-zA-Z0-9_/-]*$",
+            "title": "Path",
+            "type": "string"
           }
         },
         "required": [
           "kind",
-          "path",
           "version_label",
           "bytes_label",
-          "sha256_label"
+          "sha256_label",
+          "path"
         ],
         "title": "FileManifestFields",
         "type": "object"
@@ -3739,12 +3786,19 @@
             "type": "string"
           },
           "format": {
-            "enum": [
-              "date",
-              "decimal"
+            "anyOf": [
+              {
+                "enum": [
+                  "date",
+                  "decimal"
+                ],
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/ManifestLabels"
+              }
             ],
-            "title": "Format",
-            "type": "string"
+            "title": "Format"
           },
           "driver": {
             "const": "cua-driver",
@@ -3771,6 +3825,46 @@
           "version"
         ],
         "title": "LocalScope",
+        "type": "object"
+      },
+      "ManifestLabels": {
+        "additionalProperties": false,
+        "description": "Visible metadata only. A paired lookup never accepts a filesystem path.",
+        "properties": {
+          "kind": {
+            "const": "file_manifest",
+            "title": "Kind",
+            "type": "string"
+          },
+          "version_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Version Label",
+            "type": "string"
+          },
+          "bytes_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Bytes Label",
+            "type": "string"
+          },
+          "sha256_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Sha256 Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "version_label",
+          "bytes_label",
+          "sha256_label"
+        ],
+        "title": "ManifestLabels",
         "type": "object"
       },
       "MissingOperation": {
@@ -13724,17 +13818,11 @@
       },
       "FileManifestFields": {
         "additionalProperties": false,
-        "description": "A visible listing. The link is checked but never followed during lookup.",
+        "description": "A same-site link is checked but never followed during lookup.",
         "properties": {
           "kind": {
             "const": "file_manifest",
             "title": "Kind",
-            "type": "string"
-          },
-          "path": {
-            "maxLength": 512,
-            "pattern": "^/[a-zA-Z0-9_/-]*$",
-            "title": "Path",
             "type": "string"
           },
           "version_label": {
@@ -13757,14 +13845,20 @@
             "pattern": "^[^\\x00-\\x1f\\x7f]+$",
             "title": "Sha256 Label",
             "type": "string"
+          },
+          "path": {
+            "maxLength": 512,
+            "pattern": "^/[a-zA-Z0-9_/-]*$",
+            "title": "Path",
+            "type": "string"
           }
         },
         "required": [
           "kind",
-          "path",
           "version_label",
           "bytes_label",
-          "sha256_label"
+          "sha256_label",
+          "path"
         ],
         "title": "FileManifestFields",
         "type": "object"
@@ -14111,12 +14205,19 @@
             "type": "string"
           },
           "format": {
-            "enum": [
-              "date",
-              "decimal"
+            "anyOf": [
+              {
+                "enum": [
+                  "date",
+                  "decimal"
+                ],
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/ManifestLabels"
+              }
             ],
-            "title": "Format",
-            "type": "string"
+            "title": "Format"
           },
           "driver": {
             "const": "cua-driver",
@@ -14143,6 +14244,46 @@
           "version"
         ],
         "title": "LocalScope",
+        "type": "object"
+      },
+      "ManifestLabels": {
+        "additionalProperties": false,
+        "description": "Visible metadata only. A paired lookup never accepts a filesystem path.",
+        "properties": {
+          "kind": {
+            "const": "file_manifest",
+            "title": "Kind",
+            "type": "string"
+          },
+          "version_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Version Label",
+            "type": "string"
+          },
+          "bytes_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Bytes Label",
+            "type": "string"
+          },
+          "sha256_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Sha256 Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "version_label",
+          "bytes_label",
+          "sha256_label"
+        ],
+        "title": "ManifestLabels",
         "type": "object"
       },
       "OAuthAccount": {
@@ -15509,17 +15650,11 @@
       },
       "FileManifestFields": {
         "additionalProperties": false,
-        "description": "A visible listing. The link is checked but never followed during lookup.",
+        "description": "A same-site link is checked but never followed during lookup.",
         "properties": {
           "kind": {
             "const": "file_manifest",
             "title": "Kind",
-            "type": "string"
-          },
-          "path": {
-            "maxLength": 512,
-            "pattern": "^/[a-zA-Z0-9_/-]*$",
-            "title": "Path",
             "type": "string"
           },
           "version_label": {
@@ -15542,14 +15677,20 @@
             "pattern": "^[^\\x00-\\x1f\\x7f]+$",
             "title": "Sha256 Label",
             "type": "string"
+          },
+          "path": {
+            "maxLength": 512,
+            "pattern": "^/[a-zA-Z0-9_/-]*$",
+            "title": "Path",
+            "type": "string"
           }
         },
         "required": [
           "kind",
-          "path",
           "version_label",
           "bytes_label",
-          "sha256_label"
+          "sha256_label",
+          "path"
         ],
         "title": "FileManifestFields",
         "type": "object"
@@ -15651,12 +15792,19 @@
             "type": "string"
           },
           "format": {
-            "enum": [
-              "date",
-              "decimal"
+            "anyOf": [
+              {
+                "enum": [
+                  "date",
+                  "decimal"
+                ],
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/ManifestLabels"
+              }
             ],
-            "title": "Format",
-            "type": "string"
+            "title": "Format"
           },
           "driver": {
             "const": "cua-driver",
@@ -15683,6 +15831,46 @@
           "version"
         ],
         "title": "LocalScope",
+        "type": "object"
+      },
+      "ManifestLabels": {
+        "additionalProperties": false,
+        "description": "Visible metadata only. A paired lookup never accepts a filesystem path.",
+        "properties": {
+          "kind": {
+            "const": "file_manifest",
+            "title": "Kind",
+            "type": "string"
+          },
+          "version_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Version Label",
+            "type": "string"
+          },
+          "bytes_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Bytes Label",
+            "type": "string"
+          },
+          "sha256_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Sha256 Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "version_label",
+          "bytes_label",
+          "sha256_label"
+        ],
+        "title": "ManifestLabels",
         "type": "object"
       },
       "PublicListing": {
@@ -16636,17 +16824,11 @@
       },
       "FileManifestFields": {
         "additionalProperties": false,
-        "description": "A visible listing. The link is checked but never followed during lookup.",
+        "description": "A same-site link is checked but never followed during lookup.",
         "properties": {
           "kind": {
             "const": "file_manifest",
             "title": "Kind",
-            "type": "string"
-          },
-          "path": {
-            "maxLength": 512,
-            "pattern": "^/[a-zA-Z0-9_/-]*$",
-            "title": "Path",
             "type": "string"
           },
           "version_label": {
@@ -16669,14 +16851,20 @@
             "pattern": "^[^\\x00-\\x1f\\x7f]+$",
             "title": "Sha256 Label",
             "type": "string"
+          },
+          "path": {
+            "maxLength": 512,
+            "pattern": "^/[a-zA-Z0-9_/-]*$",
+            "title": "Path",
+            "type": "string"
           }
         },
         "required": [
           "kind",
-          "path",
           "version_label",
           "bytes_label",
-          "sha256_label"
+          "sha256_label",
+          "path"
         ],
         "title": "FileManifestFields",
         "type": "object"
@@ -16932,12 +17120,19 @@
             "type": "string"
           },
           "format": {
-            "enum": [
-              "date",
-              "decimal"
+            "anyOf": [
+              {
+                "enum": [
+                  "date",
+                  "decimal"
+                ],
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/ManifestLabels"
+              }
             ],
-            "title": "Format",
-            "type": "string"
+            "title": "Format"
           },
           "driver": {
             "const": "cua-driver",
@@ -16964,6 +17159,46 @@
           "version"
         ],
         "title": "LocalScope",
+        "type": "object"
+      },
+      "ManifestLabels": {
+        "additionalProperties": false,
+        "description": "Visible metadata only. A paired lookup never accepts a filesystem path.",
+        "properties": {
+          "kind": {
+            "const": "file_manifest",
+            "title": "Kind",
+            "type": "string"
+          },
+          "version_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Version Label",
+            "type": "string"
+          },
+          "bytes_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Bytes Label",
+            "type": "string"
+          },
+          "sha256_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Sha256 Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "version_label",
+          "bytes_label",
+          "sha256_label"
+        ],
+        "title": "ManifestLabels",
         "type": "object"
       },
       "McpRequirement": {
@@ -17230,6 +17465,16 @@
             "title": "Url",
             "type": "string"
           },
+          "paired": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PairedTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "listing": {
             "anyOf": [
               {
@@ -17262,6 +17507,7 @@
           "connection_name",
           "account_label",
           "url",
+          "paired",
           "listing",
           "tools"
         ],
@@ -18148,12 +18394,19 @@
             "type": "string"
           },
           "format": {
-            "enum": [
-              "date",
-              "decimal"
+            "anyOf": [
+              {
+                "enum": [
+                  "date",
+                  "decimal"
+                ],
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/ManifestLabels"
+              }
             ],
-            "title": "Format",
-            "type": "string"
+            "title": "Format"
           },
           "policy_digest": {
             "pattern": "^[a-f0-9]{64}$",
@@ -19208,17 +19461,11 @@
       },
       "FileManifestFields": {
         "additionalProperties": false,
-        "description": "A visible listing. The link is checked but never followed during lookup.",
+        "description": "A same-site link is checked but never followed during lookup.",
         "properties": {
           "kind": {
             "const": "file_manifest",
             "title": "Kind",
-            "type": "string"
-          },
-          "path": {
-            "maxLength": 512,
-            "pattern": "^/[a-zA-Z0-9_/-]*$",
-            "title": "Path",
             "type": "string"
           },
           "version_label": {
@@ -19241,14 +19488,20 @@
             "pattern": "^[^\\x00-\\x1f\\x7f]+$",
             "title": "Sha256 Label",
             "type": "string"
+          },
+          "path": {
+            "maxLength": 512,
+            "pattern": "^/[a-zA-Z0-9_/-]*$",
+            "title": "Path",
+            "type": "string"
           }
         },
         "required": [
           "kind",
-          "path",
           "version_label",
           "bytes_label",
-          "sha256_label"
+          "sha256_label",
+          "path"
         ],
         "title": "FileManifestFields",
         "type": "object"
@@ -20069,12 +20322,19 @@
             "type": "string"
           },
           "format": {
-            "enum": [
-              "date",
-              "decimal"
+            "anyOf": [
+              {
+                "enum": [
+                  "date",
+                  "decimal"
+                ],
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/ManifestLabels"
+              }
             ],
-            "title": "Format",
-            "type": "string"
+            "title": "Format"
           },
           "driver": {
             "const": "cua-driver",
@@ -20101,6 +20361,46 @@
           "version"
         ],
         "title": "LocalScope",
+        "type": "object"
+      },
+      "ManifestLabels": {
+        "additionalProperties": false,
+        "description": "Visible metadata only. A paired lookup never accepts a filesystem path.",
+        "properties": {
+          "kind": {
+            "const": "file_manifest",
+            "title": "Kind",
+            "type": "string"
+          },
+          "version_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Version Label",
+            "type": "string"
+          },
+          "bytes_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Bytes Label",
+            "type": "string"
+          },
+          "sha256_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Sha256 Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "version_label",
+          "bytes_label",
+          "sha256_label"
+        ],
+        "title": "ManifestLabels",
         "type": "object"
       },
       "MethodRef": {
@@ -20264,12 +20564,19 @@
             "type": "string"
           },
           "format": {
-            "enum": [
-              "date",
-              "decimal"
+            "anyOf": [
+              {
+                "enum": [
+                  "date",
+                  "decimal"
+                ],
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/ManifestLabels"
+              }
             ],
-            "title": "Format",
-            "type": "string"
+            "title": "Format"
           },
           "policy_digest": {
             "pattern": "^[a-f0-9]{64}$",
@@ -21013,12 +21320,19 @@
             "type": "string"
           },
           "format": {
-            "enum": [
-              "date",
-              "decimal"
+            "anyOf": [
+              {
+                "enum": [
+                  "date",
+                  "decimal"
+                ],
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/ManifestLabels"
+              }
             ],
-            "title": "Format",
-            "type": "string"
+            "title": "Format"
           },
           "policy_digest": {
             "pattern": "^[a-f0-9]{64}$",
@@ -22302,17 +22616,11 @@
       },
       "FileManifestFields": {
         "additionalProperties": false,
-        "description": "A visible listing. The link is checked but never followed during lookup.",
+        "description": "A same-site link is checked but never followed during lookup.",
         "properties": {
           "kind": {
             "const": "file_manifest",
             "title": "Kind",
-            "type": "string"
-          },
-          "path": {
-            "maxLength": 512,
-            "pattern": "^/[a-zA-Z0-9_/-]*$",
-            "title": "Path",
             "type": "string"
           },
           "version_label": {
@@ -22335,14 +22643,20 @@
             "pattern": "^[^\\x00-\\x1f\\x7f]+$",
             "title": "Sha256 Label",
             "type": "string"
+          },
+          "path": {
+            "maxLength": 512,
+            "pattern": "^/[a-zA-Z0-9_/-]*$",
+            "title": "Path",
+            "type": "string"
           }
         },
         "required": [
           "kind",
-          "path",
           "version_label",
           "bytes_label",
-          "sha256_label"
+          "sha256_label",
+          "path"
         ],
         "title": "FileManifestFields",
         "type": "object"
@@ -23163,12 +23477,19 @@
             "type": "string"
           },
           "format": {
-            "enum": [
-              "date",
-              "decimal"
+            "anyOf": [
+              {
+                "enum": [
+                  "date",
+                  "decimal"
+                ],
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/ManifestLabels"
+              }
             ],
-            "title": "Format",
-            "type": "string"
+            "title": "Format"
           },
           "driver": {
             "const": "cua-driver",
@@ -23195,6 +23516,46 @@
           "version"
         ],
         "title": "LocalScope",
+        "type": "object"
+      },
+      "ManifestLabels": {
+        "additionalProperties": false,
+        "description": "Visible metadata only. A paired lookup never accepts a filesystem path.",
+        "properties": {
+          "kind": {
+            "const": "file_manifest",
+            "title": "Kind",
+            "type": "string"
+          },
+          "version_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Version Label",
+            "type": "string"
+          },
+          "bytes_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Bytes Label",
+            "type": "string"
+          },
+          "sha256_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Sha256 Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "version_label",
+          "bytes_label",
+          "sha256_label"
+        ],
+        "title": "ManifestLabels",
         "type": "object"
       },
       "MethodRef": {
@@ -23358,12 +23719,19 @@
             "type": "string"
           },
           "format": {
-            "enum": [
-              "date",
-              "decimal"
+            "anyOf": [
+              {
+                "enum": [
+                  "date",
+                  "decimal"
+                ],
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/ManifestLabels"
+              }
             ],
-            "title": "Format",
-            "type": "string"
+            "title": "Format"
           },
           "policy_digest": {
             "pattern": "^[a-f0-9]{64}$",
@@ -24358,12 +24726,19 @@
             "type": "string"
           },
           "format": {
-            "enum": [
-              "date",
-              "decimal"
+            "anyOf": [
+              {
+                "enum": [
+                  "date",
+                  "decimal"
+                ],
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/ManifestLabels"
+              }
             ],
-            "title": "Format",
-            "type": "string"
+            "title": "Format"
           },
           "policy_digest": {
             "pattern": "^[a-f0-9]{64}$",
@@ -25647,17 +26022,11 @@
       },
       "FileManifestFields": {
         "additionalProperties": false,
-        "description": "A visible listing. The link is checked but never followed during lookup.",
+        "description": "A same-site link is checked but never followed during lookup.",
         "properties": {
           "kind": {
             "const": "file_manifest",
             "title": "Kind",
-            "type": "string"
-          },
-          "path": {
-            "maxLength": 512,
-            "pattern": "^/[a-zA-Z0-9_/-]*$",
-            "title": "Path",
             "type": "string"
           },
           "version_label": {
@@ -25680,14 +26049,20 @@
             "pattern": "^[^\\x00-\\x1f\\x7f]+$",
             "title": "Sha256 Label",
             "type": "string"
+          },
+          "path": {
+            "maxLength": 512,
+            "pattern": "^/[a-zA-Z0-9_/-]*$",
+            "title": "Path",
+            "type": "string"
           }
         },
         "required": [
           "kind",
-          "path",
           "version_label",
           "bytes_label",
-          "sha256_label"
+          "sha256_label",
+          "path"
         ],
         "title": "FileManifestFields",
         "type": "object"
@@ -26509,12 +26884,19 @@
             "type": "string"
           },
           "format": {
-            "enum": [
-              "date",
-              "decimal"
+            "anyOf": [
+              {
+                "enum": [
+                  "date",
+                  "decimal"
+                ],
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/ManifestLabels"
+              }
             ],
-            "title": "Format",
-            "type": "string"
+            "title": "Format"
           },
           "driver": {
             "const": "cua-driver",
@@ -26541,6 +26923,46 @@
           "version"
         ],
         "title": "LocalScope",
+        "type": "object"
+      },
+      "ManifestLabels": {
+        "additionalProperties": false,
+        "description": "Visible metadata only. A paired lookup never accepts a filesystem path.",
+        "properties": {
+          "kind": {
+            "const": "file_manifest",
+            "title": "Kind",
+            "type": "string"
+          },
+          "version_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Version Label",
+            "type": "string"
+          },
+          "bytes_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Bytes Label",
+            "type": "string"
+          },
+          "sha256_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Sha256 Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "version_label",
+          "bytes_label",
+          "sha256_label"
+        ],
+        "title": "ManifestLabels",
         "type": "object"
       },
       "MethodRef": {
@@ -26704,12 +27126,19 @@
             "type": "string"
           },
           "format": {
-            "enum": [
-              "date",
-              "decimal"
+            "anyOf": [
+              {
+                "enum": [
+                  "date",
+                  "decimal"
+                ],
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/ManifestLabels"
+              }
             ],
-            "title": "Format",
-            "type": "string"
+            "title": "Format"
           },
           "policy_digest": {
             "pattern": "^[a-f0-9]{64}$",
@@ -27297,12 +27726,19 @@
             "type": "string"
           },
           "format": {
-            "enum": [
-              "date",
-              "decimal"
+            "anyOf": [
+              {
+                "enum": [
+                  "date",
+                  "decimal"
+                ],
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/ManifestLabels"
+              }
             ],
-            "title": "Format",
-            "type": "string"
+            "title": "Format"
           },
           "policy_digest": {
             "pattern": "^[a-f0-9]{64}$",
@@ -28586,17 +29022,11 @@
       },
       "FileManifestFields": {
         "additionalProperties": false,
-        "description": "A visible listing. The link is checked but never followed during lookup.",
+        "description": "A same-site link is checked but never followed during lookup.",
         "properties": {
           "kind": {
             "const": "file_manifest",
             "title": "Kind",
-            "type": "string"
-          },
-          "path": {
-            "maxLength": 512,
-            "pattern": "^/[a-zA-Z0-9_/-]*$",
-            "title": "Path",
             "type": "string"
           },
           "version_label": {
@@ -28619,14 +29049,20 @@
             "pattern": "^[^\\x00-\\x1f\\x7f]+$",
             "title": "Sha256 Label",
             "type": "string"
+          },
+          "path": {
+            "maxLength": 512,
+            "pattern": "^/[a-zA-Z0-9_/-]*$",
+            "title": "Path",
+            "type": "string"
           }
         },
         "required": [
           "kind",
-          "path",
           "version_label",
           "bytes_label",
-          "sha256_label"
+          "sha256_label",
+          "path"
         ],
         "title": "FileManifestFields",
         "type": "object"
@@ -29521,12 +29957,19 @@
             "type": "string"
           },
           "format": {
-            "enum": [
-              "date",
-              "decimal"
+            "anyOf": [
+              {
+                "enum": [
+                  "date",
+                  "decimal"
+                ],
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/ManifestLabels"
+              }
             ],
-            "title": "Format",
-            "type": "string"
+            "title": "Format"
           },
           "driver": {
             "const": "cua-driver",
@@ -29553,6 +29996,46 @@
           "version"
         ],
         "title": "LocalScope",
+        "type": "object"
+      },
+      "ManifestLabels": {
+        "additionalProperties": false,
+        "description": "Visible metadata only. A paired lookup never accepts a filesystem path.",
+        "properties": {
+          "kind": {
+            "const": "file_manifest",
+            "title": "Kind",
+            "type": "string"
+          },
+          "version_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Version Label",
+            "type": "string"
+          },
+          "bytes_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Bytes Label",
+            "type": "string"
+          },
+          "sha256_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Sha256 Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "version_label",
+          "bytes_label",
+          "sha256_label"
+        ],
+        "title": "ManifestLabels",
         "type": "object"
       },
       "MethodRef": {
@@ -29716,12 +30199,19 @@
             "type": "string"
           },
           "format": {
-            "enum": [
-              "date",
-              "decimal"
+            "anyOf": [
+              {
+                "enum": [
+                  "date",
+                  "decimal"
+                ],
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/ManifestLabels"
+              }
             ],
-            "title": "Format",
-            "type": "string"
+            "title": "Format"
           },
           "policy_digest": {
             "pattern": "^[a-f0-9]{64}$",

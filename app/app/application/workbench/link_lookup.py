@@ -38,7 +38,13 @@ def verify_receipt(request: Begin, receipt: LocalReceipt) -> None:
             and (
                 not receipt.value
                 or receipt.events[-1].proof
-                != digest([receipt.events[-2].proof, "verified", receipt.value])
+                != digest(
+                    [
+                        receipt.events[-2].proof,
+                        "verified",
+                        receipt.model_dump()["value"],
+                    ]
+                )
             )
         )
     ):

@@ -8,6 +8,7 @@
     "protocol": "link-ui/v1",
     "device_id": "10000000-0000-4000-8000-000000000001",
     "challenge": "20000000-0000-4000-8000-000000000002",
+    "readback": "scalar-and-manifest/v1",
     "status": "inspected",
     "driver": "cua-driver",
     "version": "0.76.8",

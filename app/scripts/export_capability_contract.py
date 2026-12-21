@@ -200,6 +200,7 @@ selection = {
             "connection_name": asset["name"],
             "account_label": asset["detail"]["account_label"],
             "url": asset["detail"]["url"],
+            "paired": None,
             "listing": None,
             "tools": [
                 {
@@ -453,6 +454,38 @@ local["local_progress"] = dict(
     events=[dict(stage="claimed", proof="0" * 64)],
 )
 examples["LocalRead"] = Call.model_validate(local).model_dump(
+    mode="json", exclude_unset=True
+)
+paired_listing = json.loads(json.dumps(listing))
+paired_listing.pop("browser_steps")
+paired_terms = paired_listing["detail"]["approval"]
+paired_listing["detail"]["account_label"] = local["detail"]["account_label"]
+labels = paired_terms.pop("browser")["format"]
+labels.pop("path")
+paired_terms.update(
+    paired=local_terms["paired"],
+    local=dict(
+        local_terms["local"], format=labels, result_label="发货明细", returns="file"
+    ),
+)
+paired_listing["local_progress"] = dict(
+    local["local_progress"],
+    status="completed",
+    control="run",
+    revision=15,
+    events=[
+        dict(stage=step, proof=digest(step))
+        for step in (
+            "claimed",
+            "approved",
+            "fill_sent",
+            "filled",
+            "query_sent",
+            "verified",
+        )
+    ],
+)
+examples["LocalListing"] = Call.model_validate(paired_listing).model_dump(
     mode="json", exclude_unset=True
 )
 host = {

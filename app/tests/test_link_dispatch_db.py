@@ -34,8 +34,21 @@ from app.domain.workbench.skill_execution import public_call
 from app.domain.workbench.tool_operations import McpOperation
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
+MANIFEST = dict(
+    kind="file_manifest",
+    version_label="Revision",
+    bytes_label="Bytes",
+    sha256_label="SHA-256",
+)
+SHIPMENTS = dict(
+    name="shipments.csv",
+    version="r13",
+    bytes=544,
+    sha256="c69056675267b8c936480a3123426540ce092daf463bb5a00f032a80c0359f60",
+)
 
-def operation(name, target):
+
+def operation(name, target, *, listing=False):
     binding = LinkBinding.model_validate(
         dict(
             description="Read one record",
@@ -46,8 +59,8 @@ def operation(name, target):
                 textbox="Number",
                 button="Check",
                 echo="Reference",
-                label="Arrived",
-                format="date",
+                label="File" if listing else "Arrived",
+                format=MANIFEST if listing else "date",
             ),
             target=target,
             driver_digest=FILES["cua-driver.exe"],
@@ -136,9 +149,9 @@ class Link:
             "verified",
             revision=15,
             status="completed",
-            value="2026-04-18",
+            value=SHIPMENTS if self.mode.startswith("manifest") else "2026-04-18",
         )
-        if self.mode == "loss":
+        if self.mode in ("loss", "manifest_loss"):
             raise TimeoutError
         await review(self.result)
         return self.result
@@ -174,18 +187,27 @@ class Link:
         assert (await review(make(status="paused", revision=2))).directive == "resume"
 
 
-@pytest.mark.parametrize("mode", ["ok", "loss", "controls", "stop", "stale"])
+@pytest.mark.parametrize(
+    "mode", ["ok", "loss", "controls", "stop", "stale", "manifest_web", "manifest_loss"]
+)
 async def test_device_approval_controls_and_recovery(db, monkeypatch, mode):
-    verify_registry([SITE], "test", [], OPS)
-    directory(monkeypatch, SITE)
+    listing = mode.startswith("manifest")
+    policy = WEB if mode in ("ok", "manifest_web") else APP
+    if listing:
+        assert policy.local
+        policy = operation(policy.tool_name, policy.local.target, listing=True)
+    operations = tuple(policy if op.tool_name == policy.tool_name else op for op in OPS)
+    site = SITE.model_copy(update={"lookup_digest": lookup_digest(operations)})
+    verify_registry([site], "test", [], operations)
+    directory(monkeypatch, site)
     device = uuid4()
-    env, _, sid = await seed(db, operations=OPS, device_id=str(device))
+    env, _, sid = await seed(db, operations=operations, device_id=str(device))
     async with db.begin() as s:
         await s.execute(
             text(
                 "UPDATE workbench_mcp_deployments SET config_digest=:hash WHERE service_id=:id"
             ),
-            dict(hash=SITE.fingerprint, id=SITE.service_id),
+            dict(hash=site.fingerprint, id=site.service_id),
         )
         await WorkbenchRepository(s).put_relay_identity(
             OWNER,
@@ -197,11 +219,11 @@ async def test_device_approval_controls_and_recovery(db, monkeypatch, mode):
         repo = WorkbenchRepository(s)
         link = Link(mode)
         remote = Remote()
-        svc = link.svc = service(repo, remote, operations=OPS)
+        svc = link.svc = service(repo, remote, operations=operations)
         svc.link_service = link
-        policy = WEB if mode == "ok" else APP
+        assert policy.local
         paired = PairedTarget(
-            location="local_browser" if policy == WEB else "local_desktop",
+            location=policy.local.location,
             environment_id=UUID(str(env)),
             device_id=device,
         )
@@ -228,7 +250,7 @@ async def test_device_approval_controls_and_recovery(db, monkeypatch, mode):
                 )
         installed = await svc.create_connection(OWNER, connection)
         assert [t["name"] for t in installed["detail"]["tools"]] == [policy.tool_name]
-        if mode in ("ok", "controls"):
+        if listing or mode in ("ok", "controls"):
             from app.application.workbench.formal_methods import FormalMethods
             from app.domain.workbench.formal_execution import same_implementation
             from app.domain.workbench.formal_method_admission_generated import (
@@ -242,7 +264,7 @@ async def test_device_approval_controls_and_recovery(db, monkeypatch, mode):
                     ),
                     {"o": OWNER},
                 )
-            methods = FormalMethods(repo, operations=OPS)
+            methods = FormalMethods(repo, operations=operations)
             [entry] = (await methods.sources("author"))["items"]
             assert entry["asset_id"] is None and entry["asset_revision"] is None
             assert (
@@ -281,6 +303,9 @@ async def test_device_approval_controls_and_recovery(db, monkeypatch, mode):
             altered = dict(installed, detail=dict(installed["detail"], paired=None))
             assert not methods._sources(altered, "author", now=methods.now())
         selected = await svc.selection(OWNER, sid)
+        assert selected["operation_accounts"][0]["paired"] == paired.model_dump(
+            mode="json"
+        )
         key = tool_key(installed["id"], policy.tool_name)
         assert (
             next(
@@ -313,6 +338,8 @@ async def test_device_approval_controls_and_recovery(db, monkeypatch, mode):
             and not terms["read_until"]
         )
         assert not link.starts
+        if listing:
+            assert terms["local"]["format"] == MANIFEST == entry["local"]["format"]
         if mode == "stale":
             async with repo.transaction():
                 await s.execute(
@@ -330,7 +357,7 @@ async def test_device_approval_controls_and_recovery(db, monkeypatch, mode):
                 assert len(result["local_progress"]["events"]) == 1
             return
         inspect = LinkControl(command="inspect", generation=1, control_revision=0)
-        if mode == "loss":
+        if mode in ("loss", "manifest_loss"):
             assert result["status"] == "unknown", result
             with pytest.raises(WorkbenchError):
                 await control(svc, str(uuid4()), cid, inspect)
@@ -338,7 +365,7 @@ async def test_device_approval_controls_and_recovery(db, monkeypatch, mode):
             result = await control(svc, OWNER, cid, inspect)
         assert result["status"] == "succeeded", result["detail"]["result"]
         assert result["detail"]["result"]["structuredContent"] == dict(
-            order="ABC", received="2026-04-18"
+            order="ABC", received=SHIPMENTS if listing else "2026-04-18"
         )
         view = Call.model_validate(result)
         assert view.local_progress and view.local_progress.status == "completed"
@@ -349,6 +376,8 @@ async def test_device_approval_controls_and_recovery(db, monkeypatch, mode):
         await svc.decide(OWNER, cid, approval(call))
         await control(svc, OWNER, cid, inspect)
         assert (
-            link.reads == int(mode == "loss") and link.starts == 1 and link.probes == 2
+            link.reads == int(mode in ("loss", "manifest_loss"))
+            and link.starts == 1
+            and link.probes == 2
         )
         assert not remote.calls

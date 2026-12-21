@@ -1,5 +1,40 @@
 {
   "$defs": {
+    "FileListing": {
+      "additionalProperties": false,
+      "description": "Metadata observed in a verified view. No document has been transferred.",
+      "properties": {
+        "name": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "bytes": {
+          "maximum": 524288,
+          "minimum": 1,
+          "title": "Bytes",
+          "type": "integer"
+        },
+        "sha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "version": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "bytes",
+        "sha256",
+        "version"
+      ],
+      "title": "FileListing",
+      "type": "object"
+    },
     "LocalEvent": {
       "additionalProperties": false,
       "properties": {
@@ -132,7 +167,11 @@
     "value": {
       "anyOf": [
         {
+          "maxLength": 32,
           "type": "string"
+        },
+        {
+          "$ref": "#/$defs/FileListing"
         },
         {
           "type": "null"
