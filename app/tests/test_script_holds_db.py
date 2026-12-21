@@ -14,6 +14,7 @@ from app.application.workbench.script_holds import reconcile
 from app.application.workbench.usage_reporting import deliver
 from app.domain.billing_usage import UsageAck
 from app.domain.script_holds import HoldReceipt
+from app.domain.workbench.errors import TestCleanupPending as CleanupPending
 from app.infrastructure.workbench.repository import WorkbenchRepository
 from app.infrastructure.workbench.script_holds import HoldQueue
 from app.infrastructure.workbench.usage_outbox import UsageQueue
@@ -229,7 +230,7 @@ async def test_program_reconciles_original_hold_before_real_delivery(db):
         assert (await executor.status(scripts.OWNER, cid))["state"] == "absent"
 
 
-async def verify_lost_hold(db, factory, executor, cid):
+async def execute_after_lost_hold(db, factory, executor, cid):
     assert not executor.calls
     client = Receiver()
     assert await reconcile(HoldQueue(db), client)
@@ -246,6 +247,11 @@ async def verify_lost_hold(db, factory, executor, cid):
             await factory(WorkbenchRepository(s)).dispatch_approved(scripts.OWNER, cid)
     assert [str(run) for run in executor.calls] == [str(cid)]
     await scripts.collect_script(db, factory)
+    return client
+
+
+async def verify_lost_hold(db, factory, executor, cid):
+    client = await execute_after_lost_hold(db, factory, executor, cid)
     assert not await reconcile(HoldQueue(db), client)
     assert await deliver(UsageQueue(db), client)
     assert await reconcile(HoldQueue(db), client)
@@ -261,6 +267,65 @@ async def verify_lost_hold(db, factory, executor, cid):
         assert Decimal(row.amount) == charge["amount"]
     assert not await deliver(UsageQueue(db), client)
     assert not await reconcile(HoldQueue(db), client)
+
+
+async def test_expiry_waits_for_verified_program_settlement(db, monkeypatch):
+    monkeypatch.setattr(
+        scripts, "TARIFF", scripts.TARIFF.model_copy(update={"payment": "simulation"})
+    )
+    req, factory, conductor, executor = await scripts.script_setup(db, registered=True)
+    run_id = str(req.run_id)
+    await conductor.advance(run_id)
+    waiting = await scripts.status(db, req, factory)
+    cid = waiting["actions"][0]["call_id"]
+    await enable_trial_author(db)
+    await scripts.approve(db, req, factory, waiting)
+    client = await execute_after_lost_hold(db, factory, executor, cid)
+    await scripts.settle(conductor, req)
+    original = await scripts.status(db, req, factory)
+    assert original["status"] == "passed"
+    assert original["program_charges"]["pending"]
+
+    async def assert_held():
+        with pytest.raises(CleanupPending):
+            async with db.begin() as session:
+                await WorkbenchRepository(session).purge_test_run(run_id)
+        assert await scripts.status(db, req, factory) == original
+
+    await assert_held()
+    assert await deliver(UsageQueue(db), client)
+    await assert_held()
+    assert await reconcile(HoldQueue(db), client)
+    charged = await scripts.status(db, req, factory)
+    assert charged == {
+        **original,
+        "program_charges": {**original["program_charges"], "pending": False},
+    }
+    for fault in (
+        "DELETE FROM workbench_script_funding",
+        "UPDATE workbench_script_funding SET amount=amount+0.01",
+        "UPDATE workbench_usage_outbox SET ack=ack-'evidence'",
+        """UPDATE workbench_attempts SET refs=refs ||
+            '{"usage_pending":{"reserved":"0"}}'::jsonb""",
+    ):
+        async with db() as session:
+            repo = WorkbenchRepository(session)
+            async with repo.transaction():
+                rollback = await session.begin_nested()
+                await session.execute(text(fault))
+                report = await scripts.FormalExecutions(repo, factory(repo)).status(
+                    req.owner_subject, run_id, caller="knowlab"
+                )
+                assert report == original
+                with pytest.raises(CleanupPending):
+                    await repo.purge_test_run(run_id)
+                await rollback.rollback()
+    async with db.begin() as session:
+        repo = WorkbenchRepository(session)
+        await repo.purge_test_run(run_id)
+        assert not await repo.script_budget_entries(cid)
+    assert await scripts.status(db, req, factory) == charged
+    assert client.calls == ["reserve", "lookup", "settle"] and len(executor.calls) == 1
 
 
 async def test_original_quote_can_be_read_and_rated_but_cannot_make_another_hold(db):

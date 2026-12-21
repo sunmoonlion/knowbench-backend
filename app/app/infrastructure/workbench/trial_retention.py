@@ -3,7 +3,9 @@
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.application.workbench.script_usage import meter_matches
 from app.domain.workbench.errors import TestCleanupPending
+from app.infrastructure.workbench.script_holds import SCRIPT_METERS
 
 # Keep both the live tree and the case outputs if external delivery, cost, or
 # investigation depends on them. A single blocked run doesn't hold up the others.
@@ -15,11 +17,11 @@ SELECT EXISTS(
     UNION ALL SELECT FROM workbench_external_checks e JOIN workbench_calls c ON c.id=e.call_id
         WHERE c.session_id=:sid AND e.status!='confirmed'
     UNION ALL SELECT FROM workbench_attempts a WHERE a.session_id=:sid
-        AND (a.refs->>'usage_pending'='true' OR a.refs#>>'{instruction_unit,pending}'='true')
+        AND (a.refs ? 'usage_pending' OR a.refs#>>'{instruction_unit,pending}'='true')
     UNION ALL SELECT FROM workbench_budget_ledger h JOIN workbench_tasks t ON t.id=h.task_id
         WHERE t.session_id=:sid AND h.entry='reserve' AND h.script_call_id IS NOT NULL
-        AND NOT EXISTS(SELECT FROM workbench_budget_ledger d
-            WHERE d.script_call_id=h.script_call_id AND d.entry='consume')
+        AND NOT EXISTS(SELECT FROM workbench_calls c WHERE c.id=h.script_call_id
+            AND c.session_id=t.session_id AND c.task_id=t.id AND c.owner_actor_id=t.owner_actor_id)
     UNION ALL SELECT FROM workbench_approval_log p WHERE p.session_id=:sid
         AND ((p.dispatch_at IS NOT NULL AND p.resolved_at IS NULL) OR p.outcome='unknown')
     UNION ALL SELECT FROM runtime_issue i LEFT JOIN workbench_tasks t ON t.id=i.task_id
@@ -66,7 +68,7 @@ UPDATE workbench_test_cases tc SET retained_receipt=jsonb_build_object(
             payload->>'digest' AS digest,payload->>'sha256' AS file_digest
         FROM workbench_session_events WHERE session_id=s.id AND event_type='capability/skill_read' ORDER BY id) x),
     'fees',ARRAY(SELECT to_jsonb(x) FROM (
-        SELECT id,attempt_id,entry,amount,tokens,script_call_id,created_at,
+        SELECT id,attempt_id,entry,amount,tokens,script_call_id,model_turn_id,created_at,
             encode(sha256(convert_to(script_evidence::text,'UTF8')),'hex') AS evidence_digest
         FROM workbench_budget_ledger WHERE task_id=tc.task_id ORDER BY id) x),
     'checks',ARRAY(SELECT to_jsonb(x) FROM (
@@ -97,6 +99,20 @@ async def seal_trial(session: AsyncSession, run_id: str, session_id: str) -> Non
         )
     if await session.scalar(text(_HOLD), params):
         raise TestCleanupPending("Outstanding trial receipts, usage or case review")
+    # Settlement still needs the original call and its ledger. A local debit
+    # alone cannot authorize removal, even after a successful trial.
+    meters = await session.execute(
+        text(
+            SCRIPT_METERS
+            + """
+            WHERE c.session_id=:sid AND
+              (h.id IS NOT NULL OR d.id IS NOT NULL OR f.reference IS NOT NULL)
+        """
+        ),
+        params,
+    )
+    if any(not meter_matches(row) for row in meters.mappings()):
+        raise TestCleanupPending("Outstanding program usage or settlement")
     case = await session.scalar(text(_SEAL), params)
     if case is None or not await session.scalar(
         text("""

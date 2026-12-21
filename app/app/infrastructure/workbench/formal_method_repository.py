@@ -312,9 +312,9 @@ class FormalMethodRepositoryMixin:
         rows = await self.session.execute(
             text("""
             SELECT c.result->>'task_id' AS task, c.result->>'attempt_id' AS attempt,
-                c.result->>'call_id' AS call_id,
+                c.result->>'call_id' AS call_id, c.task_id IS NOT NULL AS live,
                 (coalesce((t.budget->>'reserved')::numeric,0)>0 OR
-                 a.refs->>'usage_pending'='true' OR
+                 a.refs ? 'usage_pending' OR
                  a.refs#>>'{formal_model_probe,state}'='unknown' OR
                  f.state NOT IN ('spent','released') OR f.issue IS NOT NULL) AS outstanding,
                 o.ref, o.fact, o.occurred, o.ack, o.issue, f.amount AS settled

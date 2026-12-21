@@ -4,6 +4,7 @@ from decimal import Decimal
 
 from pydantic import TypeAdapter
 
+from app.application.workbench.script_usage import confirmed_charges
 from app.application.workbench.usage_reporting import verified_receipt
 from app.domain.billing_usage import Amount
 from app.domain.workbench.capabilities import CapabilityError
@@ -15,7 +16,7 @@ from app.domain.workbench.formal_method_execution_generated import (
 _amount = TypeAdapter(Amount)
 
 
-def _metered(rows, *, extraction):
+def _metered(rows, *, extraction, charges):
     program = model = Decimal(0)
     pending = False
     seen = set()
@@ -41,6 +42,8 @@ def _metered(rows, *, extraction):
                 raise ValueError("Another program or tariff")
             program += amount
             nature = "runtime_estimate"
+            if row["live"] and charges.get(ref) != amount:
+                pending = True
             if row["settled"] is not None and row["settled"] != amount:
                 pending = True
         elif fact["kind"] == "conversation" and extraction:
@@ -74,7 +77,16 @@ async def trial_charges(repo, owner, request, state, admission, cases, spent):
     run_id = str(request.run_id)
     rows = await repo.program_trial_usage(owner, run_id)
     try:
-        program, model, pending = _metered(rows, extraction=extraction)
+        charges = await confirmed_charges(
+            repo,
+            owner,
+            [
+                row["ref"]
+                for row in rows
+                if row["live"] and row["ref"] and row["fact"]["kind"] == "script"
+            ],
+        )
+        program, model, pending = _metered(rows, extraction=extraction, charges=charges)
         matches = program + model == spent
     except (ArithmeticError, KeyError, TypeError, ValueError):
         matches = False
