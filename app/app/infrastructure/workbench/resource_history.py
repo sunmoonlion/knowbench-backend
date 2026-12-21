@@ -194,7 +194,7 @@ def _conditions(filters, args):
 
 _COST = """
 LEFT JOIN LATERAL(
-    SELECT SUM(b.amount) FILTER(WHERE b.script_call_id=z.record_id) AS amount,
+    SELECT bool_or(b.script_call_id=z.record_id) AS script_debit,
         array_agg(b.id ORDER BY b.created_at,b.id) AS cost_receipts
     FROM workbench_budget_ledger b
     WHERE b.task_id=z.task_id AND b.entry='consume'
@@ -238,7 +238,7 @@ class ResourceHistoryRepository:
         )
         SELECT totals.*,p.group_size,p.group_id,z.record_id,z.at,z.session_id,z.task_id,z.attempt_id,z.scene,z.resource,z.mode,z.name,
                z.action,z.account,z.asset_id,z.version,z.status,z.method_id,z.step,z.hidden,z.revision,
-               z.task_currency,fee.amount,fee.cost_receipts
+               z.task_currency,fee.script_debit,fee.cost_receipts
         FROM totals LEFT JOIN page p ON TRUE LEFT JOIN identified z ON z.record_id=p.record_id
         {_COST}
         ORDER BY p.at DESC,p.group_id DESC"""
@@ -250,7 +250,7 @@ class ResourceHistoryRepository:
         sql = (
             _evidence()
             + f"""
-            SELECT z.*,fee.amount,fee.cost_receipts,auth.call_id AS auth_id,
+            SELECT z.*,fee.script_debit,fee.cost_receipts,auth.call_id AS auth_id,
                    auth.revision AS auth_rev,auth.document AS auth_now,orig.id AS read_id,
                    orig.read_scope_until AS valid_until,orig.read_revoked_at AS revoked,
                    decision.revision AS decision_revision,

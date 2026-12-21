@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.workbench.errors import NotFound, StaleStateVersion
 from app.domain.workbench.states import TASK_TERMINAL
+from app.infrastructure.workbench.script_holds import SCRIPT_METERS
 
 PROGRAM_STATE = """
     CASE WHEN s.erased_at IS NOT NULL THEN 'deleted'
@@ -32,7 +33,6 @@ _CALLS = """
     FROM targets t
 ), calls AS (
     SELECT DISTINCT c.id,c.task_id,c.attempt_id,c.owner_actor_id=p.owner_actor_id AS personal,c.status,
-      c.detail->'script_quote' AS tariff,
       c.status NOT IN ('succeeded','failed','not_dispatched','expired','declined','cancelled')
         OR c.detail->>'script_cleanup_pending'='true' AS running,
       c.status='unknown' OR f.state NOT IN ('released','spent') OR f.issue IS NOT NULL
@@ -205,15 +205,10 @@ class ProgramControls:
             + _TARGET
             + ")"
             + _CALLS
+            + SCRIPT_METERS
             + """
-            SELECT c.id,c.task_id,c.attempt_id,c.status,c.tariff,h.amount AS held,
-              o.ref,o.fact,o.ack,o.occurred,
-              h.script_evidence AS quote,d.script_evidence AS usage,d.amount
-            FROM calls c
-            LEFT JOIN workbench_budget_ledger h ON h.script_call_id=c.id AND h.entry='reserve'
-            LEFT JOIN workbench_budget_ledger d ON d.script_call_id=c.id AND d.entry='consume'
-            LEFT JOIN workbench_usage_outbox o ON o.ref=c.id
-            WHERE h.id IS NOT NULL OR d.id IS NOT NULL OR o.ref IS NOT NULL OR c.status='succeeded'
+            WHERE c.id IN (SELECT id FROM calls)
+              AND (h.id IS NOT NULL OR d.id IS NOT NULL OR o.ref IS NOT NULL OR c.status='succeeded')
         """
         )
         rows = await self.session.stream(

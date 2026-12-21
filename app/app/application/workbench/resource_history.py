@@ -5,6 +5,7 @@ from datetime import datetime
 from uuid import UUID
 
 from app.application.workbench.native_mcp import permission_id
+from app.application.workbench.script_usage import confirmed_charges
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import StaleStateVersion, WorkbenchError
 from app.domain.workbench.program_drafts import DraftSource
@@ -16,13 +17,13 @@ from app.domain.workbench.resource_history import (
 )
 
 
-def _item(row):
-    amount = row["amount"]
+def _item(row, charges):
+    amount = charges.get(row["record_id"])
     fee = (
         "confirmed"
         if amount is not None
         else "task"
-        if row["cost_receipts"]
+        if row["cost_receipts"] and not row["script_debit"]
         else "unconfirmed"
     )
     item = {k: row.get(k) for k in UsageItem.model_fields}
@@ -86,8 +87,11 @@ async def history(repo, owner, filters: UsageFilters):
         cursor = urlsafe_b64encode(
             "|".join((stamp, at, last, check)).encode("ascii")
         ).decode("ascii")
+    charges = await confirmed_charges(
+        repo, owner, [r["record_id"] for r in rows if r["script_debit"]]
+    )
     return UsagePage(
-        items=[UsageItem(**_item(r)) for r in rows if r["record_id"]],
+        items=[UsageItem(**_item(r, charges)) for r in rows if r["record_id"]],
         cursor=cursor,
         as_of=end,
         total=counts["total"],
@@ -287,8 +291,11 @@ async def detail(repo, owner, record_id):
         if raw:
             preview = ConnectorApproval.model_validate(raw)
     permission = permission_id(row)
+    charges = await confirmed_charges(
+        repo, owner, [row["record_id"]] if row["script_debit"] else []
+    )
     return UsageDetail(
-        **_item(row),
+        **_item(row, charges),
         trial_id=row.get("trial_id"),
         draft=draft,
         skill_read_id=row["skill_read_id"],

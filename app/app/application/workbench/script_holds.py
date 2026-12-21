@@ -2,6 +2,7 @@
 
 from decimal import Decimal
 
+from app.application.workbench.script_usage import meter_matches
 from app.domain.script_holds import HoldAction, ScriptHold
 
 
@@ -15,7 +16,16 @@ async def reconcile(queue, client):
     ack = None
     try:
         request = ScriptHold.model_validate(row["request"])
-        proof = row["meter"]["evidence"] if stage == "settle" else row["proof"]
+        proof = row["proof"]
+        if stage == "settle":
+            meter = row["meter"]
+            if (
+                not meter
+                or meter["id"] != request.reference
+                or not meter_matches(meter, settling=True)
+            ):
+                raise ValueError("Settlement has no matching script meter")
+            proof = meter["ack"]["evidence"]
 
         async def ask(action):
             command = HoldAction.model_validate(
@@ -52,9 +62,7 @@ async def reconcile(queue, client):
         if reply.state == "blocked":
             issue = reply.issue
         elif reply.state == expected:
-            if stage == "settle" and Decimal(reply.amount) != Decimal(
-                row["meter"]["amount"]
-            ):
+            if stage == "settle" and Decimal(reply.amount) != row["meter"]["amount"]:
                 raise ValueError("Settlement differs from the measured cost")
             state, issue, ack = reply.state, None, reply
         elif stage == "settle" and reply.state == "unknown":

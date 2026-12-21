@@ -432,7 +432,7 @@ API 拥有账号安装记录、不可变包、连接凭据和工具注册；runn
 
 方法独立使用 `StepContract.access_requirements` 声明业务权限；`managed_capabilities` 保存引用权限编号的工具绑定及技能的名称／版本／摘要。作者目录来自 KnowBench 已安装资产，经受保护的内部接口供 KnowLab 查询，不携带账号凭据或正文。选择界面隐藏摘要维护细节。使用者绑定自己的资产，API 验证声明、版本、唯一账号和步骤上下文；每次调用再检查 task、attempt、step、接受的计划与撤权。执行场景参数为 `ExecutionScene.CONVERSATION` / `METHOD`，不再使用 expert 布尔开关；现有会话分类仍有 expert（线上计数为 54 件），属于后续一次性迁移范围，不能简单删除，也不再为它保留长期兼容运行分支。
 
-方法契约真源：`app/domain/workbench/method_capabilities.py`；用 `scripts/export_method_capabilities.py` 导出 KnowLab 消费者模型与内容锁，当前序列化仍省略空字段；公共机制/C2 改造时须按新契约统一规范，历史原件只作审计证据，不继续作为旧格式执行入口。本次缺陷补丁无新增 DDL。
+方法契约由 `app/domain/workbench/method_capabilities.py` 维护。在 KnowBench 后端的 `app` 目录运行 `python -B scripts/export_method_capabilities.py --consumer ../../../knowlab-app/knowlab-backend/app --check`，逐字节核对结构、KnowLab 模型和内容锁。只改校验规则或继承关系也要核对模型。需要同步时去掉 `--check` 重新生成，再做只读复查。空字段按模型声明省略。历史原件只作审计证据。
 
 ## 包内脚本执行（候选，需平台组件一起发布）
 

@@ -86,8 +86,47 @@ async def outcome(db, reference, evidence, amount):
     return not before
 
 
+# The same evidence is required for the owner's history and before erasure.
+# Project no account credentials, program content or input values.
+SCRIPT_METERS = """
+    SELECT c.id,c.session_id,c.task_id,c.attempt_id,c.status,c.digest,
+      c.detail->'script_quote' AS tariff,h.amount AS held,
+      h.script_evidence AS quote,d.script_evidence AS usage,d.amount,
+      h.task_id=c.task_id AND h.attempt_id=c.attempt_id
+        AND d.task_id=c.task_id AND d.attempt_id=c.attempt_id
+        AND h.amount=d.amount+coalesce(l.amount,0)
+        AND (l.id IS NULL OR (l.task_id=c.task_id AND l.attempt_id=c.attempt_id
+             AND l.script_evidence=d.script_evidence)) AS balanced,
+      o.ref,o.fact,o.ack,o.occurred,o.issue,
+      o.owner=c.owner_actor_id AND o.occurred=d.created_at
+        AND o.fact->>'stream'=encode(sha256(uuid_send(c.id)),'hex') AS original,
+      f.state AS funding,f.issue AS funding_issue,f.amount AS settled,f.proof,
+      f.request->>'authorization' AS authorization,f.reservation
+    FROM workbench_calls c
+    LEFT JOIN workbench_budget_ledger h ON h.script_call_id=c.id AND h.entry='reserve'
+    LEFT JOIN workbench_budget_ledger d ON d.script_call_id=c.id AND d.entry='consume'
+    LEFT JOIN workbench_budget_ledger l ON l.script_call_id=c.id AND l.entry='release'
+    LEFT JOIN workbench_usage_outbox o ON o.ref=c.id
+    LEFT JOIN workbench_script_funding f ON f.reference=c.id
+"""
+
+
 class ScriptHolds:
     session: AsyncSession
+
+    async def script_meters(self, owner, call_ids):
+        result = await self.session.execute(
+            text(
+                SCRIPT_METERS
+                + """
+                WHERE c.owner_actor_id=:owner AND c.kind='tool'
+                  AND c.id=ANY(CAST(:calls AS uuid[]))
+                  AND c.detail->>'execution_kind' IN ('registry_script','formal_script')
+            """
+            ),
+            dict(owner=owner, calls=call_ids),
+        )
+        return [dict(row) for row in result.mappings()]
 
     async def funding_ready(self, reference):
         return bool(
@@ -130,15 +169,23 @@ class HoldQueue:
                 )
                 UPDATE workbench_script_funding f SET checks=checks+1,
                     next_check=clock_timestamp()+interval '1 minute'
-                FROM due WHERE f.reference=due.reference RETURNING f.*,
-                (SELECT o.ack FROM workbench_usage_outbox o WHERE o.ref=f.reference) AS meter
+                FROM due WHERE f.reference=due.reference RETURNING f.*
             """)
                     )
                 )
                 .mappings()
                 .one_or_none()
             )
-            return dict(row) if row else None
+            if not row:
+                return None
+            claimed = dict(row)
+            if claimed["state"] == "settle":
+                meter = await db.execute(
+                    text(SCRIPT_METERS + " WHERE c.id=:ref"),
+                    dict(ref=claimed["reference"]),
+                )
+                claimed["meter"] = meter.mappings().one_or_none()
+            return claimed
 
     async def finish(self, row, state, issue, reply):
         async with self.sessions() as db, db.begin():

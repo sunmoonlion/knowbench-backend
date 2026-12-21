@@ -30,13 +30,19 @@ def verified_receipt(row: dict) -> BillingReceipt | None:
             [fact["kind"], str(row["ref"]), fact["stream"]]
         ):
             return None
+        if fact["kind"] == "script" and (
+            ack.nature != "runtime_estimate"
+            or ack.amount is None
+            or Decimal(ack.amount) != Decimal(fact["estimate"])
+        ):
+            return None
         return BillingReceipt(
             reference=ack.reference,
             currency=fact["currency"],
             kind=fact["kind"],
             occurred=row["occurred"],
         )
-    except (KeyError, ValidationError):
+    except (KeyError, ValidationError, ArithmeticError, TypeError):
         return None
 
 
@@ -120,11 +126,7 @@ async def deliver(queue, client) -> bool:
         result = await client.send(record, lookup=True) if row["attempts"] > 1 else None
         if result is None:
             result = await client.send(record, lookup=False)
-        if (
-            not result
-            or result.reference != record.reference
-            or result.evidence != record.evidence
-        ):
+        if not result or not verified_receipt({**row, "ack": result}):
             raise ValueError("Unrelated usage receipt")
         ack = result
     except Exception:

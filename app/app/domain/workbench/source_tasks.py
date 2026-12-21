@@ -149,6 +149,7 @@ class TrialReceipt(Strict):
     actual: dict[str, Any] | None
     comparison: Literal["none", "pending", "matched", "different", "unavailable"]
     amount: str | None
+    fee_confirmed: bool
     seconds: str | None
     currency: Literal["CNY"]
     payment: Literal["budget", "simulation"]

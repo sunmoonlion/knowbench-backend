@@ -2,12 +2,10 @@
 
 import logging
 from contextlib import aclosing
-from decimal import Decimal
 from typing import get_args
 
 from app.application.workbench.program_environment_requests import pinned_image
-from app.application.workbench.script_budget import verify_proof
-from app.application.workbench.usage_reporting import verified_receipt
+from app.application.workbench.script_usage import meter_matches
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
 from app.domain.workbench.program_controls import (
@@ -57,45 +55,6 @@ def program_impact(facts):
     return ProgramImpact(**counts, guaranteed=0, unverified="unverified" in facts)
 
 
-def _proven_charge(row):
-    try:
-        proof = {key: row[key] for key in ("quote", "usage", "amount")}
-        tariff = row["tariff"]
-        if row["held"] != Decimal(tariff["maximum"]):
-            return False
-        amount = verify_proof(
-            proof, row["id"], tariff, allow_unstarted=row["status"] == "failed"
-        )
-        if not row["ref"]:
-            return amount == 0 and (
-                "stage" in row["usage"] or "reason" in row["usage"]["meter"]
-            )
-        ack = verified_receipt(row)
-        fact = row["fact"]
-        return bool(
-            ack
-            and ack.kind == "script"
-            and fact["task"] == str(row["task_id"])
-            and fact["attempt"] == str(row["attempt_id"])
-            and fact["currency"] == tariff["currency"]
-            and fact["terms"] == fact["approved"] == tariff["tariff_digest"]
-            and fact["seconds"] == row["usage"]["seconds"]
-            and fact["rate"] == tariff["per_container_second"]
-            and Decimal(fact["estimate"]) == amount
-            and row["ack"]["nature"] == "runtime_estimate"
-            and Decimal(row["ack"]["amount"]) == amount
-        )
-    except (
-        CapabilityError,
-        KeyError,
-        ValueError,
-        TypeError,
-        ArithmeticError,
-        AttributeError,
-    ):
-        return False
-
-
 async def review_version(repo, owner, target, *, lock=False):
     row = await repo.program_control(owner, target, lock=lock)
     facts = await repo.program_impact(owner, target)
@@ -124,7 +83,7 @@ async def review_version(repo, owner, target, *, lock=False):
     if not blocks and state != "deleted":
         async with aclosing(repo.deletion_meters(owner, target)) as meters:
             async for meter in meters:
-                if not _proven_charge(meter):
+                if not meter_matches(meter):
                     blocks.append("unverified")
                     break
     if not blocks and not row.deletion_id:

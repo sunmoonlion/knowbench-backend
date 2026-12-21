@@ -20,6 +20,7 @@ from test_workbench_ledger_db import OTHER, OWNER
 from test_workbench_ledger_db import db as db
 
 from app.application.workbench import program_controls as controls
+from app.application.workbench import program_trials, resource_history
 from app.application.workbench.program_environment_requests import submit
 from app.application.workbench.source_tasks import drive_script, preview
 from app.application.workbench.usage_reporting import deliver
@@ -28,6 +29,7 @@ from app.domain.billing_usage import UsageAck
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
 from app.domain.workbench.program_controls import ProgramTarget
 from app.domain.workbench.registry_sources import ProgramEnvironmentRequestCommand
+from app.domain.workbench.resource_history import UsageFilters
 from app.infrastructure.workbench.repository import WorkbenchRepository
 from app.infrastructure.workbench.usage_outbox import UsageQueue
 
@@ -187,6 +189,25 @@ async def test_cleanup_rolls_back_without_losing_the_operation(db, monkeypatch):
 async def test_new_work_blocks_delete_until_settled_and_keeps_the_old_result(db):
     sid, req, service, executor = await setup(db, "script")
     pin = target(req)
+
+    async def check_cost(store, *, confirmed):
+        page = await resource_history.history(
+            store, OWNER, UsageFilters.model_validate({"task_id": tid})
+        )
+        [item] = page.items
+        detail = await resource_history.detail(store, OWNER, item.record_id)
+        assert item.status == detail.status == "succeeded"
+        assert item.fee == detail.fee == ("confirmed" if confirmed else "unconfirmed")
+        assert item.amount == detail.amount == ("0.040000" if confirmed else None)
+        assert len(detail.cost_receipts) == 1
+        trial = await program_trials.history(store, OWNER, req, trial_id=req.trial_id)
+        assert (
+            trial
+            and trial.state == "succeeded"
+            and trial.actual == {"receipt": "office"}
+        )
+        assert trial.amount == "0.040000" and trial.fee_confirmed is confirmed
+
     async with db() as session:
         repo = WorkbenchRepository(session)
         svc = service(repo)
@@ -204,6 +225,7 @@ async def test_new_work_blocks_delete_until_settled_and_keeps_the_old_result(db)
         assert (await controls.preview(repo, OWNER, pin)).deletion_blocks == [
             "unsettled"
         ]
+        await check_cost(repo, confirmed=False)
         async with db.begin() as account:
             await account.execute(
                 text("""
@@ -224,12 +246,14 @@ async def test_new_work_blocks_delete_until_settled_and_keeps_the_old_result(db)
             )
 
         assert await deliver(UsageQueue(db), SimpleNamespace(send=acknowledge))
+        await check_cost(repo, confirmed=True)
         original = await script_evidence(repo, tid)
         assert original.operation_status == "succeeded"
         for fault in (
             "ack=jsonb_set(ack,'{amount}','\"99\"')",
             "fact=jsonb_set(fact,'{attempt}','\"another\"')",
             "fact=jsonb_set(fact,'{seconds}','\"9\"')",
+            "fact=jsonb_set(fact,'{session}','\"another\"')",
         ):
             async with db() as altered:
                 await altered.execute(
@@ -238,6 +262,7 @@ async def test_new_work_blocks_delete_until_settled_and_keeps_the_old_result(db)
                 view, _ = await controls.review_version(
                     WorkbenchRepository(altered), OWNER, pin
                 )
+                await check_cost(WorkbenchRepository(altered), confirmed=False)
                 assert (
                     view.deletion_blocks == ["unverified"]
                     and "delete" not in view.allowed
@@ -251,6 +276,7 @@ async def test_new_work_blocks_delete_until_settled_and_keeps_the_old_result(db)
     async with db() as session:
         repo = WorkbenchRepository(session)
         assert (await controls.preview(repo, OWNER, pin)).state == "deleted"
+        await check_cost(repo, confirmed=True)
         assert await script_evidence(repo, tid) == original
     assert len(executor.calls) == 1
 

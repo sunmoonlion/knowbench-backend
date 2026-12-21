@@ -1,7 +1,9 @@
 """Version history, expected values and cancellation for the program editor."""
 
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import get_args
+from uuid import UUID
 
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 
@@ -12,6 +14,7 @@ from app.application.workbench.execution_evidence import (
 )
 from app.application.workbench.formal_orchestration_execution import read_step_output
 from app.application.workbench.ledger import Ledger
+from app.application.workbench.script_usage import confirmed_charges
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import NotFound, StaleStateVersion, WorkbenchError
 from app.domain.workbench.program_drafts import DraftTarget
@@ -201,6 +204,12 @@ async def history(repo, owner, pin, *, trial_id=None, before=None, workdraft=Non
         comparison = "matched" if digest(actual) == digest(expected) else "different"
     else:
         comparison = "pending" if state in ("queued", "running") else "unavailable"
+    amount = record.ledger_amount if record else None
+    confirmed = False
+    if amount is not None and call:
+        call_id = UUID(str(call["id"]))
+        charges = await confirmed_charges(repo, owner, [call_id])
+        confirmed = charges.get(call_id) == Decimal(amount)
     return TrialReceipt(
         originals=originals,
         trial_id=scope.trial_id,
@@ -217,7 +226,8 @@ async def history(repo, owner, pin, *, trial_id=None, before=None, workdraft=Non
         expected=expected,
         actual=actual,
         comparison=comparison,
-        amount=record.ledger_amount if record else None,
+        amount=amount,
+        fee_confirmed=confirmed,
         seconds=record.script_usage.seconds if record and record.script_usage else None,
         currency=snap.quote["currency"],
         payment=snap.quote["payment"],

@@ -49,7 +49,7 @@ class Receiver:
             authorization=r.authorization,
             state="held" if command.action == "lookup" else "spent",
             issue=None,
-            amount=self.amount,
+            amount=None if command.action == "lookup" else self.amount,
             reservation=self.hold,
         )
 
@@ -63,6 +63,112 @@ async def enable_trial_author(db):
             """),
             dict(owner=scripts.OWNER),
         )
+
+
+async def test_trial_waits_for_both_usage_and_original_settlement(db):
+    from test_registry_source_tasks_db import confirm, setup
+
+    from app.application.workbench import program_trials, resource_history
+    from app.application.workbench.source_tasks import drive_script
+    from app.domain.workbench.resource_history import UsageFilters
+
+    owner = scripts.OWNER
+    sid, req, factory, executor = await setup(
+        db, "script", tariff=scripts.TARIFF.model_copy(update={"payment": "simulation"})
+    )
+    async with db.begin() as session:
+        await session.execute(
+            text("""INSERT INTO auth_user(id,issuer,subject,surface,organization,active)
+                    VALUES (:owner,'test','author','web','test',true)"""),
+            dict(owner=owner),
+        )
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        svc = factory(repo)
+        tid = await confirm(svc, sid, req)
+        await drive_script(svc, tid)
+        [call] = await repo.list_task_calls(owner, tid)
+    client = Receiver()
+    assert await reconcile(HoldQueue(db), client)
+    async with db.begin() as session:
+        await session.execute(
+            text("UPDATE workbench_script_funding SET next_check=now()")
+        )
+    assert await reconcile(HoldQueue(db), client)
+    async with db() as session:
+        svc = factory(WorkbenchRepository(session))
+        await svc.dispatch_approved(owner, str(call["id"]))
+        await svc.reconcile_scripts()
+        await drive_script(svc, tid)
+
+    async def check(session, confirmed):
+        repo = WorkbenchRepository(session)
+        page = await resource_history.history(
+            repo, owner, UsageFilters.model_validate({"task_id": tid})
+        )
+        [item] = page.items
+        assert item.fee == ("confirmed" if confirmed else "unconfirmed")
+        trial = await program_trials.history(repo, owner, req, trial_id=req.trial_id)
+        assert trial and trial.state == "succeeded" and trial.amount == "0.040000"
+        assert trial.fee_confirmed is confirmed
+
+    async with db() as session:
+        await check(session, False)
+
+    class Usage:
+        lookups = []
+
+        async def send(self, record, *, lookup):
+            self.lookups.append(lookup)
+            receipt = await client.send(record, lookup=lookup)
+            if not lookup:
+                return receipt.model_copy(update={"amount": "0.05"})
+            return receipt
+
+    usage = Usage()
+    assert await deliver(UsageQueue(db), usage)
+    assert not await reconcile(HoldQueue(db), client)
+    async with db.begin() as session:
+        assert (
+            await session.scalar(text("SELECT issue FROM workbench_usage_outbox"))
+            == "check_original"
+        )
+        await session.execute(
+            text("UPDATE workbench_usage_outbox SET next_check=now()")
+        )
+    assert await deliver(UsageQueue(db), usage)
+    assert usage.lookups == [False, True]
+    async with db() as session:
+        await check(session, False)
+
+    # An already stored receipt can still be inconsistent with the original debit.
+    async with db.begin() as session:
+        await session.execute(
+            text(
+                """UPDATE workbench_usage_outbox SET ack=jsonb_set(ack,'{amount}','"0.05"')"""
+            )
+        )
+    assert await reconcile(HoldQueue(db), client)
+    assert client.calls == ["reserve", "lookup"]
+    async with db.begin() as session:
+        await check(session, False)
+        await session.execute(
+            text(
+                """UPDATE workbench_usage_outbox SET ack=jsonb_set(ack,'{amount}',fact->'estimate')"""
+            )
+        )
+        await session.execute(
+            text("UPDATE workbench_script_funding SET next_check=now()")
+        )
+    assert await reconcile(HoldQueue(db), client)
+    async with db() as session:
+        await check(session, True)
+        await session.execute(text("UPDATE workbench_script_funding SET amount=0"))
+        await check(session, False)
+    assert (
+        client.calls == ["reserve", "lookup", "lookup", "settle"]
+        and len(executor.calls) == 1
+    )
 
 
 async def test_before_dispatch_and_restart(db, monkeypatch):

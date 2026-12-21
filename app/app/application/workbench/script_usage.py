@@ -6,9 +6,77 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.application.workbench.script_budget import cost_proof
+from app.application.workbench.script_budget import cost_proof, verify_proof
+from app.application.workbench.usage_reporting import verified_receipt
+from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import WorkbenchError
 from app.domain.workbench.source_tasks import PROGRAM_TASKS, SourceTask
+
+
+def meter_matches(row, *, settling=False):
+    """Settlement requires original evidence. Display and erasure also require its outcome."""
+    try:
+        proof = {key: row[key] for key in ("quote", "usage", "amount")}
+        tariff = row["tariff"]
+        if not row["balanced"] or row["held"] != Decimal(tariff["maximum"]):
+            return False
+        amount = verify_proof(
+            proof, row["id"], tariff, allow_unstarted=row["status"] == "failed"
+        )
+        unstarted = "stage" in row["usage"] or "reason" in row["usage"]["meter"]
+        if tariff["payment"] == "simulation":
+            if (
+                row["authorization"] != digest([str(row["id"]), row["digest"], tariff])
+                or row["proof"] != digest(row["usage"])
+                or (not unstarted and not row["reservation"])
+            ):
+                return False
+            if settling:
+                if unstarted or row["funding"] != "settle":
+                    return False
+            elif (
+                row["funding_issue"]
+                or row["funding"] != ("released" if unstarted else "spent")
+                or (not unstarted and row["settled"] != amount)
+            ):
+                return False
+        elif settling or tariff["payment"] != "budget" or row["funding"] is not None:
+            return False
+        if unstarted:
+            return amount == 0 and row["ref"] is None
+        if not row["original"] or row["issue"]:
+            return False
+        ack = verified_receipt(row)
+        fact = row["fact"]
+        return bool(
+            ack
+            and ack.kind == "script"
+            and fact["session"] == str(row["session_id"])
+            and fact["task"] == str(row["task_id"])
+            and fact["attempt"] == str(row["attempt_id"])
+            and fact["currency"] == tariff["currency"]
+            and fact["terms"] == fact["approved"] == tariff["tariff_digest"]
+            and fact["seconds"] == row["usage"]["seconds"]
+            and fact["rate"] == tariff["per_container_second"]
+            and Decimal(fact["estimate"]) == amount
+        )
+    except (
+        WorkbenchError,
+        KeyError,
+        ValueError,
+        TypeError,
+        ArithmeticError,
+        AttributeError,
+    ):
+        return False
+
+
+async def confirmed_charges(repo, owner, calls):
+    """One lookup per visible page, with separate evidence for every call."""
+    if not calls:
+        return {}
+    rows = await repo.script_meters(owner, calls)
+    return {row["id"]: row["amount"] for row in rows if meter_matches(row)}
 
 
 class ScriptUsage(BaseModel):
