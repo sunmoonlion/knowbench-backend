@@ -74,6 +74,7 @@ from app.domain.workbench.program_drafts import (
     DraftPage,
     ProgramDraft,
 )
+from app.domain.workbench.program_inbox import OriginalDecision, OriginalReceipt
 from app.domain.workbench.program_inspection import InspectionRequest, ProgramInspection
 from app.domain.workbench.read_approvals import (
     ReadApproval,
@@ -109,6 +110,8 @@ from app.domain.workbench.skill_installation import (
 from app.domain.workbench.wording_turn import Approval, Offer, Target, WordingReceipt
 
 MODELS = (
+    OriginalDecision,
+    OriginalReceipt,
     Correction,
     Label,
     PublicCorrection,

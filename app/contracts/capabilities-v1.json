@@ -1,4 +1,214 @@
 {
+  "OriginalDecision": {
+    "additionalProperties": false,
+    "properties": {
+      "action": {
+        "enum": [
+          "download",
+          "discard"
+        ],
+        "title": "Action",
+        "type": "string"
+      },
+      "basis": {
+        "pattern": "^[a-f0-9]{64}$",
+        "title": "Basis",
+        "type": "string"
+      }
+    },
+    "required": [
+      "action",
+      "basis"
+    ],
+    "title": "OriginalDecision",
+    "type": "object"
+  },
+  "OriginalReceipt": {
+    "$defs": {
+      "FileListing": {
+        "additionalProperties": false,
+        "description": "Metadata observed on the source page. No document has been transferred.",
+        "properties": {
+          "name": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$",
+            "title": "Name",
+            "type": "string"
+          },
+          "bytes": {
+            "maximum": 524288,
+            "minimum": 1,
+            "title": "Bytes",
+            "type": "integer"
+          },
+          "sha256": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          },
+          "version": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "bytes",
+          "sha256",
+          "version"
+        ],
+        "title": "FileListing",
+        "type": "object"
+      },
+      "OriginalTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "call_id": {
+            "format": "uuid",
+            "title": "Call Id",
+            "type": "string"
+          },
+          "session_id": {
+            "format": "uuid",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "workspace": {
+            "format": "uuid",
+            "title": "Workspace",
+            "type": "string"
+          },
+          "workspace_revision": {
+            "format": "uuid",
+            "title": "Workspace Revision",
+            "type": "string"
+          },
+          "purpose": {
+            "const": "personal_program_trial",
+            "title": "Purpose",
+            "type": "string"
+          },
+          "retention_minutes": {
+            "title": "Retention Minutes",
+            "type": "integer"
+          },
+          "site": {
+            "title": "Site",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "file": {
+            "$ref": "#/$defs/FileListing"
+          }
+        },
+        "required": [
+          "call_id",
+          "session_id",
+          "workspace",
+          "workspace_revision",
+          "purpose",
+          "retention_minutes",
+          "site",
+          "path",
+          "key",
+          "file"
+        ],
+        "title": "OriginalTarget",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "target": {
+        "$ref": "#/$defs/OriginalTarget"
+      },
+      "basis": {
+        "pattern": "^[a-f0-9]{64}$",
+        "title": "Basis",
+        "type": "string"
+      },
+      "status": {
+        "enum": [
+          "available",
+          "requesting",
+          "staged",
+          "failed",
+          "unknown",
+          "expired",
+          "revoked",
+          "discarded"
+        ],
+        "title": "Status",
+        "type": "string"
+      },
+      "approved_at": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Approved At"
+      },
+      "received_at": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Received At"
+      },
+      "expires_at": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Expires At"
+      },
+      "cleared_at": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Cleared At"
+      }
+    },
+    "required": [
+      "target",
+      "basis",
+      "status"
+    ],
+    "title": "OriginalReceipt",
+    "type": "object"
+  },
   "Correction": {
     "$defs": {
       "Wording": {

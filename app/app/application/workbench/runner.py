@@ -3628,6 +3628,14 @@ class Runner:
             await clean_programs(self.stores)
         except Exception:
             log.exception("Could not check pending program deletions")
+        if self.capabilities is not None:
+            from app.application.workbench.program_inbox import cleanup
+
+            try:
+                async with self.stores() as repo:
+                    await cleanup(self.capabilities(repo))
+            except Exception:
+                log.exception("Could not check temporary program inputs")
 
     async def _approved_actions(self) -> None:
         try:

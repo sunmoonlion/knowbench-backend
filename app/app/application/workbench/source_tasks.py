@@ -84,7 +84,7 @@ def script_quote(svc):
     return tariff.quote()
 
 
-async def _trial_sandbox(repo, owner, *, lock=False):
+async def trial_sandbox(repo, owner, *, lock=False):
     sandbox = await repo.current_sandbox(owner, for_update=lock)
     if not sandbox or sandbox["status"] not in ("ready", "registered"):
         raise TrialUnavailable("Check the original sandbox before approving a trial")
@@ -117,7 +117,7 @@ async def _plan(svc, owner, body, *, workdraft=None):
             raise InvalidExpectation(
                 "Expected values must satisfy the return contract"
             ) from exc
-    sandbox = await _trial_sandbox(repo, owner, lock=True)
+    sandbox = await trial_sandbox(repo, owner, lock=True)
     if Decimal(quote["maximum"]) <= 0:
         raise TrialUnavailable("Check the execution limit before authorizing")
     definition = runtime.select()
@@ -265,7 +265,7 @@ async def _active_trial(svc, owner, task, *, collecting=False):
         or digest(task["original_input"]["input"]) != digest(snap.approved_input())
     ):
         raise CapabilityError("Registered source task approval is no longer active")
-    sandbox = await _trial_sandbox(repo, owner)
+    sandbox = await trial_sandbox(repo, owner)
     if (
         session["origin"] != PROGRAM_TRIAL
         or str(session["sandbox_id"]) != str(snap.trial.sandbox)

@@ -11,6 +11,7 @@ from app.application.workbench import (
     program_controls,
     program_drafts,
     program_environment_requests,
+    program_inbox,
     program_trials,
     source_tasks,
 )
@@ -42,6 +43,7 @@ from app.domain.workbench.program_drafts import (
     DraftTarget,
     ProgramDraft,
 )
+from app.domain.workbench.program_inbox import OriginalDecision, OriginalReceipt
 from app.domain.workbench.program_inspection import (
     InspectionRequest,
     ProgramInspection,
@@ -73,6 +75,41 @@ from app.interfaces.endpoints.workbench_routes import _actor, _http
 from app.interfaces.http.middleware.auth import get_web_current_user
 
 router = APIRouter()
+
+_ORIGINAL = "/workbench/sessions/{session_id}/capability-calls/{call_id}/original"
+
+
+@router.get(_ORIGINAL, response_model=OriginalReceipt)
+async def original_receipt(
+    session_id: UUID,
+    call_id: UUID,
+    response: Response,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    """The original question checks the destination or recovers an unanswered download."""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await program_inbox.inspect(svc, _actor(user), session_id, call_id)
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.post(_ORIGINAL, response_model=OriginalReceipt)
+async def original_decision(
+    session_id: UUID,
+    call_id: UUID,
+    body: OriginalDecision,
+    response: Response,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    """The owner accepts one exact download or clears that action's temporary copy."""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await program_inbox.decide(svc, _actor(user), session_id, call_id, body)
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
 
 
 @router.get(

@@ -31,6 +31,11 @@ from app.domain.workbench.formal_method_calls import (  # noqa: E402
     FormalMethodInvocation,
     FormalMethodInvocations,
 )
+from app.domain.workbench.program_inbox import (  # noqa: E402
+    RETENTION_MINUTES,
+    OriginalDecision,
+    OriginalReceipt,
+)
 from app.domain.workbench.read_approvals import (  # noqa: E402
     ReadWithdrawal,
 )
@@ -383,6 +388,24 @@ view["approval"]["resources"][0]["values"] = ["DEMO-12"]
 examples["BrowserListing"] = Call.model_validate(listing).model_dump(
     mode="json", exclude_unset=True
 )
+target = dict(
+    call_id=listing["id"],
+    session_id=listing["session_id"],
+    workspace=SK,
+    workspace_revision=ACT,
+    purpose="personal_program_trial",
+    retention_minutes=RETENTION_MINUTES,
+    site=lookup["site"],
+    path=view["approval"]["browser"]["format"]["path"],
+    key=view["arguments"]["order"],
+    file=view["result"]["structuredContent"]["file"],
+)
+examples["OriginalReceipt"] = OriginalReceipt.model_validate(
+    dict(target=target, basis=digest(target), status="available")
+).model_dump(mode="json")
+examples["OriginalDecision"] = OriginalDecision(
+    action="download", basis=digest(target)
+).model_dump(mode="json")
 local = json.loads(json.dumps(examples["BrowserRead"]))
 local.pop("browser_steps")
 local["status"] = "dispatching"

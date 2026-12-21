@@ -3,17 +3,21 @@
 import asyncio
 from email.message import Message
 from ipaddress import ip_address
+from urllib.parse import urlsplit
 
 import httpx
 
-from app.domain.workbench.browser_operations import ReadForm
+from app.domain.workbench.browser_operations import FileListing, ReadForm
 from app.domain.workbench.capabilities import CapabilityError, CapabilityOutcomeUnknown
+from app.domain.workbench.formal_method_generated import FileManifestFields
+from app.domain.workbench.program_inbox import check_content
 from app.infrastructure.workbench.capability_mcp import public_address
 
 
 class Documents:
     def __init__(self, form: ReadForm, key: str):
         self.entry = form.entry
+        self.format = form.format
         self.result = form.target(key)
         self.pin = None
         self.next = 1
@@ -22,6 +26,18 @@ class Documents:
         if step not in (1, 3) or step != self.next:
             raise CapabilityError("Document already requested or out of sequence")
         self.next = 3 if step == 1 else 0
+        return await self._get(self.entry if step == 1 else self.result, authorize)
+
+    async def original(self, listing: FileListing, authorize):
+        # A separate approved action. Derive both route and query from the
+        # reviewed form, never from an href or a client-provided filename.
+        if self.next != 1 or not isinstance(self.format, FileManifestFields):
+            raise CapabilityError("File operation not approved")
+        self.next = 0
+        target = urlsplit(self.result)._replace(path=self.format.path).geturl()
+        return await self._get(target, authorize, listing)
+
+    async def _get(self, url, authorize, listing: FileListing | None = None):
         address = await public_address(self.entry)
         ip, host = address
         identity = ip_address(ip)
@@ -33,14 +49,14 @@ class Documents:
         ):
             raise CapabilityError("Site address changed or is not public")
         self.pin = address
-        url = self.entry if step == 1 else self.result
         target = httpx.URL(url).copy_with(host=ip)
         request = httpx.Request(
             "GET",
             target,
             headers={
                 "Host": host,
-                "Accept": "text/html",
+                "Accept": "*/*" if listing else "text/html",
+                **({"If-Match": f'"{listing.version}"'} if listing else {}),
                 "Accept-Encoding": "identity",
                 "Cache-Control": "no-store",
             },
@@ -56,11 +72,41 @@ class Documents:
                 async with asyncio.timeout(9):
                     response = await transport.handle_async_request(request)
                     try:
+                        if listing:
+                            return await attachment(response, listing)
                         return await html(response)
                     finally:
                         await response.aclose()
             except (OSError, TimeoutError, httpx.HTTPError):
                 raise CapabilityOutcomeUnknown("Site response not confirmed") from None
+
+
+async def attachment(response, listing: FileListing) -> bytes:
+    headers = response.headers
+    if (
+        response.status_code != 200
+        or headers.get("etag") != f'"{listing.version}"'
+        or headers.get("content-length") != str(listing.bytes)
+        or headers.get("content-disposition")
+        not in {
+            f'attachment; filename="{listing.name}"',
+            f"attachment; filename={listing.name}",
+        }
+        or headers.get("content-encoding", "identity").lower() != "identity"
+        or any(
+            key in headers
+            for key in ("content-range", "transfer-encoding", "location", "refresh")
+        )
+    ):
+        raise CapabilityError("Source did not return the approved attachment")
+    content = bytearray()
+    async for piece in response.aiter_raw():
+        if len(content) + len(piece) > listing.bytes:
+            raise CapabilityError("Attachment exceeds the approved size")
+        content.extend(piece)
+    raw = bytes(content)
+    check_content(listing, raw)
+    return raw
 
 
 async def html(response):

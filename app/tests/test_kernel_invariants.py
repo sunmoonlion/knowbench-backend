@@ -197,6 +197,7 @@ def test_one_linear_canonical_migration_chain() -> None:
         "20261221_0153_skill_dependency_origin.py",
         "20261221_0154_skill_suggestions.py",
         "20261221_0155_skill_program_requirements.py",
+        "20261221_0156_program_inbox.py",
     ]
     contents = [path.read_text() for path in revisions]
     for path, content in zip(revisions, contents, strict=True):

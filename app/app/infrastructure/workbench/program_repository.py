@@ -16,6 +16,7 @@ from app.infrastructure.workbench.environment_restrictions import (
 )
 from app.infrastructure.workbench.program_controls import PROGRAM_STATE, ProgramControls
 from app.infrastructure.workbench.program_drafts import ProgramDrafts
+from app.infrastructure.workbench.program_inbox import ProgramInbox
 from app.infrastructure.workbench.program_proposals import ProgramProposals
 from app.infrastructure.workbench.program_selections import ProgramSelections
 from app.infrastructure.workbench.program_trials import ProgramTrials
@@ -40,6 +41,7 @@ class ProgramRepositoryMixin(
     ProgramDrafts,
     ProgramProposals,
     ProgramTrials,
+    ProgramInbox,
     ProgramSelections,
     ProgramControls,
     EnvironmentRestrictions,
