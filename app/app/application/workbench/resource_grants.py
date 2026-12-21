@@ -1,5 +1,6 @@
 """Project original owner decisions and recheck each path without dispatching or repairing."""
 
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from uuid import UUID, uuid5
 
@@ -83,7 +84,7 @@ def _installation(svc, asset, reviewed: SkillOperations):
     )
 
 
-async def _qualifications(svc, owner, subject, now, assets):
+async def _qualifications(svc, owner, subject, now, assets) -> AsyncIterator[Grant]:
     reviewed = SkillOperations(svc.operations, assets)
     for asset in assets:
         if not external_account(asset) and asset["kind"] in ("connection", "skill"):
@@ -118,6 +119,9 @@ async def _qualifications(svc, owner, subject, now, assets):
     issued = licenses.issued_to(subject)
     if not issued:
         return
+    from app.application.workbench.platform_programs import published
+
+    editions = await published(svc.formal_sources, subject)
     pins = [r.source for r in issued if r.source.kind == "service_function"]
     available = (
         {
@@ -136,10 +140,27 @@ async def _qualifications(svc, owner, subject, now, assets):
             state = "withdrawn"
         elif r.expires_at <= now:
             state = "expired"
-        elif r.valid_from > now or not r.rights.execute:
+        elif r.valid_from > now or (not r.program and not r.rights.execute):
             state = "unavailable"
         paths = []
-        if src.kind == "service_function":
+        if r.program:
+            if not r.program.view:
+                continue
+            source_id = UUID(src.source)
+            edition = editions.get((source_id, int(src.version)))
+            if not edition and state == "active":
+                state = "unavailable"
+            paths.append(
+                GrantPath(
+                    name=edition.source.name if edition else src.entry,
+                    asset_id=source_id,
+                    entry=src.entry,
+                    version=src.version,
+                    effect="script",
+                    state=state,
+                )
+            )
+        elif src.kind == "service_function":
             state = (
                 state if src.key() in available or state != "active" else "unavailable"
             )

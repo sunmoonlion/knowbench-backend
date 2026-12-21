@@ -340,7 +340,9 @@ async def usage_receipt(
     """Read the allowed part of a selected record, never the raw connector payload."""
     response.headers["Cache-Control"] = "private, no-store"
     try:
-        return await resource_history.detail(svc.repo, _actor(user), record_id)
+        return await resource_history.detail(
+            svc.repo, _actor(user), record_id, methods=svc.formal_sources
+        )
     except WorkbenchError as exc:
         raise _http(exc) from exc
 

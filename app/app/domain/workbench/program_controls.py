@@ -41,7 +41,14 @@ RESULT: dict[Action | Intervention, State] = {
 }
 
 
+class PlatformAccess(Strict):
+    reference: bool
+    trial: bool
+    expires_at: AwareDatetime
+
+
 class ProgramListing(RegisteredSource):
+    access: Literal["owner"] | PlatformAccess
     state: State
     unread: bool
     recommended: bool

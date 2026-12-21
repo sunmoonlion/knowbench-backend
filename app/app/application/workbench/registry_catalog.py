@@ -1,5 +1,6 @@
 """Resolve scene candidates from KnowBench registrations and intersect current grants."""
 
+from app.application.workbench import platform_programs
 from app.domain.workbench.capabilities import (
     CapabilityError,
     require_open_protocol,
@@ -28,7 +29,7 @@ class SceneRegistry:
         return self.methods.market
 
     @staticmethod
-    def direct_source(revision: RegisteredSource):
+    def direct_source(revision: RegisteredSource, *, basis="owner"):
         if revision.kind == "script":
             if revision.program_contract is None:
                 raise CapabilityError("Registered program lacks a pinned contract")
@@ -43,7 +44,7 @@ class SceneRegistry:
             version=str(revision.version),
             digest=revision.digest,
             entry=entry,
-            license_basis="owner",
+            license_basis=basis,
         )
 
     def _require_matching_source(self, source, revision):
@@ -124,8 +125,20 @@ class SceneRegistry:
     async def program_interface(self, subject, source_id, version, source_digest):
         async with self.repo.transaction():
             owner = await self.methods._owner(subject)
-            row = await self.repo.source_metadata(
-                owner, source_id, version, source_digest
+            edition = await platform_programs.resolve(
+                self.methods,
+                subject,
+                source_id,
+                version,
+                source_digest,
+                action="reference",
+            )
+            row = (
+                edition.source
+                if edition
+                else await self.repo.source_metadata(
+                    owner, source_id, version, source_digest
+                )
             )
             contract = row.program_contract
             if row.kind != "script" or contract is None:
@@ -177,16 +190,28 @@ class SceneRegistry:
                         ):
                             captions[len(candidates)] = caption.wording.model_dump()
                     candidates.append(src)
-            for row in await self.repo.program_options(owner):
-                revision = RegisteredSource.model_validate(
-                    {key: row[key] for key in RegisteredSource.model_fields}
+            programs = [
+                (
+                    RegisteredSource.model_validate(
+                        {key: row[key] for key in RegisteredSource.model_fields}
+                    ),
+                    row["recommended"],
+                    "owner",
                 )
-                source = self.direct_source(revision)
+                for row in await self.repo.program_options(owner)
+            ]
+            for edition in (
+                await platform_programs.published(self.methods, subject)
+            ).values():
+                if edition.license.program and edition.license.program.reference:
+                    programs.append((edition.source, False, edition.license.basis))
+            for revision, recommended, basis in programs:
+                source = self.direct_source(revision, basis=basis)
                 if revision.program_contract:
                     captions[len(candidates)] = {
                         "title": revision.name[:100],
                         "purpose": revision.program_contract.purpose[:280],
-                        "recommended": row["recommended"],
+                        "recommended": recommended,
                         "category": "",
                     }
                 candidates.append(source)

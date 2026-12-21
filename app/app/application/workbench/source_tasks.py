@@ -66,12 +66,30 @@ async def _trial_program(svc, owner, ref, *, workdraft=None):
             raise TrialUnavailable(
                 "A draft cannot use a registered version's environment grant"
             )
-        return source, epoch, None, program
+        return source, epoch, None, program, None
+    from app.application.workbench import platform_programs
+
+    edition = await platform_programs.resolve(
+        svc.formal_sources,
+        await repo.subject_of_actor(owner),
+        ref.source_id,
+        ref.version,
+        ref.digest,
+        action="trial",
+    )
+    if edition:
+        source = edition.source
+        if (
+            not source.program_contract
+            or not source.program_contract.environment.is_baseline()
+        ):
+            raise TrialUnavailable("The licensed execution environment is unavailable")
+        return source, edition.epoch, None, None, edition.license.basis
     source = await resolve(repo, owner, ref)
     if source.kind != "script" or not source.program_contract:
         raise CapabilityError("Only an active program can start a trial")
     image = await pinned_image(svc, owner, owner, source)
-    return source, await repo.program_epoch(owner, source), image, None
+    return source, await repo.program_epoch(owner, source), image, None, None
 
 
 def script_quote(svc):
@@ -107,7 +125,7 @@ async def _plan(svc, owner, body, *, workdraft=None):
     from app.domain.workbench.tool_schema import schema_validator
 
     repo = svc.repo
-    source, epoch, image, _ = await _trial_program(
+    source, epoch, image, _, license_basis = await _trial_program(
         svc, owner, body, workdraft=workdraft
     )
     quote = script_quote(svc)
@@ -141,6 +159,7 @@ async def _plan(svc, owner, body, *, workdraft=None):
             definition.definition_id,
             definition.version,
             source.model_dump(mode="json"),
+            *([license_basis] if license_basis else []),
             epoch,
             image.model_dump(mode="json") if image else None,
             body.arguments,
@@ -167,7 +186,7 @@ async def _plan(svc, owner, body, *, workdraft=None):
             )
         },
     )
-    return offer, sandbox, source, image, quote, definition
+    return offer, sandbox, source, image, quote, definition, license_basis
 
 
 async def preview(svc, owner, body, *, workdraft=None):
@@ -206,9 +225,15 @@ async def submit(svc, owner, body: TrialApproval | DraftApproval, *, workdraft=N
                 raise IdempotencyConflict("Check the original program trial")
             return str(prior["id"])
         try:
-            offer, sandbox, source, image, quote, definition = await _plan(
-                svc, owner, body, workdraft=workdraft
-            )
+            (
+                offer,
+                sandbox,
+                source,
+                image,
+                quote,
+                definition,
+                license_basis,
+            ) = await _plan(svc, owner, body, workdraft=workdraft)
         except CapabilityError as exc:
             # No task exists yet. The browser can safely retain the sample and
             # request a fresh review instead of searching for a lost receipt.
@@ -234,6 +259,7 @@ async def submit(svc, owner, body: TrialApproval | DraftApproval, *, workdraft=N
             budget_limit=Decimal(offer.maximum),
             quote=quote,
             trial=TrialScope(
+                platform_basis=license_basis,
                 originals=offer.originals,
                 trial_id=body.trial_id,
                 sandbox=sandbox["id"],
@@ -321,9 +347,11 @@ async def _active_program(svc, owner, task, *, collecting=False):
         if isinstance(snap.source, DraftSource)
         else None
     )
-    source, epoch, image, program = await _trial_program(
+    source, epoch, image, program, license_basis = await _trial_program(
         svc, owner, snap.source, workdraft=scope
     )
+    if license_basis != snap.trial.platform_basis:
+        raise CapabilityError("Program license changed after approval")
     if epoch != snap.program_epoch:
         raise CapabilityError("The confirmed program was suspended")
     if image != snap.program_image:
@@ -525,7 +553,15 @@ async def dispatch_script(svc, owner, peek):
         async with repo.transaction():
             snap, revision = await check_script_call(svc, owner, call)
             source = snap.source
-            if not isinstance(source, DraftSource):
+            if snap.trial and snap.trial.platform_basis:
+                if isinstance(source, DraftSource):
+                    raise CapabilityError("A draft cannot use a platform release")
+                revision = SourceRevision.from_row(
+                    await repo.platform_revision(source, source.release_digest())
+                )
+                if revision.release_digest() != source.release_digest():
+                    raise CapabilityError("Program release changed")
+            elif not isinstance(source, DraftSource):
                 revision = SourceRevision.from_row(
                     await repo.direct_revision(
                         owner, source.source_id, source.version, source.digest

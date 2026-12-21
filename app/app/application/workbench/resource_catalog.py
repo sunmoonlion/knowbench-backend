@@ -3,6 +3,7 @@
 from datetime import UTC, datetime
 from unicodedata import normalize
 
+from app.application.workbench.platform_programs import published
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import StaleStateVersion
 from app.domain.workbench.platform_skills import newer
@@ -75,6 +76,7 @@ def _item(row, reviewed: SkillOperations, enabled, locale):
             status = "missing_dependency"
     else:
         version = str(row["revision"])
+        origin = "本人创建" if locale == "zh-CN" else "Created by me"
         purpose = detail.get("purpose", "")[:1000]
     return Resource(
         id=row["id"],
@@ -127,6 +129,32 @@ async def search(svc, owner: str, query: ResourceSearch) -> PersonalResourcePage
     enabled = {a["id"] for a, _ in reviewed.active_tools()}
     items = list(_builtins(query.locale))
     items.extend(_item(row, reviewed, enabled, query.locale) for row in rows)
+    licenses = {}
+    if query.kind in (None, "program"):
+        subject = await svc.repo.subject_of_actor(owner)
+        groups = {}
+        for row in (
+            await published(svc.formal_sources, subject, source_id=query.asset_id)
+        ).values():
+            groups.setdefault(row.source.source_id, []).append(row)
+        for sid, group in groups.items():
+            first = group[0]
+            src = first.source
+            licenses[sid] = [r.license.basis for r in group]
+            items.append(
+                Resource(
+                    id=sid,
+                    kind="program",
+                    name=src.name,
+                    version=str(src.version),
+                    origin="平台提供" if query.locale == "zh-CN" else "Platform",
+                    purpose=src.program_contract.purpose,
+                    status="active",
+                    revision=src.version,
+                    version_count=len(group),
+                    changed_at=first.registered_at,
+                )
+            )
     term = _fold(query.term)
     ranked = []
     for item in items:
@@ -157,7 +185,7 @@ async def search(svc, owner: str, query: ResourceSearch) -> PersonalResourcePage
         [
             str(owner),
             query.model_dump(mode="json", exclude={"page", "revision"}),
-            [r.model_dump(mode="json") for _, r in ranked],
+            [(r.model_dump(mode="json"), licenses.get(r.id)) for _, r in ranked],
         ]
     )
     start = (query.page - 1) * query.limit

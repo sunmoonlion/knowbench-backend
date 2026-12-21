@@ -136,7 +136,9 @@ async def program_versions(
     """The program detail opens only versions of the selected, still-visible row."""
     response.headers["Cache-Control"] = "private, no-store"
     try:
-        return await svc.repo.program_versions(_actor(user), source_id, revision)
+        from app.application.workbench.platform_programs import versions
+
+        return await versions(svc, _actor(user), user.subject, source_id, revision)
     except WorkbenchError as exc:
         raise _http(exc) from exc
 

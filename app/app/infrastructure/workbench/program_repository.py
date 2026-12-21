@@ -8,6 +8,7 @@ from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
 from app.domain.workbench.program_controls import recommendation_basis
 from app.domain.workbench.registry_sources import (
+    PlatformPublication,
     ProgramEnvironment,
     ProgramEnvironmentRequestCommand,
     RegisteredSource,
@@ -113,6 +114,7 @@ class ProgramRepositoryMixin(
                 )
                 if row.state == "active" and row.program_contract
                 else None,
+                "access": "owner",
             }
             for row in rows
         ]
@@ -177,9 +179,43 @@ class ProgramRepositoryMixin(
         )
 
     async def register_direct_revision(self, owner, source_id, version, draft):
+        if not owner:
+            raise ValueError("A private program requires a named owner")
+        return await self._register(owner, source_id, version, draft, None)
+
+    async def register_platform_revision(
+        self, publication: PlatformPublication, reviewed_release: str
+    ):
+        """Internal publication from reviewed release material. No user actor or grant."""
+        metadata = publication.metadata()
+        if reviewed_release != metadata.release_digest():
+            raise StaleStateVersion("Program changed after release review")
+        if not publication.draft.program_contract.environment.is_baseline():
+            raise CapabilityError(
+                "Platform publication requires the verified baseline environment"
+            )
+        return await self._register(
+            None,
+            metadata.source_id,
+            metadata.version,
+            publication.draft,
+            reviewed_release,
+        )
+
+    async def _register(self, owner, source_id, version, draft, release):
         # Only the originating operation may replay its receipt. This writer
         # always appends a new immutable revision, including after withdrawal.
         await self.lock_direct_source(owner, source_id)
+        await self.session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 165))"),
+            {"key": str(source_id)},
+        )
+        if await self.session.scalar(
+            text("""SELECT EXISTS(SELECT FROM workbench_registry_sources
+                 WHERE source_id=:sid AND (owner_actor_id IS NULL)<>:platform)"""),
+            {"sid": source_id, "platform": owner is None},
+        ):
+            raise IdempotencyConflict("This program ID belongs to another publisher")
         params = {
             "owner": owner,
             "id": source_id,
@@ -189,13 +225,14 @@ class ProgramRepositoryMixin(
             "content": draft.content,
             "digest": draft.content_digest(),
             "program_contract_json": draft.program_contract.model_dump_json(),
+            "release": release,
         }
         previous = (
             (
                 await self.session.execute(
                     text("""
                     SELECT version,kind FROM workbench_registry_sources
-                    WHERE owner_actor_id=:owner AND source_id=:id
+                    WHERE owner_actor_id IS NOT DISTINCT FROM :owner AND source_id=:id
                     ORDER BY version DESC LIMIT 1
                 """),
                     params,
@@ -213,8 +250,8 @@ class ProgramRepositoryMixin(
             (
                 await self.session.execute(
                     text("""
-            INSERT INTO workbench_registry_sources(owner_actor_id, source_id, version, kind, name, content, digest, program_contract)
-            VALUES (:owner,:id,:version,:kind,:name,:content,:digest,CAST(:program_contract_json AS jsonb))
+            INSERT INTO workbench_registry_sources(owner_actor_id, source_id, version, kind, name, content, digest, program_contract,platform_release)
+            VALUES (:owner,:id,:version,:kind,:name,:content,:digest,CAST(:program_contract_json AS jsonb),:release)
             RETURNING source_id,version,kind,name,digest,program_contract
         """),
                     params,
@@ -223,6 +260,52 @@ class ProgramRepositoryMixin(
             .mappings()
             .one()
         )
+
+    async def platform_editions(self, pins, *, lock=False):
+        """Only reviewed, enabled editions. No source code crosses this boundary."""
+        if not pins:
+            return []
+        rows = await self.session.execute(
+            text(f"""
+            SELECT s.source_id,s.version,s.kind,s.name,s.digest,s.program_contract,
+                   s.platform_release,s.registered_at,s.control_revision
+              FROM workbench_registry_sources s JOIN
+                jsonb_to_recordset(CAST(:pins AS jsonb))
+                AS p(id uuid, v integer, sha text, release text)
+                ON s.source_id=p.id AND s.version=p.v AND s.digest=p.sha
+                   AND s.platform_release=p.release
+             WHERE s.owner_actor_id IS NULL AND s.kind='script' AND s.withdrawn_at IS NULL
+               AND s.disabled_at IS NULL AND s.deletion_id IS NULL AND {VALID_CONTENT}
+             ORDER BY s.source_id,s.version DESC
+             {"FOR SHARE OF s" if lock else ""}
+            """),
+            {"pins": json.dumps(pins)},
+        )
+        return rows.mappings().all()
+
+    async def platform_revision(self, source, release):
+        row = (
+            (
+                await self.session.execute(
+                    text("""SELECT source_id,version,kind,name,digest,program_contract,content
+                FROM workbench_registry_sources
+                WHERE owner_actor_id IS NULL AND platform_release=:release AND source_id=:sid
+                  AND version=:v AND digest=:sha AND disabled_at IS NULL
+                  AND withdrawn_at IS NULL AND deletion_id IS NULL FOR SHARE"""),
+                    dict(
+                        sid=source.source_id,
+                        v=source.version,
+                        sha=source.digest,
+                        release=release,
+                    ),
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if not row:
+            raise NotFound("Platform program unavailable")
+        return row
 
     async def program_environment(
         self, owner, source_id, version, source_digest, *, for_submission=False

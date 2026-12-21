@@ -212,7 +212,7 @@ async def current_authority(repo, owner, row):
     return current
 
 
-async def detail(repo, owner, record_id):
+async def detail(repo, owner, record_id, *, methods=None):
     from app.domain.workbench.formal_method_generated import MethodRef
 
     row = await repo.usage_evidence(owner, record_id)
@@ -223,10 +223,16 @@ async def detail(repo, owner, record_id):
     operation = d.get("operation") or {}
     authorization = d.get("authorization") or {}
     current = await current_authority(repo, owner, row)
+    if row.get("platform_basis"):
+        from app.application.workbench.platform_programs import trial_authority
+
+        current = await trial_authority(methods, owner, row, current)
     args = d.get("arguments")
     result = d.get("result")
     authority = (
-        "read"
+        "platform"
+        if row.get("platform_basis")
+        else "read"
         if row["read_key"]
         else "method"
         if row["authority_key"] or (d.get("method") or {}).get("decision_id")

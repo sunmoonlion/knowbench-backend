@@ -136,6 +136,30 @@ class RegisteredSource(Strict):
             + digest(self.program_contract.model_dump(mode="json")),
         )
 
+    def release_digest(self) -> str:
+        """Bind the public name, executable bytes and complete interface together."""
+        return "sha256:" + digest(
+            [self.name, self.program_pin().model_dump(mode="json")]
+        )
+
+
+class PlatformPublication(Strict):
+    """Trusted operator input. No customer identity, entitlement or grant."""
+
+    source_id: UUID
+    version: int = Field(strict=True, ge=1, le=2147483647)
+    draft: SourceDraft
+
+    def metadata(self) -> RegisteredSource:
+        return RegisteredSource(
+            source_id=self.source_id,
+            version=self.version,
+            kind=self.draft.kind,
+            name=self.draft.name,
+            digest=self.draft.content_digest(),
+            program_contract=self.draft.program_contract,
+        )
+
 
 class SourceRevision(RegisteredSource):
     content: str

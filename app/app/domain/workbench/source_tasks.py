@@ -90,6 +90,7 @@ def trial_target(ref) -> ProgramTarget | DraftTarget:
 
 
 class TrialScope(Strict):
+    platform_basis: str | None = Field(default=None, exclude_if=lambda v: v is None)
     originals: list[OriginalPin] = Field(
         default_factory=list, max_length=7, exclude_if=lambda value: not value
     )

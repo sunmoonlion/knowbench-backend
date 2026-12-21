@@ -36,6 +36,7 @@ _USAGE = """WITH source_rows AS (
 ), scoped AS (
     SELECT r.*,CASE WHEN t.pack_source='program-trial' THEN 'trial' ELSE s.kind END scene,
            CASE WHEN t.pack_source='program-trial' THEN t.idempotency_key END trial_id,
+           CASE WHEN t.pack_source='program-trial' THEN t.pack_snapshot#>>'{{trial,platform_basis}}' END platform_basis,
            s.project_id,s.environment_id,t.profile_id,t.state AS task_state,
            t.cancel_requested_at,t.budget->>'currency' AS task_currency,a.step_id,a.role,a.turn_ids,a.thread_id AS attempt_thread,
            CASE WHEN d->>'execution_kind'='formal_instruction'
@@ -116,7 +117,8 @@ _USAGE = """WITH source_rows AS (
           AND used.read_id=q.record_id::text AND used.skill_id=q.asset_key
           AND used.digest=q.d->>'digest' AND used.turn_id=q.turn_id
     LEFT JOIN workbench_capability_assets x ON x.id::text=q.asset_key AND x.owner_actor_id=:owner
-    LEFT JOIN workbench_registry_sources reg ON reg.owner_actor_id=:owner
+    LEFT JOIN workbench_registry_sources reg ON (reg.owner_actor_id=:owner
+         OR (reg.owner_actor_id IS NULL AND q.platform_basis IS NOT NULL AND reg.platform_release IS NOT NULL))
          AND reg.source_id::text=coalesce(src->>'source_id',src->>'source') AND reg.version::text=src->>'version'
          AND reg.digest=src->>'digest'
     LEFT JOIN LATERAL (SELECT revision,hidden FROM workbench_usage_preferences h

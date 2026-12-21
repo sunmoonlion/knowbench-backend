@@ -23,7 +23,14 @@ class LicenseRecord(BaseModel):
 
 
 class SourceIdentity(LicenseRecord):
-    kind: Literal["mcp", "a2a", "skill_instruction", "skill_script", "service_function"]
+    kind: Literal[
+        "mcp",
+        "a2a",
+        "skill_instruction",
+        "skill_script",
+        "service_function",
+        "registered_script",
+    ]
     source: Text
     version: Text
     digest: Digest
@@ -36,6 +43,15 @@ class SourceIdentity(LicenseRecord):
 class SourceRights(LicenseRecord):
     execute: bool = Field(strict=True)
     deliver: bool = Field(strict=True)
+
+
+class ProgramRights(LicenseRecord):
+    """Directory and authoring rights do not authorize formal execution."""
+
+    release: Digest
+    view: bool = Field(strict=True)
+    reference: bool = Field(strict=True)
+    trial: bool = Field(strict=True)
 
 
 class LicenseEvidence(LicenseRecord):
@@ -77,9 +93,30 @@ class SourceLicense(LicenseRecord):
     delivery_terms: SkillDeliveryTerms | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    program: ProgramRights | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def valid_period(self):
+        src = self.source
+        if src.kind == "registered_script":
+            if (
+                self.program is None
+                or self.rights.execute
+                or self.rights.deliver
+                or str(UUID(src.source)) != src.source
+                or not src.version.isascii()
+                or not src.version.isdigit()
+                or len(src.version) > 10
+                or not 1 <= int(src.version) <= 2147483647
+                or str(int(src.version)) != src.version
+            ):
+                raise ValueError(
+                    "Expected an exact platform program with explicit directory rights"
+                )
+        elif self.program is not None:
+            raise ValueError("Only a platform program may carry program rights")
         if self.delivery_terms is not None and (
             not self.rights.deliver
             or self.source.kind not in ("skill_instruction", "skill_script")
@@ -92,6 +129,9 @@ class SourceLicense(LicenseRecord):
         if self.expires_at <= self.valid_from:
             raise ValueError("Source license expiry must follow its start")
         return self
+
+    def active(self, now: datetime) -> bool:
+        return self.status == "active" and self.valid_from <= now < self.expires_at
 
     @property
     def basis(self) -> str:
@@ -106,8 +146,16 @@ class SourceLicenseCatalog:
     def __init__(self, records: tuple[SourceLicense, ...] = ()):
         self._records: dict[tuple[str, ...], SourceLicense] = {}
         ids: set[str] = set()
+        programs: set[tuple[str, str, str]] = set()
         for record in records:
             key = (record.subject, *record.source.key())
+            if record.program:
+                program = (record.subject, record.source.source, record.source.version)
+                if program in programs:
+                    raise ValueError(
+                        "Duplicate platform program license for this version"
+                    )
+                programs.add(program)
             if record.record_id in ids or key in self._records:
                 raise ValueError("Duplicate or conflicting source license record")
             ids.add(record.record_id)
@@ -121,12 +169,7 @@ class SourceLicenseCatalog:
         self, subject: str, source: SourceIdentity, *, now: datetime
     ) -> SourceLicense | None:
         record = self._records.get((subject, *source.key()))
-        if (
-            record is None
-            or record.status != "active"
-            or not record.rights.execute
-            or not record.valid_from <= now < record.expires_at
-        ):
+        if record is None or not record.rights.execute or not record.active(now):
             return None
         return record
 

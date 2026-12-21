@@ -12916,6 +12916,31 @@
         "title": "FunctionEntrypoint",
         "type": "object"
       },
+      "PlatformAccess": {
+        "additionalProperties": false,
+        "properties": {
+          "reference": {
+            "title": "Reference",
+            "type": "boolean"
+          },
+          "trial": {
+            "title": "Trial",
+            "type": "boolean"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reference",
+          "trial",
+          "expires_at"
+        ],
+        "title": "PlatformAccess",
+        "type": "object"
+      },
       "ProgramContract": {
         "additionalProperties": false,
         "properties": {
@@ -13063,6 +13088,18 @@
         ],
         "default": null
       },
+      "access": {
+        "anyOf": [
+          {
+            "const": "owner",
+            "type": "string"
+          },
+          {
+            "$ref": "#/$defs/PlatformAccess"
+          }
+        ],
+        "title": "Access"
+      },
       "state": {
         "enum": [
           "active",
@@ -13101,6 +13138,7 @@
       "kind",
       "name",
       "digest",
+      "access",
       "state",
       "unread",
       "recommended",
