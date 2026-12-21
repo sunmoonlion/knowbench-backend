@@ -9,6 +9,7 @@ from pydantic import Field
 from app.domain.workbench.capabilities import PairedTarget, Strict
 from app.domain.workbench.connection_changes import ConnectionReceipt
 from app.domain.workbench.connection_oauth import AuthorizationTerms
+from app.domain.workbench.conversation_programs import ReviewedPick
 from app.domain.workbench.formal_method_admission_generated import FormalMethodSource
 from app.domain.workbench.formal_method_execution_generated import ProgramFile
 from app.domain.workbench.formal_method_generated import (
@@ -309,6 +310,7 @@ class TurnOperations(Strict):
 
 
 class Selection(Strict):
+    programs: list[ReviewedPick] = Field(max_length=20)
     session_id: UUID
     method: MethodContext | None
     revision: int

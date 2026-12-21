@@ -9,6 +9,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.domain.workbench.conversation_programs import ProgramPicks
 from app.domain.workbench.errors import WorkbenchError
 from app.domain.workbench.formal_method_generated import MethodRef
 
@@ -134,6 +135,7 @@ SESSION_TOOL_LIMIT = 50
 
 
 class SelectionPut(Strict):
+    programs: ProgramPicks = ()
     revision: int = Field(ge=0)
     tool_proofs: dict[str, Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]] = Field(
         default_factory=dict, max_length=SESSION_TOOL_LIMIT

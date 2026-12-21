@@ -14,6 +14,7 @@ Action = Literal["disable", "resume", "withdraw", "delete"]
 DeletionBlock = Literal[
     "drafts",
     "workshop",
+    "program_choices",
     "skill_editions",
     "frozen",
     "trials",
@@ -99,6 +100,7 @@ class ProgramUses(Strict):
     experts: int | None = Field(ge=0)
     sessions: int | None = Field(ge=0)
     discovery: tuple[Literal["chat", "work"], ...]
+    presets: tuple[Literal["chat", "work"], ...] | None = None
     registration: Literal["active", "disabled", "withdrawn", "unavailable"]
 
 

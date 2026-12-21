@@ -27,6 +27,12 @@ from app.domain.workbench.connection_setup import (
     ConnectionResult,
     ConnectionResults,
 )
+from app.domain.workbench.conversation_programs import (
+    ProgramDefaultReceipt,
+    ProgramSearch,
+    ReviewedDefaults,
+    SaveProgramDefaults,
+)
 from app.domain.workbench.external_history import (
     HistoricalAccounts,
     HistoricalSubmission,
@@ -166,6 +172,10 @@ MODELS = (
     RefreshPage,
     RefreshReceipt,
     SelectionPut,
+    ProgramSearch,
+    ReviewedDefaults,
+    SaveProgramDefaults,
+    ProgramDefaultReceipt,
     DiscoverySettings,
     DiscoveryUpdate,
     OperationDefaults,

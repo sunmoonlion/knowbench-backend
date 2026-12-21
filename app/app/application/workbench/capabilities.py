@@ -594,14 +594,15 @@ class Capabilities:
             if scope
             else list(detail.get("default_issues", []))
         )
-        formal_methods = (
-            detail.get("formal_methods", [])
-            if not scope
-            and session.get("kind") in ("chat", "work")
-            and session["wheel"] == "user"
-            and not session.get("active_task_id")
-            else []
+        editable = (
+            not scope and session["wheel"] == "user" and not session.get("archived_at")
         )
+        ordinary = (
+            editable
+            and session.get("kind") in ("chat", "work")
+            and not session.get("active_task_id")
+        )
+        formal_methods = detail.get("formal_methods", []) if ordinary else []
         if formal_methods:
             from app.application.workbench.formal_session_tools import (
                 FormalSessionTools,
@@ -612,6 +613,18 @@ class Capabilities:
                     owner, formal_methods, eligible=eligible
                 )
             )
+        from app.application.workbench.conversation_programs import review_selection
+
+        picks = (
+            await review_selection(self.repo, owner, detail.get("programs", ()))
+            if ordinary
+            else []
+        )
+        issues.extend(
+            {"ref": item["pin"]["source_id"], "code": "program_changed"}
+            for item in picks
+            if item["status"] != "active"
+        )
         reviewed = SkillOperations(self.operations, assets)
         by_tool = reviewed.by_tool
         by_id = {a["id"]: a for a in assets}
@@ -672,7 +685,7 @@ class Capabilities:
             ):
                 issues.append({"ref": key, "code": "missing_dependencies"})
         if (
-            detail.get("tools") or skill_ids or formal_methods
+            detail.get("tools") or skill_ids or formal_methods or picks
         ) and not self.runtime_url:
             issues.append({"ref": "runtime", "code": "runtime_unconfigured"})
         runtime = selected["runtime"]
@@ -735,11 +748,12 @@ class Capabilities:
                 key: bindings[key] for key in skill_ids if key in bindings
             },
             "formal_methods": formal_methods,
+            "programs": picks,
             "delegations": detail.get("delegations", {}) if scope else {},
             "skill_mode": "explicit" if method else skill_mode,
             "purpose": detail.get("purpose", ""),
             "issues": issues,
-            "editable": not scope and session["wheel"] == "user",
+            "editable": editable,
             "prepared_revision": runtime.get("selection_revision"),
             "turn": await turn_operations(
                 self.repo, owner, session, selected, reviewed
@@ -823,15 +837,29 @@ class Capabilities:
             scope = await method_scope(self.repo, owner, session, lock=True)
             if scope or session["wheel"] != "user":
                 raise CapabilityError("Use the original task to decide resource access")
-            if body.formal_methods and (
+            if session.get("archived_at"):
+                raise StaleStateVersion("Archived conversations cannot change access")
+            if (body.formal_methods or body.programs) and (
                 session.get("kind") not in ("chat", "work")
                 or session.get("active_task_id")
-                or session.get("archived_at")
             ):
                 raise CapabilityError(
-                    "Formal model selections require an active chat or work conversation"
+                    "Program and formal selections require an active chat or work conversation"
+                )
+            if (
+                selected["detail"].get("programs")
+                and "programs" not in body.model_fields_set
+            ):
+                raise StaleStateVersion(
+                    "Review the current program choices before saving"
                 )
             assets = await self.repo.capability_assets(owner, lock=True)
+            if body.programs:
+                from app.application.workbench.conversation_programs import (
+                    review_selection,
+                )
+
+                await review_selection(self.repo, owner, body.programs, saving=True)
             if body.formal_methods:
                 from app.application.workbench.formal_session_tools import (
                     FormalSessionTools,
@@ -1196,7 +1224,7 @@ class Capabilities:
                 fresh["tools"] = [key for key in fresh["tools"] if key not in blocked]
                 fresh["skills"] = [key for key in fresh["skills"] if key not in blocked]
                 if "runtime" in blocked:
-                    fresh["tools"], fresh["skills"] = [], []
+                    fresh["tools"], fresh["skills"], fresh["programs"] = [], [], []
                     formal_methods = []
                 inputs.append(
                     {
@@ -1427,6 +1455,14 @@ class Capabilities:
                 "method": method_binding,
                 "purpose": fresh["purpose"],
             }
+            if scene == ExecutionScene.CONVERSATION and not continuation:
+                # Freeze this conversation's picks for just this preparation. A
+                # late acknowledgement must not consume a later edit.
+                runtime["programs"] = [
+                    dict(item["pin"], scope=item["scope"])
+                    for item in fresh["programs"]
+                    if item["status"] == "active"
+                ]
             if method_binding:
                 await check_runtime_method(
                     self.repo,

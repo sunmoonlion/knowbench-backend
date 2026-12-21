@@ -77,8 +77,11 @@ async def _owner_impact(repo, owner, target, row, facts, inventory):
     # through the graph must not multiply the displayed impact.
     items = []
     ref_stamp = None
+    presets = None
     if row.program_contract:
-        items, ref_stamp = await references(repo, owner, program_pin(row, target))
+        items, presets, ref_stamp = await references(
+            repo, owner, program_pin(row, target)
+        )
     discovery: set[Literal["chat", "work"]] = {
         kind for item in items for kind in item.defaults
     }
@@ -95,6 +98,7 @@ async def _owner_impact(repo, owner, target, row, facts, inventory):
         if ref_stamp
         else None,
         discovery=tuple(sorted(discovery)),
+        presets=presets,
         registration=(
             "withdrawn"
             if row.withdrawn_at
@@ -111,7 +115,7 @@ async def _owner_impact(repo, owner, target, row, facts, inventory):
         inventory.fingerprint if inventory else None,
         uses.model_dump(mode="json"),
     ]
-    return impact, evidence
+    return impact, evidence, bool(presets) or any(item.program_scope for item in items)
 
 
 async def review_version(repo, owner, target, *, lock=False, inventory=None):
@@ -144,6 +148,11 @@ async def review_version(repo, owner, target, *, lock=False, inventory=None):
             blocks.append("workshop")
     if state != "deleted" and not row.verified and "unverified" not in blocks:
         blocks.append("unverified")
+    impact, evidence, selected = await _owner_impact(
+        repo, owner, target, row, facts, inventory
+    )
+    if selected and not row.deletion_id:
+        blocks.append("program_choices")
     if not blocks and state != "deleted":
         async with aclosing(repo.deletion_meters(owner, target)) as meters:
             async for meter in meters:
@@ -152,7 +161,6 @@ async def review_version(repo, owner, target, *, lock=False, inventory=None):
                     break
     if not blocks and not row.deletion_id:
         allowed.append("delete")
-    impact, evidence = await _owner_impact(repo, owner, target, row, facts, inventory)
     target_data = target.model_dump(mode="json")
     view = ProgramControl(
         **target_data,

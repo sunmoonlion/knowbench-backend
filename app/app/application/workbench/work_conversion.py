@@ -78,7 +78,9 @@ class WorkConversion:
             detail["skill_snapshot"] = {}
         detail["skill_mode"] = "explicit"
         names = []
-        if any(detail.get(k) for k in ("tools", "skills", "formal_methods")):
+        if any(
+            detail.get(k) for k in ("tools", "skills", "formal_methods", "programs")
+        ):
             if self.capabilities is None:
                 raise ConversationChangeRefused("review the current capabilities")
             if lock:
@@ -99,6 +101,9 @@ class WorkConversion:
             skills = {s["id"]: s for s in view["available_skills"]}
             names.extend(tools[key] for key in view["tools"])
             names.extend(skills[key]["name"] for key in view["skills"])
+            names.extend(
+                f"{item['name']} v{item['pin']['version']}" for item in view["programs"]
+            )
             names.extend(
                 f"{m['method_id']} v{m['version']}" for m in view["formal_methods"]
             )

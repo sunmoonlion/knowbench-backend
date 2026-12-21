@@ -53,18 +53,33 @@ _REFERENCES = (
                CASE WHEN kind='expert' THEN 'tool' END AS via_kind,
                CASE WHEN kind='expert' THEN tool_title END AS via,
                CASE WHEN kind='expert' THEN tool_version::text END AS via_version,
-               false AS current_skill,NULL::text AS session_kind,NULL::uuid AS project_id
+               false AS current_skill,NULL::text AS session_kind,NULL::uuid AS project_id,
+               NULL::text AS program_scope
         FROM chain
         UNION ALL
-        SELECT 'skill',id,title,version,NULL,NULL,NULL,NULL,current_skill,NULL,NULL FROM editions
+        SELECT 'skill',id,title,version,NULL,NULL,NULL,NULL,current_skill,NULL,NULL,NULL FROM editions
         UNION ALL
         SELECT 'session',s.id,left(coalesce(s.title,''),160),NULL,
-            p.id,p.kind,p.title,p.version,false,s.kind,s.project_id
+            p.id,p.kind,p.title,p.version,false,s.kind,s.project_id,p.program_scope
         FROM workbench_capability_selections c
         JOIN workbench_sessions s ON s.id=c.session_id
-        JOIN linked p ON
-            CASE WHEN p.kind='skill' THEN jsonb_exists(c.detail->'skills',p.id::text)
-            ELSE c.detail->'formal_methods' @> jsonb_build_array(p.ref) END
+        JOIN LATERAL (
+            SELECT id,kind,title,version,NULL::text AS program_scope FROM linked l
+            WHERE CASE WHEN l.kind='skill' THEN jsonb_exists(c.detail->'skills',l.id::text)
+                ELSE c.detail->'formal_methods' @> jsonb_build_array(l.ref) END
+            UNION ALL
+            SELECT NULL,NULL,NULL,NULL,chosen->>'scope'
+            FROM (
+                SELECT jsonb_array_elements(c.detail->'programs') AS chosen
+                UNION
+                -- Once acknowledged, a one-turn choice lives solely in the
+                -- active runtime until completion or an intervening edit.
+                SELECT jsonb_array_elements(c.runtime->'programs')
+                WHERE c.runtime->>'status'='applied'
+                  AND c.runtime->>'selection_revision'=c.revision::text
+            ) live
+            WHERE chosen @> CAST(:program AS jsonb)
+        ) p ON true
         WHERE c.owner_actor_id=:owner AND s.owner_actor_id=:owner
           AND s.archived_at IS NULL AND s.wheel='user' AND s.kind IN ('chat','work')
           AND NOT """

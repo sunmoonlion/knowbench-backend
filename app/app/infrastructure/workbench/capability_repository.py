@@ -17,6 +17,10 @@ from app.domain.workbench.tool_operations import OperationCatalog
 from app.infrastructure.workbench.connection_changes import ConnectionRepository
 from app.infrastructure.workbench.connection_credentials import AccountCredentials
 from app.infrastructure.workbench.connection_setup import ConnectionSetups
+from app.infrastructure.workbench.conversation_programs import (
+    ConversationPrograms,
+    initial_programs,
+)
 from app.infrastructure.workbench.link_actions import LINK_PROGRESS, LinkActions
 from app.infrastructure.workbench.mcp_refresh import RefreshRepository
 from app.infrastructure.workbench.operation_defaults import DefaultRepository
@@ -116,6 +120,7 @@ def row(value):
 
 
 class CapabilityRepositoryMixin(
+    ConversationPrograms,
     LinkActions,
     OperationLabels,
     SkillImports,
@@ -141,7 +146,7 @@ class CapabilityRepositoryMixin(
                     text("""SELECT
             EXISTS (SELECT 1 FROM workbench_capability_assets WHERE owner_actor_id=:o)
             OR EXISTS (SELECT 1 FROM workbench_capability_selections
-                WHERE session_id=:s AND runtime <> '{}'::jsonb)
+                WHERE session_id=:s AND (runtime <> '{}'::jsonb OR jsonb_array_length(detail->'programs')>0))
             OR EXISTS(SELECT 1 FROM workbench_registry_service_functions f
                 JOIN workbench_sessions s ON s.id=:s AND s.owner_actor_id=:o
                 WHERE f.provider='knowbench' AND f.name=:helper AND s.kind IN ('chat','work')
@@ -528,6 +533,11 @@ class CapabilityRepositoryMixin(
         )
         operations = initial_operations(self.default_catalog, assets, records, kind)
         detail = default_selection(assets, kind, settings, operations)
+        if kind in ("chat", "work"):
+            detail["programs"], unavailable = await initial_programs(
+                self.session, owner, kind
+            )
+            detail["default_issues"].extend(unavailable)
         await self.session.execute(
             text("""INSERT INTO workbench_capability_selections
             (session_id,owner_actor_id,detail) VALUES (:s,:o,cast(:d as jsonb))"""),
@@ -611,18 +621,17 @@ class CapabilityRepositoryMixin(
         )
         if started and inventory is not None:
             patch["mounted"] = inventory
-        condition = (
-            "runtime->>'status'='prepared' AND runtime->>'scope_id'=:scope"
-            if started
-            else "runtime->>'turn_id'=:t AND runtime->>'status'='applied'"
-        )
+        if started:
+            await self.apply_prepared_selection(session_id, scope, patch)
+            return
         await self.session.execute(
-            text(
-                "UPDATE workbench_capability_selections SET runtime=runtime || cast(:patch as jsonb)"
-                + " WHERE session_id=:s AND "
-                + condition
-            ),
-            {"s": session_id, "scope": scope, "t": turn_id, "patch": json.dumps(patch)},
+            text("""
+                UPDATE workbench_capability_selections
+                SET runtime=runtime || cast(:patch as jsonb)
+                WHERE session_id=:s AND runtime->>'turn_id'=:t
+                  AND runtime->>'status'='applied'
+            """),
+            {"s": session_id, "t": turn_id, "patch": json.dumps(patch)},
         )
 
     async def lock_capability_sandbox_scope(self, sandbox_id):

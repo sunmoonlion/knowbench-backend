@@ -7713,10 +7713,68 @@
         ],
         "title": "MethodRef",
         "type": "object"
+      },
+      "ProgramPick": {
+        "additionalProperties": false,
+        "properties": {
+          "source_id": {
+            "format": "uuid",
+            "title": "Source Id",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "title": "Version",
+            "type": "integer"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Digest",
+            "type": "string"
+          },
+          "contract_digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Contract Digest",
+            "type": "string"
+          },
+          "control_revision": {
+            "minimum": 0,
+            "title": "Control Revision",
+            "type": "integer"
+          },
+          "scope": {
+            "enum": [
+              "turn",
+              "session"
+            ],
+            "title": "Scope",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_id",
+          "version",
+          "digest",
+          "contract_digest",
+          "control_revision",
+          "scope"
+        ],
+        "title": "ProgramPick",
+        "type": "object"
       }
     },
     "additionalProperties": false,
     "properties": {
+      "programs": {
+        "default": [],
+        "items": {
+          "$ref": "#/$defs/ProgramPick"
+        },
+        "maxItems": 20,
+        "title": "Programs",
+        "type": "array"
+      },
       "revision": {
         "minimum": 0,
         "title": "Revision",
@@ -7762,6 +7820,416 @@
       "revision"
     ],
     "title": "SelectionPut",
+    "type": "object"
+  },
+  "ProgramSearch": {
+    "$defs": {
+      "ConversationVersion": {
+        "additionalProperties": false,
+        "properties": {
+          "source_id": {
+            "format": "uuid",
+            "title": "Source Id",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "title": "Version",
+            "type": "integer"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Digest",
+            "type": "string"
+          },
+          "contract_digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Contract Digest",
+            "type": "string"
+          },
+          "control_revision": {
+            "minimum": 0,
+            "title": "Control Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "source_id",
+          "version",
+          "digest",
+          "contract_digest",
+          "control_revision"
+        ],
+        "title": "ConversationVersion",
+        "type": "object"
+      },
+      "ProgramSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "pin": {
+            "$ref": "#/$defs/ConversationVersion"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "purpose": {
+            "title": "Purpose",
+            "type": "string"
+          },
+          "entry": {
+            "enum": [
+              "script_file",
+              "cli",
+              "function"
+            ],
+            "title": "Entry",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "active",
+              "disabled",
+              "withdrawn",
+              "deleted",
+              "changed",
+              "unavailable"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pin",
+          "name",
+          "purpose",
+          "entry",
+          "status"
+        ],
+        "title": "ProgramSummary",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "items": {
+        "items": {
+          "$ref": "#/$defs/ProgramSummary"
+        },
+        "maxItems": 12,
+        "title": "Items",
+        "type": "array"
+      },
+      "more": {
+        "title": "More",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "items",
+      "more"
+    ],
+    "title": "ProgramSearch",
+    "type": "object"
+  },
+  "ReviewedDefaults": {
+    "$defs": {
+      "ConversationVersion": {
+        "additionalProperties": false,
+        "properties": {
+          "source_id": {
+            "format": "uuid",
+            "title": "Source Id",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "title": "Version",
+            "type": "integer"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Digest",
+            "type": "string"
+          },
+          "contract_digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Contract Digest",
+            "type": "string"
+          },
+          "control_revision": {
+            "minimum": 0,
+            "title": "Control Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "source_id",
+          "version",
+          "digest",
+          "contract_digest",
+          "control_revision"
+        ],
+        "title": "ConversationVersion",
+        "type": "object"
+      },
+      "ProgramSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "pin": {
+            "$ref": "#/$defs/ConversationVersion"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "purpose": {
+            "title": "Purpose",
+            "type": "string"
+          },
+          "entry": {
+            "enum": [
+              "script_file",
+              "cli",
+              "function"
+            ],
+            "title": "Entry",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "active",
+              "disabled",
+              "withdrawn",
+              "deleted",
+              "changed",
+              "unavailable"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pin",
+          "name",
+          "purpose",
+          "entry",
+          "status"
+        ],
+        "title": "ProgramSummary",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "revision": {
+        "title": "Revision",
+        "type": "integer"
+      },
+      "chat": {
+        "items": {
+          "$ref": "#/$defs/ProgramSummary"
+        },
+        "title": "Chat",
+        "type": "array"
+      },
+      "work": {
+        "items": {
+          "$ref": "#/$defs/ProgramSummary"
+        },
+        "title": "Work",
+        "type": "array"
+      }
+    },
+    "required": [
+      "revision",
+      "chat",
+      "work"
+    ],
+    "title": "ReviewedDefaults",
+    "type": "object"
+  },
+  "SaveProgramDefaults": {
+    "$defs": {
+      "ConversationVersion": {
+        "additionalProperties": false,
+        "properties": {
+          "source_id": {
+            "format": "uuid",
+            "title": "Source Id",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "title": "Version",
+            "type": "integer"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Digest",
+            "type": "string"
+          },
+          "contract_digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Contract Digest",
+            "type": "string"
+          },
+          "control_revision": {
+            "minimum": 0,
+            "title": "Control Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "source_id",
+          "version",
+          "digest",
+          "contract_digest",
+          "control_revision"
+        ],
+        "title": "ConversationVersion",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "chat": {
+        "items": {
+          "$ref": "#/$defs/ConversationVersion"
+        },
+        "maxItems": 20,
+        "title": "Chat",
+        "type": "array"
+      },
+      "work": {
+        "items": {
+          "$ref": "#/$defs/ConversationVersion"
+        },
+        "maxItems": 20,
+        "title": "Work",
+        "type": "array"
+      },
+      "revision": {
+        "minimum": 0,
+        "title": "Revision",
+        "type": "integer"
+      },
+      "operation_id": {
+        "format": "uuid",
+        "title": "Operation Id",
+        "type": "string"
+      }
+    },
+    "required": [
+      "chat",
+      "work",
+      "revision",
+      "operation_id"
+    ],
+    "title": "SaveProgramDefaults",
+    "type": "object"
+  },
+  "ProgramDefaultReceipt": {
+    "$defs": {
+      "ConversationVersion": {
+        "additionalProperties": false,
+        "properties": {
+          "source_id": {
+            "format": "uuid",
+            "title": "Source Id",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "title": "Version",
+            "type": "integer"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Digest",
+            "type": "string"
+          },
+          "contract_digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Contract Digest",
+            "type": "string"
+          },
+          "control_revision": {
+            "minimum": 0,
+            "title": "Control Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "source_id",
+          "version",
+          "digest",
+          "contract_digest",
+          "control_revision"
+        ],
+        "title": "ConversationVersion",
+        "type": "object"
+      },
+      "ProgramDefaults": {
+        "additionalProperties": false,
+        "properties": {
+          "chat": {
+            "items": {
+              "$ref": "#/$defs/ConversationVersion"
+            },
+            "maxItems": 20,
+            "title": "Chat",
+            "type": "array"
+          },
+          "work": {
+            "items": {
+              "$ref": "#/$defs/ConversationVersion"
+            },
+            "maxItems": 20,
+            "title": "Work",
+            "type": "array"
+          }
+        },
+        "required": [
+          "chat",
+          "work"
+        ],
+        "title": "ProgramDefaults",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "operation_id": {
+        "format": "uuid",
+        "title": "Operation Id",
+        "type": "string"
+      },
+      "revision": {
+        "minimum": 1,
+        "title": "Revision",
+        "type": "integer"
+      },
+      "choices": {
+        "$ref": "#/$defs/ProgramDefaults"
+      },
+      "saved_at": {
+        "format": "date-time",
+        "title": "Saved At",
+        "type": "string"
+      }
+    },
+    "required": [
+      "operation_id",
+      "revision",
+      "choices",
+      "saved_at"
+    ],
+    "title": "ProgramDefaultReceipt",
     "type": "object"
   },
   "DiscoverySettings": {
@@ -11939,7 +12407,7 @@
   },
   "ProgramControl": {
     "$defs": {
-      "ProgramImpact": {
+      "OwnerImpact": {
         "additionalProperties": false,
         "properties": {
           "frozen": {
@@ -11969,6 +12437,16 @@
           "unverified": {
             "title": "Unverified",
             "type": "boolean"
+          },
+          "uses": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ProgramUses"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -11978,9 +12456,10 @@
           "calls",
           "unsettled",
           "requests",
-          "unverified"
+          "unverified",
+          "uses"
         ],
-        "title": "ProgramImpact",
+        "title": "OwnerImpact",
         "type": "object"
       },
       "ProgramReceipt": {
@@ -12054,6 +12533,16 @@
             "format": "date-time",
             "title": "Changed At",
             "type": "string"
+          },
+          "impact": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/OwnerImpact"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -12064,9 +12553,125 @@
           "operation_id",
           "action",
           "state",
-          "changed_at"
+          "changed_at",
+          "impact"
         ],
         "title": "ProgramReceipt",
+        "type": "object"
+      },
+      "ProgramUses": {
+        "additionalProperties": false,
+        "description": "References captured by the author. A missing count is never zero.",
+        "properties": {
+          "workshop": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workshop"
+          },
+          "drafts": {
+            "minimum": 0,
+            "title": "Drafts",
+            "type": "integer"
+          },
+          "trials": {
+            "minimum": 0,
+            "title": "Trials",
+            "type": "integer"
+          },
+          "retention": {
+            "minimum": 0,
+            "title": "Retention",
+            "type": "integer"
+          },
+          "skill_editions": {
+            "minimum": 0,
+            "title": "Skill Editions",
+            "type": "integer"
+          },
+          "experts": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Experts"
+          },
+          "sessions": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sessions"
+          },
+          "discovery": {
+            "items": {
+              "enum": [
+                "chat",
+                "work"
+              ],
+              "type": "string"
+            },
+            "title": "Discovery",
+            "type": "array"
+          },
+          "presets": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "chat",
+                    "work"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Presets"
+          },
+          "registration": {
+            "enum": [
+              "active",
+              "disabled",
+              "withdrawn",
+              "unavailable"
+            ],
+            "title": "Registration",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workshop",
+          "drafts",
+          "trials",
+          "retention",
+          "skill_editions",
+          "experts",
+          "sessions",
+          "discovery",
+          "registration"
+        ],
+        "title": "ProgramUses",
         "type": "object"
       }
     },
@@ -12087,11 +12692,6 @@
         "pattern": "^sha256:[a-f0-9]{64}$",
         "title": "Digest",
         "type": "string"
-      },
-      "skill_editions": {
-        "minimum": 0,
-        "title": "Skill Editions",
-        "type": "integer"
       },
       "state": {
         "enum": [
@@ -12133,6 +12733,9 @@
         "items": {
           "enum": [
             "drafts",
+            "workshop",
+            "program_choices",
+            "skill_editions",
             "frozen",
             "trials",
             "tasks",
@@ -12148,7 +12751,7 @@
         "type": "array"
       },
       "impact": {
-        "$ref": "#/$defs/ProgramImpact"
+        "$ref": "#/$defs/OwnerImpact"
       },
       "impact_digest": {
         "title": "Impact Digest",
@@ -12173,7 +12776,6 @@
       "source_id",
       "version",
       "digest",
-      "skill_editions",
       "state",
       "suspended",
       "environment_suspended",
@@ -12508,6 +13110,178 @@
     "type": "object"
   },
   "ProgramReceipt": {
+    "$defs": {
+      "OwnerImpact": {
+        "additionalProperties": false,
+        "properties": {
+          "frozen": {
+            "title": "Frozen",
+            "type": "integer"
+          },
+          "guaranteed": {
+            "title": "Guaranteed",
+            "type": "integer"
+          },
+          "tasks": {
+            "title": "Tasks",
+            "type": "integer"
+          },
+          "calls": {
+            "title": "Calls",
+            "type": "integer"
+          },
+          "unsettled": {
+            "title": "Unsettled",
+            "type": "integer"
+          },
+          "requests": {
+            "title": "Requests",
+            "type": "integer"
+          },
+          "unverified": {
+            "title": "Unverified",
+            "type": "boolean"
+          },
+          "uses": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ProgramUses"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "frozen",
+          "guaranteed",
+          "tasks",
+          "calls",
+          "unsettled",
+          "requests",
+          "unverified",
+          "uses"
+        ],
+        "title": "OwnerImpact",
+        "type": "object"
+      },
+      "ProgramUses": {
+        "additionalProperties": false,
+        "description": "References captured by the author. A missing count is never zero.",
+        "properties": {
+          "workshop": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workshop"
+          },
+          "drafts": {
+            "minimum": 0,
+            "title": "Drafts",
+            "type": "integer"
+          },
+          "trials": {
+            "minimum": 0,
+            "title": "Trials",
+            "type": "integer"
+          },
+          "retention": {
+            "minimum": 0,
+            "title": "Retention",
+            "type": "integer"
+          },
+          "skill_editions": {
+            "minimum": 0,
+            "title": "Skill Editions",
+            "type": "integer"
+          },
+          "experts": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Experts"
+          },
+          "sessions": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sessions"
+          },
+          "discovery": {
+            "items": {
+              "enum": [
+                "chat",
+                "work"
+              ],
+              "type": "string"
+            },
+            "title": "Discovery",
+            "type": "array"
+          },
+          "presets": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "chat",
+                    "work"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Presets"
+          },
+          "registration": {
+            "enum": [
+              "active",
+              "disabled",
+              "withdrawn",
+              "unavailable"
+            ],
+            "title": "Registration",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workshop",
+          "drafts",
+          "trials",
+          "retention",
+          "skill_editions",
+          "experts",
+          "sessions",
+          "discovery",
+          "registration"
+        ],
+        "title": "ProgramUses",
+        "type": "object"
+      }
+    },
     "additionalProperties": false,
     "properties": {
       "source_id": {
@@ -12578,6 +13352,16 @@
         "format": "date-time",
         "title": "Changed At",
         "type": "string"
+      },
+      "impact": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/OwnerImpact"
+          },
+          {
+            "type": "null"
+          }
+        ]
       }
     },
     "required": [
@@ -12588,7 +13372,8 @@
       "operation_id",
       "action",
       "state",
-      "changed_at"
+      "changed_at",
+      "impact"
     ],
     "title": "ProgramReceipt",
     "type": "object"
@@ -12874,6 +13659,21 @@
             ],
             "title": "Session Kind"
           },
+          "program_scope": {
+            "anyOf": [
+              {
+                "enum": [
+                  "turn",
+                  "session"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Program Scope"
+          },
           "project_id": {
             "anyOf": [
               {
@@ -12909,6 +13709,7 @@
           "via_kind",
           "via_id",
           "session_kind",
+          "program_scope",
           "project_id"
         ],
         "title": "ProgramReference",
@@ -12941,6 +13742,17 @@
         "title": "Items",
         "type": "array"
       },
+      "presets": {
+        "items": {
+          "enum": [
+            "chat",
+            "work"
+          ],
+          "type": "string"
+        },
+        "title": "Presets",
+        "type": "array"
+      },
       "total": {
         "title": "Total",
         "type": "integer"
@@ -12960,6 +13772,7 @@
       "version",
       "digest",
       "items",
+      "presets",
       "total",
       "page",
       "revision"
@@ -17554,6 +18367,46 @@
         "title": "ConnectionDetail",
         "type": "object"
       },
+      "ConversationVersion": {
+        "additionalProperties": false,
+        "properties": {
+          "source_id": {
+            "format": "uuid",
+            "title": "Source Id",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "title": "Version",
+            "type": "integer"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Digest",
+            "type": "string"
+          },
+          "contract_digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Contract Digest",
+            "type": "string"
+          },
+          "control_revision": {
+            "minimum": 0,
+            "title": "Control Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "source_id",
+          "version",
+          "digest",
+          "contract_digest",
+          "control_revision"
+        ],
+        "title": "ConversationVersion",
+        "type": "object"
+      },
       "DataTransfer": {
         "additionalProperties": false,
         "properties": {
@@ -18711,6 +19564,61 @@
         "title": "ResourceScope",
         "type": "object"
       },
+      "ReviewedPick": {
+        "additionalProperties": false,
+        "properties": {
+          "pin": {
+            "$ref": "#/$defs/ConversationVersion"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "purpose": {
+            "title": "Purpose",
+            "type": "string"
+          },
+          "entry": {
+            "enum": [
+              "script_file",
+              "cli",
+              "function"
+            ],
+            "title": "Entry",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "active",
+              "disabled",
+              "withdrawn",
+              "deleted",
+              "changed",
+              "unavailable"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "scope": {
+            "enum": [
+              "turn",
+              "session"
+            ],
+            "title": "Scope",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pin",
+          "name",
+          "purpose",
+          "entry",
+          "status",
+          "scope"
+        ],
+        "title": "ReviewedPick",
+        "type": "object"
+      },
       "SkillDependency": {
         "additionalProperties": false,
         "properties": {
@@ -19158,6 +20066,14 @@
     },
     "additionalProperties": false,
     "properties": {
+      "programs": {
+        "items": {
+          "$ref": "#/$defs/ReviewedPick"
+        },
+        "maxItems": 20,
+        "title": "Programs",
+        "type": "array"
+      },
       "session_id": {
         "format": "uuid",
         "title": "Session Id",
@@ -19283,6 +20199,7 @@
       }
     },
     "required": [
+      "programs",
       "session_id",
       "method",
       "revision",

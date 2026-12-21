@@ -32,12 +32,14 @@ class ProgramReference(Strict):
     via_kind: Literal["tool", "expert", "skill"] | None
     via_id: UUID | None
     session_kind: Literal["chat", "work"] | None
+    program_scope: Literal["turn", "session"] | None
     project_id: UUID | None
     defaults: tuple[Literal["chat", "work"], ...] = ()
 
 
 class ProgramReferences(ProgramTarget):
     items: list[ProgramReference] = Field(max_length=12)
+    presets: tuple[Literal["chat", "work"], ...]
     total: int
     page: int
     revision: str = Field(pattern=r"^[0-9a-f]{64}$")

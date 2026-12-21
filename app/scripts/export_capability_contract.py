@@ -179,6 +179,7 @@ installation = {
     "script_execution_enabled": False,
 }
 selection = {
+    "programs": [],
     "session_id": SID,
     "method": None,
     "revision": 1,
