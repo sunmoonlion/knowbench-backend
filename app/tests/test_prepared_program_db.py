@@ -26,10 +26,12 @@ from app.application.dto import environment_review as dto
 from app.application.workbench import program_environment_requests as env
 from app.application.workbench import program_interventions
 from app.application.workbench.environment_checks import reconcile
+from app.application.workbench.program_trials import history
 from app.application.workbench.source_tasks import drive_script, preview
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.environment_checks import BuildGrant, EnvironmentAccess
 from app.domain.workbench.environment_review import BASELINE, REVIEWER
+from app.domain.workbench.errors import NotFound
 from app.domain.workbench.registry_sources import (
     ProgramEnvironment,
     ProgramEnvironmentRequestCommand,
@@ -229,6 +231,15 @@ async def test_real_container_selected_revision(db, monkeypatch):
             task_id=tid, name="registry-result", version=1
         )
         assert artifact and artifact["content"] == {"receipt": "example"}
+        receipt = await history(repo, OWNER, body, trial_id=body.trial_id)
+        assert receipt and receipt.state == "succeeded"
+        assert receipt.actual == artifact["content"]
+        assert receipt.requested_python == image.version
+        assert receipt.verified_environment
+        assert receipt.verified_environment.model_dump() == {
+            "version": image.version,
+            "fingerprint": image.fingerprint(),
+        }
         [attempt] = await repo.list_attempts(tid)
         observed = await issue_programs.observe_program(
             session, OWNER, tid, attempt["id"]
@@ -254,19 +265,26 @@ async def test_real_container_selected_revision(db, monkeypatch):
         revoked = await issue_programs.check_reported_program(session, report)
         assert revoked and revoked.access == "environment"
         assert revoked.receipt == observed.receipt
+    next_sample = body.model_copy(update={"trial_id": uuid4()})
     await restrict(db, image, 0, 1)
     async with db() as session:
+        repo = WorkbenchRepository(session)
+        assert await history(repo, OWNER, body, trial_id=body.trial_id) == receipt
+        # Suspending the environment disables this revision even for a valid grant.
+        with pytest.raises(NotFound):
+            await preview(factory(repo), OWNER, next_sample)
         current = await issue_programs.check_reported_program(session, report)
         assert current and current.access == "environment_suspended"
         shown = SimpleNamespace(fingerprint=image.fingerprint(), versions=1)
         assert (
-            await program_interventions._check_bindings(
-                WorkbenchRepository(session), observed, shown
-            )
-            == image
+            await program_interventions._check_bindings(repo, observed, shown) == image
         )
     await restrict(db, image, 1, 1)
     async with db() as session:
+        repo = WorkbenchRepository(session)
+        offer = await preview(factory(repo), OWNER, next_sample)
+        assert offer.trial_id == next_sample.trial_id
+        assert await history(repo, OWNER, body, trial_id=body.trial_id) == receipt
         after = await issue_programs.check_reported_program(session, report)
         assert (
             after
