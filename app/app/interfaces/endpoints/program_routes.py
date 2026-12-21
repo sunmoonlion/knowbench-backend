@@ -13,6 +13,7 @@ from app.application.workbench import (
     program_environment_requests,
     program_inbox,
     program_recommendations,
+    program_samples,
     program_trials,
     source_tasks,
 )
@@ -22,6 +23,7 @@ from app.domain.workbench.explanation_permissions import (
     ExplanationPermission,
     PermissionCommand,
 )
+from app.domain.workbench.method_capabilities import SampleComparison, SampleQuery
 from app.domain.workbench.program_assistance import (
     AssistanceApproval,
     AssistanceChoice,
@@ -594,6 +596,21 @@ async def start_trial(
         return await program_trials.history(
             svc.repo, owner, pin, trial_id=body.trial_id
         )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.get(_TRIALS + "/comparison", response_model=SampleComparison)
+async def compare_samples(
+    response: Response,
+    query: SampleQuery = Query(),
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(method_read_service),
+):
+    """Center version panel compares verified samples from two registrations."""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await program_samples.review(svc.repo, _actor(user), query)
     except WorkbenchError as exc:
         raise _http(exc) from exc
 

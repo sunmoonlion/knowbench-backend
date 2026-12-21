@@ -114,6 +114,13 @@ class SceneRegistry:
             raise CapabilityError("This run has no selected installation")
         return await self.repo.capability_asset(owner, str(source.asset_id), lock=True)
 
+    async def program_samples(self, subject, query):
+        from app.application.workbench import program_samples
+
+        async with self.repo.transaction():
+            owner = await self.methods._owner(subject)
+            return await program_samples.review(self.repo, owner, query)
+
     async def program_interface(self, subject, source_id, version, source_digest):
         async with self.repo.transaction():
             owner = await self.methods._owner(subject)

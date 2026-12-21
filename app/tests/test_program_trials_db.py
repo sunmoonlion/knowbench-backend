@@ -29,6 +29,98 @@ async def review(web, body):
     return dict(body, basis=quote.json()["basis"])
 
 
+async def test_registered_comparison_requires_two_scoped_and_verified_samples(db):
+    from program_control_fixture import withdraw
+    from test_program_contracts import program_contract
+
+    from app.domain.workbench.registry_sources import SourceDraft
+
+    _, first, service, executor = await setup(db, "script")
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        async with repo.transaction():
+            row = await repo.register_direct_revision(
+                OWNER,
+                first.source_id,
+                2,
+                SourceDraft(
+                    kind="script",
+                    name="run.py",
+                    content="print(2)",
+                    program_contract=program_contract(
+                        {"to": {"type": "string"}},
+                        {"receipt": {"type": "string"}},
+                        entry="run.py",
+                    ),
+                ),
+            )
+    second = dict(source_id=str(first.source_id), version=2, digest=row["digest"])
+    query = dict(second, baseline_version=1, baseline_digest=first.digest)
+    url = PATH + "/comparison"
+    app = application(db, service)
+    async with AsyncClient(
+        transport=ASGITransport(app), base_url="http://testserver"
+    ) as web:
+
+        async def compare(**changes):
+            return await web.get(url, params={**query, **changes})
+
+        async def run(version, to, expected):
+            trial = dict(
+                version,
+                trial_id=str(uuid4()),
+                arguments={"to": to},
+                expected={"receipt": expected},
+            )
+            appeared = await web.post(PATH, json=await review(web, trial))
+            assert appeared.status_code == 200, appeared.text
+            tid = appeared.json()["task_id"]
+            async with db() as s:
+                svc = service(WorkbenchRepository(s))
+                await drive_script(svc, tid)
+                await svc.reconcile_scripts()
+                await drive_script(svc, tid)
+            return trial["trial_id"]
+
+        empty = await compare()
+        assert empty.status_code == 200, empty.text
+        assert "no-store" in empty.headers["cache-control"]
+        assert empty.json()["candidate"] is empty.json()["same_inputs"] is None
+        assert (await compare(version=1)).status_code == 422
+        assert (await compare(baseline_digest=second["digest"])).status_code == 404
+        original = await run(first.model_dump(mode="json"), "office", "office")
+        assert (await compare()).json()["baseline"]["trial_id"] == original
+        match = await run(second, "office", "warehouse")
+        same = await compare()
+        assert same.status_code == 200, same.text
+        assert not any(
+            k in same.text
+            for k in ("office", "warehouse", "arguments", "actual", "print(")
+        )
+        evidence = same.json()
+        assert evidence["baseline"]["comparison"] == "matched"
+        assert evidence["candidate"]["comparison"] == "different"
+        assert evidence["same_inputs"] and evidence["same_outputs"]
+        assert evidence["same_environment"] and not evidence["same_expectations"]
+        different = await run(second, "other", "other")
+        changed = (await compare()).json()
+        assert changed["candidate"]["has_older"]
+        assert changed["same_inputs"] is False
+        assert changed["same_outputs"] is changed["same_expectations"] is None
+        previous = (await compare(older_candidate=different)).json()
+        assert previous["candidate"]["trial_id"] == match and previous["same_outputs"]
+        assert (await compare(older_candidate=original)).status_code == 404
+        app.dependency_overrides[auth.get_web_current_user] = lambda: principal(OTHER)
+        assert (await compare()).status_code == 404
+        app.dependency_overrides[auth.get_web_current_user] = lambda: principal(OWNER)
+        async with db() as s:
+            repo = WorkbenchRepository(s)
+            async with repo.transaction():
+                await withdraw(repo, OWNER, first.source_id, 1, first.digest)
+        assert (await compare()).status_code == 404
+        assert len(executor.calls) == 3
+
+
 async def test_concurrent_trial_recovery_and_owner_scope(db):
     sid, req, service, executor = await setup(db, "script")
     app = application(db, service)

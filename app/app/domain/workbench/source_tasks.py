@@ -11,6 +11,7 @@ from app.domain.workbench.formal_method_execution_generated import (
     bounded_json,
 )
 from app.domain.workbench.formal_method_generated import Strict
+from app.domain.workbench.method_capabilities import TrialComparison, TrialState
 from app.domain.workbench.program_controls import ProgramTarget
 from app.domain.workbench.program_drafts import DraftSource, DraftTarget, ProgramSource
 from app.domain.workbench.program_inbox import OriginalPin, OriginalRef, TrialOriginal
@@ -117,9 +118,6 @@ class TrialStop(Strict):
     attempt_id: UUID | None
 
 
-TrialState = Literal[
-    "queued", "running", "stopping", "stopped", "succeeded", "failed", "unknown"
-]
 TrialFailure = ProgramFailure | Literal["authority", "execution", "unconfirmed"]
 
 
@@ -147,7 +145,7 @@ class TrialReceipt(Strict):
     arguments: dict[str, Any]
     expected: dict[str, Any] | None
     actual: dict[str, Any] | None
-    comparison: Literal["none", "pending", "matched", "different", "unavailable"]
+    comparison: TrialComparison
     amount: str | None
     fee_confirmed: bool
     seconds: str | None

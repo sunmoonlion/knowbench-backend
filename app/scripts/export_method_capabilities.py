@@ -12,6 +12,7 @@ from app.domain.workbench.method_capabilities import (  # noqa: E402
     MethodAccess,
     MethodCapabilities,
     ProgramInterface,
+    SampleComparison,
 )
 
 parser = argparse.ArgumentParser()
@@ -37,6 +38,7 @@ schema = (
             "requirements": MethodCapabilities.model_json_schema(),
             "access": MethodAccess.model_json_schema(),
             "program_interface": ProgramInterface.model_json_schema(),
+            "sample_comparison": SampleComparison.model_json_schema(),
         },
         indent=2,
     )

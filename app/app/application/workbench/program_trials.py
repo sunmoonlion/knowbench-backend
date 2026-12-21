@@ -17,6 +17,7 @@ from app.application.workbench.ledger import Ledger
 from app.application.workbench.script_usage import confirmed_charges
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import NotFound, StaleStateVersion, WorkbenchError
+from app.domain.workbench.method_capabilities import TrialState
 from app.domain.workbench.program_drafts import DraftTarget
 from app.domain.workbench.program_execution import (
     program_outputs,
@@ -29,7 +30,6 @@ from app.domain.workbench.source_tasks import (
     TrialEnvironment,
     TrialFailure,
     TrialReceipt,
-    TrialState,
     trial_target,
 )
 from app.domain.workbench.states import TASK_TERMINAL, TaskState

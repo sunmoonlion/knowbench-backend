@@ -673,5 +673,211 @@
     ],
     "title": "ProgramInterface",
     "type": "object"
+  },
+  "sample_comparison": {
+    "$defs": {
+      "SampleEvidence": {
+        "additionalProperties": false,
+        "properties": {
+          "trial_id": {
+            "format": "uuid",
+            "title": "Trial Id",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "queued",
+              "running",
+              "stopping",
+              "stopped",
+              "succeeded",
+              "failed",
+              "unknown"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "comparison": {
+            "enum": [
+              "none",
+              "pending",
+              "matched",
+              "different",
+              "unavailable"
+            ],
+            "title": "Comparison",
+            "type": "string"
+          },
+          "has_older": {
+            "title": "Has Older",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "trial_id",
+          "created_at",
+          "state",
+          "comparison",
+          "has_older"
+        ],
+        "title": "SampleEvidence",
+        "type": "object"
+      },
+      "SampleQuery": {
+        "additionalProperties": false,
+        "description": "Read two independently selected pages of this author's registered trials.",
+        "properties": {
+          "source_id": {
+            "format": "uuid",
+            "title": "Source Id",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "title": "Version",
+            "type": "integer"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Digest",
+            "type": "string"
+          },
+          "baseline_version": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "title": "Baseline Version",
+            "type": "integer"
+          },
+          "baseline_digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Baseline Digest",
+            "type": "string"
+          },
+          "older_baseline": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Older Baseline"
+          },
+          "older_candidate": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Older Candidate"
+          }
+        },
+        "required": [
+          "source_id",
+          "version",
+          "digest",
+          "baseline_version",
+          "baseline_digest"
+        ],
+        "title": "SampleQuery",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "description": "No trial arguments, original files, model text or actual values cross sites.",
+    "properties": {
+      "query": {
+        "$ref": "#/$defs/SampleQuery"
+      },
+      "baseline": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/SampleEvidence"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "candidate": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/SampleEvidence"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "same_inputs": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Same Inputs"
+      },
+      "same_environment": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Same Environment"
+      },
+      "same_expectations": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Same Expectations"
+      },
+      "same_outputs": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Same Outputs"
+      }
+    },
+    "required": [
+      "query",
+      "baseline",
+      "candidate",
+      "same_inputs",
+      "same_environment",
+      "same_expectations",
+      "same_outputs"
+    ],
+    "title": "SampleComparison",
+    "type": "object"
   }
 }

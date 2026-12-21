@@ -4,7 +4,14 @@ from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    model_validator,
+)
 
 
 class Requirement(BaseModel):
@@ -133,6 +140,77 @@ class ProgramInterface(ProgramPin):
                 or schema.get("additionalProperties") is not False
             ):
                 raise ValueError("Expected a closed program interface")
+        return self
+
+
+TrialState = Literal[
+    "queued", "running", "stopping", "stopped", "succeeded", "failed", "unknown"
+]
+TrialComparison = Literal["none", "pending", "matched", "different", "unavailable"]
+
+
+class SampleQuery(Requirement):
+    """Read two independently selected pages of this author's registered trials."""
+
+    source_id: UUID
+    version: int = Field(ge=1, le=2147483647)
+    digest: str = Field(pattern=r"^sha256:[a-f0-9]{64}$")
+    baseline_version: int = Field(ge=1, le=2147483647)
+    baseline_digest: str = Field(pattern=r"^sha256:[a-f0-9]{64}$")
+    older_baseline: UUID | None = None
+    older_candidate: UUID | None = None
+
+    @model_validator(mode="after")
+    def distinct(self):
+        if self.version == self.baseline_version:
+            raise ValueError("Choose two different versions")
+        return self
+
+
+class SampleEvidence(Requirement):
+    trial_id: UUID
+    created_at: AwareDatetime
+    state: TrialState
+    comparison: TrialComparison
+    has_older: StrictBool
+
+
+class SampleComparison(Requirement):
+    """No trial arguments, original files, model text or actual values cross sites."""
+
+    query: SampleQuery
+    baseline: SampleEvidence | None
+    candidate: SampleEvidence | None
+    same_inputs: StrictBool | None
+    same_environment: StrictBool | None
+    same_expectations: StrictBool | None
+    same_outputs: StrictBool | None
+
+    @model_validator(mode="after")
+    def verified_pair(self):
+        a, b = self.baseline, self.candidate
+        if (
+            (a and a.trial_id == self.query.older_baseline)
+            or (b and b.trial_id == self.query.older_candidate)
+            or (a and b and a.trial_id == b.trial_id)
+        ):
+            raise ValueError("Invalid comparison page")
+        if self.same_inputs is not None and not (
+            a and b and a.state == b.state == "succeeded"
+        ):
+            raise ValueError("Missing successful trials")
+        if (self.same_inputs is True) != (self.same_outputs is not None):
+            raise ValueError("Only compare outputs for the same input")
+        if self.same_expectations is not None and (
+            self.same_inputs is not True
+            or not a
+            or not b
+            or a.comparison not in ("matched", "different")
+            or b.comparison not in ("matched", "different")
+        ):
+            raise ValueError("Unverified expectations")
+        if (self.same_inputs is None) != (self.same_environment is None):
+            raise ValueError("Unverified environment")
         return self
 
 

@@ -45,6 +45,7 @@ from app.domain.workbench.formal_method_execution_generated import (
 )
 from app.domain.workbench.formal_method_generated import MethodRef, Strict
 from app.domain.workbench.incubations import INCUBATION_ID, IncubationRequest
+from app.domain.workbench.method_capabilities import SampleQuery
 from app.domain.workbench.method_search import DirectoryBrowse, IncubationQuery
 from app.domain.workbench.review_routes import (
     ReviewRoutePreview,
@@ -425,6 +426,21 @@ async def planning_capabilities(
 async def formal_sources(_: FormalCaller, subject: str, svc: FormalService):
     try:
         return _out(await svc.sources(subject))
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.get("/users/{subject}/formal-method-sources/program-samples")
+async def formal_program_samples(
+    _: FormalCaller,
+    subject: str,
+    query: Annotated[SampleQuery, Query()],
+    svc: FormalService,
+):
+    """Tool step ③ compares the bound and proposed versions without trial bodies."""
+    try:
+        comparison = await svc.registry.program_samples(subject, query)
+        return _out(comparison.model_dump(mode="json"))
     except WorkbenchError as exc:
         raise _http(exc) from exc
 
