@@ -90,6 +90,24 @@ def observed_status(call: dict) -> str:
     return call["status"]
 
 
+def _view_origin(call, origin):
+    view = {
+        k: origin[k] for k in ("call_id", "result_label", "verified_at", "valid_until")
+    }
+    steps = call.get("browser_steps") or []
+    # Absence of later steps alone is not evidence of a stop or a changed page.
+    view["entry_changed"] = bool(
+        call["status"] == "failed"
+        and origin["entry_digest"]
+        and [(s["event"], s["step"]) for s in steps]
+        == [("claimed", 0), ("navigate", 1), ("request", 1), ("response", 1)]
+        and len({s["generation"] for s in steps}) == 1
+        and steps[-1]["proof"]
+        and steps[-1]["proof"] != origin["entry_digest"]
+    )
+    return view
+
+
 def public_call(call: dict) -> dict:
     from app.domain.workbench.call_approval import approval_preview
 
@@ -120,6 +138,8 @@ def public_call(call: dict) -> dict:
         copy["detail"]["approval_token"] = (
             ""  # No pending question for an already approved call.
         )
+    if origin := copy["detail"].pop("view_basis", None):
+        copy["detail"]["view_origin"] = _view_origin(copy, origin)
     preview = approval_preview(call)
     if preview:
         copy["detail"]["approval"] = preview

@@ -193,11 +193,33 @@ class Link:
 @asynccontextmanager
 async def paired_call(db, monkeypatch, mode):
     listing = mode.startswith("manifest")
-    policy = WEB if mode in ("ok", "manifest_web") else APP
+    policy = WEB if mode in ("ok", "manifest_web", "view_web") else APP
     if listing:
         assert policy.local
         policy = operation(policy.tool_name, policy.local.target, listing=True)
     operations = tuple(policy if op.tool_name == policy.tool_name else op for op in OPS)
+    choices = [policy.tool_name]
+    if mode.startswith("view_"):
+        assert policy.local
+        other = policy.local.model_copy(
+            update={
+                "form": policy.local.form.model_copy(
+                    update={"button": "Forecast", "label": "Estimated"}
+                ),
+                "result_field": "estimate",
+            }
+        )
+        operations += (
+            policy.model_copy(
+                update={
+                    "local": other,
+                    "tool_name": "forecast",
+                    "operation": "check_estimate",
+                    "descriptor_digest": digest(other.descriptor("forecast")),
+                }
+            ),
+        )
+        choices.append("forecast")
     site = SITE.model_copy(update={"lookup_digest": lookup_digest(operations)})
     verify_registry([site], "test", [], operations)
     directory(monkeypatch, site)
@@ -250,7 +272,7 @@ async def paired_call(db, monkeypatch, mode):
                     {"op": connection.operation_id},
                 )
         installed = await svc.create_connection(OWNER, connection)
-        assert [t["name"] for t in installed["detail"]["tools"]] == [policy.tool_name]
+        assert {t["name"] for t in installed["detail"]["tools"]} == set(choices)
         if listing or mode in ("ok", "controls"):
             from app.application.workbench.formal_methods import FormalMethods
             from app.domain.workbench.formal_execution import same_implementation
@@ -324,7 +346,9 @@ async def paired_call(db, monkeypatch, mode):
             sid,
             SelectionPut(
                 revision=selected["revision"],
-                tool_proofs=selected_proofs(selected, key),
+                tool_proofs=selected_proofs(
+                    selected, *(tool_key(installed["id"], name) for name in choices)
+                ),
                 purpose="Check delivery",
             ),
         )
@@ -402,6 +426,52 @@ async def test_device_approval_controls_and_recovery(db, monkeypatch, mode):
             and link.probes == 2
         )
         assert not remote.calls
+
+
+@pytest.mark.parametrize("mode", ["view_app", "view_web"])
+async def test_local_result_guides_a_separate_permitted_action(db, monkeypatch, mode):
+    from test_capabilities_db import required_runtime
+    from tool_invocation_support import observe_capability_call
+
+    from app.application.workbench.gateway_helpers import action_result
+
+    async with paired_call(db, monkeypatch, mode) as (svc, link, remote, source):
+        sid = source["session_id"]
+        result = await svc.decide(OWNER, source["id"], approval(source))
+        assert result["status"] == "succeeded"
+        prior = await required_runtime(svc.repo, sid)
+        async with svc.repo.transaction():
+            await svc.repo.capability_runtime_event(
+                sid, prior["scope_id"], prior["turn_id"], started=False
+            )
+        fresh = await svc.prepare(
+            OWNER, sid, result_recipient=prior["result_recipient"]
+        )
+        token = fresh["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
+            "Authorization"
+        ].split()[1]
+        args = {"call_id": source["id"]}
+        meta = await observe_capability_call(svc, sid, "action_result", args)
+        async with svc.verified_helper(sid, token, "action_result", args, meta) as (
+            row,
+            _,
+            invocation,
+        ):
+            value = await action_result(svc, row, token, invocation, source["id"])
+        view = value["result"]["view"]
+        assert view["choices"] == [
+            dict(tool="forecast", input="Number", submit="Forecast", result="Estimated")
+        ]
+        assert "relay-owner" not in str(view) and link.account not in str(view)
+        assert "Delivery.exe" not in str(view) and "https:" not in str(view)
+        key = tool_key(source["connection_id"], "forecast")
+        proposed = await request_call(svc, sid, token, key, {"order": "ABC"})
+        call = await svc.repo.capability_call(OWNER, proposed["call_id"])
+        assert link.starts == 1 and call["status"] == "awaiting_approval"
+        assert public_call(call)["detail"]["view_origin"]["call_id"] == source["id"]
+        done = await svc.decide(OWNER, call["id"], approval(call))
+        assert done["status"] == "succeeded" and link.starts == 2
+        assert link.reads == 0 and not remote.calls
 
 
 def change_driver(monkeypatch, policy, *, version=False):

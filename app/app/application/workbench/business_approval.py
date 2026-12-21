@@ -46,6 +46,10 @@ def require_action_context(session, selected, connection, call, intent):
         <= datetime.now(UTC)
     ):
         raise CapabilityError("Authorization changed; request the operation again")
+    if intent.get("view_basis"):
+        from app.application.workbench.lookup_views import require_current
+
+        require_current(selected["runtime"], intent)
     return key
 
 

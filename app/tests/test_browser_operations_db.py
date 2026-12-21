@@ -132,6 +132,8 @@ SHIPMENTS = McpOperation.model_validate(
 
 
 class Worker:
+    entry = "1"
+
     def __init__(self):
         self.docs = []
         self.loss = False
@@ -165,7 +167,7 @@ class Worker:
         self.docs.append(n)
         if self.loss and n == 3:
             raise EOFError()
-        return str(n)
+        return self.entry if n == 1 else str(n)
 
     async def receive(self):
         self.seq += 1
@@ -275,7 +277,7 @@ async def browser_connection(db, monkeypatch, policy=ORDER, *, additional=()):
     spec = SPEC.model_copy(
         update=dict(
             lookup_digest=lookup_digest(operations),
-            locations=tuple(op.location for op in operations),
+            locations=tuple(dict.fromkeys(op.location for op in operations)),
         )
     )
     directory(monkeypatch, spec)
@@ -305,6 +307,26 @@ async def browser_connection(db, monkeypatch, policy=ORDER, *, additional=()):
             ),
         )
         yield repo, svc, worker, installed, sid
+
+
+@pytest.mark.parametrize("failure", [EOFError, TimeoutError, OSError])
+async def test_discovery_interruption_finishes_setup(db, monkeypatch, failure):
+    async def interrupted(self):
+        raise failure
+
+    monkeypatch.setattr(Worker, "receive", interrupted)
+    with pytest.raises(CapabilityError, match="Browser inventory unavailable"):
+        async with browser_connection(db, monkeypatch):
+            pytest.fail("An interrupted inventory cannot open an account")
+    async with db() as session:
+        row = (
+            await session.execute(
+                text(
+                    "SELECT status,finished_at,connection_id FROM workbench_mcp_setups"
+                )
+            )
+        ).one()
+        assert row.status == "unavailable" and row.finished_at and not row.connection_id
 
 
 def test_listing_pins_the_exact_read_and_never_accepts_a_destination():
@@ -568,6 +590,157 @@ async def test_owner_approval_and_no_replay_after_dispatch(db, monkeypatch, mode
             assert after_pause.provider_fee == history.provider_fee
             assert after_pause.status == history.status == "succeeded"
             assert worker.opens == 2 and worker.docs == [1, 3]
+
+
+@pytest.mark.parametrize(
+    "mode",
+    ["fresh", "missing", "changed", "expired", "unselected", "target", "account"],
+)
+async def test_followup_uses_verified_form_and_a_new_approval(db, monkeypatch, mode):
+    from tool_invocation_support import observe_capability_call
+
+    from app.application.workbench.gateway_helpers import action_result
+    from app.domain.workbench.errors import Forbidden
+
+    next_form = WEB.form.model_copy(
+        update={
+            "textbox": "Parcel",
+            "button": "Check forecast",
+            "result_path": "/forecast",
+            "label": "Forecast",
+        }
+    )
+    forecast = WEB.model_copy(update={"form": next_form, "result_field": "arrival"})
+    follow = ORDER.model_copy(
+        update=dict(
+            tool_name="forecast",
+            operation="read_forecast",
+            browser=forecast,
+            descriptor_digest=digest(forecast.descriptor("forecast")),
+        )
+    )
+    async with browser_connection(db, monkeypatch, additional=(follow,)) as (
+        repo,
+        svc,
+        worker,
+        installed,
+        sid,
+    ):
+        key = tool_key(installed["id"], "lookup")
+        other = tool_key(installed["id"], "forecast")
+        picks = [key] if mode == "unselected" else [key, other]
+        if mode == "account":
+            alternative = await svc.create_connection(
+                OWNER,
+                ConnectionCreate(
+                    operation_id=uuid4(),
+                    name="Other warehouse",
+                    service_id=SPEC.service_id,
+                    service_revision=1,
+                    auth="none",
+                    target=CloudTarget(location="cloud_browser"),
+                ),
+            )
+            other = tool_key(alternative["id"], "forecast")
+            picks.append(other)
+        selected = await svc.selection(OWNER, sid)
+        await svc.save_selection(
+            OWNER,
+            sid,
+            SelectionPut(
+                revision=selected["revision"],
+                tool_proofs=selected_proofs(selected, *picks),
+                purpose="Check delivery",
+            ),
+        )
+        prepared = await svc.prepare(OWNER, sid)
+        token = prepared["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
+            "Authorization"
+        ].split()[1]
+        first = await request_call(svc, sid, token, key, {"order": "ABC"})
+        source = await repo.capability_call(OWNER, first["call_id"])
+        assert (await svc.decide(OWNER, source["id"], approval(source)))[
+            "status"
+        ] == "succeeded"
+        assert worker.docs == [1, 3]
+        args = {"call_id": source["id"]}
+        meta = await observe_capability_call(svc, sid, "action_result", args)
+        async with svc.verified_helper(sid, token, "action_result", args, meta) as (
+            row,
+            _,
+            invocation,
+        ):
+            value = await action_result(svc, row, token, invocation, source["id"])
+        assert value["result"]["structuredContent"]["received"] == "2026-12-04"
+        if mode == "unselected":
+            assert "forecast" not in str(value)
+            assert "view" not in value["result"]
+            return
+        view = value["result"]["view"]
+        assert "ABC" not in str(view) and MAIL not in str(view)
+        assert view["verified"]["submit"] == "Lookup"
+        assert view["choices"] == [
+            dict(
+                tool="forecast",
+                input="Parcel",
+                submit="Check forecast",
+                result="Forecast",
+            )
+        ]
+
+        async def propose(order="ABC"):
+            return await request_call(svc, sid, token, other, {"order": order})
+
+        if mode in ("target", "account"):
+            with pytest.raises(Forbidden):
+                await propose("DEF" if mode == "target" else "ABC")
+            assert len(await svc.calls(OWNER, sid)) == 1 and worker.docs == [1, 3]
+            return
+        requested = await propose()
+        call = await repo.capability_call(OWNER, requested["call_id"])
+        assert call["status"] == "awaiting_approval" and worker.docs == [1, 3]
+        shown = public_call(call)
+        Call.model_validate(shown)
+        assert shown["detail"]["view_origin"]["call_id"] == source["id"]
+        assert "view_basis" not in shown["detail"]
+        assert shown["detail"]["view_origin"]["entry_changed"] is False
+        if mode in ("expired", "missing"):
+            from app.application.workbench import lookup_views
+
+            if mode == "expired":
+                monkeypatch.setattr(lookup_views, "MAX_VIEW_AGE", 0)
+            else:
+                async with repo.transaction():
+                    row = await repo.capability_selection(OWNER, sid, lock=True)
+                    row["runtime"].pop("view_reads")
+                    await repo.capability_runtime(OWNER, sid, row["runtime"])
+            with pytest.raises((Forbidden, CapabilityError)):
+                await svc.decide(OWNER, call["id"], approval(call))
+            assert worker.docs == [1, 3]
+            return
+        if mode == "changed":
+            worker.entry = "changed"
+        result = await svc.decide(OWNER, call["id"], approval(call))
+        if mode == "changed":
+            assert result["status"] == "failed"
+            assert worker.docs == [1, 3, 1]
+            retained = await repo.capability_call(OWNER, call["id"])
+            assert not any(
+                s["event"] in ("type", "submit") for s in retained["browser_steps"]
+            )
+            receipt = public_call(retained)
+            Call.model_validate(receipt)
+            assert receipt["detail"]["view_origin"]["entry_changed"] is True
+            incomplete = {**retained, "browser_steps": retained["browser_steps"][:-1]}
+            assert not public_call(incomplete)["detail"]["view_origin"]["entry_changed"]
+        else:
+            assert result["status"] == "succeeded" and worker.docs == [1, 3, 1, 3]
+            assert result["detail"]["result"]["structuredContent"] == {
+                "order": "ABC",
+                "arrival": "2026-12-04",
+            }
+        await svc.decide(OWNER, call["id"], approval(call))
+        assert worker.opens == 3
 
 
 def test_reviewed_fee_requires_the_complete_original_terms():

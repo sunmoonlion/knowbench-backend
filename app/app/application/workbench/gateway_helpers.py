@@ -203,7 +203,11 @@ async def action_result(svc, selected, token, invocation, call_id):
         or detail.get("execution_kind") is not None
     ):
         raise Forbidden("Action result is outside the selected scope")
-    return await managed_result(svc, selected, call)
+    from app.application.workbench.lookup_views import record_read
+
+    value = await managed_result(svc, selected, call)
+    await record_read(svc, selected, invocation, call, value)
+    return value
 
 
 async def managed_result(svc, selected, call):

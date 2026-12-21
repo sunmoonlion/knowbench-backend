@@ -8,8 +8,9 @@ from uuid import uuid4
 
 import pytest
 from sqlalchemy import text
+from test_browser_operations_db import LISTING
 from test_capabilities_db import approval
-from test_link_dispatch_db import SHIPMENTS, paired_call
+from test_link_dispatch_db import paired_call
 from test_program_inbox_db import RAW
 from test_workbench_ledger_db import OWNER
 from test_workbench_ledger_db import db as db
@@ -57,7 +58,7 @@ async def test_binding_and_handoff(db, monkeypatch, mode, expected):
             )
         offer = await inbox.inspect(svc, *args)
         assert isinstance(offer.target, PairedOriginalTarget)
-        assert offer.target.file.model_dump() == SHIPMENTS
+        assert offer.target.file.model_dump() == LISTING
         assert str(offer.target.device_id) == link.request.device_id
         assert (
             offer.target.account == "User Seven"
@@ -97,9 +98,7 @@ async def test_binding_and_handoff(db, monkeypatch, mode, expected):
                 if msg["method"] == "ui/selectOriginal":
                     assert len(frames) == 1
                     params = msg["params"]
-                    assert (
-                        params["file"] == SHIPMENTS and params["basis"] == offer.basis
-                    )
+                    assert params["file"] == LISTING and params["basis"] == offer.basis
                     assert params["workspace"] == str(offer.target.workspace)
                     assert params["receipt_digest"] == digest(link.result.model_dump())
                     assert (

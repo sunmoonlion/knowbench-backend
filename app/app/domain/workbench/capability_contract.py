@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import Field
+from pydantic import AwareDatetime, Field, model_validator
 
 from app.domain.workbench.capabilities import PairedTarget, Strict
 from app.domain.workbench.connection_changes import ConnectionReceipt
@@ -373,7 +373,22 @@ class CommonCallDetail(Strict):
     result: Any = None
 
 
+class ViewOrigin(Strict):
+    call_id: UUID
+    entry_changed: bool
+    result_label: str = Field(min_length=1, max_length=120)
+    verified_at: AwareDatetime
+    valid_until: AwareDatetime
+
+    @model_validator(mode="after")
+    def time_order(self):
+        if self.verified_at >= self.valid_until:
+            raise ValueError("The observation must precede its deadline")
+        return self
+
+
 class CallDetail(CommonCallDetail):
+    view_origin: ViewOrigin | None = Field(default=None, exclude_if=lambda v: v is None)
     source_asset_id: UUID | None = None
     execution_kind: Literal["skill_script"] | None = None
     selection_revision: int

@@ -3,9 +3,8 @@
 from dataclasses import dataclass
 from uuid import UUID
 
-from app.application.workbench.agent_service import relay_target
 from app.application.workbench.call_policy import authorize_operation
-from app.application.workbench.link_dispatch import result_for, snapshot
+from app.application.workbench.lookup_receipts import paired_proof, web_proof
 from app.application.workbench.tool_registry import registered_call
 from app.domain.workbench.browser_operations import FileListing
 from app.domain.workbench.call_approval import action_digest
@@ -15,7 +14,7 @@ from app.domain.workbench.formal_method_generated import (
     FileManifestFields,
     ManifestLabels,
 )
-from app.domain.workbench.link_operations import Begin, LocalReceipt
+from app.domain.workbench.link_operations import Begin
 from app.domain.workbench.program_inbox import (
     RETENTION_MINUTES,
     Destination,
@@ -29,48 +28,6 @@ from app.domain.workbench.program_inbox import (
 class PairedSource:
     request: Begin
     receipt_digest: str
-
-
-def _web_proof(steps):
-    if not steps or steps[-1]["event"] != "verified" or not steps[-1].get("proof"):
-        raise NotFound("Missing page result")
-    end = steps[-1]
-    proof = {
-        e["event"]: e.get("proof")
-        for e in steps
-        if e["generation"] == end["generation"] and e["step"] in (3, 4)
-    }
-    if not proof.get("response") or proof.get("verify") != end["proof"]:
-        raise NotFound("Missing page verification")
-    return end["generation"], proof
-
-
-async def _paired_proof(repo, owner, call, intent, binding, paired):
-    # A staged input does not depend on a live connection. Re-pairing or
-    # changing the approved source still invalidates that input.
-    user, device = await relay_target(
-        repo, owner, paired["environment_id"], expected_device=paired["device_id"]
-    )
-    row = await repo.link_action(owner, call["id"])
-    try:
-        request = Begin.model_validate(row["request"])
-        receipt = LocalReceipt.model_validate(row["receipt"])
-    except ValueError:
-        raise CapabilityError("Invalid Link receipt") from None
-    expected = snapshot(call, intent, binding, user, device, issued=request.task.issued)
-    if (
-        row["control"] != "run"
-        or request != expected
-        or receipt.status != "completed"
-        or any(
-            event.stage.removesuffix("_sent") not in row["permitted"]
-            for event in receipt.events
-            if event.stage.endswith("_sent")
-        )
-        or result_for(request, receipt, intent["operation"]) != intent["result"]
-    ):
-        raise CapabilityError("The approved Link action changed")
-    return request, digest(receipt.model_dump())
 
 
 async def original_source(svc, owner, call):
@@ -167,7 +124,7 @@ async def original_source(svc, owner, call):
             or local.preview() != operation.get("local")
         ):
             raise CapabilityError("Check the approved Link identity")
-        request, proof = await _paired_proof(
+        request, proof = await paired_proof(
             svc.repo, owner, call, intent, local, paired
         )
         generation = request.generation
@@ -186,7 +143,7 @@ async def original_source(svc, owner, call):
         and isinstance(web.form.format, FileManifestFields)
         and svc.browser_executor
     ):
-        generation, proof = _web_proof(call.get("browser_steps"))
+        generation, proof = web_proof(call.get("browser_steps"))
         target = OriginalTarget(
             **destination, site=web.form.entry, path=web.form.format.path
         )

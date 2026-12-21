@@ -351,6 +351,17 @@ examples["BrowserRead"] = Call.model_validate(
         },
     }
 ).model_dump(mode="json", exclude_unset=True)
+followup = json.loads(json.dumps(examples["BrowserRead"]))
+followup["detail"]["view_origin"] = {
+    "entry_changed": False,
+    "call_id": "1212e82b-129d-48cc-aa7d-a430623f1683",
+    "result_label": "实际发货日",
+    "verified_at": "2026-11-12T23:59:00Z",
+    "valid_until": "2026-11-13T00:04:00Z",
+}
+examples["BrowserFollowup"] = Call.model_validate(followup).model_dump(
+    mode="json", exclude_unset=True
+)
 listing = json.loads(json.dumps(examples["BrowserRead"]))
 view = listing["detail"]
 view.update(

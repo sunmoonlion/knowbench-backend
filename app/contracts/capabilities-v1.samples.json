@@ -723,6 +723,160 @@
       "runtime": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
     }
   },
+  "BrowserFollowup": {
+    "browser_steps": [
+      {
+        "generation": 1,
+        "step": 0,
+        "event": "claimed",
+        "proof": "0000000000000000000000000000000000000000000000000000000000000000",
+        "recorded_at": "2026-11-13T00:00:00Z"
+      },
+      {
+        "generation": 1,
+        "step": 1,
+        "event": "navigate",
+        "proof": "1111111111111111111111111111111111111111111111111111111111111111",
+        "recorded_at": "2026-11-13T00:00:00Z"
+      },
+      {
+        "generation": 1,
+        "step": 1,
+        "event": "request",
+        "proof": null,
+        "recorded_at": "2026-11-13T00:00:00Z"
+      },
+      {
+        "generation": 1,
+        "step": 1,
+        "event": "response",
+        "proof": "2222222222222222222222222222222222222222222222222222222222222222",
+        "recorded_at": "2026-11-13T00:00:00Z"
+      },
+      {
+        "generation": 1,
+        "step": 2,
+        "event": "type",
+        "proof": "3333333333333333333333333333333333333333333333333333333333333333",
+        "recorded_at": "2026-11-13T00:00:00Z"
+      },
+      {
+        "generation": 1,
+        "step": 3,
+        "event": "submit",
+        "proof": "4444444444444444444444444444444444444444444444444444444444444444",
+        "recorded_at": "2026-11-13T00:00:00Z"
+      },
+      {
+        "generation": 1,
+        "step": 3,
+        "event": "request",
+        "proof": null,
+        "recorded_at": "2026-11-13T00:00:00Z"
+      },
+      {
+        "generation": 1,
+        "step": 3,
+        "event": "response",
+        "proof": "5555555555555555555555555555555555555555555555555555555555555555",
+        "recorded_at": "2026-11-13T00:00:00Z"
+      },
+      {
+        "generation": 1,
+        "step": 4,
+        "event": "verify",
+        "proof": "6666666666666666666666666666666666666666666666666666666666666666",
+        "recorded_at": "2026-11-13T00:00:00Z"
+      },
+      {
+        "generation": 1,
+        "step": 4,
+        "event": "verified",
+        "proof": "6666666666666666666666666666666666666666666666666666666666666666",
+        "recorded_at": "2026-11-13T00:00:00Z"
+      }
+    ],
+    "business_decision": null,
+    "id": "44444444-4444-4444-8444-444444444444",
+    "owner_actor_id": "55555555-5555-4555-8555-555555555555",
+    "session_id": "22222222-2222-4222-8222-222222222222",
+    "source_asset_id": "11111111-1111-4111-8111-111111111111",
+    "connection_id": "11111111-1111-4111-8111-111111111111",
+    "interaction_id": "33333333-3333-4333-8333-333333333333",
+    "digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "status": "succeeded",
+    "created_at": "2026-11-13T00:00:00Z",
+    "updated_at": "2026-11-13T00:00:00Z",
+    "detail": {
+      "approval": {
+        "browser": {
+          "location": "cloud_browser",
+          "site": "https://delivery.example/orders",
+          "result_path": "/details",
+          "input_label": "订单号",
+          "result_label": "签收日期",
+          "sends": "order",
+          "returns": "received",
+          "format": "date",
+          "driver": "@playwright/mcp",
+          "version": "0.0.88",
+          "browser": "149.0.7827.55"
+        },
+        "verified_zero_cost": true,
+        "operation": "receipt",
+        "effect": "read",
+        "destination": "https://delivery.example/orders",
+        "arguments_digest": "2837efee645552bdf839ab20af2ed7064e04f2d7c5cdbd42ec2423c1ec7fdd7b",
+        "resources": [
+          {
+            "resource_kind": "connector",
+            "resource_role": "order",
+            "values": [
+              "Q006"
+            ]
+          }
+        ],
+        "attachments": [],
+        "read_until": null,
+        "origin": null,
+        "granted": false,
+        "revoked": false
+      },
+      "connection_id": "11111111-1111-4111-8111-111111111111",
+      "revision": 1,
+      "connection_name": "Delivery",
+      "account_label": "anonymous",
+      "purpose": "Check receipt",
+      "tool": {
+        "name": "receipt",
+        "description": "Look up date",
+        "inputSchema": {
+          "type": "object"
+        }
+      },
+      "arguments": {
+        "order": "Q006"
+      },
+      "approval_token": "synthetic-approval-only",
+      "result": {
+        "isError": false,
+        "structuredContent": {
+          "order": "Q006",
+          "received": "2026-12-04"
+        }
+      },
+      "view_origin": {
+        "call_id": "1212e82b-129d-48cc-aa7d-a430623f1683",
+        "entry_changed": false,
+        "result_label": "实际发货日",
+        "verified_at": "2026-11-12T23:59:00Z",
+        "valid_until": "2026-11-13T00:04:00Z"
+      },
+      "source_asset_id": "11111111-1111-4111-8111-111111111111",
+      "selection_revision": 1,
+      "runtime": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    }
+  },
   "BrowserListing": {
     "browser_steps": [
       {

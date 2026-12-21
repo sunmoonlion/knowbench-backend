@@ -1929,6 +1929,10 @@ class Capabilities:
             await self.verify_invocation(
                 session_id, token, key, observed, meta, observe_seconds=0
             )
+            from app.application.workbench import lookup_views
+
+            if view := lookup_views.proposal(locked["runtime"], intent):
+                intent["view_basis"] = view
             if skill_id:
                 intent["skill_basis"] = await skill_use.basis(
                     self.repo, owner, locked["runtime"], intent, skill_id, registered
@@ -2327,7 +2331,10 @@ class Capabilities:
             raise CapabilityError(
                 "Method permission changed after approval was requested"
             )
+        from app.application.workbench import lookup_views
+
         registered = registered_call(connection, intent)
+        await lookup_views.verify(self, owner, intent)
         if basis := intent.get("skill_basis"):
             if basis != await skill_use.basis(
                 self.repo,

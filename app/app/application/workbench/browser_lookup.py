@@ -42,6 +42,7 @@ async def run_lookup(
     documents,
     authorize,
     observe,
+    expected_entry: str | None = None,
 ):
     key = binding.key(arguments)
     sent = []
@@ -55,6 +56,8 @@ async def run_lookup(
         page = await documents.read(number, dispatch)
         proof = text_proof(page)
         await observe("response", number, proof)
+        if number == 1 and expected_entry is not None and proof != expected_entry:
+            raise CapabilityError("The original page changed before input")
         return page, proof
 
     def identity(msg, number):
@@ -130,15 +133,18 @@ async def discover(executor, operations, owner, *, record_page=None):
 
     if not executor or not operations:
         raise CapabilityError("No verified cloud browser is available")
-    async with executor.connect(owner, uuid4()) as channel:
-        async with asyncio.timeout(15):
-            stream = BrowserChannel(channel)
-            await stream.open()
-            report = await receive(stream, InventoryReport)
-            await channel.send(dict(inspect=str(report.challenge)))
-            done = await receive(stream, Inspected)
-            if done.challenge != report.challenge:
-                raise CapabilityError("Inventory belongs to a different sandbox")
+    try:
+        async with executor.connect(owner, uuid4()) as channel:
+            async with asyncio.timeout(15):
+                stream = BrowserChannel(channel)
+                await stream.open()
+                report = await receive(stream, InventoryReport)
+                await channel.send(dict(inspect=str(report.challenge)))
+                done = await receive(stream, Inspected)
+                if done.challenge != report.challenge:
+                    raise CapabilityError("Inventory belongs to a different sandbox")
+    except (TimeoutError, EOFError, OSError):
+        raise CapabilityError("Browser inventory unavailable") from None
     tools = []
     for op in operations:
         if not op.browser or op.browser.inventory != report.inventory:
@@ -195,6 +201,7 @@ async def dispatch(svc, owner, call, connection, intent, before_send):
             ),
             authorize=authorize,
             observe=observe,
+            expected_entry=(intent.get("view_basis") or {}).get("entry_digest"),
         )
     return {
         "isError": False,
