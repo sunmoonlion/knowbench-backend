@@ -13,7 +13,11 @@ from app.domain.workbench.formal_method_execution_generated import (
 from app.domain.workbench.formal_method_generated import Strict
 from app.domain.workbench.program_controls import ProgramTarget
 from app.domain.workbench.program_drafts import DraftSource, DraftTarget, ProgramSource
-from app.domain.workbench.script_contract_generated import ProgramImage, ScriptCapture
+from app.domain.workbench.script_contract_generated import (
+    ProgramImage,
+    ReceivedInput,
+    ScriptCapture,
+)
 from app.domain.workbench.script_io import ProgramFailure
 from app.domain.workbench.tool_schema import check_contract_document
 
@@ -97,15 +101,19 @@ class TrialStop(Strict):
     attempt_id: UUID | None
 
 
+TrialState = Literal[
+    "queued", "running", "stopping", "stopped", "succeeded", "failed", "unknown"
+]
+TrialFailure = ProgramFailure | Literal["authority", "execution", "unconfirmed"]
+
+
 class TrialReceipt(Strict):
     trial_id: UUID
     task_id: UUID
     attempt_id: UUID | None
     event_id: UUID | None
     created_at: AwareDatetime
-    state: Literal[
-        "queued", "running", "stopping", "stopped", "succeeded", "failed", "unknown"
-    ]
+    state: TrialState
     source: ProgramTarget | DraftTarget
     entry: Literal["script_file", "cli", "function"]
     environment: str
@@ -118,7 +126,8 @@ class TrialReceipt(Strict):
     currency: Literal["CNY"]
     payment: Literal["budget", "simulation"]
     maximum: str
-    failure: ProgramFailure | Literal["authority", "execution", "unconfirmed"] | None
+    failure: TrialFailure | None
+    received_inputs: list[ReceivedInput] | None
     capture: ScriptCapture | None
     exit_code: int | None
     can_stop: bool

@@ -4,7 +4,6 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
-from pydantic import TypeAdapter
 
 from app.application.workbench import script_stops
 from app.application.workbench.script_budget import settle
@@ -19,12 +18,16 @@ from app.domain.workbench.formal_execution import (
     execution_steps,
     host_snapshot,
 )
-from app.domain.workbench.program_drafts import ProgramSource
 from app.domain.workbench.program_execution import program_input, program_outputs
 from app.domain.workbench.script_contract_generated import ProgramImage, ScriptCapture
-from app.domain.workbench.script_io import OutputError, ProgramFailure
+from app.domain.workbench.script_io import (
+    OutputError,
+    ProgramFailure,
+    program_input_receipt,
+)
 from app.domain.workbench.script_pricing import rated_usage
 from app.domain.workbench.skill_execution import method_script_input
+from app.domain.workbench.source_tasks import SourceTask
 
 
 def _image(intent):
@@ -153,13 +156,22 @@ async def reconcile(svc):
             await svc.repo.record_call_poll(call)
 
 
-async def _validate_program_result(repo, intent, result):
+async def _validate_program_result(repo, call, result):
+    intent = call["detail"]
     if intent["execution_kind"] == "registry_script":
-        revision = TypeAdapter(ProgramSource).validate_python(intent.get("source"))
+        task = await repo.get_task(
+            str(call["task_id"]), owner_actor_id=call["owner_actor_id"]
+        )
+        snap = SourceTask.load(task)
+        if not snap.matches_script_call(task, call):
+            raise CapabilityError("Program receipt is outside the approved trial")
+        revision = snap.source
+        arguments = snap.arguments
     else:
         registered = intent.get("registered_source")
         if not registered or registered.get("kind") != "registered_script":
             return
+        arguments = intent["arguments"]
         source_owner = intent.get("registered_source_owner")
         if not source_owner:
             raise CapabilityError("Registered program owner is unavailable")
@@ -169,6 +181,7 @@ async def _validate_program_result(repo, intent, result):
             int(registered["version"]),
             registered["digest"],
         )
+    program_input_receipt(result, arguments)
     program_outputs(result, revision, _image(intent))
 
 
@@ -180,6 +193,8 @@ def _failed_delivery(reason: ProgramFailure, result: dict):
         "message": "Program result did not satisfy its pinned return contract",
     }
     if reason not in ("delivery", "environment"):
+        # These failures occur after the runtime has verified file delivery.
+        failure["received_inputs"] = result["received_inputs"]
         code = result.get("exit_code")
         if type(code) is int:
             failure["exit_code"] = code
@@ -232,9 +247,7 @@ async def _collect(svc, call):
     contract_error: ProgramFailure | None = None
     if authorized and receipt["state"] == "finished":
         try:
-            await _validate_program_result(
-                svc.repo, intent, receipt.get("result") or {}
-            )
+            await _validate_program_result(svc.repo, call, receipt.get("result") or {})
         except OutputError as exc:
             contract_error = exc.reason
         except (WorkbenchError, ValueError, JsonSchemaValidationError):

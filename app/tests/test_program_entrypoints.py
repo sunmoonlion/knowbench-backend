@@ -183,6 +183,10 @@ async def test_stdout_delivery_does_not_depend_on_diagnostic_size_or_guess_from_
     result = await run_script_image(program_input(source, DATES))
     assert result["capture"] == {"stdout": "complete", "stderr": "truncated"}
     assert program_outputs(result, source) == {"days": 19}
+    result.pop("received_inputs")
+    with pytest.raises(ValueError):
+        program_outputs(result, source)
+    assert program_outputs(result, source, archived=True) == {"days": 19}
     result.pop("capture")
     result["output_truncated"] = True
     with pytest.raises(OutputError, match="original stdout"):

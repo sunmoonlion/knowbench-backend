@@ -31,7 +31,7 @@ from app.domain.workbench.script_contract_generated import (
     ProgramImage,
     ScriptContainerMeter,
 )
-from app.domain.workbench.script_io import arguments_file
+from app.domain.workbench.script_io import arguments_file, input_manifest
 from app.infrastructure.workbench.environment_checks import EnvironmentChecks
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
@@ -122,6 +122,7 @@ def completed(executor, check_id, image, *, override=None):
                 exit_code=0,
                 stdout="",
                 stderr="",
+                received_inputs=input_manifest(package["inputs"]),
                 capture={"stdout": "complete", "stderr": "complete"},
                 timed_out=False,
                 artifacts=[artifact],

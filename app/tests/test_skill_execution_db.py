@@ -104,6 +104,7 @@ def finished_receipt():
             "stdout": "42",
             "stderr": "",
             "timed_out": False,
+            "received_inputs": [],
             "capture": {"stdout": "complete", "stderr": "complete"},
             "artifacts": [
                 {
@@ -244,6 +245,7 @@ async def test_http_script_waits_for_real_result_and_protects_download(db):
                     "stdout": "42",
                     "stderr": "",
                     "timed_out": False,
+                    "received_inputs": [],
                     "capture": {"stdout": "complete", "stderr": "complete"},
                     "artifacts": [
                         {
@@ -540,6 +542,7 @@ async def test_twenty_unavailable_script_receipts_do_not_starve_the_next_one(
                     "stdout": "42",
                     "stderr": "",
                     "timed_out": False,
+                    "received_inputs": [],
                     "capture": {"stdout": "complete", "stderr": "complete"},
                     "artifacts": [],
                 },

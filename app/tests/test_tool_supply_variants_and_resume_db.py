@@ -73,6 +73,7 @@ from app.domain.workbench.registry_sources import (
     SourceDraft,
 )
 from app.domain.workbench.script_contract_generated import ScriptContainerMeter
+from app.domain.workbench.script_io import input_manifest
 from app.domain.workbench.source_licenses import BusinessCoverageReview
 from app.domain.workbench.tool_operations import ResourceBinding
 from app.domain.workbench.tool_registry import ToolRegistration
@@ -219,6 +220,7 @@ class SupplyScriptExecutor:
             "stdout": "ok",
             "stderr": "",
             "timed_out": False,
+            "received_inputs": input_manifest(body["inputs"]),
             "capture": {"stdout": "complete", "stderr": "complete"},
             "artifacts": [
                 {

@@ -2406,10 +2406,8 @@ class Capabilities:
         return asset, None
 
     async def _start_script(self, owner, call, intent, script_input):
-        from app.application.workbench.script_inputs import (
-            input_manifest,
-            resolve_inputs,
-        )
+        from app.application.workbench.script_inputs import resolve_inputs
+        from app.domain.workbench.script_io import input_manifest
 
         call_id = call["id"]
         await self._initial_send(owner, call, intent)

@@ -14,6 +14,7 @@ from test_workbench_routes import principal
 
 from app.application.workbench.source_tasks import drive_script
 from app.domain.workbench.errors import NotFound
+from app.domain.workbench.script_io import arguments_file, input_manifest
 from app.infrastructure.workbench.repository import WorkbenchRepository
 from app.interfaces.http.middleware import auth
 
@@ -57,6 +58,7 @@ async def test_concurrent_trial_recovery_and_owner_scope(db):
         )
         assert first.json() == duplicate.json()
         queued = first.json()
+        assert queued["received_inputs"] is None
         assert queued["state"] == "queued" and queued["comparison"] == "pending"
         assert (await web.post(PATH, json=change)).status_code == 409
         tid = queued["task_id"]
@@ -174,6 +176,9 @@ async def test_trial_reports_only_verified_outputs(db, expected, comparison):
         key = dict(accepted["source"], trial_id=accepted["trial_id"])
         result = (await web.get(PATH, params=key)).json()
         assert result["state"] == "succeeded" and result["comparison"] == comparison
+        assert result["received_inputs"] == input_manifest(
+            [arguments_file(sample["arguments"])]
+        )
         assert result["actual"] == {"receipt": "office"} and len(executor.calls) == 1
         async with db() as s:
             async with s.begin():
@@ -187,6 +192,42 @@ async def test_trial_reports_only_verified_outputs(db, expected, comparison):
         assert unclear["state"] == "unknown" and unclear["actual"] is None
         assert unclear["comparison"] == ("unavailable" if expected else "none")
         assert len(executor.calls) == 1
+
+
+@pytest.mark.parametrize("change", ["missing", "short", "substituted", "extra"])
+async def test_correct_business_output_cannot_replace_input_receipt(db, change):
+    _, req, service, executor = await setup(db, "script")
+    webapp = application(db, service)
+    async with AsyncClient(
+        transport=ASGITransport(webapp), base_url="http://testserver"
+    ) as web:
+        sample = dict(req.model_dump(mode="json"), expected={"receipt": "office"})
+        body = await review(web, sample)
+        accepted = (await web.post(PATH, json=body)).json()
+        tid = accepted["task_id"]
+        async with db() as s:
+            svc = service(WorkbenchRepository(s))
+            await drive_script(svc, tid)
+            [run] = executor.calls
+            result = executor.receipts[run]["result"]
+            evidence = result["received_inputs"]
+            if change == "missing":
+                del result["received_inputs"]
+            elif change == "short":
+                evidence[0]["bytes"] -= 1
+            elif change == "substituted":
+                evidence[0]["sha256"] = "0" * 64
+            else:
+                evidence.append(dict(evidence[0], name="more.json"))
+            await svc.reconcile_scripts()
+            await drive_script(svc, tid)
+        key = dict(accepted["source"], trial_id=accepted["trial_id"])
+        for _ in range(2):
+            row = (await web.get(PATH, params=key)).json()
+            assert row["state"] == "failed" and row["failure"] == "delivery"
+            assert row["received_inputs"] is None and row["actual"] is None
+            assert row["comparison"] == "unavailable" and row["amount"] == "0.040000"
+        assert executor.calls == [run]
 
 
 async def test_stop_stays_pending_until_original_meter_and_cannot_publish_late_result(

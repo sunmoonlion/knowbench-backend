@@ -116,7 +116,12 @@ async def _check_trial(
     receipt = await history(
         repo, owner, pin, trial_id=adoption.trial_id, workdraft=workdraft
     )
-    if not receipt or receipt.state != "succeeded" or receipt.comparison != "matched":
+    if (
+        not receipt
+        or receipt.state != "succeeded"
+        or receipt.comparison != "matched"
+        or not receipt.received_inputs
+    ):
         raise StaleStateVersion(
             "Check the trial against an independent expected result"
         )

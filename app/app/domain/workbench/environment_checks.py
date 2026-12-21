@@ -16,7 +16,11 @@ from app.domain.workbench.script_contract_generated import (
     ScriptExecution,
     ScriptResult,
 )
-from app.domain.workbench.script_io import arguments_file, script_outputs
+from app.domain.workbench.script_io import (
+    arguments_file,
+    program_input_receipt,
+    script_outputs,
+)
 
 OPERATIONS = "knowbench.operations"
 _PROBE = b"""import json
@@ -139,7 +143,9 @@ def failure(result: ScriptResult, image: ProgramImage, challenge: str):
     if not result.environment or result.environment.fingerprint != image.fingerprint():
         return "environment_mismatch"
     try:
-        values = script_outputs(result.model_dump())
+        evidence = result.model_dump()
+        program_input_receipt(evidence, {"challenge": challenge})
+        values = script_outputs(evidence)
     except ValueError:
         return "entry_failed"
     if (

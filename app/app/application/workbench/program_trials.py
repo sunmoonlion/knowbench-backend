@@ -16,8 +16,14 @@ from app.domain.workbench.errors import NotFound, StaleStateVersion, WorkbenchEr
 from app.domain.workbench.program_drafts import DraftTarget
 from app.domain.workbench.program_execution import program_outputs
 from app.domain.workbench.script_contract_generated import ScriptCapture
-from app.domain.workbench.script_io import ProgramFailure
-from app.domain.workbench.source_tasks import SourceTask, TrialReceipt, trial_target
+from app.domain.workbench.script_io import ProgramFailure, program_input_receipt
+from app.domain.workbench.source_tasks import (
+    SourceTask,
+    TrialFailure,
+    TrialReceipt,
+    TrialState,
+    trial_target,
+)
 from app.domain.workbench.states import TASK_TERMINAL, TaskState
 
 
@@ -37,8 +43,8 @@ async def evidence(repo, owner, task, attempt):
 
 @dataclass(frozen=True)
 class _Result:
-    state: str
-    failure: str | None = None
+    state: TrialState
+    failure: TrialFailure | None = None
     actual: dict | None = None
     exit_code: int | None = None
     capture: ScriptCapture | None = None
@@ -150,6 +156,14 @@ async def history(repo, owner, pin, *, trial_id=None, before=None, workdraft=Non
         await evidence(repo, owner, task, attempt) if attempt else (None, None)
     )
     result = await _outcome(repo, task, snap, attempt, record, call)
+    received = None
+    if call and call["status"] in ("succeeded", "failed"):
+        receipt = call["detail"].get("result")
+        if isinstance(receipt, dict) and "received_inputs" in receipt:
+            try:
+                received = program_input_receipt(receipt, snap.arguments)
+            except ValueError:
+                result = _Result("unknown", "unconfirmed")
     state, actual = result.state, result.actual
     expected = scope.expected
     if expected is None:
@@ -178,6 +192,7 @@ async def history(repo, owner, pin, *, trial_id=None, before=None, workdraft=Non
         payment=snap.quote["payment"],
         maximum=snap.quote["maximum"],
         failure=result.failure,
+        received_inputs=received,
         capture=result.capture,
         exit_code=result.exit_code,
         can_stop=not read_only

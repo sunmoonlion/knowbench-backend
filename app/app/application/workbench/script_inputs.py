@@ -153,15 +153,3 @@ async def resolve_inputs(repo, owner, call, source, *, recheck=False):
             }
         )
     return result
-
-
-def input_manifest(files):
-    """Permanent receipt for the exact files made ready; file contents stay transient."""
-    return [
-        {
-            "name": f["path"],
-            "bytes": len(base64.b64decode(f["data_base64"])),
-            "sha256": f["sha256"],
-        }
-        for f in files
-    ]

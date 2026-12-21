@@ -8,7 +8,13 @@ from typing import Literal
 from pydantic import StrictBool
 
 from app.domain.workbench.formal_method_execution_generated import bounded_json
-from app.domain.workbench.script_contract_generated import ScriptEvidence, ScriptResult
+from app.domain.workbench.script_contract_generated import (
+    CapturedOutput,
+    InputFile,
+    ReceivedInput,
+    ScriptEvidence,
+    ScriptResult,
+)
 
 
 def unique_output_object(pairs):
@@ -36,6 +42,26 @@ def arguments_file(arguments: dict) -> dict:
         "data_base64": base64.b64encode(raw).decode("ascii"),
         "sha256": hashlib.sha256(raw).hexdigest(),
     }
+
+
+def input_manifest(files: list[dict]) -> list[dict]:
+    """Metadata for an approved transfer. Do not retain any source bytes."""
+    return [
+        ReceivedInput.expected(InputFile.model_validate(f)).model_dump() for f in files
+    ]
+
+
+def program_input_receipt(receipt: dict, arguments: dict) -> list[ReceivedInput]:
+    """Compare the receiver's evidence with the approved bytes, never the returned business values."""
+    files = receipt.get("received_inputs")
+    if not isinstance(files, list) or len(files) != 1:
+        raise OutputError("delivery", "Unconfirmed program input files")
+    item = ReceivedInput.model_validate(files[0])
+    if [item.model_dump()] != input_manifest([arguments_file(arguments)]):
+        raise OutputError(
+            "delivery", "Input receipt differs from the approved arguments"
+        )
+    return [item]
 
 
 ProgramFailure = Literal[
@@ -74,7 +100,13 @@ def script_outputs(receipt: dict, *, stdout_delivery=False, archived=False) -> d
                 "incomplete", "Cannot verify the original stdout delivery"
             )
     else:
-        result = ScriptResult.model_validate(data)
+        # Historical output can still be read. A live result always needs the
+        # worker's own evidence of the files placed in its input directory.
+        result = (
+            CapturedOutput
+            if archived and "received_inputs" not in data
+            else ScriptResult
+        ).model_validate(data)
         if result.function_error == "entry":
             raise OutputError("entry", "Function or argument mapping unavailable")
         if result.function_error == "return":
@@ -85,7 +117,7 @@ def script_outputs(receipt: dict, *, stdout_delivery=False, archived=False) -> d
         raise OutputError("timeout", "Program exceeded its execution limit")
     if result.exit_code != 0:
         raise OutputError("exit", "Program did not exit successfully")
-    if stdout_delivery and isinstance(result, ScriptResult):
+    if stdout_delivery and isinstance(result, CapturedOutput):
         if result.capture.stdout == "invalid_encoding":
             raise OutputError("encoding", "Program stdout is not UTF-8")
         if result.capture.stdout != "complete":

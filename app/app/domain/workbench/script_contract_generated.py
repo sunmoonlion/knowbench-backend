@@ -206,7 +206,37 @@ class ResolvedScriptEnvironment(Strict):
         return self
 
 
+class ReceivedInput(Strict):
+    """Contents verified in the input directory before invoking user code."""
+
+    name: InputName
+    bytes: int = Field(ge=0, le=512 * 1024, strict=True)
+    sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+    @classmethod
+    def expected(cls, file: InputFile):
+        return cls(
+            name=file.path,
+            bytes=len(base64.b64decode(file.data_base64, validate=True)),
+            sha256=file.sha256,
+        )
+
+
+def inputs_fingerprint(files: list[ReceivedInput]) -> str:
+    if (
+        len(files) > 8
+        or len({item.name for item in files}) != len(files)
+        or sum(item.bytes for item in files) > MAX_INPUT_BYTES
+    ):
+        raise ValueError("Invalid execution input manifest")
+    ordered = [item.model_dump() for item in sorted(files, key=lambda item: item.name)]
+    return hashlib.sha256(
+        json.dumps(ordered, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
 class ScriptFrame(Strict):
+    inputs_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
     sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     size: int = Field(ge=1, le=MAX_FRAME_BYTES, strict=True)
     environment_fingerprint: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
@@ -330,6 +360,9 @@ def execution_frame(body: ScriptExecution) -> tuple[ScriptFrame, bytes]:
     omit = {"path", "args", "stdin"} if body.invocation else {"invocation"}
     raw = body.model_dump_json(exclude=omit).encode()
     return ScriptFrame(
+        inputs_fingerprint=inputs_fingerprint(
+            [ReceivedInput.expected(file) for file in body.inputs]
+        ),
         sha256=hashlib.sha256(raw).hexdigest(),
         size=len(raw),
         environment_fingerprint=body.environment.fingerprint()
@@ -361,7 +394,7 @@ class ScriptEvidence(Strict):
     environment: ResolvedScriptEnvironment | None = None
 
 
-class ScriptResult(ScriptEvidence):
+class CapturedOutput(ScriptEvidence):
     capture: ScriptCapture
     function_error: Literal["entry", "return"] | None = None
 
@@ -369,6 +402,15 @@ class ScriptResult(ScriptEvidence):
     def check_function(self):
         if self.function_error and (self.artifacts or not self.invocation_fingerprint):
             raise ValueError("A failed function cannot deliver artifacts")
+        return self
+
+
+class ScriptResult(CapturedOutput):
+    received_inputs: list[ReceivedInput] = Field(max_length=8)
+
+    @model_validator(mode="after")
+    def check_inputs(self):
+        inputs_fingerprint(self.received_inputs)
         return self
 
 

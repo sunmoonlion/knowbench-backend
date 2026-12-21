@@ -44,6 +44,7 @@ from app.domain.workbench.formal_method_execution_generated import (
 from app.domain.workbench.mcp_refresh import RefreshRequest
 from app.domain.workbench.resource_permissions import ResourceDecision
 from app.domain.workbench.script_contract_generated import ScriptContainerMeter
+from app.domain.workbench.script_io import input_manifest
 from app.domain.workbench.script_pricing import ScriptTariff, rated_usage
 from app.infrastructure.workbench.repository import WorkbenchRepository
 from app.infrastructure.workbench.skill_executor import SkillExecutor
@@ -134,6 +135,7 @@ class Executor:
                 "stdout": "diagnostic",
                 "stderr": "",
                 "timed_out": False,
+                "received_inputs": input_manifest(body["inputs"]),
                 "capture": {"stdout": "complete", "stderr": "complete"},
                 "environment": environment,
                 "artifacts": [
