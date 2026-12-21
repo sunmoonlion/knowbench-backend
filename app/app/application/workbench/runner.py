@@ -208,6 +208,21 @@ def _start_receipt(result: object, thread_id: str) -> dict[str, Any] | None:
     return turn
 
 
+def _unsent_turn(
+    message: str = "模型连接或沙箱已变化，未启动模型。请重新核对本次选择。",
+) -> TurnResult:
+    return TurnResult(
+        turn_id=None,
+        final_text=None,
+        tokens={},
+        cost=Decimal("0"),
+        error=message,
+        platform_failure=True,
+        not_started=True,
+        usage_known=True,
+    )
+
+
 @dataclass(frozen=True)
 class TurnPlan:
     """这一轮怎么发：四样设置，以及这一轮属于哪种情形。"""
@@ -220,13 +235,20 @@ class TurnPlan:
     facts: str | None = None
     duty: str | None = None
 
-    async def assigned(self, assignment: Assignment, stores, session) -> TurnPlan:
+    async def assigned(
+        self, assignment: Assignment, stores, session, *, probe_task=None, linked=None
+    ) -> TurnPlan:
         role = assignment.require_role()
         route = assignment.planned_model
         if not self.mode or not route:
             raise RoleUnavailable()
         async with stores() as repo:
-            await require_turn_route(repo, session, assignment)
+            if probe_task is None:
+                await require_turn_route(repo, session, assignment)
+            else:
+                from app.application.workbench.trial_models import require_probe_route
+
+                await require_probe_route(repo, probe_task, session, assignment, linked)
         return replace(
             self,
             settings={**self.settings, "model": route.model},
@@ -458,7 +480,7 @@ class SandboxLink:
         self.live_threads.add(thread_id)
         self.search_scopes[thread_id] = scope
 
-    async def configure_formal_probe(self, thread_id: str) -> None:
+    async def configure_formal_probe(self, thread_id: str, *, model: str) -> None:
         from app.application.workbench.runtime_tools import (
             thread_inventory,
             verify_probe_inventory,
@@ -517,12 +539,16 @@ class SandboxLink:
         if (detached or {}).get("status") not in ("unsubscribed", "notLoaded"):
             raise RuntimeError("Candidate thread could not be released")
         resumed = await client.request(
-            "thread/resume", {"threadId": thread_id, "config": config}, timeout=60
+            "thread/resume",
+            {"threadId": thread_id, "config": config, "model": model},
+            timeout=60,
         )
         if not thread_agrees(resumed, thread_id):
             raise RuntimeError("Candidate configuration resumed another thread")
-        if not thread_route_agrees(resumed, provider=self.provider):
-            raise RoleUnavailable()
+        if not thread_route_agrees(
+            resumed, provider=self.provider, initial_model=model
+        ):
+            raise RouteWithheld()
         self.remember_model(thread_id, resumed)
         self.live_threads.add(thread_id)
         inventory = await thread_inventory(client, thread_id)
@@ -1234,6 +1260,7 @@ class SandboxLink:
                         sandboxPolicy={"type": "readOnly", "networkAccess": False},
                         approvalPolicy="never",
                     )
+        assignment = None
         try:
             if task:
                 if not active or not (active.get("refs") or {}).get("agent_dispatch"):
@@ -1241,7 +1268,13 @@ class SandboxLink:
                 assignment = Assignment.model_validate(active["refs"]["agent_dispatch"])
                 if assignment.human_role != "not_required":
                     raise RoleUnavailable()
-                plan = await plan.assigned(assignment, self.runner.stores, session)
+                plan = await plan.assigned(
+                    assignment,
+                    self.runner.stores,
+                    session,
+                    probe_task=task if probe else None,
+                    linked=self.sandbox,
+                )
             await self.announce(thread_id, plan)
             # A data-backed expert reads its confirmed inputs through the declared
             # MCP tools. Native web search cannot supply their pinned fact refs;
@@ -1255,7 +1288,9 @@ class SandboxLink:
                 )
                 prepared_scope = self.capability_scopes.get(thread_id)
             if probe:
-                await self.configure_formal_probe(thread_id)
+                await self.configure_formal_probe(
+                    thread_id, model=plan.settings["model"]
+                )
             else:
                 await self.configure_search_scope(
                     thread_id,
@@ -1265,32 +1300,18 @@ class SandboxLink:
                     or supplied_directory,
                     supplied_directory=supplied_directory,
                 )
+        except RouteWithheld:
+            return _unsent_turn()
         except Exception:
             log.warning("stage tool configuration failed thread=%s", thread_id)
-            return TurnResult(
-                turn_id=None,
-                final_text=None,
-                tokens={},
-                cost=Decimal("0"),
-                error="本阶段工具配置未生效，已停止，尚未调用模型；请修复运行环境后重试。",
-                platform_failure=True,
-                not_started=True,
-                usage_known=True,
+            return _unsent_turn(
+                "本阶段工具配置未生效，尚未调用模型。请修复运行环境后重试。"
             )
         tool_error = await unavailable_data_tools(client, thread_id, required_data)
         if not task and not tool_error:
             tool_error = "缺少当前任务及 AI 派工，未启动模型。"
         if tool_error:
-            return TurnResult(
-                turn_id=None,
-                final_text=None,
-                tokens={},
-                cost=Decimal("0"),
-                error=tool_error,
-                platform_failure=True,
-                not_started=True,
-                usage_known=True,
-            )
+            return _unsent_turn(tool_error)
         waiter: dict[str, Any] = {
             "thread_id": thread_id,
             "future": asyncio.get_running_loop().create_future(),
@@ -1373,9 +1394,18 @@ class SandboxLink:
                 admit_turn,
             )
 
-            async with self.runner.stores() as repo:
-                if not await admit_turn(repo, expected_attempt, thread_id):
-                    raise ScheduleChanged()
+            try:
+                async with self.runner.stores() as repo:
+                    if not await admit_turn(
+                        repo,
+                        expected_attempt,
+                        thread_id,
+                        assignment=assignment,
+                        linked=self.sandbox,
+                    ):
+                        raise ScheduleChanged()
+            except RouteWithheld:
+                return _unsent_turn()
         # Register on the reply frame itself: the same socket can already have
         # queued the final text, usage and completion while the caller is asleep.
         try:
@@ -4612,13 +4642,21 @@ class Runner:
             from app.domain.workbench.formal_execution import is_formal_model
 
             probe = bool(task and is_formal_model(task))
+        initial_model = link.initial_model
+        if probe:
+            from app.application.workbench.trial_models import probe_approval
+
+            approved = probe_approval(task, session).roles["executor"]
+            if approved.provider != link.provider:
+                raise RouteWithheld()
+            initial_model = approved.model
         if lookup or probe:
             params = thread_settings(
                 "chat",
                 directory=None,
                 environment_key=None,
                 approval="never",
-                model=link.initial_model,
+                model=initial_model,
             )
         else:
             params = thread_settings(
@@ -4628,10 +4666,9 @@ class Runner:
                 if session.get("project_root")
                 else None,
                 approval=session.get("native_approval"),
-                model=link.initial_model,
+                model=initial_model,
             )
         params.update(
-            model=link.initial_model,
             modelProvider=link.provider,
             allowProviderModelFallback=False,
         )
@@ -4651,7 +4688,7 @@ class Runner:
         ):
             raise RuntimeError("thread/start returned no thread id")
         if not thread_route_agrees(
-            result, provider=link.provider, initial_model=link.initial_model
+            result, provider=link.provider, initial_model=initial_model
         ):
             raise RoleUnavailable()
         sid = link.bind_session(session)

@@ -3,7 +3,11 @@
 from decimal import ROUND_DOWN, Decimal
 
 from app.application.workbench.instruction_models import resolve_models, retain_rates
-from app.application.workbench.turn_models import turn_models
+from app.application.workbench.turn_models import (
+    RouteWithheld,
+    require_turn_route,
+    turn_models,
+)
 from app.domain.workbench.ai_roles import EXECUTOR, REVIEWER
 from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.formal_method_compiler_generated import FrozenMethod
@@ -73,6 +77,53 @@ def probe_option(item):
     )
 
 
+def _probe_policy(sandbox, option):
+    return fingerprint(
+        [
+            str(sandbox["id"]),
+            str(sandbox.get("provision_revision")),
+            sandbox.get("app_server_url"),
+            sandbox.get("codex_version"),
+            option,
+        ]
+    )
+
+
+def probe_approval(task, session):
+    """Use the same approved model for the dedicated thread and its only turn."""
+    from app.domain.workbench.formal_execution import snapshot_for_task
+
+    snapshot = snapshot_for_task(task)
+    models = snapshot.models
+    if (
+        not snapshot.uses_probe
+        or not models
+        or set(models.roles) != {EXECUTOR.id}
+        or str(models.sandbox_id) != str(session["sandbox_id"])
+        or models.roles["executor"].role_version != EXECUTOR.version
+    ):
+        raise RouteWithheld()
+    return models
+
+
+async def require_probe_route(repo, task, session, assignment, linked):
+    """Verify the original approval against the channel that would receive the input."""
+    models = probe_approval(task, session)
+    role = models.roles["executor"]
+    sandbox, current = await require_turn_route(
+        repo, session, assignment, linked=linked
+    )
+    if (
+        assignment.ai_role != EXECUTOR.id
+        or assignment.model_basis != models.basis.removeprefix("sha256:")
+        or assignment.role_version != role.role_version
+        or assignment.model_source != role.source
+        or sandbox["status"] == "deleted"
+        or role.policy != _probe_policy(sandbox, current)
+    ):
+        raise RouteWithheld()
+
+
 async def probe_models(repo, owner, sandbox, choices):
     available = await turn_models(
         repo, owner, sandbox, kind="formal_probe", role=EXECUTOR
@@ -99,11 +150,7 @@ async def probe_models(repo, owner, sandbox, choices):
         source="task" if selected else source,
         issue=None if current else "unavailable",
     )
-    return [row], {
-        EXECUTOR.id: fingerprint(
-            [str(sandbox["id"]), str(sandbox.get("provision_revision")), current]
-        )
-    }
+    return [row], {EXECUTOR.id: _probe_policy(sandbox, current)}
 
 
 def unapproved(request):
@@ -257,24 +304,16 @@ def check_route(approval, role, quote):
 async def probe_assignment(repo, task, assignment):
     """Pin only the model from this accepted run. Dispatch rechecks the mount."""
     from app.domain.workbench.ai_roles import DEFAULT_MODEL, RoleUnavailable
-    from app.domain.workbench.formal_execution import snapshot_for_task
     from app.domain.workbench.review_routes import ModelConnection
 
-    snapshot = snapshot_for_task(task)
-    models = snapshot.models
-    if (
-        not snapshot.uses_probe
-        or not models
-        or set(models.roles) != {EXECUTOR.id}
-        or assignment.ai_role != EXECUTOR.id
-    ):
-        raise RoleUnavailable()
-    role = models.roles["executor"]
-    if role.role_version != assignment.role_version:
-        raise RoleUnavailable()
     owner = str(task["owner_actor_id"])
     session = await repo.get_session(str(task["session_id"]), owner_actor_id=owner)
-    if str(models.sandbox_id) != str(session["sandbox_id"]):
+    models = probe_approval(task, session)
+    role = models.roles["executor"]
+    if (
+        assignment.ai_role != EXECUTOR.id
+        or role.role_version != assignment.role_version
+    ):
         raise RoleUnavailable()
     sandbox = await repo.get_sandbox(str(models.sandbox_id), owner_actor_id=owner)
     connection = None

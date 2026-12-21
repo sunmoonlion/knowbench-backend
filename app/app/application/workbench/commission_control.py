@@ -47,9 +47,12 @@ def dispatch_attempts(attempts):
     return [a for a in attempts if a.get("failure_code") != UNSENT_TURN]
 
 
-async def admit_turn(repo, expected: tuple[str, str], thread: str):
+async def admit_turn(
+    repo, expected: tuple[str, str], thread: str, *, assignment, linked
+):
     """Last durable decision before turn/start. Never retry an admitted attempt."""
     from app.application.workbench.ledger import Ledger
+    from app.domain.workbench.formal_execution import is_formal_model
     from app.domain.workbench.states import AttemptState, TaskState
 
     task_id, aid = expected
@@ -82,6 +85,18 @@ async def admit_turn(repo, expected: tuple[str, str], thread: str):
                 task_id, TaskState.QUEUED, reason={"code": UNSENT_TURN}
             )
             return False
+        if is_formal_model(task) or "formal_model_probe" in refs:
+            from app.application.workbench.trial_models import require_probe_route
+            from app.application.workbench.turn_models import RouteWithheld
+
+            if (
+                not assignment
+                or refs.get("agent_dispatch") != assignment.record()
+                or "formal_model_probe" not in refs
+                or not is_formal_model(task)
+            ):
+                raise RouteWithheld()
+            await require_probe_route(repo, task, session, assignment, linked)
         await repo.update_attempt(
             aid, refs={**refs, "native_dispatch_revision": task["control_revision"]}
         )

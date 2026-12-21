@@ -1,11 +1,15 @@
 """One real model protocol turn → gateway → owner approval → shared adapter."""
 
 import asyncio
+import json
 from decimal import Decimal
+from typing import Literal
 
 import pytest
 from formal_model_support import ModelServer, pending_model_call, setup
 from httpx import ASGITransport, AsyncClient
+from pricing_fixture import SAMPLE_PRICES, SAMPLE_RATE
+from sqlalchemy import text
 from test_capabilities_db import OWNER, approval
 from test_workbench_ledger_db import db as db  # noqa: F401
 from test_workbench_task_runtime_db import close
@@ -17,7 +21,13 @@ from app.domain.workbench.capability_contract import Call
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
 
-async def drive_to_approval(db, fake, *, decision="accept", before_wait=None):
+async def drive_to_approval(
+    db,
+    fake,
+    *,
+    decision: Literal["accept", "decline"] | None = "accept",
+    before_wait=None,
+):
     request, remote, factory, conductor, runner = await setup(db, fake)
     await conductor.advance(str(request.run_id))
     await runner.run_once()
@@ -85,6 +95,137 @@ async def test_model_probe_uses_real_ws_http_approval_and_one_billed_turn(db, de
         assert result["status"] == ("passed" if decision == "accept" else "failed"), (
             result
         )
+    finally:
+        if runner:
+            await close(runner)
+        await fake.close()
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+async def test_second_model_is_pinned_on_start_resume_and_use(
+    db, monkeypatch, fallback
+):
+    selected = "trial-alternate"
+    monkeypatch.setitem(SAMPLE_PRICES.models, ("kimi", selected), SAMPLE_RATE)
+    routes = []
+
+    class TwoModels(ModelServer):
+        async def _handle(self, ws, msg):
+            method = msg["method"]
+            if method in ("thread/start", "thread/resume", "turn/start"):
+                params = msg["params"]
+                routes.append((method, params.get("model")))
+                if method != "turn/start":
+                    tid = params.get("threadId", "thread-alternate")
+                    if method == "thread/resume":
+                        self.thread_configs[tid] = params["config"]
+                    model = (
+                        "kimi-k3"
+                        if fallback and method == "thread/resume"
+                        else params["model"]
+                    )
+                    result = dict(
+                        thread=dict(id=tid, modelProvider="kimi"),
+                        modelProvider="kimi",
+                        model=model,
+                    )
+                    await ws.send(json.dumps(dict(id=msg["id"], result=result)))
+                    return
+            await super()._handle(ws, msg)
+
+    fake, runner = TwoModels(), None
+    await fake.start()
+    try:
+        request, remote, factory, conductor, runner = await setup(
+            db, fake, model=selected
+        )
+        await conductor.advance(str(request.run_id))
+        await runner.run_once()
+        if not fallback:
+            _, call = await pending_model_call(db, request)
+            assert call, (routes, fake.failures)
+            async with db() as session:
+                await factory(WorkbenchRepository(session)).decide(
+                    OWNER, call["id"], approval(call)
+                )
+        await runner.wait_drivers(timeout=30)
+        for _ in range(3):
+            await conductor.advance(str(request.run_id))
+        async with db() as session:
+            repo = WorkbenchRepository(session)
+            result = await FormalExecutions(repo, factory(repo)).status(
+                "author", str(request.run_id), caller="knowlab"
+            )
+        assert not fake.failures
+        assert result["models"]["roles"]["executor"]["model"] == selected
+        assert result["status"] == ("failed" if fallback else "passed")
+        assert len(remote.calls) == len(fake.turn_inputs) == int(not fallback)
+        expected = [("thread/start", selected), ("thread/resume", selected)]
+        if not fallback:
+            expected.append(("turn/start", selected))
+        assert routes == expected
+    finally:
+        if runner:
+            await close(runner)
+        await fake.close()
+
+
+@pytest.mark.parametrize("when", ["accepted", "configured"])
+async def test_rebuilt_probe_sandbox_never_receives_the_approved_input(db, when):
+    revisions = []
+    starts = []
+
+    async def replace_sandbox():
+        async with db.begin() as session:
+            revision = await session.scalar(
+                text("""
+                    UPDATE workbench_sandboxes SET provision_revision=gen_random_uuid()
+                    WHERE owner_actor_id=:owner RETURNING provision_revision
+                """),
+                {"owner": OWNER},
+            )
+            assert revision
+            revisions.append(revision)
+
+    class RebuiltServer(ModelServer):
+        async def _handle(self, ws, msg):
+            if msg["method"] == "turn/start":
+                starts.append(msg["id"])
+                raise AssertionError("The approved sandbox has changed")
+            if (
+                msg["method"] == "mcpServerStatus/list"
+                and when == "configured"
+                and not revisions
+            ):
+                await replace_sandbox()
+            await super()._handle(ws, msg)
+
+    fake, runner = RebuiltServer(), None
+    await fake.start()
+    try:
+        request, remote, factory, conductor, runner = await setup(db, fake)
+        if when == "accepted":
+            await replace_sandbox()
+        await conductor.advance(str(request.run_id))
+        await runner.run_once()
+        await runner.wait_drivers(timeout=30)
+        assert len(revisions) == 1
+        assert not starts and not remote.calls and not fake.failures
+        async with db() as session:
+            repo = WorkbenchRepository(session)
+            [row] = await repo.list_test_cases(str(request.run_id))
+            task_id = str(row["task_id"])
+            task = await repo.get_task(task_id)
+            [attempt] = await repo.list_attempts(task_id)
+            assert task["state"] == "FAILED"
+            assert not attempt["turn_ids"]
+            assert "native_dispatch_revision" not in attempt["refs"]
+            probe = attempt["refs"]["formal_model_probe"]
+            assert probe["not_started"] and probe["usage_known"]
+            assert Decimal(task["budget"]["used"]) == 0
+            assert Decimal(task["budget"]["reserved"]) == 0
+        await FormalModelExecution(runner.stores, None, factory).drive(task_id)
+        assert not starts and not remote.calls
     finally:
         if runner:
             await close(runner)

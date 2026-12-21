@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from httpx import ASGITransport, AsyncClient
 from method_access_support import ACCESS
+from model_connection_fixture import register_model
 from pricing_fixture import SAMPLE_PRICES
 from sqlalchemy import text
 from test_capabilities_db import CIPHER
@@ -234,7 +235,7 @@ class ModelServer(ScriptedAppServer):
             await super().handle(ws, msg)
 
 
-async def setup(db, fake):
+async def setup(db, fake, *, model=None):
     admission, asset = await admission_setup(db, licensed=True)
     env, sandbox, _ = await seed(db)
     doc = admission.model_dump(mode="json", by_alias=True)
@@ -311,11 +312,30 @@ async def setup(db, fake):
             runtime_url="http://testserver/api/mcp/capabilities",
         )
 
-    conductor, runner = await model_runner(db, fake, request, factory, sandbox)
+    choices = {}
+    if model:
+        async with db.begin() as session:
+            account = await register_model(
+                WorkbenchRepository(session),
+                owner_actor_id=OWNER,
+                provider="kimi",
+                model_names=[MODEL, model],
+                sandbox_id=sandbox,
+            )
+            await session.execute(
+                text(
+                    "UPDATE workbench_sandboxes SET model_credential_id=:account WHERE id=:id"
+                ),
+                {"account": account["id"], "id": sandbox},
+            )
+            choices["executor"] = {"credential_id": account["id"], "model": model}
+    conductor, runner = await model_runner(
+        db, fake, request, factory, sandbox, choices=choices
+    )
     return request, remote, factory, conductor, runner
 
 
-async def model_runner(db, fake, request, factory, sandbox):
+async def model_runner(db, fake, request, factory, sandbox, *, choices=None):
     async with db() as session:
         repo = WorkbenchRepository(session)
         async with repo.transaction():
@@ -328,7 +348,7 @@ async def model_runner(db, fake, request, factory, sandbox):
         from trial_model_fixture import approve_models
 
         service = FormalExecutions(repo, factory(repo))
-        request = await approve_models(service, request)
+        request = await approve_models(service, request, choices)
         await service.accept(request, caller="knowlab")
     runner = build_runner(
         db,

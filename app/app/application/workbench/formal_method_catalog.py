@@ -39,6 +39,7 @@ from app.domain.workbench.formal_method_generated import MethodRef, Orchestratio
 from app.domain.workbench.formal_model import (
     PROBE_SERVER,
     PROBE_TOOL,
+    approved_probe_model,
     verified_probe_profile,
 )
 from app.domain.workbench.formal_slot_schema import slot_object_schema
@@ -415,7 +416,7 @@ def _verify_model_case(request, snapshot, item, result, identities):
         )
         identities.add(("ledger", entry["id"]))
     _require(
-        len(models) == 1
+        approved_probe_model(request, snapshot, models)
         and total == _money(proof["cost"]) == _money(proof["budget_consumed"]["amount"])
         and tokens
         == _token_totals(proof["tokens"])

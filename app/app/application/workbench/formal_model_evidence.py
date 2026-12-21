@@ -15,6 +15,7 @@ from app.domain.workbench.formal_model import (
     PROBE_PASSIVE_ITEMS,
     PROBE_SERVER,
     PROBE_TOOL,
+    approved_probe_model,
     probe_event,
     probe_reply,
     validate_model_call,
@@ -408,7 +409,8 @@ async def collect_model_provenance(
             "model_probe_usage_mismatch",
         )
         require(
-            bool(model_records)
+            approved_probe_model(request, snapshot, models)
+            and bool(model_records)
             and all(e["payload"].get("model") in models for e in model_records),
             "model_identity_unproved",
         )

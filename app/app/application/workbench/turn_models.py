@@ -96,6 +96,27 @@ def usable_on_sandbox(row, sandbox):
     )
 
 
+def _option(row, name):
+    if row is None:
+        return dict(
+            **DEFAULT_MODEL.model_dump(),
+            credential_id=None,
+            connection_id=None,
+            revision=None,
+            connection_name=None,
+            destination=None,
+        )
+    return dict(
+        credential_id=str(row["id"]),
+        provider=row["provider"],
+        model=name,
+        connection_id=str(row["connection_id"]),
+        revision=row["revision"],
+        connection_name=row["connection_name"] or row["provider"],
+        destination=row["base_url"],
+    )
+
+
 async def turn_models(
     repo, owner, sandbox, *, kind, project_id=None, session=None, role=INTERACTOR
 ) -> TurnModels:
@@ -109,18 +130,11 @@ async def turn_models(
             if not usable_on_sandbox(row, sandbox):
                 continue
             for name in row["model_names"]:
-                pin = dict(
-                    credential_id=str(account), provider=row["provider"], model=name
-                )
-                option = dict(
-                    **pin,
-                    connection_id=str(row["connection_id"]),
-                    revision=row["revision"],
-                    connection_name=row["connection_name"] or row["provider"],
-                    destination=row["base_url"],
-                )
+                option = _option(row, name)
                 options.append(option)
-                if preference == pin or (
+                if preference == {
+                    k: option[k] for k in ("credential_id", "provider", "model")
+                } or (
                     not preference
                     and name == DEFAULT_MODEL.model
                     and row["provider"] == DEFAULT_MODEL.provider
@@ -128,14 +142,7 @@ async def turn_models(
                     inherited = option
     elif not sandbox.get("provisioned") and not preference:
         # An operator registration without an account can only use the platform default.
-        inherited = dict(
-            **DEFAULT_MODEL.model_dump(),
-            credential_id=None,
-            connection_id=None,
-            revision=None,
-            connection_name=None,
-            destination=None,
-        )
+        inherited = _option(None, DEFAULT_MODEL.model)
     scope = [
         owner,
         role.id,
@@ -206,19 +213,20 @@ async def require_turn_route(repo, session, assignment, *, linked=None):
     if not mounted:
         if sandbox.get("provisioned"):
             raise RouteWithheld()
-        return
+        return sandbox, _option(None, route.model)
     if linked is not None and not await repo.lock_active_credential(
         owner, str(mounted)
     ):
         raise RouteWithheld()
-    if not any(
-        usable_on_sandbox(c, sandbox)
-        and c["provider"] == route.provider
-        and route.model in c["model_names"]
-        and (
-            assignment.credential_revision is None
-            or c["revision"] == assignment.credential_revision
-        )
-        for c in await repo.list_credentials(owner)
-    ):
-        raise RouteWithheld()
+    for c in await repo.list_credentials(owner):
+        if (
+            usable_on_sandbox(c, sandbox)
+            and c["provider"] == route.provider
+            and route.model in c["model_names"]
+            and (
+                assignment.credential_revision is None
+                or c["revision"] == assignment.credential_revision
+            )
+        ):
+            return sandbox, _option(c, route.model)
+    raise RouteWithheld()

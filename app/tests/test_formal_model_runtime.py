@@ -2,12 +2,11 @@
 
 from contextlib import asynccontextmanager
 from decimal import Decimal
-from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from app.application.workbench.runner import SandboxLink
+from app.application.workbench.runner import Runner, SandboxLink
 from app.application.workbench.runtime_tools import verify_probe_inventory
 from app.domain.workbench.formal_model import PROBE_SERVER, PROBE_TOOL, FormalProbeGuard
 
@@ -99,7 +98,7 @@ async def test_probe_never_turns_native_questions_into_operation_approval(method
         yield repo
 
     link = SandboxLink(
-        SimpleNamespace(stores=stores), {"id": "sandbox", "owner_actor_id": "owner"}
+        Mock(spec=Runner, stores=stores), {"id": "sandbox", "owner_actor_id": "owner"}
     )
     link.client = AsyncMock()
     guard = FormalProbeGuard(Decimal("1"))
@@ -162,5 +161,5 @@ async def test_probe_requires_exact_handshake_version_before_configuration(versi
     client.server_info = version or {}
     link.ensure_connected = AsyncMock(return_value=client)
     with pytest.raises(RuntimeError, match="version"):
-        await link.configure_formal_probe("thread")
+        await link.configure_formal_probe("thread", model="unit-model")
     client.request.assert_not_awaited()

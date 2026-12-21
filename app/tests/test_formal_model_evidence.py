@@ -79,6 +79,27 @@ def facts():
                 "timeout_seconds": 60,
                 "max_wait_seconds": 60,
                 "model_probe": {"max_turns": 1, "max_method_calls": 1},
+                "models": {
+                    "basis": "sha256:" + "a" * 64,
+                    "sandbox_id": str(uuid4()),
+                    "roles": {
+                        "executor": {
+                            "provider": "fixture",
+                            "model": "unit-model",
+                            "role_version": "1",
+                            "source": "task",
+                            "policy": "sha256:" + "b" * 64,
+                            "credential_id": str(uuid4()),
+                            "connection_name": "fixture",
+                            "revision": 1,
+                            "destination": "https://fixture.example.test/v1",
+                            "currency": "CNY",
+                            "maximum": None,
+                            "price_as_of": None,
+                            "family": None,
+                        }
+                    },
+                },
             },
         }
     )
@@ -96,6 +117,7 @@ def facts():
         caller="model",
         model_prompt=case.input.model_prompt,
         model_probe=request.execution.model_probe,
+        models=request.execution.models,
     )
     task = {
         "id": str(uuid4()),
@@ -440,6 +462,7 @@ async def test_completed_provenance_reconciles_events_budget_and_isolation_witho
         "unknown_item",
         "raw_usage",
         "model_identity",
+        "unapproved_model",
     ],
 )
 async def test_missing_or_changed_model_facts_never_qualify(mutation):
@@ -523,6 +546,9 @@ async def test_missing_or_changed_model_facts_never_qualify(mutation):
         w.events[3]["payload"]["tokenUsage"]["last"]["inputTokens"] = 11
     elif mutation == "model_identity":
         w.events[-1]["payload"]["model"] = "another-model"
+    elif mutation == "unapproved_model":
+        w.events[-1]["payload"]["model"] = "another-model"
+        w.events[3]["payload"]["cost"]["model"] = "another-model"
     else:
         event = deepcopy(w.events[1])
         event["payload"]["item"] = {

@@ -455,11 +455,13 @@ async def test_resuming_the_native_thread_never_resumes_the_commission(db, monke
     admitted = commission_control.admit_turn
     checked = []
 
-    async def pause_before_send(repo, expected, thread):
+    async def pause_before_send(repo, expected, thread, *, assignment, linked):
         if not checked:
             await apply(db, tid, await request(db, tid, "pause"))
-        checked.append((expected, thread))
-        return await admitted(repo, expected, thread)
+        checked.append((expected, thread, assignment, linked))
+        return await admitted(
+            repo, expected, thread, assignment=assignment, linked=linked
+        )
 
     monkeypatch.setattr(commission_control, "admit_turn", pause_before_send)
     try:
@@ -477,8 +479,9 @@ async def test_resuming_the_native_thread_never_resumes_the_commission(db, monke
                 )
         await _pump(runner)
         await runner.wait_drivers(timeout=5)
-        ((expected, thread),) = checked
+        ((expected, thread, _, _),) = checked
         link = runner.links[sb]
+        assert link.client is not None
         await link.client.close()
         fake.restart()
         await link.ensure_connected()
@@ -514,10 +517,13 @@ async def test_resuming_the_native_thread_never_resumes_the_commission(db, monke
         assert len(checked) == 2 and not fake.approval_decisions
         async with db() as s:
             repo = WorkbenchRepository(s)
-            dispatched = await repo.get_attempt(checked[1][0][1])
+            expected, thread, assignment, linked = checked[1]
+            dispatched = await repo.get_attempt(expected[1])
             assert dispatched["refs"]["native_dispatch_revision"] == 2
             with pytest.raises(StaleStateVersion):
-                await admitted(repo, *checked[1])
+                await admitted(
+                    repo, expected, thread, assignment=assignment, linked=linked
+                )
             await Ledger(repo).request_cancel(
                 tid, control="runtime", owner_actor_id=OWNER
             )

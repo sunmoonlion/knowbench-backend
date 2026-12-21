@@ -24,6 +24,17 @@ _PREVIOUS_PROBE_CONFIG = {
 PROBE_CONFIG = {**_PREVIOUS_PROBE_CONFIG, "features.view_image": False}
 
 
+def approved_probe_model(request, snapshot, observed: set[str]) -> bool:
+    """Only the trial's approved executor may account for this turn."""
+    approval = snapshot.models
+    return (
+        approval is not None
+        and approval == request.execution.models
+        and set(approval.roles) == {"executor"}
+        and observed == {approval.roles["executor"].model}
+    )
+
+
 def verified_probe_profile(evidence: dict) -> bool:
     # Frozen methods carry the exact profile observed when their test ran.
     version = evidence.get("codex_version")
