@@ -87,6 +87,10 @@ def _item(row, reviewed: SkillOperations, enabled, locale):
         account=account,
         revision=row["revision"],
         version=version,
+        version_count=detail.get("version_count") if kind == "program" else None,
+        recommended_version=detail.get("recommended_version")
+        if kind == "program"
+        else None,
         status=status,
         has_update=bool(row.get("has_update")),
         attention=bool(row.get("has_update"))

@@ -170,13 +170,16 @@ class SceneRegistry:
                         ):
                             captions[len(candidates)] = caption.wording.model_dump()
                     candidates.append(src)
-            for row in await self.repo.direct_registrations(owner):
-                revision = RegisteredSource.model_validate(row)
+            for row in await self.repo.program_options(owner):
+                revision = RegisteredSource.model_validate(
+                    {key: row[key] for key in RegisteredSource.model_fields}
+                )
                 source = self.direct_source(revision)
                 if revision.program_contract:
                     captions[len(candidates)] = {
                         "title": revision.name[:100],
                         "purpose": revision.program_contract.purpose[:280],
+                        "recommended": row["recommended"],
                         "category": "",
                     }
                 candidates.append(source)

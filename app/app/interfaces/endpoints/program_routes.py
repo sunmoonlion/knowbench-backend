@@ -12,6 +12,7 @@ from app.application.workbench import (
     program_drafts,
     program_environment_requests,
     program_inbox,
+    program_recommendations,
     program_trials,
     source_tasks,
 )
@@ -34,6 +35,8 @@ from app.domain.workbench.program_controls import (
     ProgramListing,
     ProgramReceipt,
     ProgramTarget,
+    Recommendation,
+    RecommendationReceipt,
 )
 from app.domain.workbench.program_drafts import (
     CandidateReview,
@@ -131,6 +134,39 @@ async def program_versions(
     response.headers["Cache-Control"] = "private, no-store"
     try:
         return await svc.repo.program_versions(_actor(user), source_id, revision)
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+_RECOMMENDATIONS = "/workbench/method-skill-center/program-recommendations"
+
+
+@router.post(_RECOMMENDATIONS, response_model=RecommendationReceipt)
+async def recommend_program(
+    body: Recommendation,
+    response: Response,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    """The shared center records a maintainer's choice for new selections."""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await program_recommendations.change(svc.repo, _actor(user), body)
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
+@router.get(_RECOMMENDATIONS + "/{operation}", response_model=RecommendationReceipt)
+async def program_recommendation_receipt(
+    operation: UUID,
+    response: Response,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    """The center recovers the owner's exact decision after a lost response."""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await program_recommendations.receipt(svc.repo, _actor(user), operation)
     except WorkbenchError as exc:
         raise _http(exc) from exc
 

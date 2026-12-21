@@ -779,6 +779,28 @@
         "title": "ScriptCapture",
         "type": "object"
       },
+      "TrialEnvironment": {
+        "additionalProperties": false,
+        "description": "Return the observed interpreter and verified identity, never the image or packages.",
+        "properties": {
+          "version": {
+            "pattern": "^3\\.(?:1[0-9]|[0-9])\\.(?:0|[1-9][0-9]*)$",
+            "title": "Version",
+            "type": "string"
+          },
+          "fingerprint": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Fingerprint",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "fingerprint"
+        ],
+        "title": "TrialEnvironment",
+        "type": "object"
+      },
       "TrialOriginal": {
         "additionalProperties": false,
         "properties": {
@@ -921,9 +943,20 @@
         "title": "Entry",
         "type": "string"
       },
-      "environment": {
-        "title": "Environment",
+      "requested_python": {
+        "pattern": "^3\\.(?:1[0-9]|[0-9])(?:\\.(?:0|[1-9][0-9]*))?$",
+        "title": "Requested Python",
         "type": "string"
+      },
+      "verified_environment": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/TrialEnvironment"
+          },
+          {
+            "type": "null"
+          }
+        ]
       },
       "arguments": {
         "additionalProperties": true,
@@ -975,6 +1008,10 @@
           }
         ],
         "title": "Amount"
+      },
+      "fee_confirmed": {
+        "title": "Fee Confirmed",
+        "type": "boolean"
       },
       "seconds": {
         "anyOf": [
@@ -1088,12 +1125,14 @@
       "state",
       "source",
       "entry",
-      "environment",
+      "requested_python",
+      "verified_environment",
       "arguments",
       "expected",
       "actual",
       "comparison",
       "amount",
+      "fee_confirmed",
       "seconds",
       "currency",
       "payment",
@@ -10888,6 +10927,39 @@
         "title": "DraftFunction",
         "type": "object"
       },
+      "DraftHead": {
+        "additionalProperties": false,
+        "properties": {
+          "source_id": {
+            "format": "uuid",
+            "title": "Source Id",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "title": "Version",
+            "type": "integer"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Digest",
+            "type": "string"
+          },
+          "removed": {
+            "title": "Removed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "source_id",
+          "version",
+          "digest",
+          "removed"
+        ],
+        "title": "DraftHead",
+        "type": "object"
+      },
       "ProgramFields": {
         "additionalProperties": false,
         "properties": {
@@ -11046,6 +11118,17 @@
             "type": "null"
           }
         ]
+      },
+      "compared": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/DraftHead"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
       },
       "fields": {
         "$ref": "#/$defs/ProgramFields"
@@ -11299,6 +11382,39 @@
           "result_field"
         ],
         "title": "DraftFunction",
+        "type": "object"
+      },
+      "DraftHead": {
+        "additionalProperties": false,
+        "properties": {
+          "source_id": {
+            "format": "uuid",
+            "title": "Source Id",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "title": "Version",
+            "type": "integer"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Digest",
+            "type": "string"
+          },
+          "removed": {
+            "title": "Removed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "source_id",
+          "version",
+          "digest",
+          "removed"
+        ],
+        "title": "DraftHead",
         "type": "object"
       },
       "FunctionEntrypoint": {
@@ -11689,7 +11805,17 @@
       "latest": {
         "anyOf": [
           {
-            "$ref": "#/$defs/ProgramTarget"
+            "$ref": "#/$defs/DraftHead"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "compared": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/DraftHead"
           },
           {
             "type": "null"
@@ -11736,6 +11862,7 @@
       "updated_at",
       "origin",
       "latest",
+      "compared",
       "fields",
       "operation_id",
       "saved"
@@ -12348,6 +12475,22 @@
       "unread": {
         "title": "Unread",
         "type": "boolean"
+      },
+      "recommended": {
+        "title": "Recommended",
+        "type": "boolean"
+      },
+      "recommendation_basis": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Recommendation Basis"
       }
     },
     "required": [
@@ -12357,7 +12500,9 @@
       "name",
       "digest",
       "state",
-      "unread"
+      "unread",
+      "recommended",
+      "recommendation_basis"
     ],
     "title": "ProgramListing",
     "type": "object"
@@ -12446,6 +12591,108 @@
       "changed_at"
     ],
     "title": "ProgramReceipt",
+    "type": "object"
+  },
+  "Recommendation": {
+    "additionalProperties": false,
+    "properties": {
+      "source_id": {
+        "format": "uuid",
+        "title": "Source Id",
+        "type": "string"
+      },
+      "version": {
+        "maximum": 2147483647,
+        "minimum": 1,
+        "title": "Version",
+        "type": "integer"
+      },
+      "digest": {
+        "pattern": "^sha256:[a-f0-9]{64}$",
+        "title": "Digest",
+        "type": "string"
+      },
+      "operation_id": {
+        "format": "uuid",
+        "title": "Operation Id",
+        "type": "string"
+      },
+      "recommend": {
+        "title": "Recommend",
+        "type": "boolean"
+      },
+      "basis": {
+        "pattern": "^[0-9a-f]{64}$",
+        "title": "Basis",
+        "type": "string"
+      }
+    },
+    "required": [
+      "source_id",
+      "version",
+      "digest",
+      "operation_id",
+      "recommend",
+      "basis"
+    ],
+    "title": "Recommendation",
+    "type": "object"
+  },
+  "RecommendationReceipt": {
+    "additionalProperties": false,
+    "properties": {
+      "source_id": {
+        "format": "uuid",
+        "title": "Source Id",
+        "type": "string"
+      },
+      "version": {
+        "maximum": 2147483647,
+        "minimum": 1,
+        "title": "Version",
+        "type": "integer"
+      },
+      "digest": {
+        "pattern": "^sha256:[a-f0-9]{64}$",
+        "title": "Digest",
+        "type": "string"
+      },
+      "operation_id": {
+        "format": "uuid",
+        "title": "Operation Id",
+        "type": "string"
+      },
+      "recommend": {
+        "title": "Recommend",
+        "type": "boolean"
+      },
+      "basis": {
+        "pattern": "^[0-9a-f]{64}$",
+        "title": "Basis",
+        "type": "string"
+      },
+      "generation": {
+        "minimum": 1,
+        "title": "Generation",
+        "type": "integer"
+      },
+      "decided_at": {
+        "format": "date-time",
+        "title": "Decided At",
+        "type": "string"
+      }
+    },
+    "required": [
+      "source_id",
+      "version",
+      "digest",
+      "operation_id",
+      "recommend",
+      "basis",
+      "generation",
+      "decided_at"
+    ],
+    "title": "RecommendationReceipt",
     "type": "object"
   },
   "ResourceReceipt": {

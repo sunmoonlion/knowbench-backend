@@ -6,6 +6,7 @@ from sqlalchemy import text
 
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
+from app.domain.workbench.program_controls import recommendation_basis
 from app.domain.workbench.registry_sources import (
     ProgramEnvironment,
     ProgramEnvironmentRequestCommand,
@@ -18,6 +19,12 @@ from app.infrastructure.workbench.program_controls import PROGRAM_STATE, Program
 from app.infrastructure.workbench.program_drafts import ProgramDrafts
 from app.infrastructure.workbench.program_inbox import ProgramInbox
 from app.infrastructure.workbench.program_proposals import ProgramProposals
+from app.infrastructure.workbench.program_recommendations import (
+    LATEST_CHOICE,
+    RECOMMENDED,
+    VALID_CONTENT,
+    ProgramRecommendations,
+)
 from app.infrastructure.workbench.program_selections import ProgramSelections
 from app.infrastructure.workbench.program_trials import ProgramTrials
 
@@ -25,9 +32,6 @@ _EXACT_REVISION = """
     s.owner_actor_id=:owner AND s.source_id=:source_id
     AND s.version=:version AND s.digest=:source_digest
 """
-_VALID_CONTENT = (
-    "s.digest='sha256:' || encode(sha256(convert_to(s.content, 'UTF8')), 'hex')"
-)
 
 # Read only the owner's receipt, never program text or internal setup data.
 _RECEIPT = """
@@ -44,16 +48,25 @@ class ProgramRepositoryMixin(
     ProgramInbox,
     ProgramSelections,
     ProgramControls,
+    ProgramRecommendations,
     EnvironmentRestrictions,
 ):
+    async def program_options(self, owner):
+        return await self._active_programs(owner, with_choice=True)
+
     async def direct_registrations(self, owner, *, source_ids=None):
+        return await self._active_programs(owner, source_ids=source_ids)
+
+    async def _active_programs(self, owner, *, source_ids=None, with_choice=False):
         rows = await self.session.execute(
             text(f"""
-            SELECT source_id,version,kind,name,digest,program_contract FROM workbench_registry_sources s
+            SELECT source_id,version,kind,name,digest,program_contract
+                {f", {RECOMMENDED} AS recommended" if with_choice else ""}
+            FROM workbench_registry_sources s {LATEST_CHOICE if with_choice else ""}
             WHERE owner_actor_id=:owner AND kind='script' AND program_contract IS NOT NULL
               AND withdrawn_at IS NULL AND disabled_at IS NULL
               AND (CAST(:ids AS uuid[]) IS NULL OR source_id=ANY(CAST(:ids AS uuid[])))
-              AND {_VALID_CONTENT}
+              AND {VALID_CONTENT}
             ORDER BY name, source_id, version DESC
         """),
             {"owner": owner, "ids": source_ids},
@@ -64,20 +77,18 @@ class ProgramRepositoryMixin(
         rows = (
             (
                 await self.session.execute(
-                    text(
-                        """
-            SELECT source_id,version,kind,name,digest,program_contract,
-                   """
-                        + PROGRAM_STATE
-                        + """ AS state,
+                    text(f"""
+            SELECT s.source_id,s.version,s.kind,s.name,s.digest,s.program_contract,
+                   {PROGRAM_STATE} AS state, s.control_revision,
+                   coalesce(choice.generation,0) AS generation,
+                   {RECOMMENDED} AS recommended,
                    EXISTS(SELECT FROM workbench_program_changes c
                          JOIN workbench_program_notices n USING(owner_actor_id,operation_id)
                          WHERE c.owner_actor_id=s.owner_actor_id AND c.source_id=s.source_id
                            AND c.version=s.version AND n.seen_at IS NULL) AS unread
-            FROM workbench_registry_sources s
-            WHERE owner_actor_id=:owner AND kind='script' AND source_id=:sid
-            ORDER BY version DESC"""
-                    ),
+            FROM workbench_registry_sources s {LATEST_CHOICE}
+            WHERE s.owner_actor_id=:owner AND s.kind='script' AND s.source_id=:sid
+            ORDER BY s.version DESC"""),
                     {"owner": owner, "sid": source_id},
                 )
             )
@@ -88,14 +99,28 @@ class ProgramRepositoryMixin(
             raise NotFound("Program not found")
         if rows[0]["version"] != revision:
             raise StaleStateVersion("Program changed. Reload the resource page.")
-        return rows
+        return [
+            {
+                **{
+                    k: v
+                    for k, v in row.items()
+                    if k not in {"control_revision", "generation"}
+                },
+                "recommendation_basis": recommendation_basis(
+                    owner, row, revision, row.control_revision, row.generation
+                )
+                if row.state == "active" and row.program_contract
+                else None,
+            }
+            for row in rows
+        ]
 
     async def source_metadata(self, owner, source_id, version, source_digest):
         """Check the pinned bytes in storage without returning private source code."""
         result = await self.session.execute(
             text(f"""
                 SELECT source_id, version, kind, name, digest, program_contract,
-                       {_VALID_CONTENT} AS verified
+                       {VALID_CONTENT} AS verified
                 FROM workbench_registry_sources s WHERE {_EXACT_REVISION} AND s.disabled_at IS NULL AND s.withdrawn_at IS NULL FOR SHARE OF s
             """),
             dict(
@@ -209,7 +234,7 @@ class ProgramRepositoryMixin(
             LEFT JOIN workbench_program_environment_requests r
               ON r.owner_actor_id=s.owner_actor_id AND r.source_id=s.source_id
              AND r.source_version=s.version AND r.source_digest=s.digest
-            WHERE {_EXACT_REVISION} AND (s.erased_at IS NOT NULL OR {_VALID_CONTENT})
+            WHERE {_EXACT_REVISION} AND (s.erased_at IS NOT NULL OR {VALID_CONTENT})
               AND s.kind='script'
               AND s.program_contract IS NOT NULL
         """

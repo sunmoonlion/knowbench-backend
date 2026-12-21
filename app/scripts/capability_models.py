@@ -67,6 +67,8 @@ from app.domain.workbench.program_controls import (
     ProgramControl,
     ProgramListing,
     ProgramReceipt,
+    Recommendation,
+    RecommendationReceipt,
 )
 from app.domain.workbench.program_drafts import (
     DraftDecision,
@@ -194,6 +196,8 @@ MODELS = (
     ProgramControl,
     ProgramListing,
     ProgramReceipt,
+    Recommendation,
+    RecommendationReceipt,
     ResourceReceipt,
     Asset,
     InstallationView,

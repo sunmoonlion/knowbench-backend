@@ -6,6 +6,7 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, Field
 
+from app.domain.workbench.capabilities import digest as fingerprint
 from app.domain.workbench.formal_method_generated import Digest, Strict
 from app.domain.workbench.registry_sources import RegisteredSource
 
@@ -40,12 +41,39 @@ RESULT: dict[Action | Intervention, State] = {
 class ProgramListing(RegisteredSource):
     state: State
     unread: bool
+    recommended: bool
+    recommendation_basis: str | None = Field(pattern=r"^[0-9a-f]{64}$")
 
 
 class ProgramTarget(Strict):
     source_id: UUID
     version: int = Field(strict=True, ge=1, le=2147483647)
     digest: Digest
+
+
+def recommendation_basis(owner, target, head, control_revision, generation):
+    return fingerprint(
+        [
+            str(owner),
+            str(target.source_id),
+            target.version,
+            target.digest,
+            head,
+            control_revision,
+            generation,
+        ]
+    )
+
+
+class Recommendation(ProgramTarget):
+    operation_id: UUID
+    recommend: bool = Field(strict=True)
+    basis: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class RecommendationReceipt(Recommendation):
+    generation: int = Field(ge=1)
+    decided_at: AwareDatetime
 
 
 class ProgramImpact(Strict):

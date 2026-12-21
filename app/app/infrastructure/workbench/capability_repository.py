@@ -22,6 +22,10 @@ from app.infrastructure.workbench.mcp_refresh import RefreshRepository
 from app.infrastructure.workbench.operation_defaults import DefaultRepository
 from app.infrastructure.workbench.operation_labels import OperationLabels
 from app.infrastructure.workbench.program_controls import PROGRAM_STATE
+from app.infrastructure.workbench.program_recommendations import (
+    LATEST_CHOICE,
+    RECOMMENDED,
+)
 from app.infrastructure.workbench.skill_imports import SkillImports
 
 ACTION_EVIDENCE = (
@@ -149,7 +153,7 @@ class CapabilityRepositoryMixin(
 
     async def personal_resource_rows(self, owner):
         # One statement for the visible installations, their dependencies and the
-        # current program per source. Exclude credentials, files and method graphs.
+        # latest registration per source. Exclude credentials, files and method graphs.
         rows = await self.session.execute(
             text(
                 """
@@ -167,15 +171,22 @@ class CapabilityRepositoryMixin(
                          THEN 'missing_contract' ELSE """
                 + PROGRAM_STATE
                 + """ END,
-                    greatest(registered_at,withdrawn_at,control_changed_at,erased_at),
+                    greatest(registered_at,withdrawn_at,control_changed_at,erased_at,choice.decided_at),
                     jsonb_build_object('purpose', COALESCE(program_contract->>'purpose',''),
+                      'version_count', count(*) OVER (PARTITION BY s.source_id),
+                      'recommended_version', max(s.version) FILTER (WHERE """
+                + RECOMMENDED
+                + """)
+                        OVER (PARTITION BY s.source_id),
                       'program_notice', EXISTS (
                         SELECT FROM workbench_program_changes c
                         JOIN workbench_program_notices n USING(owner_actor_id,operation_id)
                         WHERE c.owner_actor_id=s.owner_actor_id AND c.source_id=s.source_id
                           AND n.seen_at IS NULL)),
                     false
-               FROM workbench_registry_sources s
+               FROM workbench_registry_sources s """
+                + LATEST_CHOICE
+                + """
               WHERE owner_actor_id=:owner AND kind='script'
               ORDER BY source_id, version DESC)
         """

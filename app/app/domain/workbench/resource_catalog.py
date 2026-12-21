@@ -38,6 +38,12 @@ class Resource(Strict):
     account: str | None = None
     revision: int | None = None
     version: str | None = None
+    version_count: int | None = Field(
+        default=None, ge=1, exclude_if=lambda v: v is None
+    )
+    recommended_version: int | None = Field(
+        default=None, ge=1, exclude_if=lambda v: v is None
+    )
     status: Literal[
         "active",
         "disabled",
