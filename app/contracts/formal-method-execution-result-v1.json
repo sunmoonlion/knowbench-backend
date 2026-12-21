@@ -835,23 +835,43 @@
     },
     "ProgramCharges": {
       "additionalProperties": false,
+      "description": "Metered estimates are independent of the test verdict and payment.",
       "properties": {
         "program": {
-          "maxLength": 64,
-          "pattern": "^[0-9]+(?:\\.[0-9]+)?$",
-          "title": "Program",
-          "type": "string"
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "pattern": "^[0-9]+(?:\\.[0-9]+)?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Program"
         },
         "model": {
-          "maxLength": 64,
-          "pattern": "^[0-9]+(?:\\.[0-9]+)?$",
-          "title": "Model",
-          "type": "string"
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "pattern": "^[0-9]+(?:\\.[0-9]+)?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Model"
+        },
+        "pending": {
+          "title": "Pending",
+          "type": "boolean"
         }
       },
       "required": [
         "program",
-        "model"
+        "model",
+        "pending"
       ],
       "title": "ProgramCharges",
       "type": "object"
@@ -1294,6 +1314,7 @@
       "type": "array"
     },
     "spent": {
+      "maxLength": 64,
       "pattern": "^[0-9]+(?:\\.[0-9]+)?$",
       "title": "Spent",
       "type": "string"

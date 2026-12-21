@@ -1034,8 +1034,11 @@ class FormalExecutionCaseResult(Strict):
 
 
 class ProgramCharges(Strict):
-    program: str = Field(pattern=r"^[0-9]+(?:\.[0-9]+)?$", max_length=64)
-    model: str = Field(pattern=r"^[0-9]+(?:\.[0-9]+)?$", max_length=64)
+    """Metered estimates are independent of the test verdict and payment."""
+
+    program: str | None = Field(pattern=r"^[0-9]+(?:\.[0-9]+)?$", max_length=64)
+    model: str | None = Field(pattern=r"^[0-9]+(?:\.[0-9]+)?$", max_length=64)
+    pending: bool = Field(strict=True)
 
 
 class FormalMethodExecutionResult(Strict):
@@ -1054,7 +1057,7 @@ class FormalMethodExecutionResult(Strict):
     status: Literal["pending", "running", "waiting", "passed", "failed", "cancelled"]
     admission: FormalMethodValidationResult
     cases: tuple[FormalExecutionCaseResult, ...] = Field(max_length=50)
-    spent: str = Field(pattern=r"^[0-9]+(?:\.[0-9]+)?$")
+    spent: str = Field(pattern=r"^[0-9]+(?:\.[0-9]+)?$", max_length=64)
     currency: Literal["CNY"]
     actions: tuple[FormalExecutionAction, ...] = Field(max_length=50)
 
@@ -1099,20 +1102,43 @@ class FormalMethodExecutionResult(Strict):
         traces = [c.program_trace for c in self.cases if c.program_trace]
         if self.program_charges:
             charges = self.program_charges
+            # Extraction can fail after model usage but before a program call exists.
+            extraction_only = (
+                not traces
+                and self.status in {"failed", "cancelled"}
+                and self.models is not None
+                and set(self.models.roles) == {"executor"}
+                and any(c.task_id and c.attempt_id for c in self.cases)
+            )
             if (
-                self.status != "passed"
-                or not traces
-                or Fraction(charges.program) + Fraction(charges.model)
+                self.status not in {"passed", "failed", "cancelled"}
+                or self.admission.status != self.status
+                or any(c.caller != "host" for c in self.cases)
+                or not (traces or extraction_only)
+            ):
+                raise ValueError("Program charges require a finished program trial")
+            if charges.program is None or charges.model is None:
+                if (
+                    self.status == "passed"
+                    or not charges.pending
+                    or charges.program is not None
+                    or charges.model is not None
+                ):
+                    raise ValueError("Unproven amounts must stay pending together")
+            elif (
+                Fraction(charges.program) + Fraction(charges.model)
                 != Fraction(self.spent)
+                or (not traces and Fraction(charges.program))
                 or (
                     not any(t.executor == "codex" for t in traces)
+                    and not extraction_only
                     and Fraction(charges.model)
                 )
             ):
                 raise ValueError(
                     "Program and model charges must match the execution receipt"
                 )
-        elif self.status == "passed" and traces:
+        elif traces and self.status in {"passed", "failed", "cancelled"}:
             raise ValueError("Missing program charges")
         if self.admission.run_id != self.run_id:
             raise ValueError("Admission belongs to another execution")

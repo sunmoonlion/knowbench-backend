@@ -1511,6 +1511,12 @@ class WorkbenchStore(Protocol):
 
     async def test_run_spent(self, run_id: str) -> Decimal: ...
 
+    async def program_trial_usage(
+        self, owner: str, run_id: str
+    ) -> list[dict[str, Any]]:
+        """Original usage and outstanding reservations for a completed author trial."""
+        ...
+
     async def reconcile_test_run_spent(self, run_id: str) -> None:
         """Refresh recorded-case costs from task budgets, including late charges."""
         ...

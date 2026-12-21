@@ -21,6 +21,7 @@ from app.application.workbench.formal_partial_delivery import (
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.program_environment_requests import pinned_image
 from app.application.workbench.session_service import SessionService
+from app.application.workbench.trial_charges import trial_charges
 from app.domain.workbench.capabilities import CapabilityError, require_open_protocol
 from app.domain.workbench.errors import (
     Forbidden,
@@ -427,23 +428,10 @@ class FormalExecutions:
             actions or run.get("blocked_reason")
         ):
             state = "waiting"
-        charges = None
-        if (
-            state == "passed"
-            and request.draft.source
-            and request.draft.source.kind == "registered_script"
-        ):
-            record = await self.repo.formal_validation(owner, run_id)
-            evidence = (record or {}).get("execution_evidence")
-            receipt = (admission.get("receipt") or {}).get("execution") or {}
-            if not evidence or fingerprint(evidence) != receipt.get("evidence_digest"):
-                raise CapabilityError(
-                    "Program charges have no matching sealed execution"
-                )
-            charges = {
-                "program": evidence["script_cost"],
-                "model": evidence["model_cost"],
-            }
+        spent = await self.repo.test_run_spent(run_id)
+        charges = await trial_charges(
+            self.repo, owner, request, state, admission, cases, spent
+        )
         return FormalMethodExecutionResult.model_validate(
             dict(
                 contract=FORMAL_RUNTIME,
@@ -457,7 +445,7 @@ class FormalExecutions:
                 admission=admission,
                 cases=cases,
                 program_charges=charges,
-                spent=str(await self.repo.test_run_spent(run_id)),
+                spent=str(spent),
                 currency=request.execution.budget.currency,
                 actions=actions,
             )

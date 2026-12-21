@@ -1,0 +1,98 @@
+"""Program trial estimates from original usage, never from the test verdict."""
+
+from decimal import Decimal
+
+from pydantic import TypeAdapter
+
+from app.application.workbench.usage_reporting import verified_receipt
+from app.domain.billing_usage import Amount
+from app.domain.workbench.capabilities import CapabilityError
+from app.domain.workbench.formal_method_execution_generated import (
+    ProgramCharges,
+    fingerprint,
+)
+
+_amount = TypeAdapter(Amount)
+
+
+def _metered(rows, *, extraction):
+    program = model = Decimal(0)
+    pending = False
+    seen = set()
+    for row in rows:
+        if row["outstanding"]:
+            pending = True
+        ref = row["ref"]
+        if ref is None:
+            continue
+        fact = row["fact"]
+        if (
+            ref in seen
+            or not row["attempt"]
+            or fact["task"] != row["task"]
+            or fact["attempt"] != row["attempt"]
+            or fact["currency"] != "CNY"
+        ):
+            raise ValueError("Unrelated or repeated metering record")
+        seen.add(ref)
+        amount = Decimal(_amount.validate_python(fact["estimate"]))
+        if fact["kind"] == "script":
+            if str(ref) != row["call_id"] or fact["terms"] != fact["approved"]:
+                raise ValueError("Another program or tariff")
+            program += amount
+            nature = "runtime_estimate"
+            if row["settled"] is not None and row["settled"] != amount:
+                pending = True
+        elif fact["kind"] == "conversation" and extraction:
+            model += amount
+            nature = "provider_estimate"
+        else:
+            raise ValueError("Unexpected usage for a direct program")
+        if (
+            row["issue"]
+            or not verified_receipt(row)
+            or row["ack"]["nature"] != nature
+            or Decimal(row["ack"]["amount"]) != amount
+        ):
+            pending = True
+    return program, model, pending
+
+
+async def trial_charges(repo, owner, request, state, admission, cases, spent):
+    source = request.draft.source
+    if (
+        state not in {"passed", "failed", "cancelled"}
+        or not source
+        or source.kind != "registered_script"
+    ):
+        return None
+    extraction = bool(request.execution.model_probe)
+    if not any(c.get("program_trace") for c in cases) and not (
+        extraction and any(c.get("attempt_id") for c in cases)
+    ):
+        return None
+    run_id = str(request.run_id)
+    rows = await repo.program_trial_usage(owner, run_id)
+    try:
+        program, model, pending = _metered(rows, extraction=extraction)
+        matches = program + model == spent
+    except (ArithmeticError, KeyError, TypeError, ValueError):
+        matches = False
+        program = model = Decimal(0)
+        pending = True
+    if state == "passed":
+        # Only an admitted result has a signed-off execution digest. Later
+        # acknowledgements can affect billing status, never those sealed amounts.
+        record = await repo.formal_validation(owner, run_id)
+        evidence = (record or {}).get("execution_evidence")
+        receipt = (admission.get("receipt") or {}).get("execution") or {}
+        if not evidence or fingerprint(evidence) != receipt.get("evidence_digest"):
+            raise CapabilityError("Program charges have no matching sealed execution")
+        sealed = Decimal(evidence["script_cost"]), Decimal(evidence["model_cost"])
+        pending = pending or not matches or sealed != (program, model)
+        program, model = sealed
+    elif not matches or (pending and not spent):
+        return ProgramCharges(program=None, model=None, pending=True)
+    return ProgramCharges(
+        program=format(program, "f"), model=format(model, "f"), pending=pending
+    )

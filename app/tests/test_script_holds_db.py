@@ -34,7 +34,9 @@ class Receiver:
                 reference=command.reference,
                 evidence=command.evidence,
                 recorded=datetime.now(UTC),
-                nature="runtime_estimate",
+                nature="runtime_estimate"
+                if command.meter.kind == "script"
+                else "provider_estimate",
                 amount=self.amount,
             )
         r = command.request
@@ -52,6 +54,17 @@ class Receiver:
         )
 
 
+async def enable_trial_author(db):
+    async with db.begin() as s:
+        await s.execute(
+            text("""
+            UPDATE auth_user SET surface='web',organization='test',active=true
+            WHERE id=:owner AND subject='author'
+            """),
+            dict(owner=scripts.OWNER),
+        )
+
+
 async def test_before_dispatch_and_restart(db, monkeypatch):
     monkeypatch.setattr(
         scripts, "TARIFF", scripts.TARIFF.model_copy(update={"payment": "simulation"})
@@ -60,14 +73,7 @@ async def test_before_dispatch_and_restart(db, monkeypatch):
     await conductor.advance(str(req.run_id))
     pending = await scripts.status(db, req, factory)
     cid = pending["actions"][0]["call_id"]
-    async with db() as s, s.begin():
-        await s.execute(
-            text("""
-            UPDATE auth_user SET surface='web',organization='test',active=true
-            WHERE id=:owner AND subject='author'
-        """),
-            dict(owner=scripts.OWNER),
-        )
+    await enable_trial_author(db)
     await scripts.approve(db, req, factory, pending)
     await verify_lost_hold(db, factory, executor, cid)
 

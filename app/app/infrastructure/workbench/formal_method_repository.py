@@ -304,6 +304,36 @@ class FormalMethodRepositoryMixin:
         )
         return [row(value) for value in rows]
 
+    async def program_trial_usage(
+        self, owner: str, run_id: str
+    ) -> list[dict[str, Any]]:
+        # Volatile task/session links are cleared at expiry. Use the original
+        # completed case IDs for both live and retained meters.
+        rows = await self.session.execute(
+            text("""
+            SELECT c.result->>'task_id' AS task, c.result->>'attempt_id' AS attempt,
+                c.result->>'call_id' AS call_id,
+                (coalesce((t.budget->>'reserved')::numeric,0)>0 OR
+                 a.refs->>'usage_pending'='true' OR
+                 a.refs#>>'{formal_model_probe,state}'='unknown' OR
+                 f.state NOT IN ('spent','released') OR f.issue IS NOT NULL) AS outstanding,
+                o.ref, o.fact, o.occurred, o.ack, o.issue, f.amount AS settled
+            FROM workbench_test_cases c
+            JOIN workbench_formal_validations v ON v.run_id=CAST(:run_id AS uuid)
+                AND v.owner_actor_id=:owner
+            LEFT JOIN workbench_tasks t ON t.id=c.task_id AND t.owner_actor_id=:owner
+            LEFT JOIN workbench_attempts a ON a.task_id=t.id
+                AND a.id=cast(c.result->>'attempt_id' AS uuid)
+            LEFT JOIN workbench_usage_outbox o ON o.owner=:owner
+                AND o.fact->>'source'='knowlab'
+                AND o.fact->>'task'=c.result->>'task_id'
+            LEFT JOIN workbench_script_funding f ON f.reference=cast(c.result->>'call_id' AS uuid)
+            WHERE c.run_id=v.run_id::text AND c.result->>'task_id' IS NOT NULL
+            """),
+            dict(owner=owner, run_id=run_id),
+        )
+        return [dict(row) for row in rows.mappings()]
+
     async def lock_formal_execution(self, run_id: str):
         await self.session.execute(
             text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 45))"),

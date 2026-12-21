@@ -277,6 +277,12 @@ async def late_receipt(db, req, conductor, factory, executor, cid, failure):
         assert set(await repo.script_budget_entries(cid)) == {"reserve"}
     await settle(conductor, req)
     pending = await status(db, req, factory)
+    assert pending["program_charges"] == {
+        "pending": True,
+        "model": None,
+        "program": None,
+    }
+    assert Decimal(pending["spent"]) == 0
     [before] = pending["cases"]
     assert before["outcome"] != "succeeded"
     files = before["program_files"]
@@ -301,6 +307,10 @@ async def late_receipt(db, req, conductor, factory, executor, cid, failure):
             await s.execute(text("select count(sealed) from workbench_program_inbox"))
         ).scalar_one() == 0
     after = await status(db, req, factory)
+    charges = after["program_charges"]
+    assert Decimal(charges["program"]) == Decimal(after["spent"]) == Decimal("0.04")
+    assert Decimal(charges["model"]) == 0
+    assert not after["admission"]["receipt"]
     [case] = after["cases"]
     assert (case["status"], case["outcome"]) == (before["status"], before["outcome"])
     actual = final["result"]["received_inputs"]
@@ -313,6 +323,19 @@ async def late_receipt(db, req, conductor, factory, executor, cid, failure):
         assert bool(row.program_received_at) == confirmed
         assert bool(view["program_received_at"]) == confirmed
     assert (await status(db, req, factory)) == after
+    assert charges["pending"] is True
+    from test_script_holds_db import Receiver, enable_trial_author
+
+    from app.application.workbench.usage_reporting import deliver
+    from app.infrastructure.workbench.usage_outbox import UsageQueue
+
+    await enable_trial_author(db)
+    receiver = Receiver()
+    assert await deliver(UsageQueue(db), receiver)
+    assert receiver.amount is not None
+    settled = await status(db, req, factory)
+    assert settled == {**after, "program_charges": {**charges, "pending": False}}
+    assert len(executor.calls) == 1
 
 
 async def exercise(db, req, conductor, factory, values, runner=None):

@@ -10,17 +10,20 @@ from sqlalchemy import text
 from test_capabilities_db import OWNER
 from test_formal_execution_db import approve, settle, status
 from test_formal_script_execution_db import collect_script, script_setup
+from test_script_holds_db import Receiver, enable_trial_author
 from test_workbench_ledger_db import db as db
 from test_workbench_task_runtime_db import close
 
 from app.application.workbench.formal_method_catalog import FormalMethodCatalog
 from app.application.workbench.formal_model_execution import FormalModelExecution
+from app.application.workbench.usage_reporting import deliver
 from app.domain.workbench.errors import Forbidden
 from app.domain.workbench.formal_method_execution_generated import (
     FormalMethodExecutionRequest,
     FormalTestSuiteDraft,
 )
 from app.infrastructure.workbench.repository import WorkbenchRepository
+from app.infrastructure.workbench.usage_outbox import UsageQueue
 
 
 async def setup_extraction(db, fake):
@@ -139,6 +142,7 @@ async def test_extraction_dispatch_approval_usage_and_retained_evidence(db):
         charges = result["program_charges"]
         assert Decimal(charges["program"]) == Decimal("0.04")
         assert Decimal(charges["model"]) > 0
+        assert charges["pending"] is True
         case = result["cases"][0]
         assert case.get("caller", "host") == "host"
         assert case["program_trace"]["executor"] == "codex"
@@ -187,13 +191,60 @@ async def test_unverified_extraction_has_no_approval_or_script_call(db, line, va
         await settle(conductor, req)
         result = await status(db, req, factory)
         assert result["status"] == "failed" and not result["actions"]
-        assert len(fake.turn_inputs) == 1 and fake.responses and not fake.failures
-        assert not executor.calls
+        assert Decimal(result["spent"]) > 0 and not result["admission"]["receipt"]
+        charges = result["program_charges"]
+        assert Decimal(charges["model"]) == Decimal(result["spent"])
+        assert Decimal(charges["program"]) == 0 and charges["pending"] is True
+        assert await status(db, req, factory) == result
         async with db() as session:
             repo = WorkbenchRepository(session)
             assert not await repo.capability_calls(
                 OWNER, (await repo.get_task(task_id))["session_id"]
             )
+        await enable_trial_author(db)
+        queue, receiver = UsageQueue(db), Receiver()
+        assert await deliver(queue, receiver)
+        assert not await deliver(queue, receiver)
+        assert receiver.amount is not None
+        latest = await status(db, req, factory)
+        assert latest == {**result, "program_charges": {**charges, "pending": False}}
+        async with db.begin() as s:
+            repo = WorkbenchRepository(s)
+            assert (
+                await repo.program_trial_usage(str(req.method_id), str(req.run_id))
+                == []
+            )
+            await repo.purge_test_run(str(req.run_id))
+        assert await status(db, req, factory) == latest
+        # A malformed, moved, or unrelated meter cannot turn into a confirmed
+        # charge by subtracting the other component from the run total.
+        from app.application.workbench.formal_test_runs import FormalExecutions
+
+        for fault, usable in (
+            ("ack=ack-'evidence'", True),
+            ("ack=jsonb_set(ack,'{amount}','\"0.000001\"')", True),
+            ("fact=jsonb_set(fact,'{attempt}','\"another\"')", False),
+            ("fact=jsonb_set(fact,'{estimate}','\"0.000001\"')", False),
+            ("fact=jsonb_set(fact,'{source}','\"knowbench\"')", False),
+        ):
+            async with db() as s:
+                repo = WorkbenchRepository(s)
+                async with repo.transaction():
+                    savepoint = await s.begin_nested()
+                    await s.execute(text("UPDATE workbench_usage_outbox SET " + fault))
+                    tampered = await FormalExecutions(repo, factory(repo)).status(
+                        req.owner_subject, str(req.run_id), caller="knowlab"
+                    )
+                    assert tampered == {
+                        **result,
+                        "program_charges": charges
+                        if usable
+                        else {"program": None, "model": None, "pending": True},
+                    }
+                    await savepoint.rollback()
+        assert await status(db, req, factory) == latest
+        assert len(fake.turn_inputs) == 1 and fake.responses and not fake.failures
+        assert not executor.calls
     finally:
         if runner:
             await close(runner)
