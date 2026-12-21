@@ -111,14 +111,12 @@ class DeviceSecret(StrictBody):
     )
 
 
-class PairingLookup(StrictBody):
-    model_config = ConfigDict(extra="forbid", strict=True)
+class PairingCode(StrictBody):
     user_code: str = Field(min_length=8, max_length=9)
 
 
-class PairingApprove(StrictBody):
-    model_config = ConfigDict(extra="forbid", strict=True)
-    user_code: str = Field(min_length=8, max_length=9)
+class PairingReceipt(StrictBody):
+    pairing_id: str = Field(pattern=r"^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
 
 
 def _onboarding(repo, cipher, provisioning=None) -> AgentOnboarding:
@@ -255,7 +253,7 @@ async def cancel_pairing_request(
 
 @owner_router.post("/workbench/agent-pairing/lookup")
 async def lookup_pairing_request(
-    body: PairingLookup,
+    body: PairingCode | PairingReceipt,
     principal: Principal = Depends(get_web_current_user),
     session: AsyncSession = Depends(get_db_session),
     cipher=Depends(credential_cipher),
@@ -267,9 +265,12 @@ async def lookup_pairing_request(
         raise HTTPException(status_code=429, detail="slow_down")
     repo = workbench_store(session)
     try:
-        return await _onboarding(repo, cipher).lookup(
-            owner_actor_id=owner, user_code=body.user_code
-        )
+        service = _onboarding(repo, cipher)
+        if isinstance(body, PairingReceipt):
+            return await service.receipt(
+                owner_actor_id=owner, pairing_id=body.pairing_id
+            )
+        return await service.lookup(owner_actor_id=owner, user_code=body.user_code)
     except WorkbenchError as exc:
         if exc.http_status == 404 and not await allow_user_lookup_failure(redis, owner):
             raise HTTPException(status_code=429, detail="slow_down") from exc
@@ -279,7 +280,7 @@ async def lookup_pairing_request(
 @owner_router.post("/workbench/agent-pairing/{pairing_id}/approve")
 async def approve_pairing_request(
     pairing_id: str,
-    body: PairingApprove,
+    body: PairingCode,
     principal: Principal = Depends(get_web_current_user),
     session: AsyncSession = Depends(get_db_session),
     cipher=Depends(credential_cipher),

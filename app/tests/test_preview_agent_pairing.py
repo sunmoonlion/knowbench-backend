@@ -14,6 +14,7 @@ from pathlib import Path
 import httpx
 import pytest
 from pydantic import SecretStr
+from sqlalchemy.ext.asyncio import AsyncSession
 from test_workbench_routes import A, principal
 
 from app.application.workbench import agent_onboarding as onboarding
@@ -61,15 +62,20 @@ class Store:
         }
 
     @asynccontextmanager
-    async def transaction(self):
+    async def transaction(self, *, independent=False):
         yield
 
     @asynccontextmanager
     async def relay_identity_operation(self, owner):
         yield
 
-    async def get_pending_agent_pairing_by_code(self, digest):
+    async def lookup_agent_pairing(self, digest, owner_actor_id):
         return self.row if digest == self.row["code_hash"] else None
+
+    async def agent_pairing_receipt(self, owner, pairing_id):
+        if self.row.get("owner_actor_id") == owner and self.row["id"] == pairing_id:
+            return self.row
+        return None
 
     async def current_online_environment(self, owner):
         return {"name": self.replaces} if self.replaces else None
@@ -120,27 +126,29 @@ class Provision:
 
 def _settings() -> Settings:
     base = "https://downloads.example"
-    return Settings(
-        web_frontend_base_url=base,
-        WORKBENCH_ENABLED=True,
-        WORKBENCH_AGENT_PAIRING_HMAC_KEY=HMAC,
-        WORKBENCH_AGENT_INSTALL_SCRIPT_TEMPLATE="unused-template",
-        WORKBENCH_AGENT_DOWNLOAD=AgentDownload(
-            mode="object-storage",
-            object_key="windows-x64/0.2.4/windows-x64.zip",
-            url=base + "/api/workbench/agent/package",
-            version="0.2.4",
-            codex_version="0.155.1",
-            zip_sha256="a" * 64,
-            manifest_sha256="b" * 64,
-            size_bytes=174243923,
-        ),
-        WORKBENCH_AGENT_RELEASE_STORAGE=AgentReleaseStorage(
-            endpoint="https://storage.example",
-            ca_file="preview-ca.pem",
-            access_key=SecretStr("preview-access"),
-            secret_key=SecretStr("preview-secret"),
-        ),
+    return Settings.model_validate(
+        {
+            "web_frontend_base_url": base,
+            "WORKBENCH_ENABLED": True,
+            "WORKBENCH_AGENT_PAIRING_HMAC_KEY": HMAC,
+            "WORKBENCH_AGENT_INSTALL_SCRIPT_TEMPLATE": "unused-template",
+            "WORKBENCH_AGENT_DOWNLOAD": AgentDownload(
+                mode="object-storage",
+                object_key="windows-x64/0.2.4/windows-x64.zip",
+                url=base + "/api/workbench/agent/package",
+                version="0.2.4",
+                codex_version="0.155.1",
+                zip_sha256="a" * 64,
+                manifest_sha256="b" * 64,
+                size_bytes=174243923,
+            ),
+            "WORKBENCH_AGENT_RELEASE_STORAGE": AgentReleaseStorage(
+                endpoint="https://storage.example",
+                ca_file="preview-ca.pem",
+                access_key=SecretStr("preview-access"),
+                secret_key=SecretStr("preview-secret"),
+            ),
+        }
     )
 
 
@@ -216,6 +224,19 @@ async def test_record_pairing_samples(monkeypatch, scenario, replaces):
             f"/api/workbench/agent-pairing/{PAIRING_ID}/approve",
             json={"user_code": CODE},
         )
+        receipt = await client.post(
+            "/api/workbench/agent-pairing/lookup", json={"pairing_id": PAIRING_ID}
+        )
+        both = await client.post(
+            "/api/workbench/agent-pairing/lookup",
+            json={"pairing_id": PAIRING_ID, "user_code": CODE},
+        )
+    assert both.status_code == 422
+    assert receipt.json() == {
+        "id": PAIRING_ID,
+        "status": "approved",
+        "machine_name": "家里的电脑",
+    }
     assert issued.status_code == 200, issued.text
     assert looked.status_code == 200, looked.text
     assert approved.status_code == 200, approved.text
@@ -226,6 +247,7 @@ async def test_record_pairing_samples(monkeypatch, scenario, replaces):
         f"irm 'https://downloads.example/api/agent-install/{CREDENTIAL}/script' | iex"
     )
     assert command["expires_at"].startswith("2026-10-10T10:10:00")
+    assert found["status"] == "pending"
     assert found["requested_seconds_ago"] == 12
     assert found["replaces_machine"] == replaces
     assert decision == {"status": "approved", "machine_name": "家里的电脑"}
@@ -263,6 +285,7 @@ async def test_install_ticket_serves_issued_script_and_retries_after_storage_rec
 
     settings = _settings()
     issued = settings.workbench_agent_download
+    assert issued is not None
     template = " ".join(
         "{{" + key + "}}"
         for key in (
@@ -311,17 +334,20 @@ async def test_install_ticket_serves_issued_script_and_retries_after_storage_rec
     request = Request(
         {"type": "http", "method": "HEAD", "headers": [], "query_string": b""}
     )
-    script = await routes.agent_install_script(CREDENTIAL, request, session=None)
-    assert (
-        issued.version.encode() in script.body
-        and issued.zip_sha256.encode() in script.body
-    )
-    assert tickets.uses == 1
-    with pytest.raises(HTTPException) as unavailable:
-        await routes.agent_install_package(CREDENTIAL, request, session=None)
-    assert unavailable.value.status_code == 503 and tickets.uses == 1
-    objects.available = True
-    package = await routes.agent_install_package(CREDENTIAL, request, session=None)
+    async with AsyncSession() as session:
+        script = await routes.agent_install_script(CREDENTIAL, request, session=session)
+        assert (
+            issued.version.encode() in script.body
+            and issued.zip_sha256.encode() in script.body
+        )
+        assert tickets.uses == 1
+        with pytest.raises(HTTPException) as unavailable:
+            await routes.agent_install_package(CREDENTIAL, request, session=session)
+        assert unavailable.value.status_code == 503 and tickets.uses == 1
+        objects.available = True
+        package = await routes.agent_install_package(
+            CREDENTIAL, request, session=session
+        )
     assert (
         package.status_code == 200
         and package.headers["x-checksum-sha256"] == issued.zip_sha256

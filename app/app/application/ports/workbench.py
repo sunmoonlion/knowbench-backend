@@ -1022,8 +1022,12 @@ class WorkbenchStore(Protocol):
         self, pairing_id: str, *, for_update: bool = False
     ) -> dict[str, Any] | None: ...
 
-    async def get_pending_agent_pairing_by_code(
-        self, code_hash: str, *, for_update: bool = False
+    async def agent_pairing_receipt(
+        self, owner_actor_id: str, pairing_id: str
+    ) -> dict[str, Any] | None: ...
+
+    async def lookup_agent_pairing(
+        self, code_hash: str, owner_actor_id: str
     ) -> dict[str, Any] | None: ...
 
     async def update_agent_pairing(

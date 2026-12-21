@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import secrets
 import uuid
+from asyncio import CancelledError
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -51,6 +52,13 @@ def valid_pairing_code(value: str) -> str | None:
     ):
         return None
     return normalized
+
+
+def _status_at(row: dict[str, Any], now: datetime) -> str:
+    status = str(row["status"])
+    if status in ("issuing", "pending", "approved") and row["expires_at"] <= now:
+        return "unconfirmed" if status == "issuing" else "expired"
+    return status
 
 
 class AgentOnboarding:
@@ -113,21 +121,37 @@ class AgentOnboarding:
                 }
         raise AgentPairingUnavailable("pairing capacity unavailable")
 
+    @staticmethod
+    def _summary(row: dict[str, Any]) -> dict[str, str]:
+        return {
+            "id": str(row["id"]),
+            "machine_name": row["machine_name"],
+            "status": _status_at(row, datetime.now(UTC)),
+        }
+
+    async def receipt(self, *, owner_actor_id: str, pairing_id: str) -> dict[str, str]:
+        row = await self.repo.agent_pairing_receipt(owner_actor_id, pairing_id)
+        if row is None:
+            raise AgentPairingRejected("pairing receipt not found")
+        return self._summary(row)
+
     async def lookup(self, *, owner_actor_id: str, user_code: str) -> dict[str, Any]:
         normalized = valid_pairing_code(user_code)
         if normalized is None:
             raise AgentPairingRejected("码不对或已过期")
-        row = await self.repo.get_pending_agent_pairing_by_code(
-            code_digest(normalized, self.pairing_hmac_key)
+        row = await self.repo.lookup_agent_pairing(
+            code_digest(normalized, self.pairing_hmac_key), owner_actor_id
         )
         if row is None:
             raise AgentPairingRejected("码不对或已过期")
+        summary = self._summary(row)
+        if summary["status"] != "pending":
+            return summary
         current = await self.repo.current_online_environment(owner_actor_id)
         created_at = row["created_at"]
         age = max(0, int((datetime.now(UTC) - created_at).total_seconds()))
         return {
-            "id": str(row["id"]),
-            "machine_name": row["machine_name"],
+            **summary,
             "os": row["os"],
             "agent_version": row["agent_version"],
             "codex_version": row["codex_version"],
@@ -150,7 +174,9 @@ class AgentOnboarding:
             raise AgentPairingRejected("码不对或已过期")
         digest = code_digest(normalized, self.pairing_hmac_key)
         async with self.repo.relay_identity_operation(owner_actor_id):
-            async with self.repo.transaction():
+            # Commit the decision before issuing or revoking any credential. The
+            # owner lock spans all commits, but device polling need not wait on I/O.
+            async with self.repo.transaction(independent=True):
                 row = await self.repo.get_agent_pairing(pairing_id, for_update=True)
                 if (
                     row is None
@@ -159,58 +185,84 @@ class AgentOnboarding:
                     or not hmac.compare_digest(row["code_hash"], digest)
                 ):
                     raise AgentPairingRejected("码不对或已过期")
-                previous = await self.repo.get_relay_identity(owner_actor_id)
-                if previous is None:
-                    (
-                        identity,
-                        agent_token,
-                    ) = await self.provisioning.ensure_relay_identity(owner_actor_id)
-                    if not agent_token:
-                        raise AgentPairingUnavailable("could not issue agent identity")
-                    expires_at = self.provisioning.identity_metadata(identity)[
-                        "agent_token_expires_at"
-                    ]
-                    relay_user = str(identity["relay_user"])
-                else:
-                    revision = self.provisioning.identity_metadata(previous)[
-                        "identity_revision"
-                    ]
-                    rotated = (
-                        await self.provisioning.rotate_relay_identity_in_operation(
-                            owner_actor_id, revision
-                        )
-                    )
-                    agent_token = rotated["relay"]["agent_token"]
-                    expires_at = rotated["relay"]["agent_token_expires_at"]
-                    relay_user = rotated["relay"]["user"]
-                parsed_expiry = (
-                    datetime.fromisoformat(expires_at) if expires_at else None
-                )
-                ok = await self.repo.update_agent_pairing(
+                if not await self.repo.update_agent_pairing(
                     pairing_id,
                     expected_status="pending",
-                    status="approved",
+                    status="issuing",
                     owner_actor_id=owner_actor_id,
-                    relay_user=relay_user,
-                    relay_url=self.provisioning.relay_public_url,
-                    agent_token_expires_at=parsed_expiry,
-                    token_ciphertext=self.cipher.encrypt(agent_token.encode()).decode(),
                     decided_at=datetime.now(UTC),
-                )
-                if not ok:
+                ):
                     raise AgentPairingBusy("pairing request was already decided")
-                await self.repo.append_agent_audit_event(
-                    owner_actor_id=owner_actor_id,
-                    event_type="agent/paired",
-                    pairing_id=pairing_id,
-                    metadata={
-                        "machine_name": row["machine_name"],
-                        "source_ip": row["source_ip"],
-                        "requested_at": row["created_at"].isoformat(),
-                        "request_id": pairing_id,
-                    },
-                )
+
+            try:
+                relay = await self._issue(self.provisioning, owner_actor_id)
+                async with self.repo.transaction():
+                    current = await self.repo.get_agent_pairing(
+                        pairing_id, for_update=True
+                    )
+                    if (
+                        current is None
+                        or _status_at(current, datetime.now(UTC)) != "issuing"
+                        or str(current["owner_actor_id"]) != owner_actor_id
+                    ):
+                        raise AgentPairingBusy("pairing delivery stopped")
+                    expires = relay["agent_token_expires_at"]
+                    if not await self.repo.update_agent_pairing(
+                        pairing_id,
+                        expected_status="issuing",
+                        status="approved",
+                        relay_user=relay["user"],
+                        relay_url=self.provisioning.relay_public_url,
+                        agent_token_expires_at=datetime.fromisoformat(expires)
+                        if expires
+                        else None,
+                        token_ciphertext=self.cipher.encrypt(
+                            relay["agent_token"].encode()
+                        ).decode(),
+                    ):
+                        raise AgentPairingBusy("pairing delivery stopped")
+                    await self.repo.append_agent_audit_event(
+                        owner_actor_id=owner_actor_id,
+                        event_type="agent/paired",
+                        pairing_id=pairing_id,
+                        metadata={
+                            "machine_name": row["machine_name"],
+                            "source_ip": row["source_ip"],
+                            "requested_at": row["created_at"].isoformat(),
+                            "request_id": pairing_id,
+                        },
+                    )
+            except (Exception, CancelledError):
+                # A lost commit response may mean the approval already succeeded.
+                # Never overwrite a confirmed receipt or return it to pending.
+                async with self.repo.transaction():
+                    await self.repo.update_agent_pairing(
+                        pairing_id,
+                        expected_status="issuing",
+                        status="unconfirmed",
+                        token_ciphertext=None,
+                    )
+                raise
         return {"status": "approved", "machine_name": row["machine_name"]}
+
+    async def _issue(
+        self, provisioning: SandboxProvisioning, owner: str
+    ) -> dict[str, Any]:
+        previous = await self.repo.get_relay_identity(owner)
+        if previous is not None:
+            revision = provisioning.identity_metadata(previous)["identity_revision"]
+            rotated = await provisioning.rotate_relay_identity_in_operation(
+                owner, revision
+            )
+            return rotated["relay"]
+        identity, token = await provisioning.ensure_relay_identity(owner)
+        if not token:
+            raise AgentPairingUnavailable("could not issue agent identity")
+        return {
+            "user": identity["relay_user"],
+            "agent_token": token,
+            **provisioning.identity_metadata(identity),
+        }
 
     async def deny(self, *, owner_actor_id: str, pairing_id: str) -> None:
         async with self.repo.transaction():
@@ -238,23 +290,15 @@ class AgentOnboarding:
             ):
                 raise AgentPairingRejected("pairing request not found")
             now = datetime.now(UTC)
-            if await self._expire_pairing(pairing_id, row, now):
-                return {"status": "expired"}
-            if row["status"] in ("pending", "approved"):
+            if status := await self._expire_pairing(pairing_id, row, now):
+                return {"status": status}
+            if row["status"] in ("pending", "issuing", "approved"):
                 previous = row["last_polled_at"]
                 if previous and now - previous < POLL_INTERVAL:
                     raise AgentPairingSlowDown("poll interval is three seconds")
-                if row["status"] == "pending":
-                    await self.repo.update_agent_pairing(
-                        pairing_id,
-                        expected_status="pending",
-                        attempts=int(row["attempts"]) + 1,
-                        last_polled_at=now,
-                    )
-                    return {"status": "pending"}
                 await self.repo.update_agent_pairing(
                     pairing_id,
-                    expected_status="approved",
+                    expected_status=row["status"],
                     attempts=int(row["attempts"]) + 1,
                     last_polled_at=now,
                 )
@@ -278,16 +322,17 @@ class AgentOnboarding:
                 }
             return {"status": str(row["status"])}
 
-    async def _expire_pairing(self, pairing_id, row, now) -> bool:
-        if row["status"] in ("pending", "approved") and row["expires_at"] <= now:
-            await self.repo.update_agent_pairing(
-                pairing_id,
-                expected_status=str(row["status"]),
-                status="expired",
-                token_ciphertext=None,
-            )
-            return True
-        return False
+    async def _expire_pairing(self, pairing_id, row, now) -> str | None:
+        status = _status_at(row, now)
+        if row["status"] == status:
+            return None
+        await self.repo.update_agent_pairing(
+            pairing_id,
+            expected_status=row["status"],
+            status=status,
+            token_ciphertext=None,
+        )
+        return status
 
     async def cancel(self, *, pairing_id: str, device_secret: str) -> dict[str, str]:
         expected = secret_digest(device_secret)
@@ -297,8 +342,16 @@ class AgentOnboarding:
                 row["device_secret_hash"], expected
             ):
                 raise AgentPairingRejected("pairing request not found")
-            if await self._expire_pairing(pairing_id, row, datetime.now(UTC)):
-                return {"status": "expired"}
+            if status := await self._expire_pairing(pairing_id, row, datetime.now(UTC)):
+                return {"status": status}
+            if row["status"] in ("issuing", "approved"):
+                await self.repo.update_agent_pairing(
+                    pairing_id,
+                    expected_status=row["status"],
+                    status="unconfirmed",
+                    token_ciphertext=None,
+                )
+                return {"status": "unconfirmed"}
             if row["status"] == "pending":
                 await self.repo.update_agent_pairing(
                     pairing_id,
