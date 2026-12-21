@@ -30,8 +30,8 @@ async def route(repo, owner, paired):
     )
 
 
-def snapshot(call, intent, binding, user, device):
-    now = int(time.time())
+def snapshot(call, intent, binding, user, device, *, issued: int | None = None):
+    now = int(time.time()) if issued is None else issued
     try:
         task = LocalTask(
             relay_user=user,

@@ -1,6 +1,7 @@
 """Paired reads use the real call ledger. Only Windows I/O is simulated."""
 
 import json
+from contextlib import asynccontextmanager
 from uuid import UUID, uuid4
 
 import pytest
@@ -187,10 +188,8 @@ class Link:
         assert (await review(make(status="paused", revision=2))).directive == "resume"
 
 
-@pytest.mark.parametrize(
-    "mode", ["ok", "loss", "controls", "stop", "stale", "manifest_web", "manifest_loss"]
-)
-async def test_device_approval_controls_and_recovery(db, monkeypatch, mode):
+@asynccontextmanager
+async def paired_call(db, monkeypatch, mode):
     listing = mode.startswith("manifest")
     policy = WEB if mode in ("ok", "manifest_web") else APP
     if listing:
@@ -348,6 +347,16 @@ async def test_device_approval_controls_and_recovery(db, monkeypatch, mode):
                     ),
                     dict(id=env, new=str(uuid4())),
                 )
+        yield svc, link, remote, call
+
+
+@pytest.mark.parametrize(
+    "mode", ["ok", "loss", "controls", "stop", "stale", "manifest_web", "manifest_loss"]
+)
+async def test_device_approval_controls_and_recovery(db, monkeypatch, mode):
+    listing = mode.startswith("manifest")
+    async with paired_call(db, monkeypatch, mode) as (svc, link, remote, call):
+        cid = call["id"]
         result = await svc.decide(OWNER, cid, approval(call))
         if mode in ("stop", "stale"):
             assert result["status"] == "failed" and not remote.calls

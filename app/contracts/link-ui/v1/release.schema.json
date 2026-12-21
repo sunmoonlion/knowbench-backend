@@ -1,0 +1,21 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "transfer_digest": {
+      "pattern": "^[a-f0-9]{64}$",
+      "title": "Transfer Digest",
+      "type": "string"
+    },
+    "challenge": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Challenge",
+      "type": "string"
+    }
+  },
+  "required": [
+    "transfer_digest",
+    "challenge"
+  ],
+  "title": "ReleaseOriginal",
+  "type": "object"
+}

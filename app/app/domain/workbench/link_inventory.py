@@ -118,6 +118,7 @@ class NotInspected(Inspection):
 
 class Inspected(Inspection):
     readback: Literal["scalar-and-manifest/v1"]
+    transfer: Literal["picked-original/v1"]
     status: Literal["inspected"]
     driver: Literal["cua-driver"]
     version: str = Field(min_length=1, max_length=32)

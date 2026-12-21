@@ -9,12 +9,11 @@ from uuid import uuid4
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
-from test_browser_operations_db import SHIPMENTS
 from test_capabilities_db import service
 from test_formal_method_use_routes_db import application
 from test_formal_script_execution_db import RecordedExecutor, collect_script
 from test_fulfillment_example import ROOT, document, program
-from test_program_inbox_db import RAW, listings
+from test_program_inbox_db import RAW, file_operations, listings
 from test_program_trials_db import PATH, review
 from test_registry_source_tasks_db import setup
 from test_workbench_ledger_db import db as db
@@ -25,9 +24,11 @@ from app.infrastructure.workbench.repository import WorkbenchRepository
 
 
 @asynccontextmanager
-async def staged(db, monkeypatch, *, files=None, **options):
+async def staged(db, monkeypatch, *, files=None, mixed=False, **options):
     _, req, script, executor = await setup(db, "script", **options)
-    async with listings(db, monkeypatch, files or [("shipments.csv", RAW)]) as (
+    async with listings(
+        db, monkeypatch, files or [("shipments.csv", RAW)], mixed=mixed
+    ) as (
         svc,
         source,
         claims,
@@ -38,7 +39,7 @@ async def staged(db, monkeypatch, *, files=None, **options):
         pins = [r.pin() for r in sorted(originals, key=lambda r: r.target.call_id)]
 
         def factory(repo):
-            obj = service(repo, operations=(SHIPMENTS,))
+            obj = service(repo, operations=file_operations(mixed))
             obj.script_executor = executor
             obj.operations.script_tariff = script(repo).operations.script_tariff
             obj.browser_executor = source
@@ -60,6 +61,7 @@ async def staged(db, monkeypatch, *, files=None, **options):
             )
             yield web, sample, factory, executor, source
         assert source.sent == len(claims)
+        assert source.local_sent == int(mixed)
 
 
 async def test_original_is_bound_once_and_only_verified_receipts_survive(
@@ -183,13 +185,17 @@ async def test_each_original_is_attested_separately(db, monkeypatch, case):
     not os.environ.get("SCRIPT_TEST_PROVISIONER_URL"),
     reason="requires local isolated provisioner",
 )
-async def test_multi_warehouse_trial_reads_four_separate_originals(db, monkeypatch):
+@pytest.mark.parametrize("mixed", [False, True], ids=["web", "paired-and-web"])
+async def test_multi_warehouse_trial_reads_four_separate_originals(
+    db, monkeypatch, mixed
+):
     draft = program()
     params = dict(source_mode="originals", batch="DEMO-12", as_of="2026-12-20")
     async with staged(
         db,
         monkeypatch,
         files=BATCH,
+        mixed=mixed,
         script=draft.content,
         contract=draft.program_contract,
         arguments=params,
@@ -221,6 +227,11 @@ async def test_multi_warehouse_trial_reads_four_separate_originals(db, monkeypat
             i["program_received_at"] and i["cleared_at"] for i in result["originals"]
         )
         assert result["amount"] and result["seconds"]
+        assert [
+            i["target"]["file"]["name"]
+            for i in result["originals"]
+            if "device_id" in i["target"]
+        ] == (["shipments.csv"] if mixed else [])
         assert len(executor.calls) == 1
 
 

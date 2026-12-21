@@ -15,17 +15,28 @@ from app.domain.workbench.script_contract_generated import ReceivedInput
 RETENTION_MINUTES = 30
 
 
-class OriginalTarget(Strict):
+class Destination(Strict):
     call_id: UUID
     session_id: UUID
     workspace: UUID
     workspace_revision: UUID
     purpose: Literal["personal_program_trial"]
     retention_minutes: int
-    site: str
-    path: str
     key: str
     file: FileListing
+
+
+class OriginalTarget(Destination):
+    site: str
+    path: str
+
+
+class PairedOriginalTarget(Destination):
+    location: Literal["local_browser", "local_desktop"]
+    source: str
+    application_version: str | None
+    device_id: UUID
+    account: str
 
 
 class OriginalRef(Strict):
@@ -34,7 +45,7 @@ class OriginalRef(Strict):
 
 
 class OriginalPin(Strict):
-    target: OriginalTarget
+    target: OriginalTarget | PairedOriginalTarget
     basis: Proof
     expires_at: AwareDatetime
 
@@ -62,7 +73,7 @@ class OriginalDecision(Strict):
 
 
 class OriginalReceipt(Strict):
-    target: OriginalTarget
+    target: OriginalTarget | PairedOriginalTarget
     basis: Proof
     status: Literal[
         "available",

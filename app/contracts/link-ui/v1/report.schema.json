@@ -23,6 +23,11 @@
           "title": "Readback",
           "type": "string"
         },
+        "transfer": {
+          "const": "picked-original/v1",
+          "title": "Transfer",
+          "type": "string"
+        },
         "status": {
           "const": "inspected",
           "title": "Status",
@@ -64,6 +69,7 @@
         "device_id",
         "challenge",
         "readback",
+        "transfer",
         "status",
         "driver",
         "version",

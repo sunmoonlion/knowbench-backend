@@ -214,7 +214,15 @@
         "additionalProperties": false,
         "properties": {
           "target": {
-            "$ref": "#/$defs/OriginalTarget"
+            "anyOf": [
+              {
+                "$ref": "#/$defs/OriginalTarget"
+              },
+              {
+                "$ref": "#/$defs/PairedOriginalTarget"
+              }
+            ],
+            "title": "Target"
           },
           "basis": {
             "pattern": "^[a-f0-9]{64}$",
@@ -267,6 +275,13 @@
             "title": "Retention Minutes",
             "type": "integer"
           },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "file": {
+            "$ref": "#/$defs/FileListing"
+          },
           "site": {
             "title": "Site",
             "type": "string"
@@ -274,13 +289,6 @@
           "path": {
             "title": "Path",
             "type": "string"
-          },
-          "key": {
-            "title": "Key",
-            "type": "string"
-          },
-          "file": {
-            "$ref": "#/$defs/FileListing"
           }
         },
         "required": [
@@ -290,12 +298,102 @@
           "workspace_revision",
           "purpose",
           "retention_minutes",
-          "site",
-          "path",
           "key",
-          "file"
+          "file",
+          "site",
+          "path"
         ],
         "title": "OriginalTarget",
+        "type": "object"
+      },
+      "PairedOriginalTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "call_id": {
+            "format": "uuid",
+            "title": "Call Id",
+            "type": "string"
+          },
+          "session_id": {
+            "format": "uuid",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "workspace": {
+            "format": "uuid",
+            "title": "Workspace",
+            "type": "string"
+          },
+          "workspace_revision": {
+            "format": "uuid",
+            "title": "Workspace Revision",
+            "type": "string"
+          },
+          "purpose": {
+            "const": "personal_program_trial",
+            "title": "Purpose",
+            "type": "string"
+          },
+          "retention_minutes": {
+            "title": "Retention Minutes",
+            "type": "integer"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "file": {
+            "$ref": "#/$defs/FileListing"
+          },
+          "location": {
+            "enum": [
+              "local_browser",
+              "local_desktop"
+            ],
+            "title": "Location",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "application_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Application Version"
+          },
+          "device_id": {
+            "format": "uuid",
+            "title": "Device Id",
+            "type": "string"
+          },
+          "account": {
+            "title": "Account",
+            "type": "string"
+          }
+        },
+        "required": [
+          "call_id",
+          "session_id",
+          "workspace",
+          "workspace_revision",
+          "purpose",
+          "retention_minutes",
+          "key",
+          "file",
+          "location",
+          "source",
+          "application_version",
+          "device_id",
+          "account"
+        ],
+        "title": "PairedOriginalTarget",
         "type": "object"
       }
     },
@@ -474,6 +572,13 @@
             "title": "Retention Minutes",
             "type": "integer"
           },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "file": {
+            "$ref": "#/$defs/FileListing"
+          },
           "site": {
             "title": "Site",
             "type": "string"
@@ -481,13 +586,6 @@
           "path": {
             "title": "Path",
             "type": "string"
-          },
-          "key": {
-            "title": "Key",
-            "type": "string"
-          },
-          "file": {
-            "$ref": "#/$defs/FileListing"
           }
         },
         "required": [
@@ -497,12 +595,102 @@
           "workspace_revision",
           "purpose",
           "retention_minutes",
-          "site",
-          "path",
           "key",
-          "file"
+          "file",
+          "site",
+          "path"
         ],
         "title": "OriginalTarget",
+        "type": "object"
+      },
+      "PairedOriginalTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "call_id": {
+            "format": "uuid",
+            "title": "Call Id",
+            "type": "string"
+          },
+          "session_id": {
+            "format": "uuid",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "workspace": {
+            "format": "uuid",
+            "title": "Workspace",
+            "type": "string"
+          },
+          "workspace_revision": {
+            "format": "uuid",
+            "title": "Workspace Revision",
+            "type": "string"
+          },
+          "purpose": {
+            "const": "personal_program_trial",
+            "title": "Purpose",
+            "type": "string"
+          },
+          "retention_minutes": {
+            "title": "Retention Minutes",
+            "type": "integer"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "file": {
+            "$ref": "#/$defs/FileListing"
+          },
+          "location": {
+            "enum": [
+              "local_browser",
+              "local_desktop"
+            ],
+            "title": "Location",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "application_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Application Version"
+          },
+          "device_id": {
+            "format": "uuid",
+            "title": "Device Id",
+            "type": "string"
+          },
+          "account": {
+            "title": "Account",
+            "type": "string"
+          }
+        },
+        "required": [
+          "call_id",
+          "session_id",
+          "workspace",
+          "workspace_revision",
+          "purpose",
+          "retention_minutes",
+          "key",
+          "file",
+          "location",
+          "source",
+          "application_version",
+          "device_id",
+          "account"
+        ],
+        "title": "PairedOriginalTarget",
         "type": "object"
       },
       "ProgramTarget": {
@@ -595,7 +783,15 @@
         "additionalProperties": false,
         "properties": {
           "target": {
-            "$ref": "#/$defs/OriginalTarget"
+            "anyOf": [
+              {
+                "$ref": "#/$defs/OriginalTarget"
+              },
+              {
+                "$ref": "#/$defs/PairedOriginalTarget"
+              }
+            ],
+            "title": "Target"
           },
           "basis": {
             "pattern": "^[a-f0-9]{64}$",
@@ -953,7 +1149,15 @@
         "additionalProperties": false,
         "properties": {
           "target": {
-            "$ref": "#/$defs/OriginalTarget"
+            "anyOf": [
+              {
+                "$ref": "#/$defs/OriginalTarget"
+              },
+              {
+                "$ref": "#/$defs/PairedOriginalTarget"
+              }
+            ],
+            "title": "Target"
           },
           "basis": {
             "pattern": "^[a-f0-9]{64}$",
@@ -1006,6 +1210,13 @@
             "title": "Retention Minutes",
             "type": "integer"
           },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "file": {
+            "$ref": "#/$defs/FileListing"
+          },
           "site": {
             "title": "Site",
             "type": "string"
@@ -1013,13 +1224,6 @@
           "path": {
             "title": "Path",
             "type": "string"
-          },
-          "key": {
-            "title": "Key",
-            "type": "string"
-          },
-          "file": {
-            "$ref": "#/$defs/FileListing"
           }
         },
         "required": [
@@ -1029,12 +1233,102 @@
           "workspace_revision",
           "purpose",
           "retention_minutes",
-          "site",
-          "path",
           "key",
-          "file"
+          "file",
+          "site",
+          "path"
         ],
         "title": "OriginalTarget",
+        "type": "object"
+      },
+      "PairedOriginalTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "call_id": {
+            "format": "uuid",
+            "title": "Call Id",
+            "type": "string"
+          },
+          "session_id": {
+            "format": "uuid",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "workspace": {
+            "format": "uuid",
+            "title": "Workspace",
+            "type": "string"
+          },
+          "workspace_revision": {
+            "format": "uuid",
+            "title": "Workspace Revision",
+            "type": "string"
+          },
+          "purpose": {
+            "const": "personal_program_trial",
+            "title": "Purpose",
+            "type": "string"
+          },
+          "retention_minutes": {
+            "title": "Retention Minutes",
+            "type": "integer"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "file": {
+            "$ref": "#/$defs/FileListing"
+          },
+          "location": {
+            "enum": [
+              "local_browser",
+              "local_desktop"
+            ],
+            "title": "Location",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "application_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Application Version"
+          },
+          "device_id": {
+            "format": "uuid",
+            "title": "Device Id",
+            "type": "string"
+          },
+          "account": {
+            "title": "Account",
+            "type": "string"
+          }
+        },
+        "required": [
+          "call_id",
+          "session_id",
+          "workspace",
+          "workspace_revision",
+          "purpose",
+          "retention_minutes",
+          "key",
+          "file",
+          "location",
+          "source",
+          "application_version",
+          "device_id",
+          "account"
+        ],
+        "title": "PairedOriginalTarget",
         "type": "object"
       }
     },
@@ -1160,6 +1454,13 @@
             "title": "Retention Minutes",
             "type": "integer"
           },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "file": {
+            "$ref": "#/$defs/FileListing"
+          },
           "site": {
             "title": "Site",
             "type": "string"
@@ -1167,13 +1468,6 @@
           "path": {
             "title": "Path",
             "type": "string"
-          },
-          "key": {
-            "title": "Key",
-            "type": "string"
-          },
-          "file": {
-            "$ref": "#/$defs/FileListing"
           }
         },
         "required": [
@@ -1183,19 +1477,117 @@
           "workspace_revision",
           "purpose",
           "retention_minutes",
-          "site",
-          "path",
           "key",
-          "file"
+          "file",
+          "site",
+          "path"
         ],
         "title": "OriginalTarget",
+        "type": "object"
+      },
+      "PairedOriginalTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "call_id": {
+            "format": "uuid",
+            "title": "Call Id",
+            "type": "string"
+          },
+          "session_id": {
+            "format": "uuid",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "workspace": {
+            "format": "uuid",
+            "title": "Workspace",
+            "type": "string"
+          },
+          "workspace_revision": {
+            "format": "uuid",
+            "title": "Workspace Revision",
+            "type": "string"
+          },
+          "purpose": {
+            "const": "personal_program_trial",
+            "title": "Purpose",
+            "type": "string"
+          },
+          "retention_minutes": {
+            "title": "Retention Minutes",
+            "type": "integer"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "file": {
+            "$ref": "#/$defs/FileListing"
+          },
+          "location": {
+            "enum": [
+              "local_browser",
+              "local_desktop"
+            ],
+            "title": "Location",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "application_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Application Version"
+          },
+          "device_id": {
+            "format": "uuid",
+            "title": "Device Id",
+            "type": "string"
+          },
+          "account": {
+            "title": "Account",
+            "type": "string"
+          }
+        },
+        "required": [
+          "call_id",
+          "session_id",
+          "workspace",
+          "workspace_revision",
+          "purpose",
+          "retention_minutes",
+          "key",
+          "file",
+          "location",
+          "source",
+          "application_version",
+          "device_id",
+          "account"
+        ],
+        "title": "PairedOriginalTarget",
         "type": "object"
       }
     },
     "additionalProperties": false,
     "properties": {
       "target": {
-        "$ref": "#/$defs/OriginalTarget"
+        "anyOf": [
+          {
+            "$ref": "#/$defs/OriginalTarget"
+          },
+          {
+            "$ref": "#/$defs/PairedOriginalTarget"
+          }
+        ],
+        "title": "Target"
       },
       "basis": {
         "pattern": "^[a-f0-9]{64}$",

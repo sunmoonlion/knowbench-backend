@@ -10,6 +10,9 @@ from app.domain.workbench.link_operations import (
     LocalKey,
     LocalReceipt,
     LocalTask,
+    OriginalBytes,
+    PickOriginal,
+    ReleaseOriginal,
 )
 
 
@@ -88,7 +91,7 @@ def guards(schemas):
     for schema in schemas:
         for name, model in [
             *schema.get("$defs", {}).items(),
-            (schema["title"], schema),
+            (schema["title"], {k: v for k, v in schema.items() if k != "$defs"}),
         ]:
             if types.setdefault(name, model) != model:
                 raise ValueError("Conflicting Link RPC definition")
@@ -156,6 +159,9 @@ def bundle():
             ("decision", Decision),
             ("receipt", LocalReceipt),
             ("key", LocalKey),
+            ("pick", PickOriginal),
+            ("release", ReleaseOriginal),
+            ("original", OriginalBytes),
         )
     }
     code = guards(docs.values())

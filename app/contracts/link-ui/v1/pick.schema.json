@@ -1,0 +1,406 @@
+{
+  "$defs": {
+    "Begin": {
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {
+          "const": "link-ui/v1",
+          "title": "Protocol",
+          "type": "string"
+        },
+        "action_id": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "title": "Action Id",
+          "type": "string"
+        },
+        "device_id": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "title": "Device Id",
+          "type": "string"
+        },
+        "generation": {
+          "exclusiveMinimum": 0,
+          "maximum": 2147483647,
+          "title": "Generation",
+          "type": "integer"
+        },
+        "task_digest": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Task Digest",
+          "type": "string"
+        },
+        "task": {
+          "$ref": "#/$defs/LocalTask"
+        }
+      },
+      "required": [
+        "protocol",
+        "action_id",
+        "device_id",
+        "generation",
+        "task_digest",
+        "task"
+      ],
+      "title": "Begin",
+      "type": "object"
+    },
+    "FileListing": {
+      "additionalProperties": false,
+      "description": "Metadata observed in a verified view. No document has been transferred.",
+      "properties": {
+        "name": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "bytes": {
+          "maximum": 524288,
+          "minimum": 1,
+          "title": "Bytes",
+          "type": "integer"
+        },
+        "sha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "version": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "bytes",
+        "sha256",
+        "version"
+      ],
+      "title": "FileListing",
+      "type": "object"
+    },
+    "LocalApp": {
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "const": "desktop",
+          "title": "Mode",
+          "type": "string"
+        },
+        "image": {
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{1,63}\\.exe$",
+          "title": "Image",
+          "type": "string"
+        },
+        "binary": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Binary",
+          "type": "string"
+        },
+        "version": {
+          "pattern": "^[0-9]{1,5}(\\.[0-9]{1,5}){1,3}$",
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "mode",
+        "image",
+        "binary",
+        "version"
+      ],
+      "title": "LocalApp",
+      "type": "object"
+    },
+    "LocalPage": {
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "const": "browser",
+          "title": "Mode",
+          "type": "string"
+        },
+        "site": {
+          "maxLength": 512,
+          "pattern": "^https://([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}/[a-zA-Z0-9_/-]*$",
+          "title": "Site",
+          "type": "string"
+        }
+      },
+      "required": [
+        "mode",
+        "site"
+      ],
+      "title": "LocalPage",
+      "type": "object"
+    },
+    "LocalTask": {
+      "additionalProperties": false,
+      "properties": {
+        "relay_user": {
+          "pattern": "^[A-Za-z0-9:_@.\\-]{1,128}$",
+          "title": "Relay User",
+          "type": "string"
+        },
+        "session_id": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "turn_digest": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Turn Digest",
+          "type": "string"
+        },
+        "request_digest": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Request Digest",
+          "type": "string"
+        },
+        "permission_digest": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Permission Digest",
+          "type": "string"
+        },
+        "driver_digest": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Driver Digest",
+          "type": "string"
+        },
+        "driver_version": {
+          "maxLength": 32,
+          "title": "Driver Version",
+          "type": "string"
+        },
+        "issued": {
+          "exclusiveMinimum": 0,
+          "title": "Issued",
+          "type": "integer"
+        },
+        "expires": {
+          "exclusiveMinimum": 0,
+          "title": "Expires",
+          "type": "integer"
+        },
+        "purpose": {
+          "const": "verify_record",
+          "title": "Purpose",
+          "type": "string"
+        },
+        "destination": {
+          "const": "original_question",
+          "title": "Destination",
+          "type": "string"
+        },
+        "cost": {
+          "const": "0",
+          "title": "Cost",
+          "type": "string"
+        },
+        "account": {
+          "pattern": "^[A-Za-z0-9_().\\-\\u4e00-\\u9fff][A-Za-z0-9 _()./\\-\\u4e00-\\u9fff]{0,62}[A-Za-z0-9_().\\-\\u4e00-\\u9fff]$",
+          "title": "Account",
+          "type": "string"
+        },
+        "key": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$",
+          "title": "Key",
+          "type": "string"
+        },
+        "form": {
+          "$ref": "#/$defs/LookupForm"
+        },
+        "target": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalPage"
+            },
+            {
+              "$ref": "#/$defs/LocalApp"
+            }
+          ],
+          "title": "Target"
+        }
+      },
+      "required": [
+        "relay_user",
+        "session_id",
+        "turn_digest",
+        "request_digest",
+        "permission_digest",
+        "driver_digest",
+        "driver_version",
+        "issued",
+        "expires",
+        "purpose",
+        "destination",
+        "cost",
+        "account",
+        "key",
+        "form",
+        "target"
+      ],
+      "title": "LocalTask",
+      "type": "object"
+    },
+    "LookupForm": {
+      "additionalProperties": false,
+      "properties": {
+        "format": {
+          "anyOf": [
+            {
+              "enum": [
+                "date",
+                "decimal"
+              ],
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/ManifestLabels"
+            }
+          ],
+          "title": "Format"
+        },
+        "heading": {
+          "pattern": "^[A-Za-z0-9_().\\-\\u4e00-\\u9fff][A-Za-z0-9 _()./\\-\\u4e00-\\u9fff]{0,62}[A-Za-z0-9_().\\-\\u4e00-\\u9fff]$",
+          "title": "Heading",
+          "type": "string"
+        },
+        "textbox": {
+          "pattern": "^[A-Za-z0-9_().\\-\\u4e00-\\u9fff][A-Za-z0-9 _()./\\-\\u4e00-\\u9fff]{0,62}[A-Za-z0-9_().\\-\\u4e00-\\u9fff]$",
+          "title": "Textbox",
+          "type": "string"
+        },
+        "button": {
+          "pattern": "^[A-Za-z0-9_().\\-\\u4e00-\\u9fff][A-Za-z0-9 _()./\\-\\u4e00-\\u9fff]{0,62}[A-Za-z0-9_().\\-\\u4e00-\\u9fff]$",
+          "title": "Button",
+          "type": "string"
+        },
+        "echo": {
+          "pattern": "^[A-Za-z0-9_().\\-\\u4e00-\\u9fff][A-Za-z0-9 _()./\\-\\u4e00-\\u9fff]{0,62}[A-Za-z0-9_().\\-\\u4e00-\\u9fff]$",
+          "title": "Echo",
+          "type": "string"
+        },
+        "label": {
+          "pattern": "^[A-Za-z0-9_().\\-\\u4e00-\\u9fff][A-Za-z0-9 _()./\\-\\u4e00-\\u9fff]{0,62}[A-Za-z0-9_().\\-\\u4e00-\\u9fff]$",
+          "title": "Label",
+          "type": "string"
+        }
+      },
+      "required": [
+        "format",
+        "heading",
+        "textbox",
+        "button",
+        "echo",
+        "label"
+      ],
+      "title": "LookupForm",
+      "type": "object"
+    },
+    "ManifestLabels": {
+      "additionalProperties": false,
+      "description": "Visible metadata only. A paired lookup never accepts a filesystem path.",
+      "properties": {
+        "kind": {
+          "const": "file_manifest",
+          "title": "Kind",
+          "type": "string"
+        },
+        "version_label": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Version Label",
+          "type": "string"
+        },
+        "bytes_label": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Bytes Label",
+          "type": "string"
+        },
+        "sha256_label": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Sha256 Label",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "version_label",
+        "bytes_label",
+        "sha256_label"
+      ],
+      "title": "ManifestLabels",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "A fresh permission referencing a finished lookup, never a filesystem path.",
+  "properties": {
+    "request": {
+      "$ref": "#/$defs/Begin"
+    },
+    "receipt_digest": {
+      "pattern": "^[a-f0-9]{64}$",
+      "title": "Receipt Digest",
+      "type": "string"
+    },
+    "basis": {
+      "pattern": "^[a-f0-9]{64}$",
+      "title": "Basis",
+      "type": "string"
+    },
+    "file": {
+      "$ref": "#/$defs/FileListing"
+    },
+    "workspace": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Workspace",
+      "type": "string"
+    },
+    "workspace_revision": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Workspace Revision",
+      "type": "string"
+    },
+    "purpose": {
+      "const": "personal_program_trial",
+      "title": "Purpose",
+      "type": "string"
+    },
+    "retention_minutes": {
+      "const": 30,
+      "title": "Retention Minutes",
+      "type": "integer"
+    },
+    "issued": {
+      "exclusiveMinimum": 0,
+      "title": "Issued",
+      "type": "integer"
+    },
+    "expires": {
+      "exclusiveMinimum": 0,
+      "title": "Expires",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "request",
+    "receipt_digest",
+    "basis",
+    "file",
+    "workspace",
+    "workspace_revision",
+    "purpose",
+    "retention_minutes",
+    "issued",
+    "expires"
+  ],
+  "title": "PickOriginal",
+  "type": "object"
+}

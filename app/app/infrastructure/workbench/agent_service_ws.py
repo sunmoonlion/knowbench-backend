@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
+import time
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -17,13 +19,19 @@ from app.application.workbench.agent_service import (
     AgentServiceFailed,
 )
 from app.application.workbench.tokens import TokenIssuer
+from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.errors import WorkbenchError
 from app.domain.workbench.link_operations import (
     BEGIN,
     DECIDE,
+    RELEASE,
+    SELECT,
     Begin,
     Decision,
     LocalReceipt,
+    OriginalBytes,
+    PickOriginal,
+    ReleaseOriginal,
 )
 
 
@@ -71,6 +79,34 @@ class WsAgentService:
                     return report
                 command = decision
         raise AgentServiceFailed("Too many local status changes")
+
+    async def collect_original(self, request: PickOriginal, authorize) -> bytes:
+        """The picker and its one-time release must share the very same stream."""
+        payload = request.model_dump()
+        async with self._stream(request.request.task.relay_user) as ws:
+            await authorize()
+            remaining = request.expires - time.time()
+            if remaining <= 0:
+                raise CapabilityError("File request expired")
+            raw = await _exchange(ws, 1, SELECT, payload, remaining)
+            selected = ReleaseOriginal.model_validate(raw)
+            if selected.transfer_digest != digest(payload):
+                raise CapabilityError("Unrelated selection")
+            await authorize()
+            if time.time() >= request.expires:
+                raise CapabilityError("File selection expired")
+            raw = await _exchange(ws, 2, RELEASE, selected.model_dump(), 5)
+            reply = OriginalBytes.model_validate(raw)
+            if (
+                reply.transfer_digest != selected.transfer_digest
+                or reply.challenge != selected.challenge
+                or time.time() >= request.expires
+            ):
+                raise CapabilityError("Mismatched release")
+            content = base64.b64decode(reply.content, validate=True)
+            if base64.b64encode(content).decode("ascii") != reply.content:
+                raise CapabilityError("Non-canonical original")
+            return content
 
     @asynccontextmanager
     async def _stream(self, relay_user: str):

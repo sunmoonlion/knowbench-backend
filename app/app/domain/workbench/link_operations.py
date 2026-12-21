@@ -20,6 +20,8 @@ from app.domain.workbench.link_inventory import DRIVER, FILES, PROTOCOL
 BEGIN = "ui/begin"
 DECIDE = "ui/decision"
 RECEIPT = "ui/receipt"
+SELECT = "ui/selectOriginal"
+RELEASE = "ui/releaseOriginal"
 
 Caption = Annotated[
     str,
@@ -203,6 +205,30 @@ class Begin(LocalKey):
         if self.task_digest != digest(self.task.model_dump()):
             raise ValueError("Mismatched local task")
         return self
+
+
+class PickOriginal(Binding):
+    """A fresh permission referencing a finished lookup, never a filesystem path."""
+
+    request: Begin
+    receipt_digest: Proof
+    basis: Proof
+    file: FileListing
+    workspace: Id
+    workspace_revision: Id
+    purpose: Literal["personal_program_trial"]
+    retention_minutes: Literal[30]
+    issued: int = Field(gt=0)
+    expires: int = Field(gt=0)
+
+
+class ReleaseOriginal(Binding):
+    transfer_digest: Proof
+    challenge: Id
+
+
+class OriginalBytes(ReleaseOriginal):
+    content: str = Field(min_length=4, max_length=699052)
 
 
 class Decision(LocalKey):

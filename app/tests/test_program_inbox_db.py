@@ -9,8 +9,9 @@ from uuid import uuid4
 
 import pytest
 from sqlalchemy import text
-from test_browser_operations_db import LISTING, SHIPMENTS, browser_connection
+from test_browser_operations_db import LISTING, SHIPMENTS, SPEC, browser_connection
 from test_capabilities_db import approval, service
+from test_link_dispatch_db import APP, Link, operation
 from test_workbench_ledger_db import OWNER
 from test_workbench_ledger_db import db as db
 from tool_invocation_support import request_call
@@ -19,6 +20,8 @@ from app.application.workbench import program_inbox as inbox
 from app.application.workbench.runner import Runner
 from app.domain.workbench.capabilities import (
     CapabilityOutcomeUnknown,
+    ConnectionCreate,
+    PairedTarget,
     SelectionPut,
     tool_key,
 )
@@ -37,6 +40,7 @@ class Source:
         self.gate = asyncio.Event()
         self.gate.set()
         self.content: bytes | None = RAW
+        self.local_sent = 0
 
     def documents(self, form, key):
         assert form.format.path == "/export" and key in self.files
@@ -55,9 +59,57 @@ class Source:
         return self.content if listing == LISTING else raw
 
 
+def file_operations(mixed):
+    if not mixed:
+        return (SHIPMENTS,)
+    assert APP.local
+    return SHIPMENTS, operation("local_manifest", APP.local.target, listing=True)
+
+
+async def attach_desktop(svc, source, sid):
+    class Transfer(Link):
+        async def collect_original(self, request, authorize):
+            assert (
+                request.file.model_dump() == LISTING and request.request == self.request
+            )
+            await authorize()
+            source.local_sent += 1
+            source.sent += 1
+            return RAW
+
+    svc.link_service = Transfer("manifest")
+    async with svc.repo.transaction():
+        env = (await svc.repo.get_session(sid, owner_actor_id=OWNER))["environment_id"]
+        device = (await svc.repo.get_environment(env, owner_actor_id=OWNER))[
+            "device_id"
+        ]
+        await svc.repo.put_relay_identity(
+            OWNER,
+            relay_user="relay-owner",
+            agent_token_ciphertext="a",
+            sandbox_token_ciphertext="b",
+        )
+    return await svc.create_connection(
+        OWNER,
+        ConnectionCreate(
+            operation_id=uuid4(),
+            name="Desktop shipments",
+            service_id=SPEC.service_id,
+            service_revision=1,
+            auth="none",
+            account_label="User Seven",
+            target=PairedTarget(
+                location="local_desktop", environment_id=env, device_id=device
+            ),
+        ),
+    )
+
+
 @asynccontextmanager
-async def listings(db, monkeypatch, files):
-    async with browser_connection(db, monkeypatch, SHIPMENTS) as (
+async def listings(db, monkeypatch, files, *, mixed=False):
+    async with browser_connection(
+        db, monkeypatch, SHIPMENTS, additional=file_operations(mixed)[1:]
+    ) as (
         repo,
         svc,
         worker,
@@ -65,13 +117,20 @@ async def listings(db, monkeypatch, files):
         sid,
     ):
         key = tool_key(installed["id"], "lookup")
+        source = Source()
+        chosen = {key: installed["revision"]}
+        local_key = None
+        if mixed:
+            local = await attach_desktop(svc, source, sid)
+            local_key = tool_key(local["id"], "local_manifest")
+            chosen[local_key] = local["revision"]
         selected = await svc.selection(OWNER, sid)
         await svc.save_selection(
             OWNER,
             sid,
             SelectionPut(
                 revision=selected["revision"],
-                tool_revisions={key: installed["revision"]},
+                tool_revisions=chosen,
                 purpose="Check file listing",
             ),
         )
@@ -79,7 +138,6 @@ async def listings(db, monkeypatch, files):
         token = runtime["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
             "Authorization"
         ].split()[1]
-        source = Source()
         claims: list[tuple[tuple[str, str, str], OriginalDecision]] = []
         for index, (name, raw) in enumerate(files):
             order = f"DEMO-{12 + index}"
@@ -89,7 +147,14 @@ async def listings(db, monkeypatch, files):
             source.files[order] = (listing, raw)
             worker.value = listing
             svc.browser_executor = worker
-            requested = await request_call(svc, sid, token, key, dict(order=order))
+            local_order = local_key if name == "shipments.csv" else None
+            requested = await request_call(
+                svc,
+                sid,
+                token,
+                local_order or key,
+                dict(order="ABC" if local_order else order),
+            )
             call = await repo.capability_call(OWNER, requested["call_id"])
             args = (OWNER, sid, call["id"])
             with pytest.raises(NotFound):

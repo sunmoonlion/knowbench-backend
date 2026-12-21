@@ -162,7 +162,9 @@ async def relay_target(
     哪台连着由对账（MachineSync，按设备编号认）每 10 秒记一次。
     """
     environment = await repo.get_environment(environment_id, owner_actor_id=actor)
-    if connected and environment.get("status") != "online":
+    if environment.get("status") == "removed" or (
+        connected and environment.get("status") != "online"
+    ):
         raise MachineNotConnected(
             "this computer is not the one connected now", environment_id=environment_id
         )

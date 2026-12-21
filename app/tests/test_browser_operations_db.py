@@ -269,10 +269,16 @@ def test_no_network_fallback_mixed_site_or_extra_input():
 
 
 @asynccontextmanager
-async def browser_connection(db, monkeypatch, policy=ORDER):
-    spec = SPEC.model_copy(update=dict(lookup_digest=lookup_digest([policy])))
+async def browser_connection(db, monkeypatch, policy=ORDER, *, additional=()):
+    operations = (policy, *additional)
+    spec = SPEC.model_copy(
+        update=dict(
+            lookup_digest=lookup_digest(operations),
+            locations=tuple(op.location for op in operations),
+        )
+    )
     directory(monkeypatch, spec)
-    _, _, sid = await seed(db, operations=(policy,))
+    _, _, sid = await seed(db, operations=operations)
     remote = Remote()
     worker = Worker()
     async with db.begin() as s:
@@ -284,7 +290,7 @@ async def browser_connection(db, monkeypatch, policy=ORDER):
         )
     async with db() as s:
         repo = WorkbenchRepository(s)
-        svc = service(repo, remote, operations=(policy,))
+        svc = service(repo, remote, operations=operations)
         svc.browser_executor = worker
         installed = await svc.create_connection(
             OWNER,
