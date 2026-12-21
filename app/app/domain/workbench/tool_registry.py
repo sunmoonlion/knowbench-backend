@@ -173,6 +173,10 @@ def connection_registration(asset: dict, name: str) -> ToolRegistration:
     )
 
 
+def program_tool_key(pin) -> str:
+    return "c_program_" + digest(pin)[:32]
+
+
 def formal_tool_key(reference: MethodRef) -> str:
     """Stable formal entry namespace. The backing installation can serve many methods."""
     return "formal_method_" + digest(reference.model_dump(mode="json"))[:32]
@@ -188,6 +192,19 @@ def check_session_entry(key: str, spec: dict, *, probe: bool) -> None:
     if probe:
         if kind == "formal_probe" and key == PROBE_TOOL == spec.get("tool", {}).get(
             "name"
+        ):
+            return
+    elif kind == "conversation_program":
+        from app.domain.workbench.conversation_programs import ProgramPick
+
+        try:
+            pin = ProgramPick.model_validate(spec.get("program"))
+        except ValidationError as exc:
+            raise CapabilityError("Missing conversation program") from exc
+        if (
+            key
+            == program_tool_key(pin.model_dump(mode="json"))
+            == spec.get("tool", {}).get("name")
         ):
             return
     elif kind == "formal_method_model":

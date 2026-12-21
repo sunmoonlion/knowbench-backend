@@ -60,7 +60,12 @@ from app.domain.workbench.projects import (
     workspace_allowed,
 )
 from app.domain.workbench.scheduling import ProjectLane, lane_of
-from app.domain.workbench.source_tasks import PROGRAM_TASKS, PROGRAM_TRIAL, SourceTask
+from app.domain.workbench.source_tasks import (
+    PROGRAM_TASKS,
+    PROGRAM_TRIAL,
+    PROGRAM_TURN,
+    SourceTask,
+)
 from app.domain.workbench.states import (
     ATTEMPT_TERMINAL,
     PLATFORM_FAILURE,
@@ -308,12 +313,26 @@ class Ledger:
                     "state": prior["state"],
                     "created": False,
                 }
+            embedded = isinstance(snapshot, SourceTask) and snapshot.turn is not None
             if req.profile_id in PROGRAM_TASKS or isinstance(snapshot, SourceTask):
                 if (
                     not isinstance(snapshot, SourceTask)
-                    or req.profile_id != PROGRAM_TRIAL
-                    or snapshot.trial is None
-                    or req.idempotency_key != str(snapshot.trial.trial_id)
+                    or req.profile_id != snapshot.origin
+                    or snapshot.origin not in (PROGRAM_TRIAL, PROGRAM_TURN)
+                    or not (snapshot.turn or snapshot.trial)
+                    or (
+                        snapshot.turn is not None
+                        and (
+                            snapshot.trial is not None
+                            or req.idempotency_key != str(snapshot.turn.call_id)
+                            or snapshot.turn.invocation.get("session_id")
+                            != req.session_id
+                        )
+                    )
+                    or (
+                        snapshot.trial is not None
+                        and req.idempotency_key != str(snapshot.trial.trial_id)
+                    )
                     or snapshot.source.kind != "script"
                     or snapshot.source.program_contract is None
                     or str(snapshot.owner) != owner_actor_id
@@ -332,9 +351,23 @@ class Ledger:
             )
             bounded = isinstance(snapshot, (BoundedTurn, SourceTask))
             if isinstance(snapshot, SourceTask) and (
-                session.get("origin") != PROGRAM_TRIAL
-                or not snapshot.trial
-                or str(session["sandbox_id"]) != str(snapshot.trial.sandbox)
+                (
+                    snapshot.trial is not None
+                    and (
+                        session.get("origin") != PROGRAM_TRIAL
+                        or str(session["sandbox_id"]) != str(snapshot.trial.sandbox)
+                    )
+                )
+                or (
+                    snapshot.turn is not None
+                    and (
+                        session.get("origin") not in (None, "direct_answer")
+                        or str(session["sandbox_id"]) != str(snapshot.turn.sandbox)
+                        or session["kind"] != snapshot.turn.scene
+                        or session["thread_id"]
+                        != snapshot.turn.invocation.get("thread_id")
+                    )
+                )
                 or snapshot.budget_limit != Decimal(snapshot.quote["maximum"])
                 or req.client_context
                 or req.attachments
@@ -345,7 +378,7 @@ class Ledger:
                 or task_requirements
             ):
                 raise ConversationChangeRefused(
-                    "Program trial authority does not match"
+                    "Program execution authority does not match"
                 )
             if isinstance(snapshot, BoundedTurn) and (
                 session.get("origin") != snapshot.origin
@@ -364,9 +397,8 @@ class Ledger:
             ):
                 raise ConversationChangeRefused("Bounded turn authority does not match")
             if (
-                session["kind"] != ("chat" if bounded else "expert")
-                or session["archived_at"] is not None
-            ):
+                not embedded and session["kind"] != ("chat" if bounded else "expert")
+            ) or session["archived_at"] is not None:
                 raise ConversationChangeRefused(
                     "start an independent expert conversation"
                 )
@@ -477,9 +509,9 @@ class Ledger:
                         else {}
                     ),
                 },
-                "thread_id": session["thread_id"],
+                "thread_id": None if embedded else session["thread_id"],
                 "environment_id": None if bounded else str(session["environment_id"]),
-                "project_root": session["project_root"],
+                "project_root": None if bounded else session["project_root"],
                 "project_id": None if bounded else str(session["project_id"]),
                 "state": TaskState.RECEIVED,
                 "budget": budget.as_json(),
@@ -516,9 +548,11 @@ class Ledger:
                 },
                 task_id=task_id,
             )
-            if queued_behind is None:
+            # A tool called inside the live user turn only needs its own budget
+            # and receipt. It must never take control of the conversation.
+            if queued_behind is None and not embedded:
                 await self._give_wheel(session, task_id)
-            else:
+            elif queued_behind is not None:
                 await self.repo.append_event(
                     session_id=req.session_id,
                     kind="task",

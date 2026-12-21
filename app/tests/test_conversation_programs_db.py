@@ -22,6 +22,8 @@ CHOICES = ROOT + "/program-choices"
 
 
 async def test_turn_choice_consumed_once_at_ack_and_never_by_late_event(db):
+    from test_formal_script_execution_db import TARIFF, Executor
+
     from app.application.workbench.conversation_programs import search
 
     for _ in range(2):
@@ -30,6 +32,8 @@ async def test_turn_choice_consumed_once_at_ack_and_never_by_late_event(db):
     async with db() as session:
         repo = WorkbenchRepository(session)
         svc = service(repo)
+        svc.script_executor = Executor()
+        svc.operations.script_tariff = TARIFF
         a, b = (await search(repo, OWNER, "", 1)).items
         choices = [
             dict(item.pin.model_dump(mode="json"), scope=scope)

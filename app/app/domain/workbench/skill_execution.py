@@ -98,6 +98,17 @@ def public_call(call: dict) -> dict:
         call = {**call, "detail": {**call["detail"], "result": None}}
     copy = deepcopy(call)
     copy["status"] = observed_status(call)
+    if turn := copy["detail"].pop("program_turn", None):
+        detail = copy["detail"]
+        detail.pop("runtime")
+        detail.pop("program_epoch")
+        token = detail.pop("approval_token")
+        detail["review"] = {
+            "turn_id": turn["invocation"]["turn_id"],
+            "destination": turn["destination"],
+            "arguments": detail.pop("arguments"),
+            "approval_token": token if copy["status"] == "awaiting_approval" else "",
+        }
     if copy["detail"].get("execution_kind") in ("formal_script", "registry_script"):
         quote = copy["detail"]["script_quote"]
         if "payment" not in quote:

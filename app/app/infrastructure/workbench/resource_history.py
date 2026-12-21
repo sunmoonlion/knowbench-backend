@@ -61,7 +61,10 @@ _USAGE = """WITH source_rows AS (
     LEFT JOIN workbench_tasks t ON t.id=r.task_id AND t.session_id=s.id AND t.owner_actor_id=:owner
     LEFT JOIN workbench_attempts a ON a.id=r.attempt_id AND a.task_id=t.id AND a.session_id=s.id
     LEFT JOIN workbench_interactions i ON i.id=r.interaction_id AND i.session_id=s.id
-    WHERE ((NOT {test_session} AND (r.task_id IS NULL OR (t.id IS NOT NULL AND NOT {test_task})))
+    WHERE ((NOT {test_session} AND (r.task_id IS NULL OR (t.id IS NOT NULL AND NOT {test_task})
+               OR (t.pack_source='turn-program' AND t.idempotency_key=r.record_id::text
+                   AND t.pack_digest=r.action_digest AND r.d#>>'{{program_turn,call_id}}'=r.record_id::text
+                   AND a.refs->>'conversation_program_id'=r.record_id::text)))
            OR ({program_trial} AND (r.origin='registered' OR r.d->>'execution_kind'='registry_script')))
         AND (r.attempt_id IS NULL OR a.id IS NOT NULL)
         AND (s.project_id IS NULL OR EXISTS(SELECT FROM workbench_projects p

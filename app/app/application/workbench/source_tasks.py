@@ -266,9 +266,24 @@ async def submit(svc, owner, body: TrialApproval | DraftApproval, *, workdraft=N
         return made["task_id"]
 
 
-async def _active_trial(svc, owner, task, *, collecting=False):
+async def _active_program(svc, owner, task, *, collecting=False):
     repo = svc.repo
     snap = SourceTask.load(task)
+    if snap.turn:
+        from app.application.workbench import turn_programs
+
+        await repo.get_session(
+            str(snap.session_id), owner_actor_id=owner, for_update=True
+        )
+        call = await repo.capability_call(owner, str(snap.turn.call_id), lock=True)
+        if (
+            task.get("cancel_requested_at")
+            or task["state"] in TASK_TERMINAL
+            or digest(task["original_input"]["input"]) != digest(snap.approved_input())
+            or (await turn_programs.check(svc, owner, call, accepted=True)) != snap
+        ):
+            raise CapabilityError("This program no longer belongs to the approved turn")
+        return snap, None, None
     if snap.trial is None:
         raise CapabilityError("Retired direct tasks cannot start a program")
     session = await repo.get_session(str(snap.session_id), owner_actor_id=owner)
@@ -326,7 +341,7 @@ async def check_script_call(svc, owner, call, *, collecting=False):
         str(call["task_id"]), owner_actor_id=owner, for_update=True
     )
     attempt = await repo.get_attempt(str(call["attempt_id"]), for_update=True)
-    snap, _, program = await _active_trial(svc, owner, task, collecting=collecting)
+    snap, _, program = await _active_program(svc, owner, task, collecting=collecting)
     if (
         not snap.matches_script_call(task, call)
         or str(attempt["task_id"]) != str(task["id"])
@@ -413,12 +428,16 @@ async def drive_script(svc, task_id):
         if task["state"] == TaskState.RECEIVED:
             await ledger.transition(task_id, TaskState.VALIDATING)
         try:
-            snap, trial, _ = await _active_trial(svc, owner, task)
+            snap, trial, _ = await _active_program(svc, owner, task)
             if script_quote(svc) != snap.quote:
                 raise CapabilityError(
                     "Script executor or quote changed before dispatch"
                 )
         except (WorkbenchError, ValueError):
+            from app.domain.workbench.source_tasks import PROGRAM_TURN
+
+            if task["pack_source"] == PROGRAM_TURN:
+                await repo.reject_unstarted_program(owner, task)
             await ledger.transition(
                 task_id,
                 TaskState.REJECTED
@@ -429,7 +448,7 @@ async def drive_script(svc, task_id):
             return
         if task["state"] in (TaskState.RECEIVED, TaskState.VALIDATING):
             await ledger.transition(task_id, TaskState.QUEUED)
-        cid = str(uuid4())
+        cid = str(snap.turn.call_id) if snap.turn else str(uuid4())
         opened = await ledger.open_attempt(
             task_id,
             human_role="not_required",
@@ -438,28 +457,36 @@ async def drive_script(svc, task_id):
             step_version=snap.source.digest.removeprefix("sha256:"),
             meta={
                 "capability_call_id": cid,
-                "program_trial_id": str(trial.trial_id),
+                **(
+                    {"program_trial_id": str(trial.trial_id)}
+                    if trial
+                    else {"conversation_program_id": cid}
+                ),
             },
         )
         aid = opened["attempt_id"]
         await ledger.attempt_transition(aid, AttemptState.RUNNING)
-        intent = snap.script_intent(task["pack_digest"])
-        call = await repo.add_call(
-            dict(
-                id=cid,
-                owner_actor_id=owner,
-                session_id=str(snap.session_id),
-                task_id=task_id,
-                attempt_id=aid,
-                kind="tool",
-                origin="managed",
-                call_key=snap.origin + ":" + task_id,
-                **snap.registration(),
-                digest=digest([task_id, intent]),
-                status="pending_dispatch",
-                detail=intent,
+        if snap.turn:
+            await repo.bind_program_attempt(owner, task, aid, cid)
+            call = await repo.capability_call(owner, cid, lock=True)
+        else:
+            intent = snap.script_intent(task["pack_digest"])
+            call = await repo.add_call(
+                dict(
+                    id=cid,
+                    owner_actor_id=owner,
+                    session_id=str(snap.session_id),
+                    task_id=task_id,
+                    attempt_id=aid,
+                    kind="tool",
+                    origin="managed",
+                    call_key=snap.origin + ":" + task_id,
+                    **snap.registration(),
+                    digest=digest([task_id, intent]),
+                    status="pending_dispatch",
+                    detail=intent,
+                )
             )
-        )
         await reserve(repo, owner, cid, snap.quote)
     await dispatch_script(svc, owner, call)
 
@@ -470,6 +497,8 @@ async def dispatch_script(svc, owner, peek):
 
     repo = svc.repo
     cid = str(peek["id"])
+    if not peek.get("task_id") or not peek.get("attempt_id"):
+        return
     async with repo.transaction(independent=True):
         task = await repo.get_task(
             str(peek["task_id"]), owner_actor_id=owner, for_update=True
@@ -478,6 +507,7 @@ async def dispatch_script(svc, owner, peek):
         intent = call["detail"]
         if (
             call["status"] != "pending_dispatch"
+            or not call.get("attempt_id")
             or held(task)
             or task.get("cancel_requested_at")
             or intent.get("execution_kind") != "registry_script"

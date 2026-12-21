@@ -49,10 +49,11 @@ def require_action_context(session, selected, connection, call, intent):
     return key
 
 
-async def calls_for_review(
-    repo: WorkbenchStore, owner: str, session, operations, calls
-):
+async def calls_for_review(svc, owner: str, session, calls):
     """Hide stale approvals without changing the original question or its reply."""
+    from app.application.workbench.turn_programs import approvable
+
+    repo: WorkbenchStore = svc.repo
     views = [public_call(call) for call in calls]
     pending = []
     for call, view in zip(calls, views, strict=True):
@@ -61,18 +62,33 @@ async def calls_for_review(
             view["status"] == "awaiting_approval"
             and decision
             and decision["status"] == "pending"
-            and view["detail"].get("approval")
-            and call["connection_id"]
+            and (
+                call["detail"].get("program_turn")
+                or (view["detail"].get("approval") and call["connection_id"])
+            )
         ):
             pending.append((call, decision))
     if not pending:
         return views
     selected = await repo.capability_runtime_by_session(str(session["id"]))
-    ids = sorted({c["connection_id"] for c, _ in pending})
-    assets = {a["id"]: a for a in await repo.capability_assets(owner, asset_ids=ids)}
+    ids = sorted({c["connection_id"] for c, _ in pending if c["connection_id"]})
+    assets = (
+        {a["id"]: a for a in await repo.capability_assets(owner, asset_ids=ids)}
+        if ids
+        else {}
+    )
     for call, decision in pending:
-        asset = assets.get(call["connection_id"])
-        if not _operation_current(session, selected, operations, asset, call):
+        if call["detail"].get("program_turn"):
+            current = await approvable(svc, owner, call, session, selected)
+        else:
+            current = _operation_current(
+                session,
+                selected,
+                svc.operations,
+                assets.get(call["connection_id"]),
+                call,
+            )
+        if not current:
             decision["options"] = [v for v in decision["options"] if v == "decline"]
     return views
 
@@ -100,9 +116,11 @@ def matches_business_request(it: dict, call: dict, token: str) -> bool:
         or it["audience"] != "owner"
         or not business_subject(subject)
         or subject.get("capability_call_id") != str(call["id"])
+        or str(it["session_id"]) != str(call["session_id"])
         or any(
-            str(it.get(key)) != str(call.get(key))
-            for key in ("session_id", "task_id", "attempt_id")
+            str(it.get(key))
+            != str(None if call["detail"].get("program_turn") else call.get(key))
+            for key in ("task_id", "attempt_id")
         )
         or it["subject_digest"] != call["digest"]
         or token_hash(token) != it["token_hash"]

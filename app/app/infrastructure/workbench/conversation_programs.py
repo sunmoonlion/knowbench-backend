@@ -75,6 +75,69 @@ async def initial_programs(session, owner, kind):
 class ConversationPrograms:
     session: AsyncSession
 
+    async def lock_program_task(self, owner, call):
+        # Lock just the owner-bound metering task without exposing an internal
+        # task through the browser's generic task controls.
+        row = await self.session.execute(
+            text("""
+            SELECT t.id FROM workbench_tasks t
+            WHERE t.owner_actor_id=:owner AND t.id=:task AND t.session_id=:sid
+              AND t.pack_source='turn-program' AND t.idempotency_key=:cid
+              AND t.pack_digest=:basis FOR UPDATE
+        """),
+            dict(
+                owner=owner,
+                task=call["task_id"],
+                sid=call["session_id"],
+                cid=str(call["id"]),
+                basis=call["digest"],
+            ),
+        )
+        if row.first() is None:
+            from app.domain.workbench.errors import NotFound
+
+            raise NotFound("Check the original program action")
+
+    async def reject_unstarted_program(self, owner, task):
+        await self.session.execute(
+            text("""
+            UPDATE workbench_calls SET status='not_dispatched',updated_at=now()
+            WHERE owner_actor_id=:owner AND session_id=:sid AND id::text=:cid
+              AND detail#>>'{program_turn,call_id}'=id::text AND digest=:basis
+              AND status='pending_dispatch' AND task_id IS NULL
+        """),
+            dict(
+                owner=owner,
+                sid=task["session_id"],
+                cid=task["idempotency_key"],
+                basis=task["pack_digest"],
+            ),
+        )
+
+    async def bind_program_attempt(self, owner, task, attempt_id, call_id):
+        row = await self.session.execute(
+            text("""
+            UPDATE workbench_calls c SET task_id=:task,attempt_id=:attempt,updated_at=now()
+            WHERE c.id=:cid AND c.owner_actor_id=:owner AND c.session_id=:sid
+              AND c.detail->>'execution_kind'='registry_script' AND c.status='pending_dispatch'
+              AND c.detail#>>'{program_turn,call_id}'=c.id::text AND c.digest=:basis
+              AND c.task_id IS NULL AND c.attempt_id IS NULL
+            RETURNING c.id
+        """),
+            dict(
+                owner=owner,
+                task=task["id"],
+                attempt=attempt_id,
+                cid=call_id,
+                sid=task["session_id"],
+                basis=task["pack_digest"],
+            ),
+        )
+        if row.first() is None:
+            from app.domain.workbench.errors import IdempotencyConflict
+
+            raise IdempotencyConflict("Program approval already assigned")
+
     async def apply_prepared_selection(self, session_id, scope, patch):
         # Match under lock and consume only the one-turn pins in this runtime.
         # Advancing both revisions keeps the active turn eligible but prevents

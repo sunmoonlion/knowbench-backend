@@ -1613,7 +1613,12 @@ async def capability_rpc(
                             " This call waits for user approval and returns the actual operation result. Never claim success before receiving it."
                             if selected["runtime"].get("method")
                             or spec.get("execution_kind")
-                            in {"skill_script", "formal_probe", "formal_method_model"}
+                            in {
+                                "skill_script",
+                                "formal_probe",
+                                "formal_method_model",
+                                "conversation_program",
+                            }
                             else " This stages the operation only; use action_result after approval. Never claim success while awaiting approval."
                         ),
                         "inputSchema": skill_use.input_schema(
@@ -1672,7 +1677,10 @@ async def capability_rpc(
                         or call["detail"].get("execution_kind") == "formal_probe"
                     ):
                         raise Forbidden("Call belongs to another method execution")
-                    if call["detail"].get("execution_kind") == "formal_method_model":
+                    if (
+                        call["detail"].get("program_turn")
+                        or call["detail"].get("execution_kind") == "formal_method_model"
+                    ):
                         value = await svc.method_call_result(
                             str(session_id), token, call["id"]
                         )
@@ -1697,6 +1705,7 @@ async def capability_rpc(
                 if selected["runtime"].get("method") or spec.get("execution_kind") in {
                     "skill_script",
                     "formal_probe",
+                    "conversation_program",
                     "formal_method_model",
                 }:
                     # Keep the standard tools/call open while the user approves.

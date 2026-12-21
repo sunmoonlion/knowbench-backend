@@ -7,7 +7,7 @@ by the calling query.
 from typing import Any
 
 from app.domain.workbench.bounded_turn import BOUNDED_TURNS
-from app.domain.workbench.source_tasks import PROGRAM_TRIAL
+from app.domain.workbench.source_tasks import PROGRAM_TRIAL, PROGRAM_TURN
 
 _BOUNDED_ORIGINS = ", ".join(
     "'" + origin.replace("'", "''") + "'" for origin in (*BOUNDED_TURNS, PROGRAM_TRIAL)
@@ -45,7 +45,7 @@ def trial_task(alias: str) -> str:
 
 
 def internal_or_retired_task(alias: str) -> str:
-    return f"({retired_task(alias)} or {alias}.pack_source in ({_BOUNDED_ORIGINS}))"
+    return f"({retired_task(alias)} or {alias}.pack_source in ({_BOUNDED_ORIGINS},'{PROGRAM_TURN}'))"
 
 
 def hidden_task(alias: str) -> str:

@@ -199,7 +199,10 @@ class Capabilities:
                 check_session_entry(key, spec, probe=bool(runtime.get("formal_probe")))
             except CapabilityError:
                 continue
-            if spec.get("execution_kind") != "skill_script":
+            if spec.get("execution_kind") not in (
+                "skill_script",
+                "conversation_program",
+            ):
                 try:
                     kind = (
                         (spec.get("registered_source") or {}).get("kind")
@@ -571,7 +574,9 @@ class Capabilities:
         return session
 
     async def _locked_call_session(self, owner, call):
-        if call.get("task_id"):
+        if call["detail"].get("program_turn") and call.get("task_id"):
+            await self.repo.lock_program_task(owner, call)
+        elif call.get("task_id"):
             await self.repo.get_task(
                 str(call["task_id"]), owner_actor_id=owner, for_update=True
             )
@@ -1326,6 +1331,17 @@ class Capabilities:
                     if spec["tool"]["name"] in tools:
                         raise CapabilityError("Formal method tool identity collided")
                     tools[spec["tool"]["name"]] = spec
+            programs = []
+            if (
+                scene == ExecutionScene.CONVERSATION
+                and not continuation
+                and fresh["programs"]
+            ):
+                from app.application.workbench import turn_programs
+
+                programs = await turn_programs.prepare(
+                    self, owner, fresh["programs"], tools, inputs
+                )
             helper_names = (["action_result"] if tools else []) + (
                 ["skill_files", "skill_read"] if packages else []
             )
@@ -1458,11 +1474,7 @@ class Capabilities:
             if scene == ExecutionScene.CONVERSATION and not continuation:
                 # Freeze this conversation's picks for just this preparation. A
                 # late acknowledgement must not consume a later edit.
-                runtime["programs"] = [
-                    dict(item["pin"], scope=item["scope"])
-                    for item in fresh["programs"]
-                    if item["status"] == "active"
-                ]
+                runtime["programs"] = programs
             if method_binding:
                 await check_runtime_method(
                     self.repo,
@@ -1504,7 +1516,11 @@ class Capabilities:
                     if method_binding
                     or any(
                         spec.get("execution_kind")
-                        in ("skill_script", "formal_method_model")
+                        in (
+                            "skill_script",
+                            "formal_method_model",
+                            "conversation_program",
+                        )
                         for spec in tools.values()
                     )
                     else 60,
@@ -1797,6 +1813,12 @@ class Capabilities:
                 )
             raise Forbidden("Tool is outside the selected scope")
         check_session_entry(key, spec, probe=bool(runtime.get("formal_probe")))
+        if spec.get("execution_kind") == "conversation_program":
+            from app.application.workbench import turn_programs
+
+            return await turn_programs.request(
+                self, session_id, token, key, arguments, meta
+            )
         if spec.get("execution_kind") == "formal_method_model":
             from app.application.workbench.formal_method_calls import FormalMethodCalls
 
@@ -2010,7 +2032,6 @@ class Capabilities:
         self, session_id, call_id, binding, intent, identity
     ):
         operation = intent.get("operation", {})
-        approval_token = secrets.token_urlsafe(32)
         prompt = InteractionPrompt(
             title="确认运行技能脚本"
             if intent.get("execution_kind") == "skill_script"
@@ -2081,6 +2102,10 @@ class Capabilities:
                 ),
             },
         )
+        return await self.record_approval(session_id, binding, prompt, identity)
+
+    async def record_approval(self, session_id, binding, prompt, identity):
+        approval_token = secrets.token_urlsafe(32)
         if binding:
             opened = await Ledger(self.repo).open_interaction(
                 binding["task_id"],
@@ -2125,12 +2150,17 @@ class Capabilities:
 
         session = await self.repo.get_session(session_id, owner_actor_id=owner)
         calls = await self.repo.capability_calls(owner, session_id, call_id)
-        return await calls_for_review(self.repo, owner, session, self.operations, calls)
+        return await calls_for_review(self, owner, session, calls)
 
     async def method_call_result(self, session_id, token, call_id):
         """Short polling transaction; no connection is held while the HTTP stream sleeps."""
         selected = await self.runtime(session_id, token)
         call = await self.repo.capability_call(selected["owner_actor_id"], call_id)
+        if call["detail"].get("program_turn"):
+            from app.application.workbench import turn_programs
+
+            async with self.repo.transaction():
+                return await turn_programs.result(self, selected, call)
         if call["detail"].get("execution_kind") == "formal_method_model":
             from app.application.workbench.formal_method_calls import FormalMethodCalls
 
@@ -2181,6 +2211,10 @@ class Capabilities:
                 peek["detail"].get("execution_kind", ""),
                 peek["detail"].get("tool", {}).get("name", ""),
             )
+        if peek["detail"].get("program_turn"):
+            from app.application.workbench import turn_programs
+
+            return await turn_programs.decide(self, owner, peek, body)
         if peek["detail"].get("execution_kind") == "formal_method_model":
             from app.application.workbench.formal_method_calls import FormalMethodCalls
 

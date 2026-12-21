@@ -432,7 +432,17 @@ class DirectInstructionDetail(FormalInstructionDetail):
     registered_source: FormalMethodSource
 
 
+class TurnProgramReview(Strict):
+    destination: str
+    turn_id: str
+    arguments: dict[str, Any]
+    approval_token: str = Field(repr=False)
+
+
 class RegistryScriptDetail(Strict):
+    review: TurnProgramReview | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     result: Any = None
     execution_kind: Literal["registry_script"]
     source_asset_id: None

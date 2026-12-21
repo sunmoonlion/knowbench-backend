@@ -54,7 +54,15 @@ def operation_evidence(
                 or attempt["step_id"] != "direct"
                 or attempt["step_version"]
                 != snapshot.source.digest.removeprefix("sha256:")
-                or call["call_key"] != snapshot.origin + ":" + tid
+                or (
+                    not snapshot.turn
+                    and call["call_key"] != snapshot.origin + ":" + tid
+                )
+                or (
+                    snapshot.turn
+                    and refs.get("conversation_program_id")
+                    != str(snapshot.turn.call_id)
+                )
                 or (
                     snapshot.trial
                     and refs.get("program_trial_id") != str(snapshot.trial.trial_id)

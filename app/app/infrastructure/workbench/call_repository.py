@@ -329,6 +329,7 @@ class CallRepositoryMixin:
             text("""
            SELECT owner_actor_id,id,status,updated_at,receipt_retry_at FROM workbench_calls
             WHERE status='pending_dispatch' AND kind='tool' AND origin='managed'
+            AND (NOT detail ? 'program_turn' OR attempt_id IS NOT NULL)
             AND NOT EXISTS (SELECT FROM workbench_tasks t WHERE t.id=workbench_calls.task_id AND t.paused_at IS NOT NULL)
             AND updated_at < statement_timestamp()-interval '5 seconds'
             AND (receipt_retry_at IS NULL OR receipt_retry_at <= statement_timestamp())

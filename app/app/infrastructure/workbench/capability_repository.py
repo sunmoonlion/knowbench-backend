@@ -68,8 +68,9 @@ DECISION_VIEW = """
      'decided_at',case when i.status='consumed' and i.responded_by=c.owner_actor_id then i.consumed_at end)
    from workbench_interactions i
    where i.id=c.interaction_id and i.kind='tool_approval' and i.audience='owner'
-     and i.session_id=c.session_id and i.task_id is not distinct from c.task_id
-     and i.attempt_id is not distinct from c.attempt_id and i.subject_digest=c.digest
+     and i.session_id=c.session_id and i.subject_digest=c.digest
+     and ((i.task_id is not distinct from c.task_id and i.attempt_id is not distinct from c.attempt_id)
+        or (c.detail#>>'{program_turn,call_id}'=c.id::text and i.task_id is null and i.attempt_id is null))
      and i.prompt->'subject'->>'capability_call_id'=c.id::text
      and i.prompt->'subject'->>'approval_kind'='business'
      and i.prompt->'subject'->>'native_binding' is null and i.prompt->'subject'->>'request_id' is null

@@ -89,10 +89,17 @@ class FormalSessionTools:
         """Current rights must still match the prepared snapshot at discovery."""
         tools = self.capabilities.runtime_tools(runtime)
         for key, spec in list(tools.items()):
-            if spec.get("execution_kind") != "formal_method_model":
-                continue
             try:
-                fresh = await self.resolve(owner, spec["formal_method"]["reference"])
+                if spec.get("execution_kind") == "conversation_program":
+                    from app.application.workbench.turn_programs import descriptor
+
+                    fresh = await descriptor(self.capabilities, owner, spec["program"])
+                elif spec.get("execution_kind") == "formal_method_model":
+                    fresh = await self.resolve(
+                        owner, spec["formal_method"]["reference"]
+                    )
+                else:
+                    continue
                 if fresh != spec or key != fresh["tool"]["name"]:
                     tools.pop(key)
             except (WorkbenchError, ValueError, KeyError):

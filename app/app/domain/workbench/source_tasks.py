@@ -7,6 +7,7 @@ from uuid import UUID
 from pydantic import AwareDatetime, Field, ValidationError, field_validator
 
 from app.domain.workbench.capabilities import CapabilityError, digest
+from app.domain.workbench.conversation_programs import ProgramPick
 from app.domain.workbench.formal_method_execution_generated import (
     bounded_json,
 )
@@ -27,7 +28,8 @@ from app.domain.workbench.tool_schema import check_contract_document
 
 PACK_SOURCE = "registry-source"
 PROGRAM_TRIAL = "program-trial"
-PROGRAM_TASKS = (PACK_SOURCE, PROGRAM_TRIAL)
+PROGRAM_TURN = "turn-program"
+PROGRAM_TASKS = (PACK_SOURCE, PROGRAM_TRIAL, PROGRAM_TURN)
 
 
 class TrialUnavailable(CapabilityError):
@@ -160,6 +162,18 @@ class TrialReceipt(Strict):
     has_older: bool
 
 
+class ProgramTurn(Strict):
+    call_id: UUID
+    selection: ProgramPick
+    selection_revision: int = Field(ge=0, strict=True)
+    runtime: str = Field(pattern=r"^[a-f0-9]{64}$")
+    invocation: dict[str, str]
+    sandbox: UUID
+    revision: UUID
+    scene: Literal["chat", "work"]
+    destination: str
+
+
 class SourceTask(Strict):
     runtime_contract: Literal["knowbench/registry-source-task/v1"] = (
         "knowbench/registry-source-task/v1"
@@ -176,12 +190,17 @@ class SourceTask(Strict):
     quote: dict[str, Any]
     owner: UUID
     session_id: UUID
+    turn: ProgramTurn | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     trial: TrialScope | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 
     @property
     def origin(self):
+        if self.turn:
+            return PROGRAM_TURN
         return PROGRAM_TRIAL if self.trial else PACK_SOURCE
 
     @property
@@ -199,6 +218,17 @@ class SourceTask(Strict):
     def script_intent(self, approval_digest: str) -> dict:
         return {
             "execution_kind": "registry_script",
+            **(
+                {
+                    "program_turn": self.turn.model_dump(mode="json"),
+                    "invocation": self.turn.invocation,
+                    "runtime": self.turn.runtime,
+                    "arguments": self.arguments,
+                    "program_epoch": self.program_epoch,
+                }
+                if self.turn
+                else {}
+            ),
             **(
                 {"program_image": self.program_image.model_dump(mode="json")}
                 if self.program_image
@@ -230,6 +260,14 @@ class SourceTask(Strict):
             for k, v in detail.items()
             if k not in {"result", "script_cleanup_pending"}
         }
+        if self.turn:
+            actual.pop("approval_token", None)
+            return (
+                str(call["id"]) == str(self.turn.call_id)
+                and call["call_key"] == self.turn.invocation["key"]
+                and call["digest"] == task["pack_digest"]
+                and digest(actual) == digest(approved)
+            )
         return call["digest"] == digest([str(task["id"]), approved]) and digest(
             actual
         ) == digest(approved)
@@ -259,6 +297,16 @@ class SourceTask(Strict):
             raise CapabilityError(
                 "Drafts require a private trial in the baseline environment"
             )
+        if snap.turn and (
+            snap.trial
+            or task.get("profile_id") != PROGRAM_TURN
+            or task.get("idempotency_key") != str(snap.turn.call_id)
+            or snap.turn.invocation.get("session_id") != str(snap.session_id)
+            or not snap.turn.invocation.get("key")
+            or not snap.source.program_contract
+            or digest(snap.task_columns()["pack_snapshot"]) != task["pack_digest"]
+        ):
+            raise CapabilityError("Invalid conversation program identity")
         if task["pack_source"] != snap.origin or (
             snap.trial
             and (

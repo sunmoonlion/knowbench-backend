@@ -22846,6 +22846,17 @@
       "RegistryScriptDetail": {
         "additionalProperties": false,
         "properties": {
+          "review": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TurnProgramReview"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "result": {
             "default": null,
             "title": "Result"
@@ -22981,6 +22992,36 @@
           "inputSchema"
         ],
         "title": "Tool",
+        "type": "object"
+      },
+      "TurnProgramReview": {
+        "additionalProperties": false,
+        "properties": {
+          "destination": {
+            "title": "Destination",
+            "type": "string"
+          },
+          "turn_id": {
+            "title": "Turn Id",
+            "type": "string"
+          },
+          "arguments": {
+            "additionalProperties": true,
+            "title": "Arguments",
+            "type": "object"
+          },
+          "approval_token": {
+            "title": "Approval Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "destination",
+          "turn_id",
+          "arguments",
+          "approval_token"
+        ],
+        "title": "TurnProgramReview",
         "type": "object"
       }
     },
@@ -26067,6 +26108,17 @@
       "RegistryScriptDetail": {
         "additionalProperties": false,
         "properties": {
+          "review": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TurnProgramReview"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "result": {
             "default": null,
             "title": "Result"
@@ -26202,6 +26254,36 @@
           "inputSchema"
         ],
         "title": "Tool",
+        "type": "object"
+      },
+      "TurnProgramReview": {
+        "additionalProperties": false,
+        "properties": {
+          "destination": {
+            "title": "Destination",
+            "type": "string"
+          },
+          "turn_id": {
+            "title": "Turn Id",
+            "type": "string"
+          },
+          "arguments": {
+            "additionalProperties": true,
+            "title": "Arguments",
+            "type": "object"
+          },
+          "approval_token": {
+            "title": "Approval Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "destination",
+          "turn_id",
+          "arguments",
+          "approval_token"
+        ],
+        "title": "TurnProgramReview",
         "type": "object"
       }
     },
@@ -29540,6 +29622,17 @@
       "RegistryScriptDetail": {
         "additionalProperties": false,
         "properties": {
+          "review": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TurnProgramReview"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "result": {
             "default": null,
             "title": "Result"
@@ -29675,6 +29768,36 @@
           "inputSchema"
         ],
         "title": "Tool",
+        "type": "object"
+      },
+      "TurnProgramReview": {
+        "additionalProperties": false,
+        "properties": {
+          "destination": {
+            "title": "Destination",
+            "type": "string"
+          },
+          "turn_id": {
+            "title": "Turn Id",
+            "type": "string"
+          },
+          "arguments": {
+            "additionalProperties": true,
+            "title": "Arguments",
+            "type": "object"
+          },
+          "approval_token": {
+            "title": "Approval Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "destination",
+          "turn_id",
+          "arguments",
+          "approval_token"
+        ],
+        "title": "TurnProgramReview",
         "type": "object"
       }
     },
@@ -32679,6 +32802,17 @@
       "RegistryScriptDetail": {
         "additionalProperties": false,
         "properties": {
+          "review": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TurnProgramReview"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "result": {
             "default": null,
             "title": "Result"
@@ -32814,6 +32948,36 @@
           "inputSchema"
         ],
         "title": "Tool",
+        "type": "object"
+      },
+      "TurnProgramReview": {
+        "additionalProperties": false,
+        "properties": {
+          "destination": {
+            "title": "Destination",
+            "type": "string"
+          },
+          "turn_id": {
+            "title": "Turn Id",
+            "type": "string"
+          },
+          "arguments": {
+            "additionalProperties": true,
+            "title": "Arguments",
+            "type": "object"
+          },
+          "approval_token": {
+            "title": "Approval Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "destination",
+          "turn_id",
+          "arguments",
+          "approval_token"
+        ],
+        "title": "TurnProgramReview",
         "type": "object"
       }
     },
