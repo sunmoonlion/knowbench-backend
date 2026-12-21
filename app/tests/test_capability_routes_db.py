@@ -36,6 +36,30 @@ def application(db, remote):
     return app
 
 
+async def test_gateway_rejects_turn_generation_without_gateway_credential(db):
+    sid, _, _, token, remote = await prepared(db)
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        async with repo.transaction():
+            row = await repo.capability_selection(OWNER, sid, lock=True)
+            runtime = row["runtime"]
+            runtime["token_hash"] = runtime.pop("gateway_hash")
+            await repo.capability_runtime(OWNER, sid, runtime)
+
+    async with AsyncClient(
+        transport=ObservedCapabilityTransport(application(db, remote), db),
+        base_url="http://testserver",
+    ) as http:
+        result = await http.post(
+            f"/api/mcp/capabilities/{sid}",
+            headers={"Authorization": "Bearer " + token},
+            json={"id": 1, "method": "tools/list"},
+        )
+    assert result.status_code == 403
+    assert "result" not in result.json()
+    assert not remote.calls
+
+
 async def test_http_contract_authentication_approval_and_mcp_scope(db):
     sid, asset, key, token, remote = await prepared(db)
     app = application(db, remote)

@@ -1542,8 +1542,7 @@ class Capabilities:
             or runtime.get("selection_revision") != selected["revision"]
             or runtime.get("status") not in ("prepared", "applied")
             or not secrets.compare_digest(
-                runtime.get("gateway_hash", runtime.get("token_hash", "")),
-                digest(token),
+                runtime.get("gateway_hash", ""), digest(token)
             )
             or datetime.fromisoformat(
                 runtime.get("expires_at", "1970-01-01T00:00:00+00:00")
