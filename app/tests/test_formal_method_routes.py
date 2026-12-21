@@ -61,12 +61,15 @@ class MemoryRepository:
                 "id": ASSET,
                 "owner_actor_id": OWNER,
                 "kind": "skill",
+                "name": "Receipt",
                 "revision": 1,
                 "status": "active",
                 "credentials_ciphertext": "must-not-leak",
                 "detail": {
                     "digest": "a" * 64,
                     "version": "1",
+                    "display_name": "核对签收",
+                    "description": "按团队约定标记异常",
                     "files": SKILL_FILES,
                     "content": "Synthetic instruction, not runtime evidence.",
                 },
@@ -451,7 +454,11 @@ async def test_sources_only_list_current_author_assets_and_never_private_fields(
     assert own.json()["items"][0]["license_basis"] == "pending"
     assert "must-not-leak" not in own.text
     assert "content" not in own.json()["items"][0]
-    assert own.json()["labels"] == [None] * len(own.json()["items"])
+    assert own.json()["labels"] == [
+        {"title": "核对签收", "purpose": "按团队约定标记异常", "category": ""}
+    ] * len(own.json()["items"])
+    assert "Synthetic instruction" not in own.text
+    assert "title" not in own.json()["items"][0]
     assert other.json() == {"items": [], "labels": []}
     assert absent.status_code == 404
 

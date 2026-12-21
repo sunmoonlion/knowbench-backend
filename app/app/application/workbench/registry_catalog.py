@@ -197,7 +197,14 @@ class SceneRegistry:
                         if src in lookups:
                             continue
                         lookups.add(src)
-                    if src.kind == "mcp":
+                    if src.kind in ("skill_instruction", "skill_script"):
+                        detail = asset["detail"]
+                        captions[len(candidates)] = {
+                            "title": (detail.get("display_name") or asset["name"])[:100],
+                            "purpose": detail["description"][:280],
+                            "category": "",
+                        }
+                    elif src.kind == "mcp":
                         caption = labels.get(tool_key(asset["id"], src.entry))
                         if (
                             caption
