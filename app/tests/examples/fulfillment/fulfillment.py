@@ -11,12 +11,19 @@ from collections import defaultdict
 from datetime import date
 from pathlib import Path
 
-COLUMNS = {
+DETAILS = {
     "orders": "order,sku,preferred,quantity,due",
-    "inventory": "sku,warehouse,available",
     "shipments": "shipment,order,sku,warehouse,quantity,sent,status,signed",
     "returns": "return_id,shipment,quantity,received",
 }
+TABLES = (*DETAILS, "inventory")
+# Quantity is net of reservations in both approved layouts. The second export
+# counts unopened two-piece packs and separately reports any loose piece.
+STOCK_FORMATS = {
+    "each-v1": ("piece", 1, "sku,warehouse,available"),
+    "packs-v2": ("pack-of-two", 2, "depot,product,available,singles"),
+}
+STOCK_BASIS = "net-after-reserve"
 
 
 def require(condition, reason):
@@ -30,18 +37,18 @@ def day(value):
     return parsed
 
 
-def records(name, raw, batch, cutoff):
+def records(name, raw, batch, cutoff, columns, *terms):
     reader = csv.reader(io.StringIO(raw, newline=""), strict=True)
     header = next(reader, [])
     require(
-        len(header) == 4 and header[:3] == [name, batch, cutoff],
-        f"{name} 表名、批次或日期不符",
+        header[:-1] == [name, batch, cutoff, *terms],
+        f"{name} 表名、批次、日期或导出口径不符",
     )
-    columns = COLUMNS[name].split(",")
+    columns = columns.split(",")
     require(next(reader, []) == columns, f"{name} 字段不符")
     rows = list(reader)
     require(
-        header[3] == str(len(rows)) and len(rows) <= 100,
+        header[-1] == str(len(rows)) and len(rows) <= 100,
         f"{name} 记录数不符或超出样例上限",
     )
     for index, values in enumerate(rows, 1):
@@ -50,10 +57,10 @@ def records(name, raw, batch, cutoff):
         item = {}
         for key, value in zip(columns, values, strict=True):
             item[key] = value
-            if key in {"quantity", "available"}:
+            if key in {"quantity", "available", "singles"}:
                 require(re.fullmatch(r"0|[1-9][0-9]{0,5}", value), f"{ref} 数量不符")
                 parsed = int(value)
-                require(key == "available" or parsed > 0, f"{ref} 数量须为正")
+                require(key != "quantity" or parsed > 0, f"{ref} 数量须为正")
                 item[key] = parsed
             elif key in {"sent", "signed", "due", "received"}:
                 if key != "signed" or value:
@@ -65,6 +72,30 @@ def records(name, raw, batch, cutoff):
             else:
                 require(re.fullmatch("[A-Z0-9-]{1,32}", value), f"{ref} 标识不符")
         yield ref, item
+
+
+def stock_report(raw, batch, cutoff, layout):
+    require(layout in STOCK_FORMATS, "未核准的库存格式")
+    unit, size, columns = STOCK_FORMATS[layout]
+    rows = []
+    for ref, item in records(
+        "inventory", raw, batch, cutoff, columns, layout, STOCK_BASIS, unit
+    ):
+        if layout == "packs-v2":
+            item["sku"] = item.pop("product")
+            item["warehouse"] = item.pop("depot")
+        singles = item.get("singles", 0)
+        require(singles < size, f"{ref} 散件数不符")
+        pieces = item["available"] * size + singles
+        require(pieces <= 999999, f"{ref} 换算结果超限")
+        rows.append({"ref": ref, **item, "pieces": pieces})
+    return {
+        "layout": layout,
+        "basis": STOCK_BASIS,
+        "unit": unit,
+        "pieces_per_unit": size,
+        "rows": rows,
+    }
 
 
 def distinct(rows, key, duplicates):
@@ -156,15 +187,25 @@ def allocate(stock, preferred, need):
     return allocation, shortage
 
 
-def reconcile(batch, cutoff, tables):
-    require(tables.keys() == COLUMNS.keys(), "请交齐且只交约定的四张表")
+def reconcile(params, tables):
+    require(tables.keys() == set(TABLES), "请交齐且只交约定的四张表")
+    batch, cutoff = params["batch"], params["as_of"]
     today = day(cutoff)
-    data = {name: list(records(name, tables[name], batch, cutoff)) for name in COLUMNS}
+    data = {
+        name: list(records(name, tables[name], batch, cutoff, columns))
+        for name, columns in DETAILS.items()
+    }
+    report = stock_report(tables["inventory"], batch, cutoff, params["stock_format"])
+    balances = [
+        (
+            r["ref"],
+            {"sku": r["sku"], "warehouse": r["warehouse"], "available": r["pieces"]},
+        )
+        for r in report["rows"]
+    ]
     duplicates = []
     orders = distinct(data["orders"], lambda r: r["order"], duplicates)
-    stores = distinct(
-        data["inventory"], lambda r: (r["sku"], r["warehouse"]), duplicates
-    )
+    stores = distinct(balances, lambda r: (r["sku"], r["warehouse"]), duplicates)
     shipments = distinct(data["shipments"], lambda r: r["shipment"], duplicates)
     returns = distinct(data["returns"], lambda r: r["return_id"], duplicates)
     require(bool(orders), "订单表为空")
@@ -175,7 +216,7 @@ def reconcile(batch, cutoff, tables):
         evidence[order].append(ref)
         if len(orders[order]) > 1:
             issues[order] = "同号订单冲突"
-    stock, stock_refs, conflicts = inventory(data["inventory"], stores)
+    stock, stock_refs, conflicts = inventory(balances, stores)
     check_shipments(data["shipments"], orders, shipments, evidence, issues)
     refund = check_returns(data["returns"], returns, shipments, evidence, issues)
 
@@ -236,6 +277,7 @@ def reconcile(batch, cutoff, tables):
     verified.sort(key=lambda x: x["order"])
     pending.sort(key=lambda x: x["order"])
     summary = {
+        "stock": report,
         "orders": len(orders),
         "verified": len(verified),
         "review": len(pending),
@@ -243,11 +285,18 @@ def reconcile(batch, cutoff, tables):
     }
     for field in ("net_signed", "in_transit", "unshipped", "shortage"):
         summary[field] = sum(row[field] for row in verified)
-    return summary, verified, pending, duplicates
+    return {
+        "batch": batch,
+        "as_of": cutoff,
+        "summary": summary,
+        "verified": verified,
+        "review": pending,
+        "duplicates": duplicates,
+    }
 
 
 def read_tables(folder, params):
-    files = {name: folder / f"{name}.csv" for name in COLUMNS}
+    files = {name: folder / f"{name}.csv" for name in TABLES}
     if params["source_mode"] == "sample":
         require(
             "tables" in params and not any(p.exists() for p in files.values()),
@@ -269,19 +318,7 @@ def read_tables(folder, params):
 def main():
     folder = Path(os.environ["SUNMOON_INPUT_DIR"])
     params = json.loads((folder / "arguments.json").read_text(encoding="utf-8"))
-    batch = params["batch"]
-    cutoff = params["as_of"]
-    summary, verified, pending, duplicates = reconcile(
-        batch, cutoff, read_tables(folder, params)
-    )
-    result = {
-        "batch": batch,
-        "as_of": cutoff,
-        "summary": summary,
-        "verified": verified,
-        "review": pending,
-        "duplicates": duplicates,
-    }
+    result = reconcile(params, read_tables(folder, params))
     Path(os.environ["SUNMOON_OUTPUT_DIR"], "result.json").write_text(
         json.dumps(result, ensure_ascii=False), encoding="utf-8"
     )

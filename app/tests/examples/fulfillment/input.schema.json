@@ -13,6 +13,10 @@
       "type": "string",
       "enum": ["sample", "originals"]
     },
+    "stock_format": {
+      "type": "string",
+      "enum": ["each-v1", "packs-v2"]
+    },
     "tables": {
       "type": "object",
       "properties": {
@@ -49,7 +53,8 @@
   "required": [
     "batch",
     "as_of",
-    "source_mode"
+    "source_mode",
+    "stock_format"
   ],
   "additionalProperties": false
 }

@@ -12,7 +12,7 @@ from sqlalchemy import text
 from test_capabilities_db import service
 from test_formal_method_use_routes_db import application
 from test_formal_script_execution_db import RecordedExecutor, collect_script
-from test_fulfillment_example import ROOT, document, program
+from test_fulfillment_example import ROOT, expectation, program
 from test_program_inbox_db import RAW, file_operations, listings
 from test_program_trials_db import PATH, review
 from test_registry_source_tasks_db import setup
@@ -24,10 +24,10 @@ from app.infrastructure.workbench.repository import WorkbenchRepository
 
 
 @asynccontextmanager
-async def staged(db, monkeypatch, *, files=None, mixed=False, **options):
+async def staged(db, monkeypatch, *, files=None, desktop=None, **options):
     _, req, script, executor = await setup(db, "script", **options)
     async with listings(
-        db, monkeypatch, files or [("shipments.csv", RAW)], mixed=mixed
+        db, monkeypatch, files or [("shipments.csv", RAW)], desktop=desktop
     ) as (
         svc,
         source,
@@ -39,7 +39,7 @@ async def staged(db, monkeypatch, *, files=None, mixed=False, **options):
         pins = [r.pin() for r in sorted(originals, key=lambda r: r.target.call_id)]
 
         def factory(repo):
-            obj = service(repo, operations=file_operations(mixed))
+            obj = service(repo, operations=file_operations(desktop))
             obj.script_executor = executor
             obj.operations.script_tariff = script(repo).operations.script_tariff
             obj.browser_executor = source
@@ -61,7 +61,7 @@ async def staged(db, monkeypatch, *, files=None, mixed=False, **options):
             )
             yield web, sample, factory, executor, source
         assert source.sent == len(claims)
-        assert source.local_sent == int(mixed)
+        assert source.local_sent == int(bool(desktop))
 
 
 async def test_original_is_bound_once_and_only_verified_receipts_survive(
@@ -120,6 +120,10 @@ async def test_original_is_bound_once_and_only_verified_receipts_survive(
 
 
 BATCH = [(path.name, path.read_bytes()) for path in sorted(ROOT.glob("*.csv"))]
+PACKS = [
+    (name, (ROOT / "packs" / name).read_bytes() if name == "inventory.csv" else raw)
+    for name, raw in BATCH
+]
 
 
 @pytest.mark.parametrize("case", ["missing", "replaced", "revoked", "swapped"])
@@ -185,31 +189,53 @@ async def test_each_original_is_attested_separately(db, monkeypatch, case):
     not os.environ.get("SCRIPT_TEST_PROVISIONER_URL"),
     reason="requires local isolated provisioner",
 )
-@pytest.mark.parametrize("mixed", [False, True], ids=["web", "paired-and-web"])
-@pytest.mark.parametrize("wrong_period", [False, True], ids=["current", "stale"])
+@pytest.mark.parametrize(
+    ("desktop", "problem"),
+    [
+        (None, None),
+        (None, "period"),
+        ("shipments", None),
+        ("shipments", "period"),
+        ("each-v1", None),
+        ("packs-v2", None),
+        ("packs-v2", "basis"),
+        ("packs-v2", "other_layout"),
+    ],
+)
 async def test_multi_warehouse_trial_reads_four_separate_originals(
-    db, monkeypatch, mixed, wrong_period
+    db, monkeypatch, desktop, problem
 ):
     draft = program()
-    params = dict(source_mode="originals", batch="DEMO-12", as_of="2026-12-20")
-    # The provider attests the correct bytes, but the export itself is out of period.
-    files = [
-        (name, raw.replace(b"2026-12-20", b"2026-12-19", 1))
-        if wrong_period and name == "shipments.csv"
-        else (name, raw)
-        for name, raw in BATCH
-    ]
+    packs = desktop == "packs-v2"
+    params = dict(
+        source_mode="originals",
+        stock_format="packs-v2" if packs else "each-v1",
+        batch="DEMO-12",
+        as_of="2026-12-20",
+    )
+    # A correct transport digest cannot establish the business meaning of the rows.
+    exports = dict(PACKS if packs else BATCH)
+    if problem == "period":
+        exports["shipments.csv"] = exports["shipments.csv"].replace(
+            b"2026-12-20", b"2026-12-19", 1
+        )
+    elif problem == "basis":
+        exports["inventory.csv"] = exports["inventory.csv"].replace(
+            b"net-after-reserve", b"includes-reserved"
+        )
+    elif problem == "other_layout":
+        exports["inventory.csv"] = dict(BATCH)["inventory.csv"]
     async with staged(
         db,
         monkeypatch,
-        files=files,
-        mixed=mixed,
+        files=list(exports.items()),
+        desktop=desktop,
         script=draft.content,
         contract=draft.program_contract,
         arguments=params,
         executor=RecordedExecutor(),
     ) as (web, sample, factory, executor, source):
-        expected = document("expected")
+        expected = expectation(packs=packs)
         body = await review(web, dict(sample, expected=expected))
         approval = await web.post(PATH, json=body)
         assert approval.status_code == 200, approval.text
@@ -224,7 +250,7 @@ async def test_multi_warehouse_trial_reads_four_separate_originals(
             await web.get(PATH, params=dict(row["source"], trial_id=row["trial_id"]))
         ).json()
         assert result["arguments"] == params
-        if wrong_period:
+        if problem:
             assert result["state"] == "failed" and result["failure"] == "exit"
             assert result["comparison"] == "unavailable" and result["actual"] is None
             assert result["exit_code"] and result["exit_code"] != 0
@@ -239,11 +265,23 @@ async def test_multi_warehouse_trial_reads_four_separate_originals(
             i["program_received_at"] and i["cleared_at"] for i in result["originals"]
         )
         assert result["amount"] and result["seconds"]
-        assert [
-            i["target"]["file"]["name"]
-            for i in result["originals"]
-            if "device_id" in i["target"]
-        ] == (["shipments.csv"] if mixed else [])
+        local = [i["target"] for i in result["originals"] if "device_id" in i["target"]]
+        if desktop:
+            [item] = local
+            target = {
+                "shipments": ("shipments.csv", "Delivery.exe", "1.2.3"),
+                "each-v1": ("inventory.csv", "Warehouse.exe", "1.2"),
+                "packs-v2": ("inventory.csv", "Depot.exe", "2.0"),
+            }[desktop]
+            assert (
+                item["file"]["name"],
+                item["source"],
+                item["application_version"],
+            ) == target
+            assert item["key"] == "DEMO-12"
+            assert item["account"] == "Reader " + desktop
+        else:
+            assert not local
         assert len(executor.calls) == 1
 
 

@@ -89,6 +89,9 @@ SITE = SPEC.model_copy(
 
 class Link:
     svc: Capabilities
+    lookup_key = "ABC"
+    relay_user = "relay-owner"
+    account = "User Seven"
 
     def __init__(self, mode, *, listing=LISTING):
         self.mode = mode
@@ -98,7 +101,7 @@ class Link:
         self.probes = 0
 
     async def call(self, relay_user, method, params, *, wait_seconds):
-        assert relay_user == "relay-owner"
+        assert relay_user == self.relay_user
         if method == "ui/inventory":
             self.probes += 1
             return report(params)
@@ -110,7 +113,9 @@ class Link:
     async def run_local(self, request, review):
         self.starts += 1
         self.request = request
-        assert request.task.key == "ABC" and request.task.account == "User Seven"
+        assert (
+            request.task.key == self.lookup_key and request.task.account == self.account
+        )
         make = receipt_factory(request)
         if self.mode == "controls":
             await self.controls(request, review, make)

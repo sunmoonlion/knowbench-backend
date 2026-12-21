@@ -14,10 +14,10 @@ from test_formal_execution_db import approve, settle, status
 from test_formal_method_admission_db import setup as admission_setup
 from test_formal_method_admission_db import validation_request
 from test_formal_script_execution_db import TARIFF, collect_script, script_setup
-from test_fulfillment_example import document, program
+from test_fulfillment_example import document, expectation, program
 from test_program_contracts import DATE_DIFFERENCE_PROGRAM, date_difference_contract
 from test_program_inbox_db import file_operations, listings
-from test_trial_originals_db import BATCH
+from test_trial_originals_db import BATCH, PACKS
 from test_workbench_ledger_db import db as db
 from test_workbench_ledger_db import seed
 from test_workbench_task_runtime_db import close
@@ -152,7 +152,7 @@ async def test_formal_original_assignment_fails_closed(db, monkeypatch, failure)
     from app.domain.workbench.script_pricing import script_preview_matches
 
     req, script, _, executor = await script_setup(
-        db, registered=True, accept=False, operations=file_operations(False)
+        db, registered=True, accept=False, operations=file_operations()
     )
     async with listings(db, monkeypatch, BATCH) as (svc, source, claims):
 
@@ -386,7 +386,7 @@ async def test_registered_program_paths(db, name, monkeypatch):
         return
     second = [
         (name, raw.replace(b"DEMO-12", b"DEMO-22").replace(b"A10", b"A90"))
-        for name, raw in BATCH
+        for name, raw in PACKS
     ]
     async with listings(db, monkeypatch, BATCH + second) as (svc, source, claims):
         refs = [
@@ -411,16 +411,19 @@ async def test_registered_program_paths(db, name, monkeypatch):
 async def paths(db, name, env, sandbox, *, refs=(), downloads=None):
     draft, values, expected, field = example(name)
     if refs:
-        values = dict(source_mode="originals", batch="DEMO-12", as_of="2026-12-20")
+        values = dict(
+            source_mode="originals",
+            stock_format="each-v1",
+            batch="DEMO-12",
+            as_of="2026-12-20",
+        )
     executor = SkillExecutor(
         os.environ["SCRIPT_TEST_PROVISIONER_URL"],
         os.environ["SCRIPT_TEST_PROVISIONER_TOKEN"],
     )
 
     def factory(repo):
-        svc = (
-            service(repo, operations=file_operations(False)) if refs else service(repo)
-        )
+        svc = service(repo, operations=file_operations()) if refs else service(repo)
         if downloads:
             svc.browser_executor = downloads
         svc.operations.script_tariff = TARIFF.model_copy(
@@ -451,9 +454,11 @@ async def paths(db, name, env, sandbox, *, refs=(), downloads=None):
     first, outputs = await exercise(db, direct, conductor, factory, values)
     assert first["executor"] == "runtime"
     if refs:
-        values = {**values, "batch": "DEMO-22"}
+        values = {**values, "batch": "DEMO-22", "stock_format": "packs-v2"}
         expected = json.loads(
-            json.dumps(expected).replace("DEMO-12", "DEMO-22").replace("A10", "A90")
+            json.dumps(expectation(packs=True))
+            .replace("DEMO-12", "DEMO-22")
+            .replace("A10", "A90")
         )
     req = trial(
         source, draft.program_contract, env, values, expected, field, files=refs[4:]
@@ -467,10 +472,15 @@ async def paths(db, name, env, sandbox, *, refs=(), downloads=None):
         assert second["executor"] == "codex" and second["lines"] == {field: 2}
         if refs:
             assert first["arguments_digest"] != second["arguments_digest"]
+            assert actual is not None and outputs is not None
             assert actual == expected and actual != outputs
+            assert "stock_format" in second["locked"]
+            assert actual["summary"]["stock"]["unit"] == "pack-of-two"
+            assert outputs["summary"]["stock"]["unit"] == "piece"
             prompt = str(fake.turn_inputs)
             assert all(ref["call_id"] not in prompt for ref in refs)
             assert "orders.csv" not in prompt and "A900" not in prompt
+            assert "packs-v2" not in prompt
         else:
             assert first["arguments_digest"] == second["arguments_digest"]
             assert actual == outputs

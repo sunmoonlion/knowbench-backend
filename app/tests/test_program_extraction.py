@@ -89,7 +89,8 @@ def test_four_private_exports_and_pinned_batch_stay_outside_the_model():
     assert supplied == arguments()
     assert run(supplied) == run(arguments()) == document("expected")
     trace = program_trace(bound, {"arguments": supplied, "extraction_event": EVENT})
-    assert trace.locked == ("batch", "tables")
+    assert trace.locked == ("batch", "source_mode", "stock_format", "tables")
+    assert "each-v1" not in prompt
     assert trace.lines == {"as_of": 2}
     assert retained_arguments(bound, trace) == arguments()
     assert "DEMO-12" not in trace.model_dump_json()
@@ -106,6 +107,8 @@ def test_four_private_exports_and_pinned_batch_stay_outside_the_model():
     [
         {},
         {**EVENT, "batch": "other"},
+        {**EVENT, "stock_format": "packs-v2"},
+        {**EVENT, "source_mode": "originals"},
         {**EVENT, "tables": {}},
         {**EVENT, "entry": "other.py"},
         {"as_of": {"line": 2, "value": "2026-12-02"}},

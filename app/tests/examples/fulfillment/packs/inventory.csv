@@ -1,0 +1,8 @@
+inventory,DEMO-12,2026-12-20,packs-v2,net-after-reserve,pack-of-two,6
+depot,product,available,singles
+EAST,P,0,1
+WEST,P,1,0
+EAST,Q,1,0
+WEST,Q,2,1
+WEST,R,1,1
+EAST,T,0,0

@@ -19,14 +19,17 @@ from tool_invocation_support import request_call
 from app.application.workbench import program_inbox as inbox
 from app.application.workbench.runner import Runner
 from app.domain.workbench.capabilities import (
+    CapabilityError,
     CapabilityOutcomeUnknown,
     ConnectionCreate,
     PairedTarget,
     SelectionPut,
+    digest,
     tool_key,
 )
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
 from app.domain.workbench.program_inbox import OriginalDecision
+from app.domain.workbench.tool_operations import McpOperation
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
 RAW = (Path(__file__).parent / "examples/fulfillment/shipments.csv").read_bytes()
@@ -59,11 +62,52 @@ class Source:
         return self.content if listing == LISTING else raw
 
 
-def file_operations(mixed):
-    if not mixed:
+def stock_export(packs):
+    """Two separately reviewed desktop forms for the same inventory question."""
+    field = "snapshot" if packs else "batch"
+    target = dict(
+        mode="desktop",
+        image="Depot.exe" if packs else "Warehouse.exe",
+        binary=("2" if packs else "3") * 64,
+        version="2.0" if packs else "1.2",
+    )
+    policy = operation("stock_export", target, listing=True)
+    assert policy.local
+    binding = policy.local.model_dump()
+    binding.update(
+        argument_field=field,
+        result_field="export" if packs else "file",
+        description="Read a net inventory export",
+    )
+    binding["form"].update(
+        heading="Depot stock" if packs else "Inventory",
+        textbox="Snapshot" if packs else "Batch",
+        button="Find packages" if packs else "Find pieces",
+        echo="Snapshot ID" if packs else "Batch ID",
+        label="Export" if packs else "Balance file",
+    )
+    reviewed = type(policy.local).model_validate(binding)
+    return McpOperation.model_validate(
+        dict(
+            policy.model_dump(),
+            local=reviewed,
+            version="2" if packs else "1",
+            operation="read_stock",
+            capability_ref="inventory",
+            descriptor_digest=digest(reviewed.descriptor(policy.tool_name)),
+            resources=[dict(resource_role="batch", argument_path=[field])],
+        )
+    )
+
+
+def file_operations(desktop=None):
+    if not desktop:
         return (SHIPMENTS,)
-    assert APP.local
-    return SHIPMENTS, operation("local_manifest", APP.local.target, listing=True)
+    if desktop == "shipments":
+        assert APP.local
+        return SHIPMENTS, operation("local_manifest", APP.local.target, listing=True)
+    assert desktop in ("each-v1", "packs-v2")
+    return SHIPMENTS, stock_export(desktop == "packs-v2")
 
 
 def manifest(name, raw):
@@ -72,8 +116,12 @@ def manifest(name, raw):
     )
 
 
-async def attach_desktop(svc, source, sid, raw):
+async def attach_desktop(svc, source, sid, name, raw, profile):
     class Transfer(Link):
+        lookup_key = "DEMO-12"
+        relay_user = "relay-" + str(OWNER)
+        account = "Reader " + profile
+
         async def collect_original(self, request, authorize):
             assert (
                 request.file.model_dump() == self.listing
@@ -84,7 +132,7 @@ async def attach_desktop(svc, source, sid, raw):
             source.sent += 1
             return raw
 
-    svc.link_service = Transfer("manifest", listing=manifest("shipments.csv", raw))
+    svc.link_service = Transfer("manifest", listing=manifest(name, raw))
     async with svc.repo.transaction():
         env = (await svc.repo.get_session(sid, owner_actor_id=OWNER))["environment_id"]
         device = (await svc.repo.get_environment(env, owner_actor_id=OWNER))[
@@ -92,7 +140,7 @@ async def attach_desktop(svc, source, sid, raw):
         ]
         await svc.repo.put_relay_identity(
             OWNER,
-            relay_user="relay-owner",
+            relay_user=Transfer.relay_user,
             agent_token_ciphertext="a",
             sandbox_token_ciphertext="b",
         )
@@ -100,11 +148,11 @@ async def attach_desktop(svc, source, sid, raw):
         OWNER,
         ConnectionCreate(
             operation_id=uuid4(),
-            name="Desktop shipments",
+            name="Desktop " + profile,
             service_id=SPEC.service_id,
             service_revision=1,
             auth="none",
-            account_label="User Seven",
+            account_label=Transfer.account,
             target=PairedTarget(
                 location="local_desktop", environment_id=env, device_id=device
             ),
@@ -113,9 +161,10 @@ async def attach_desktop(svc, source, sid, raw):
 
 
 @asynccontextmanager
-async def listings(db, monkeypatch, files, *, mixed=False):
+async def listings(db, monkeypatch, files, *, desktop=None):
+    operations = file_operations(desktop)
     async with browser_connection(
-        db, monkeypatch, SHIPMENTS, additional=file_operations(mixed)[1:]
+        db, monkeypatch, SHIPMENTS, additional=operations[1:]
     ) as (
         repo,
         svc,
@@ -127,9 +176,18 @@ async def listings(db, monkeypatch, files, *, mixed=False):
         source = Source()
         chosen = {key: installed["revision"]}
         local_key = None
-        if mixed:
-            local = await attach_desktop(svc, source, sid, dict(files)["shipments.csv"])
-            local_key = tool_key(local["id"], "local_manifest")
+        local_name = None
+        local_args = {}
+        if desktop:
+            local_name = "shipments.csv" if desktop == "shipments" else "inventory.csv"
+            local = await attach_desktop(
+                svc, source, sid, local_name, dict(files)[local_name], desktop
+            )
+            assert len(operations) == 2
+            policy = operations[1]
+            assert policy.local
+            local_args = {policy.local.argument_field: "DEMO-12"}
+            local_key = tool_key(local["id"], policy.tool_name)
             chosen[local_key] = local["revision"]
         selected = await svc.selection(OWNER, sid)
         await svc.save_selection(
@@ -152,13 +210,13 @@ async def listings(db, monkeypatch, files, *, mixed=False):
             source.files[order] = (listing, raw)
             worker.value = listing
             svc.browser_executor = worker
-            local_order = local_key if name == "shipments.csv" else None
+            local_order = local_key if name == local_name else None
             requested = await request_call(
                 svc,
                 sid,
                 token,
                 local_order or key,
-                dict(order="ABC" if local_order else order),
+                local_args if local_order else dict(order=order),
             )
             call = await repo.capability_call(OWNER, requested["call_id"])
             args = (OWNER, sid, call["id"])
@@ -227,6 +285,73 @@ async def test_verified_owner_claim_and_discard(db, monkeypatch):
             assert (
                 await s.execute(text("select sealed from workbench_program_inbox"))
             ).scalar_one() is None
+
+
+@pytest.mark.parametrize("change", ["version", "binary", "stopped"])
+@pytest.mark.parametrize("staged", [False, True])
+async def test_changed_source_cannot_reuse_a_previous_export(
+    db, monkeypatch, change, staged
+):
+    name = "inventory.csv"
+    raw = (Path(__file__).parent / "examples/fulfillment" / name).read_bytes()
+    async with listings(db, monkeypatch, [(name, raw)], desktop="each-v1") as (
+        svc,
+        source,
+        claims,
+    ):
+        [(args, decision)] = claims
+        original = await inbox.inspect(svc, *args)
+        if staged:
+            receipt = await inbox.decide(svc, *args, decision)
+            assert receipt.status == "staged"
+        policy = stock_export(False)
+        if change == "stopped":
+            async with db.begin() as session:
+                stopped = await session.scalar(
+                    text(
+                        "UPDATE workbench_mcp_deployments SET status='stopped' "
+                        "WHERE service_id=:service AND status='ready' RETURNING revision"
+                    ),
+                    dict(service=SPEC.service_id),
+                )
+                assert stopped == 1
+        else:
+            # Keep the tool, file and form identical. Only the installed app changed.
+            document = policy.model_dump()
+            document["local"]["target"][change] = (
+                "1.3" if change == "version" else "4" * 64
+            )
+            revised = McpOperation.model_validate(document)
+            assert policy.descriptor_digest == revised.descriptor_digest
+            assert policy.policy_digest != revised.policy_digest
+            policy = revised
+        async with db() as session:
+            current = service(
+                WorkbenchRepository(session), operations=(SHIPMENTS, policy)
+            )
+            current.link_service = svc.link_service
+            assert not (await inbox.available(current, OWNER, None)).items
+            if staged:
+                view = await inbox.inspect(current, *args)
+                assert view.status == "revoked" and not view.cleared_at
+                cleared = await inbox.decide(current, *args, decision)
+                assert cleared.status == "revoked" and cleared.cleared_at
+                assert cleared.target == original.target
+                assert await inbox.inspect(current, *args) == cleared
+            else:
+                with pytest.raises(CapabilityError):
+                    await inbox.decide(current, *args, decision)
+                assert not await current.repo.original_receipt(OWNER, args[-1])
+            assert source.sent == source.local_sent == int(staged)
+            assert (
+                await session.scalar(
+                    text("SELECT count(sealed) FROM workbench_program_inbox")
+                )
+                == 0
+            )
+            assert (
+                await session.scalar(text("SELECT count(*) FROM workbench_calls")) == 1
+            )
 
 
 @pytest.mark.parametrize(

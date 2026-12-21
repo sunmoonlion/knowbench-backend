@@ -2,6 +2,20 @@
   "batch": "DEMO-12",
   "as_of": "2026-12-20",
   "summary": {
+    "stock": {
+      "layout": "each-v1",
+      "basis": "net-after-reserve",
+      "unit": "piece",
+      "pieces_per_unit": 1,
+      "rows": [
+        {"ref":"inventory/1","sku":"P","warehouse":"EAST","available":1,"pieces":1},
+        {"ref":"inventory/2","sku":"P","warehouse":"WEST","available":2,"pieces":2},
+        {"ref":"inventory/3","sku":"Q","warehouse":"EAST","available":2,"pieces":2},
+        {"ref":"inventory/4","sku":"Q","warehouse":"WEST","available":5,"pieces":5},
+        {"ref":"inventory/5","sku":"R","warehouse":"WEST","available":3,"pieces":3},
+        {"ref":"inventory/6","sku":"T","warehouse":"EAST","available":0,"pieces":0}
+      ]
+    },
     "orders": 8,
     "verified": 4,
     "review": 4,

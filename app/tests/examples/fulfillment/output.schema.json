@@ -12,6 +12,34 @@
     "summary": {
       "type": "object",
       "properties": {
+        "stock": {
+          "type": "object",
+          "properties": {
+            "layout": { "type": "string", "enum": ["each-v1", "packs-v2"] },
+            "basis": { "type": "string", "const": "net-after-reserve" },
+            "unit": { "type": "string", "enum": ["piece", "pack-of-two"] },
+            "pieces_per_unit": { "type": "integer", "enum": [1, 2] },
+            "rows": {
+              "type": "array",
+              "maxItems": 100,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "ref": { "type": "string", "pattern": "^inventory/[1-9][0-9]*$" },
+                  "sku": { "type": "string", "pattern": "^[A-Z0-9-]{1,32}$" },
+                  "warehouse": { "type": "string", "pattern": "^[A-Z0-9-]{1,32}$" },
+                  "available": { "type": "integer", "minimum": 0 },
+                  "singles": { "type": "integer", "minimum": 0, "maximum": 1 },
+                  "pieces": { "type": "integer", "minimum": 0, "maximum": 999999 }
+                },
+                "required": ["ref", "sku", "warehouse", "available", "pieces"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": ["layout", "basis", "unit", "pieces_per_unit", "rows"],
+          "additionalProperties": false
+        },
         "orders": {
           "type": "integer",
           "minimum": 0
@@ -46,6 +74,7 @@
         }
       },
       "required": [
+        "stock",
         "orders",
         "verified",
         "review",

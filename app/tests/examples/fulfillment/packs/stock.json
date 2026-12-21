@@ -1,0 +1,14 @@
+{
+  "layout": "packs-v2",
+  "basis": "net-after-reserve",
+  "unit": "pack-of-two",
+  "pieces_per_unit": 2,
+  "rows": [
+    {"ref":"inventory/1","sku":"P","warehouse":"EAST","available":0,"singles":1,"pieces":1},
+    {"ref":"inventory/2","sku":"P","warehouse":"WEST","available":1,"singles":0,"pieces":2},
+    {"ref":"inventory/3","sku":"Q","warehouse":"EAST","available":1,"singles":0,"pieces":2},
+    {"ref":"inventory/4","sku":"Q","warehouse":"WEST","available":2,"singles":1,"pieces":5},
+    {"ref":"inventory/5","sku":"R","warehouse":"WEST","available":1,"singles":1,"pieces":3},
+    {"ref":"inventory/6","sku":"T","warehouse":"EAST","available":0,"singles":0,"pieces":0}
+  ]
+}

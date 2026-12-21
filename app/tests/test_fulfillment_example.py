@@ -8,6 +8,7 @@ from uuid import uuid4
 import pytest
 from examples.fulfillment.fulfillment import reconcile
 from examples.fulfillment.prepare import arguments
+from jsonschema import ValidationError
 from script_worker_support import run_script_image
 
 from app.domain.workbench.program_execution import program_input, program_outputs
@@ -56,24 +57,22 @@ def program():
 
 
 def run(params):
-    summary, verified, pending, duplicates = reconcile(
-        params["batch"], params["as_of"], params["tables"]
-    )
-    return dict(
-        batch=params["batch"],
-        as_of=params["as_of"],
-        summary=summary,
-        verified=verified,
-        review=pending,
-        duplicates=duplicates,
-    )
+    return reconcile(params, params["tables"])
 
 
-def test_compare_complete_report_and_allocation_with_independent_expectation():
-    source = program()
-    sample = arguments()
-    program_input(source, sample)
+def expectation(*, packs):
     expected = document("expected")
+    if packs:
+        expected["summary"]["stock"] = document("packs/stock")
+    return expected
+
+
+@pytest.mark.parametrize("packs", [False, True])
+def test_compare_complete_report_and_allocation_with_independent_expectation(packs):
+    source = program()
+    sample = arguments(packs=packs)
+    program_input(source, sample)
+    expected = expectation(packs=packs)
     schema_validator(source.program_contract.output_schema, program=True).validate(
         expected
     )
@@ -86,6 +85,10 @@ def test_compare_complete_report_and_allocation_with_independent_expectation():
     [
         ("orders", "DEMO-12", "DEMO-01"),
         ("inventory", "2026-12-20", "2026-12-19"),
+        ("inventory", "net-after-reserve", "includes-reserved"),
+        ("inventory", "each-v1,net-after-reserve,piece,", ""),
+        ("inventory", "each-v1", "each-v2"),
+        ("inventory", "piece", "pack-of-two"),
         ("shipments", ",10\n", ",9\n"),
         ("returns", "R02,S07", "R02,S99"),
         ("shipments", "S03,A101", "S03,A999"),
@@ -101,12 +104,43 @@ def test_invalid_export_blocks_the_entire_report(table, old, new):
         run(sample)
 
 
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("WEST,Q,2,1", "WEST,Q,2,2"),
+        ("WEST,Q,2,1", "WEST,Q,500000,0"),
+        ("WEST,Q,2,1", "WEST,Q,2.5,0"),
+        ("pack-of-two", "pack-of-ten"),
+        ("net-after-reserve", "includes-reserved"),
+        ("depot,product", "product,depot"),
+    ],
+)
+def test_unreviewed_pack_exports_fail_before_allocation(old, new):
+    sample = arguments(packs=True)
+    original = sample["tables"]["inventory"]
+    assert old in original
+    sample["tables"]["inventory"] = original.replace(old, new)
+    with pytest.raises(ValueError):
+        run(sample)
+
+
+@pytest.mark.parametrize("packs", [False, True])
+def test_cannot_detect_or_substitute_the_other_layout(packs):
+    sample = arguments(packs=packs)
+    sample["tables"]["inventory"] = arguments(packs=not packs)["tables"]["inventory"]
+    with pytest.raises(ValueError):
+        run(sample)
+    del sample["stock_format"]
+    with pytest.raises(ValidationError, match="stock_format"):
+        program_input(program(), sample)
+
+
 def test_zero_inventory_is_known_and_does_not_hide_a_missing_table():
     sample = arguments()
     sample["tables"]["inventory"] = sample["tables"]["inventory"].replace(
         "T,EAST,0", "S,EAST,0"
     )
-    _, verified, _, _ = reconcile(sample["batch"], sample["as_of"], sample["tables"])
+    verified = run(sample)["verified"]
     row = next(x for x in verified if x["order"] == "A106")
     assert row["shortage"] == 1 and row["allocation"] == {}
     del sample["tables"]["returns"]
@@ -133,7 +167,8 @@ def test_disputed_shared_stock_blocks_other_reservations_and_cross_order_links()
     sample = arguments()
     tables = sample["tables"]
     tables["inventory"] = tables["inventory"].replace(",6\n", ",7\n") + "P,EAST,8\n"
-    _, verified, review, _ = reconcile(sample["batch"], sample["as_of"], tables)
+    result = run(sample)
+    verified, review = result["verified"], result["review"]
     assert [r["order"] for r in verified] == ["A102", "A107"]
     assert {r["order"] for r in review if r["reason"] == "同仓库存快照冲突"} == {
         "A100",
@@ -144,7 +179,7 @@ def test_disputed_shared_stock_blocks_other_reservations_and_cross_order_links()
     tables["shipments"] = tables["shipments"].replace(
         "S06,A104,R,WEST,4", "S06,A100,P,WEST,4"
     )
-    _, verified, review, _ = reconcile(sample["batch"], sample["as_of"], tables)
+    review = run(sample)["review"]
     assert {r["order"] for r in review if r["reason"] == "同号发货记录冲突"} == {
         "A104",
         "A100",
@@ -156,10 +191,11 @@ def test_duplicate_return_is_counted_once_and_split_excess_is_disputed():
     sample = arguments()
     rows = sample["tables"]
     rows["returns"] = rows["returns"].replace(",2\n", ",3\n") + "R01,S02,2,2026-12-20\n"
-    _, verified, _, duplicates = reconcile(sample["batch"], sample["as_of"], rows)
+    result = run(sample)
+    verified, duplicates = result["verified"], result["duplicates"]
     assert verified[0]["net_signed"] == 6 and "returns/3" in duplicates
     rows["returns"] = rows["returns"].replace("R01,S02,2", "R03,S02,4", 1)
-    _, _, review, _ = reconcile(sample["batch"], sample["as_of"], rows)
+    review = run(sample)["review"]
     assert review[0]["order"] == "A100" and review[0]["reason"] == "累计退货超过签收量"
 
 
