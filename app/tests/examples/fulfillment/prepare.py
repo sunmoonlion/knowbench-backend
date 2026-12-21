@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parent
 
 def arguments():
     return {
+        "source_mode": "sample",
         "batch": "DEMO-12",
         "as_of": "2026-12-20",
         "tables": {

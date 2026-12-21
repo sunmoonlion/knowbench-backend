@@ -74,7 +74,11 @@ from app.domain.workbench.program_drafts import (
     DraftPage,
     ProgramDraft,
 )
-from app.domain.workbench.program_inbox import OriginalDecision, OriginalReceipt
+from app.domain.workbench.program_inbox import (
+    AvailableOriginals,
+    OriginalDecision,
+    OriginalReceipt,
+)
 from app.domain.workbench.program_inspection import InspectionRequest, ProgramInspection
 from app.domain.workbench.read_approvals import (
     ReadApproval,
@@ -107,9 +111,20 @@ from app.domain.workbench.skill_installation import (
     SkillPage,
     SkillPreview,
 )
+from app.domain.workbench.source_tasks import (
+    TrialApproval,
+    TrialOffer,
+    TrialReceipt,
+    TrialSample,
+)
 from app.domain.workbench.wording_turn import Approval, Offer, Target, WordingReceipt
 
 MODELS = (
+    TrialSample,
+    TrialApproval,
+    TrialOffer,
+    TrialReceipt,
+    AvailableOriginals,
     OriginalDecision,
     OriginalReceipt,
     Correction,

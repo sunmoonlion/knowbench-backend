@@ -158,6 +158,7 @@ async def reconcile(svc):
 
 async def _validate_program_result(repo, call, result):
     intent = call["detail"]
+    originals = ()
     if intent["execution_kind"] == "registry_script":
         task = await repo.get_task(
             str(call["task_id"]), owner_actor_id=call["owner_actor_id"]
@@ -167,6 +168,7 @@ async def _validate_program_result(repo, call, result):
             raise CapabilityError("Program receipt is outside the approved trial")
         revision = snap.source
         arguments = snap.arguments
+        originals = snap.trial.originals if snap.trial else ()
     else:
         registered = intent.get("registered_source")
         if not registered or registered.get("kind") != "registered_script":
@@ -181,7 +183,7 @@ async def _validate_program_result(repo, call, result):
             int(registered["version"]),
             registered["digest"],
         )
-    program_input_receipt(result, arguments)
+    program_input_receipt(result, arguments, originals)
     program_outputs(result, revision, _image(intent))
 
 
@@ -266,6 +268,17 @@ async def _collect(svc, call):
             except WorkbenchError:
                 authorized = False
         await settle(svc.repo, owner, cid, amount=amount, evidence=evidence)
+        if intent.get("execution_kind") == "registry_script":
+            from app.application.workbench.program_inbox import settle_originals
+
+            await settle_originals(
+                svc.repo,
+                owner,
+                current,
+                receipt.get("result")
+                if authorized and receipt["state"] == "finished"
+                else None,
+            )
         if current["status"] == "dispatching":
             result = (
                 receipt.get("result")

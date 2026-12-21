@@ -9,6 +9,10 @@
       "type": "string",
       "format": "date"
     },
+    "source_mode": {
+      "type": "string",
+      "enum": ["sample", "originals"]
+    },
     "tables": {
       "type": "object",
       "properties": {
@@ -45,7 +49,7 @@
   "required": [
     "batch",
     "as_of",
-    "tables"
+    "source_mode"
   ],
   "additionalProperties": false
 }

@@ -14,6 +14,7 @@ from app.domain.workbench.script_contract_generated import (
     ReceivedInput,
     ScriptEvidence,
     ScriptResult,
+    inputs_fingerprint,
 )
 
 
@@ -51,17 +52,37 @@ def input_manifest(files: list[dict]) -> list[dict]:
     ]
 
 
-def program_input_receipt(receipt: dict, arguments: dict) -> list[ReceivedInput]:
-    """Compare the receiver's evidence with the approved bytes, never the returned business values."""
+def _expected_inputs(arguments, originals):
+    return [
+        ReceivedInput.expected(InputFile.model_validate(arguments_file(arguments))),
+        *(o.expected() for o in originals),
+    ]
+
+
+def validate_manifest(arguments, originals):
+    from app.domain.workbench.capabilities import CapabilityError
+
+    try:
+        files = _expected_inputs(arguments, originals)
+        if len({f.name.casefold() for f in files}) != len(files):
+            raise ValueError("Ambiguous file names")
+        inputs_fingerprint(files)
+    except ValueError:
+        raise CapabilityError("Invalid original names or total input size") from None
+
+
+def program_input_receipt(
+    receipt: dict, arguments: dict, originals=()
+) -> list[ReceivedInput]:
+    """Match the receiver's independent evidence to every approved byte sequence."""
     files = receipt.get("received_inputs")
-    if not isinstance(files, list) or len(files) != 1:
+    if not isinstance(files, list) or len(files) != 1 + len(originals):
         raise OutputError("delivery", "Unconfirmed program input files")
-    item = ReceivedInput.model_validate(files[0])
-    if [item.model_dump()] != input_manifest([arguments_file(arguments)]):
-        raise OutputError(
-            "delivery", "Input receipt differs from the approved arguments"
-        )
-    return [item]
+    actual = [ReceivedInput.model_validate(item) for item in files]
+    expected = _expected_inputs(arguments, originals)
+    if inputs_fingerprint(actual) != inputs_fingerprint(expected):
+        raise OutputError("delivery", "Input receipt differs from approved files")
+    return actual
 
 
 ProgramFailure = Literal[

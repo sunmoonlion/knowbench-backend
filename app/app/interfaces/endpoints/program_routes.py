@@ -43,7 +43,11 @@ from app.domain.workbench.program_drafts import (
     DraftTarget,
     ProgramDraft,
 )
-from app.domain.workbench.program_inbox import OriginalDecision, OriginalReceipt
+from app.domain.workbench.program_inbox import (
+    AvailableOriginals,
+    OriginalDecision,
+    OriginalReceipt,
+)
 from app.domain.workbench.program_inspection import (
     InspectionRequest,
     ProgramInspection,
@@ -506,6 +510,21 @@ def _trial_target(
     raise HTTPException(
         422, "Choose one draft revision or a registered program version"
     )
+
+
+@router.get(_TRIALS + "/originals", response_model=AvailableOriginals)
+async def available_originals(
+    response: Response,
+    after: UUID | None = None,
+    user: Principal = Depends(get_web_current_user),
+    svc=Depends(service),
+):
+    """List the owner's unassigned, verified originals for the registered version's trial form."""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await program_inbox.available(svc, _actor(user), after)
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
 
 
 @router.post(_TRIALS + "/review", response_model=TrialOffer)

@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import asynccontextmanager
+from hashlib import sha256
 from pathlib import Path
 from unittest.mock import MagicMock
 from uuid import uuid4
@@ -30,6 +31,7 @@ RAW = (Path(__file__).parent / "examples/fulfillment/shipments.csv").read_bytes(
 
 class Source:
     def __init__(self):
+        self.files = {}
         self.sent = 0
         self.started = asyncio.Event()
         self.gate = asyncio.Event()
@@ -37,22 +39,24 @@ class Source:
         self.content: bytes | None = RAW
 
     def documents(self, form, key):
-        assert form.format.path == "/export" and key == "DEMO-12"
+        assert form.format.path == "/export" and key in self.files
+        self.order = key
         return self
 
     async def original(self, file, authorize):
-        assert file.model_dump() == LISTING
+        listing, raw = self.files[self.order]
+        assert file.model_dump() == listing
         await authorize()
         self.sent += 1
         self.started.set()
         await self.gate.wait()
         if self.content is None:
             raise CapabilityOutcomeUnknown("lost")
-        return self.content
+        return self.content if listing == LISTING else raw
 
 
 @asynccontextmanager
-async def listed(db, monkeypatch):
+async def listings(db, monkeypatch, files):
     async with browser_connection(db, monkeypatch, SHIPMENTS) as (
         repo,
         svc,
@@ -60,7 +64,6 @@ async def listed(db, monkeypatch):
         installed,
         sid,
     ):
-        worker.value = LISTING
         key = tool_key(installed["id"], "lookup")
         selected = await svc.selection(OWNER, sid)
         await svc.save_selection(
@@ -76,20 +79,47 @@ async def listed(db, monkeypatch):
         token = runtime["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
             "Authorization"
         ].split()[1]
-        requested = await request_call(svc, sid, token, key, dict(order="DEMO-12"))
-        call = await repo.capability_call(OWNER, requested["call_id"])
-        args = (OWNER, sid, call["id"])
-        with pytest.raises(NotFound):
-            await inbox.inspect(svc, *args)
-        assert (await svc.decide(OWNER, call["id"], approval(call)))[
-            "status"
-        ] == "succeeded"
         source = Source()
-        svc.browser_executor = source
-        offer = await inbox.inspect(svc, *args)
-        assert offer.status == "available" and offer.target.file.model_dump() == LISTING
-        assert source.sent == 0 and not await repo.original_receipt(OWNER, call["id"])
-        yield svc, source, args, OriginalDecision(action="download", basis=offer.basis)
+        claims: list[tuple[tuple[str, str, str], OriginalDecision]] = []
+        for index, (name, raw) in enumerate(files):
+            order = f"DEMO-{12 + index}"
+            listing = dict(
+                name=name, sha256=sha256(raw).hexdigest(), version="r13", bytes=len(raw)
+            )
+            source.files[order] = (listing, raw)
+            worker.value = listing
+            svc.browser_executor = worker
+            requested = await request_call(svc, sid, token, key, dict(order=order))
+            call = await repo.capability_call(OWNER, requested["call_id"])
+            args = (OWNER, sid, call["id"])
+            with pytest.raises(NotFound):
+                await inbox.inspect(svc, *args)
+            assert (await svc.decide(OWNER, call["id"], approval(call)))[
+                "status"
+            ] == "succeeded"
+            svc.browser_executor = source
+            offer = await inbox.inspect(svc, *args)
+            assert (
+                offer.status == "available"
+                and offer.target.file.model_dump() == listing
+            )
+            assert not await repo.original_receipt(OWNER, call["id"])
+            claims.append(
+                (args, OriginalDecision(action="download", basis=offer.basis))
+            )
+        assert source.sent == 0
+        yield svc, source, claims
+
+
+@asynccontextmanager
+async def listed(db, monkeypatch):
+    async with listings(db, monkeypatch, [("shipments.csv", RAW)]) as (
+        svc,
+        source,
+        claims,
+    ):
+        [(args, decision)] = claims
+        yield svc, source, args, decision
 
 
 async def test_verified_owner_claim_and_discard(db, monkeypatch):

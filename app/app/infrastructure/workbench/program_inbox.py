@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.workbench.program_inbox import OriginalReceipt
 
-_RECEIPT = "target,basis,status,approved_at,received_at,expires_at,cleared_at"
+_RECEIPT = "target,basis,status,approved_at,received_at,expires_at,cleared_at,trial_task_id,program_received_at"
 
 
 class ProgramInbox:
@@ -78,6 +78,71 @@ class ProgramInbox:
             .first()
         )
         return OriginalReceipt.model_validate(dict(row)) if row else None
+
+    async def available_originals(self, owner, after, limit):
+        rows = (
+            await self.session.execute(
+                text(f"""
+            SELECT {_RECEIPT} FROM workbench_program_inbox
+            WHERE owner_actor_id=:o AND status='staged' AND trial_task_id IS NULL
+            AND expires_at>clock_timestamp() AND (CAST(:after AS uuid) IS NULL OR call_id>:after)
+            ORDER BY call_id LIMIT :lim
+        """),
+                dict(o=owner, after=after, lim=limit),
+            )
+        ).mappings()
+        return [OriginalReceipt.model_validate(dict(row)) for row in rows]
+
+    async def assign_original(self, owner, task_id, pin):
+        return (
+            await self.session.execute(
+                text("""
+            UPDATE workbench_program_inbox i SET trial_task_id=t.id FROM workbench_tasks t
+            WHERE t.id=:task AND t.owner_actor_id=:o AND t.pack_source='program-trial'
+              AND i.owner_actor_id=:o AND i.call_id=:call AND i.basis=:basis
+              AND i.trial_task_id IS NULL AND i.status='staged' AND i.expires_at>clock_timestamp()
+            RETURNING i.call_id
+        """),
+                dict(o=owner, task=task_id, call=pin.target.call_id, basis=pin.basis),
+            )
+        ).scalar_one_or_none()
+
+    async def sealed_input(self, owner, task_id, pin):
+        return (
+            await self.session.execute(
+                text("""
+            SELECT sealed FROM workbench_program_inbox
+             WHERE owner_actor_id=:o AND call_id=:call AND basis=:basis AND trial_task_id=:task
+               AND status='staged' AND expires_at>clock_timestamp()
+        """),
+                dict(o=owner, task=task_id, call=pin.target.call_id, basis=pin.basis),
+            )
+        ).scalar_one_or_none()
+
+    async def trial_originals(self, owner, task_id):
+        rows = (
+            await self.session.execute(
+                text(f"""
+            SELECT {_RECEIPT} FROM workbench_program_inbox
+             WHERE owner_actor_id=:o AND trial_task_id=:task ORDER BY call_id
+        """),
+                dict(o=owner, task=task_id),
+            )
+        ).mappings()
+        return [OriginalReceipt.model_validate(dict(row)) for row in rows]
+
+    async def release_trial_originals(self, owner, task_id, verified):
+        # Set all evidence and erase all staged content with the original settlement.
+        await self.session.execute(
+            text("""
+            UPDATE workbench_program_inbox SET
+               status='discarded',cleared_at=clock_timestamp(),sealed=NULL,
+               program_received_at=CASE WHEN call_id=ANY(CAST(:received AS uuid[]))
+                                        THEN clock_timestamp() END
+             WHERE owner_actor_id=:o AND trial_task_id=:task AND status='staged'
+        """),
+            dict(o=owner, task=task_id, received=verified),
+        )
 
     async def originals_to_check(self):
         return (

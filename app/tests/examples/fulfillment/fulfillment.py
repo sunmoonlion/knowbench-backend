@@ -246,15 +246,34 @@ def reconcile(batch, cutoff, tables):
     return summary, verified, pending, duplicates
 
 
-def main():
-    params = json.loads(
-        Path(os.environ["SUNMOON_INPUT_DIR"], "arguments.json").read_text(
-            encoding="utf-8"
+def read_tables(folder, params):
+    files = {name: folder / f"{name}.csv" for name in COLUMNS}
+    if params["source_mode"] == "sample":
+        require(
+            "tables" in params and not any(p.exists() for p in files.values()),
+            "样例和原件不可混用",
         )
+        return params["tables"]
+    require(
+        params["source_mode"] == "originals" and "tables" not in params,
+        "原件模式需逐份交接文件",
     )
+    require(
+        {p.name for p in folder.iterdir()}
+        == {"arguments.json", *(p.name for p in files.values())},
+        "原件清单不符",
+    )
+    return {name: path.read_bytes().decode("utf-8") for name, path in files.items()}
+
+
+def main():
+    folder = Path(os.environ["SUNMOON_INPUT_DIR"])
+    params = json.loads((folder / "arguments.json").read_text(encoding="utf-8"))
     batch = params["batch"]
     cutoff = params["as_of"]
-    summary, verified, pending, duplicates = reconcile(batch, cutoff, params["tables"])
+    summary, verified, pending, duplicates = reconcile(
+        batch, cutoff, read_tables(folder, params)
+    )
     result = {
         "batch": batch,
         "as_of": cutoff,

@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 
+from app.application.workbench import program_inbox
 from app.application.workbench.formal_orchestration_execution import save_step_output
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.program_drafts import candidate
@@ -95,6 +96,12 @@ async def trial_sandbox(repo, owner, *, lock=False):
     return sandbox
 
 
+def _original_refs(body):
+    if isinstance(body, DraftTarget):
+        return []
+    return sorted(body.originals, key=lambda r: r.call_id)
+
+
 async def _plan(svc, owner, body, *, workdraft=None):
     from app.application.workbench.collaboration_runtime import runtime
     from app.domain.workbench.tool_schema import schema_validator
@@ -120,6 +127,9 @@ async def _plan(svc, owner, body, *, workdraft=None):
     sandbox = await trial_sandbox(repo, owner, lock=True)
     if Decimal(quote["maximum"]) <= 0:
         raise TrialUnavailable("Check the execution limit before authorizing")
+    originals = await program_inbox.review(
+        svc, owner, _original_refs(body), sandbox, body.arguments
+    )
     definition = runtime.select()
     basis = digest(
         [
@@ -135,10 +145,12 @@ async def _plan(svc, owner, body, *, workdraft=None):
             image.model_dump(mode="json") if image else None,
             body.arguments,
             body.expected,
+            *([[o.model_dump(mode="json") for o in originals]] if originals else []),
             quote,
         ]
     )
     offer = TrialOffer(
+        originals=originals,
         trial_id=body.trial_id,
         basis=basis,
         program_epoch=epoch,
@@ -185,6 +197,8 @@ async def submit(svc, owner, body: TrialApproval | DraftApproval, *, workdraft=N
             if (
                 not original.trial
                 or original.trial.basis != body.basis
+                or [o.reference() for o in original.trial.originals]
+                != _original_refs(body)
                 or trial_target(original.source) != trial_target(body)
                 or digest(original.arguments) != digest(body.arguments)
                 or digest(original.trial.expected) != digest(body.expected)
@@ -220,6 +234,7 @@ async def submit(svc, owner, body: TrialApproval | DraftApproval, *, workdraft=N
             budget_limit=Decimal(offer.maximum),
             quote=quote,
             trial=TrialScope(
+                originals=offer.originals,
                 trial_id=body.trial_id,
                 sandbox=sandbox["id"],
                 revision=sandbox["provision_revision"],
@@ -241,6 +256,9 @@ async def submit(svc, owner, body: TrialApproval | DraftApproval, *, workdraft=N
         )
         if not made["created"]:
             raise IdempotencyConflict("Trial already exists")
+        for pin in offer.originals:
+            if not await repo.assign_original(owner, made["task_id"], pin):
+                raise StaleStateVersion("Original already assigned or unavailable")
         await repo.enqueue_command(
             session_id=sid,
             sandbox_id=str(sandbox["id"]),
@@ -273,6 +291,10 @@ async def _active_trial(svc, owner, task, *, collecting=False):
         or str(sandbox["id"]) != str(snap.trial.sandbox)
     ):
         raise CapabilityError("The trial sandbox changed")
+    if snap.trial.originals:
+        await program_inbox.check_assignment(
+            svc, owner, task["id"], snap.trial, sandbox, snap.arguments
+        )
     if collecting and isinstance(snap.source, DraftSource):
         # A late result belongs to the approved trial even after editing or
         # registration. Never reload executable bytes here. Revocation still wins.
@@ -331,6 +353,10 @@ async def finish_script(repo, task, attempt, call):
     if call["status"] == "succeeded":
         try:
             snap = SourceTask.load(task)
+            if snap.trial and snap.trial.originals:
+                from app.domain.workbench.script_io import program_input_receipt
+
+                program_input_receipt(result, snap.arguments, snap.trial.originals)
             outputs = program_outputs(result, snap.source, snap.program_image)
         except (WorkbenchError, ValueError, JsonSchemaValidationError):
             outputs = None
@@ -479,7 +505,16 @@ async def dispatch_script(svc, owner, peek):
                 )
             if not revision:
                 raise CapabilityError("Trial content is unavailable")
-            payload = program_input(revision, snap.arguments, snap.program_image)
+            originals = (
+                await program_inbox.inputs(
+                    svc, owner, call["task_id"], snap.trial.originals
+                )
+                if snap.trial
+                else []
+            )
+            payload = program_input(
+                revision, snap.arguments, snap.program_image, originals=originals
+            )
         prepared = True
         await svc.script_executor.prepare(owner, cid, payload)
         async with repo.transaction():

@@ -899,11 +899,39 @@
     "approved_at": null,
     "received_at": null,
     "expires_at": null,
-    "cleared_at": null
+    "cleared_at": null,
+    "trial_task_id": null,
+    "program_received_at": null
   },
   "OriginalDecision": {
     "action": "download",
     "basis": "a5056ff52a8648d5fcbae10f10fa0a089672c7989abfd9aeaa5f1632ff3328ed"
+  },
+  "AvailableOriginals": {
+    "items": [
+      {
+        "target": {
+          "call_id": "44444444-4444-4444-8444-444444444444",
+          "session_id": "22222222-2222-4222-8222-222222222222",
+          "workspace": "33333333-3333-4333-8333-333333333333",
+          "workspace_revision": "55555555-5555-4555-8555-555555555555",
+          "purpose": "personal_program_trial",
+          "retention_minutes": 30,
+          "site": "https://delivery.example/orders",
+          "path": "/export",
+          "key": "DEMO-12",
+          "file": {
+            "name": "shipments.csv",
+            "bytes": 544,
+            "sha256": "c69056675267b8c936480a3123426540ce092daf463bb5a00f032a80c0359f60",
+            "version": "r13"
+          }
+        },
+        "basis": "a5056ff52a8648d5fcbae10f10fa0a089672c7989abfd9aeaa5f1632ff3328ed",
+        "expires_at": "2026-11-13T00:30:00Z"
+      }
+    ],
+    "after": null
   },
   "LocalRead": {
     "local_progress": {

@@ -1,4 +1,1072 @@
 {
+  "TrialSample": {
+    "$defs": {
+      "OriginalRef": {
+        "additionalProperties": false,
+        "properties": {
+          "call_id": {
+            "format": "uuid",
+            "title": "Call Id",
+            "type": "string"
+          },
+          "basis": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Basis",
+            "type": "string"
+          }
+        },
+        "required": [
+          "call_id",
+          "basis"
+        ],
+        "title": "OriginalRef",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "trial_id": {
+        "format": "uuid",
+        "title": "Trial Id",
+        "type": "string"
+      },
+      "arguments": {
+        "additionalProperties": true,
+        "title": "Arguments",
+        "type": "object"
+      },
+      "expected": {
+        "anyOf": [
+          {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Expected"
+      },
+      "source_id": {
+        "format": "uuid",
+        "title": "Source Id",
+        "type": "string"
+      },
+      "version": {
+        "maximum": 2147483647,
+        "minimum": 1,
+        "title": "Version",
+        "type": "integer"
+      },
+      "digest": {
+        "pattern": "^sha256:[a-f0-9]{64}$",
+        "title": "Digest",
+        "type": "string"
+      },
+      "originals": {
+        "items": {
+          "$ref": "#/$defs/OriginalRef"
+        },
+        "maxItems": 7,
+        "title": "Originals",
+        "type": "array"
+      }
+    },
+    "required": [
+      "trial_id",
+      "arguments",
+      "source_id",
+      "version",
+      "digest"
+    ],
+    "title": "TrialSample",
+    "type": "object"
+  },
+  "TrialApproval": {
+    "$defs": {
+      "OriginalRef": {
+        "additionalProperties": false,
+        "properties": {
+          "call_id": {
+            "format": "uuid",
+            "title": "Call Id",
+            "type": "string"
+          },
+          "basis": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Basis",
+            "type": "string"
+          }
+        },
+        "required": [
+          "call_id",
+          "basis"
+        ],
+        "title": "OriginalRef",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "trial_id": {
+        "format": "uuid",
+        "title": "Trial Id",
+        "type": "string"
+      },
+      "arguments": {
+        "additionalProperties": true,
+        "title": "Arguments",
+        "type": "object"
+      },
+      "expected": {
+        "anyOf": [
+          {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Expected"
+      },
+      "source_id": {
+        "format": "uuid",
+        "title": "Source Id",
+        "type": "string"
+      },
+      "version": {
+        "maximum": 2147483647,
+        "minimum": 1,
+        "title": "Version",
+        "type": "integer"
+      },
+      "digest": {
+        "pattern": "^sha256:[a-f0-9]{64}$",
+        "title": "Digest",
+        "type": "string"
+      },
+      "originals": {
+        "items": {
+          "$ref": "#/$defs/OriginalRef"
+        },
+        "maxItems": 7,
+        "title": "Originals",
+        "type": "array"
+      },
+      "basis": {
+        "pattern": "^[a-f0-9]{64}$",
+        "title": "Basis",
+        "type": "string"
+      }
+    },
+    "required": [
+      "trial_id",
+      "arguments",
+      "source_id",
+      "version",
+      "digest",
+      "basis"
+    ],
+    "title": "TrialApproval",
+    "type": "object"
+  },
+  "TrialOffer": {
+    "$defs": {
+      "FileListing": {
+        "additionalProperties": false,
+        "description": "Metadata observed on the source page. No document has been transferred.",
+        "properties": {
+          "name": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$",
+            "title": "Name",
+            "type": "string"
+          },
+          "bytes": {
+            "maximum": 524288,
+            "minimum": 1,
+            "title": "Bytes",
+            "type": "integer"
+          },
+          "sha256": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          },
+          "version": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "bytes",
+          "sha256",
+          "version"
+        ],
+        "title": "FileListing",
+        "type": "object"
+      },
+      "OriginalPin": {
+        "additionalProperties": false,
+        "properties": {
+          "target": {
+            "$ref": "#/$defs/OriginalTarget"
+          },
+          "basis": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Basis",
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target",
+          "basis",
+          "expires_at"
+        ],
+        "title": "OriginalPin",
+        "type": "object"
+      },
+      "OriginalTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "call_id": {
+            "format": "uuid",
+            "title": "Call Id",
+            "type": "string"
+          },
+          "session_id": {
+            "format": "uuid",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "workspace": {
+            "format": "uuid",
+            "title": "Workspace",
+            "type": "string"
+          },
+          "workspace_revision": {
+            "format": "uuid",
+            "title": "Workspace Revision",
+            "type": "string"
+          },
+          "purpose": {
+            "const": "personal_program_trial",
+            "title": "Purpose",
+            "type": "string"
+          },
+          "retention_minutes": {
+            "title": "Retention Minutes",
+            "type": "integer"
+          },
+          "site": {
+            "title": "Site",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "file": {
+            "$ref": "#/$defs/FileListing"
+          }
+        },
+        "required": [
+          "call_id",
+          "session_id",
+          "workspace",
+          "workspace_revision",
+          "purpose",
+          "retention_minutes",
+          "site",
+          "path",
+          "key",
+          "file"
+        ],
+        "title": "OriginalTarget",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "originals": {
+        "items": {
+          "$ref": "#/$defs/OriginalPin"
+        },
+        "maxItems": 7,
+        "title": "Originals",
+        "type": "array"
+      },
+      "trial_id": {
+        "format": "uuid",
+        "title": "Trial Id",
+        "type": "string"
+      },
+      "basis": {
+        "title": "Basis",
+        "type": "string"
+      },
+      "maximum": {
+        "title": "Maximum",
+        "type": "string"
+      },
+      "maximum_seconds": {
+        "title": "Maximum Seconds",
+        "type": "integer"
+      },
+      "per_container_second": {
+        "title": "Per Container Second",
+        "type": "string"
+      },
+      "currency": {
+        "const": "CNY",
+        "title": "Currency",
+        "type": "string"
+      },
+      "payment": {
+        "enum": [
+          "budget",
+          "simulation"
+        ],
+        "title": "Payment",
+        "type": "string"
+      },
+      "environment": {
+        "title": "Environment",
+        "type": "string"
+      },
+      "revision": {
+        "title": "Revision",
+        "type": "integer"
+      },
+      "program_epoch": {
+        "title": "Program Epoch",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "trial_id",
+      "basis",
+      "maximum",
+      "maximum_seconds",
+      "per_container_second",
+      "currency",
+      "payment",
+      "environment",
+      "revision",
+      "program_epoch"
+    ],
+    "title": "TrialOffer",
+    "type": "object"
+  },
+  "TrialReceipt": {
+    "$defs": {
+      "DraftTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "draft_id": {
+            "format": "uuid",
+            "title": "Draft Id",
+            "type": "string"
+          },
+          "revision": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "stamp": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Stamp",
+            "type": "string"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Digest",
+            "type": "string"
+          }
+        },
+        "required": [
+          "draft_id",
+          "revision",
+          "stamp",
+          "digest"
+        ],
+        "title": "DraftTarget",
+        "type": "object"
+      },
+      "FileListing": {
+        "additionalProperties": false,
+        "description": "Metadata observed on the source page. No document has been transferred.",
+        "properties": {
+          "name": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$",
+            "title": "Name",
+            "type": "string"
+          },
+          "bytes": {
+            "maximum": 524288,
+            "minimum": 1,
+            "title": "Bytes",
+            "type": "integer"
+          },
+          "sha256": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          },
+          "version": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "bytes",
+          "sha256",
+          "version"
+        ],
+        "title": "FileListing",
+        "type": "object"
+      },
+      "OriginalTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "call_id": {
+            "format": "uuid",
+            "title": "Call Id",
+            "type": "string"
+          },
+          "session_id": {
+            "format": "uuid",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "workspace": {
+            "format": "uuid",
+            "title": "Workspace",
+            "type": "string"
+          },
+          "workspace_revision": {
+            "format": "uuid",
+            "title": "Workspace Revision",
+            "type": "string"
+          },
+          "purpose": {
+            "const": "personal_program_trial",
+            "title": "Purpose",
+            "type": "string"
+          },
+          "retention_minutes": {
+            "title": "Retention Minutes",
+            "type": "integer"
+          },
+          "site": {
+            "title": "Site",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "file": {
+            "$ref": "#/$defs/FileListing"
+          }
+        },
+        "required": [
+          "call_id",
+          "session_id",
+          "workspace",
+          "workspace_revision",
+          "purpose",
+          "retention_minutes",
+          "site",
+          "path",
+          "key",
+          "file"
+        ],
+        "title": "OriginalTarget",
+        "type": "object"
+      },
+      "ProgramTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "source_id": {
+            "format": "uuid",
+            "title": "Source Id",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "title": "Version",
+            "type": "integer"
+          },
+          "digest": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Digest",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_id",
+          "version",
+          "digest"
+        ],
+        "title": "ProgramTarget",
+        "type": "object"
+      },
+      "ReceivedInput": {
+        "additionalProperties": false,
+        "description": "Contents verified in the input directory before invoking user code.",
+        "properties": {
+          "name": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$",
+            "title": "Name",
+            "type": "string"
+          },
+          "bytes": {
+            "maximum": 524288,
+            "minimum": 0,
+            "title": "Bytes",
+            "type": "integer"
+          },
+          "sha256": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "bytes",
+          "sha256"
+        ],
+        "title": "ReceivedInput",
+        "type": "object"
+      },
+      "ScriptCapture": {
+        "additionalProperties": false,
+        "properties": {
+          "stdout": {
+            "enum": [
+              "complete",
+              "truncated",
+              "invalid_encoding"
+            ],
+            "title": "Stdout",
+            "type": "string"
+          },
+          "stderr": {
+            "enum": [
+              "complete",
+              "truncated",
+              "invalid_encoding"
+            ],
+            "title": "Stderr",
+            "type": "string"
+          }
+        },
+        "required": [
+          "stdout",
+          "stderr"
+        ],
+        "title": "ScriptCapture",
+        "type": "object"
+      },
+      "TrialOriginal": {
+        "additionalProperties": false,
+        "properties": {
+          "target": {
+            "$ref": "#/$defs/OriginalTarget"
+          },
+          "basis": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Basis",
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "program_received_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Program Received At"
+          },
+          "cleared_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cleared At"
+          }
+        },
+        "required": [
+          "target",
+          "basis",
+          "expires_at",
+          "program_received_at",
+          "cleared_at"
+        ],
+        "title": "TrialOriginal",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "originals": {
+        "items": {
+          "$ref": "#/$defs/TrialOriginal"
+        },
+        "maxItems": 7,
+        "title": "Originals",
+        "type": "array"
+      },
+      "trial_id": {
+        "format": "uuid",
+        "title": "Trial Id",
+        "type": "string"
+      },
+      "task_id": {
+        "format": "uuid",
+        "title": "Task Id",
+        "type": "string"
+      },
+      "attempt_id": {
+        "anyOf": [
+          {
+            "format": "uuid",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Attempt Id"
+      },
+      "event_id": {
+        "anyOf": [
+          {
+            "format": "uuid",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Event Id"
+      },
+      "created_at": {
+        "format": "date-time",
+        "title": "Created At",
+        "type": "string"
+      },
+      "state": {
+        "enum": [
+          "queued",
+          "running",
+          "stopping",
+          "stopped",
+          "succeeded",
+          "failed",
+          "unknown"
+        ],
+        "title": "State",
+        "type": "string"
+      },
+      "source": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ProgramTarget"
+          },
+          {
+            "$ref": "#/$defs/DraftTarget"
+          }
+        ],
+        "title": "Source"
+      },
+      "entry": {
+        "enum": [
+          "script_file",
+          "cli",
+          "function"
+        ],
+        "title": "Entry",
+        "type": "string"
+      },
+      "environment": {
+        "title": "Environment",
+        "type": "string"
+      },
+      "arguments": {
+        "additionalProperties": true,
+        "title": "Arguments",
+        "type": "object"
+      },
+      "expected": {
+        "anyOf": [
+          {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Expected"
+      },
+      "actual": {
+        "anyOf": [
+          {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Actual"
+      },
+      "comparison": {
+        "enum": [
+          "none",
+          "pending",
+          "matched",
+          "different",
+          "unavailable"
+        ],
+        "title": "Comparison",
+        "type": "string"
+      },
+      "amount": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Amount"
+      },
+      "seconds": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Seconds"
+      },
+      "currency": {
+        "const": "CNY",
+        "title": "Currency",
+        "type": "string"
+      },
+      "payment": {
+        "enum": [
+          "budget",
+          "simulation"
+        ],
+        "title": "Payment",
+        "type": "string"
+      },
+      "maximum": {
+        "title": "Maximum",
+        "type": "string"
+      },
+      "failure": {
+        "anyOf": [
+          {
+            "enum": [
+              "environment",
+              "entry",
+              "exit",
+              "timeout",
+              "missing",
+              "incomplete",
+              "encoding",
+              "format",
+              "schema",
+              "delivery"
+            ],
+            "type": "string"
+          },
+          {
+            "enum": [
+              "authority",
+              "execution",
+              "unconfirmed"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Failure"
+      },
+      "received_inputs": {
+        "anyOf": [
+          {
+            "items": {
+              "$ref": "#/$defs/ReceivedInput"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Received Inputs"
+      },
+      "capture": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ScriptCapture"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "exit_code": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Exit Code"
+      },
+      "can_stop": {
+        "title": "Can Stop",
+        "type": "boolean"
+      },
+      "has_older": {
+        "title": "Has Older",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "trial_id",
+      "task_id",
+      "attempt_id",
+      "event_id",
+      "created_at",
+      "state",
+      "source",
+      "entry",
+      "environment",
+      "arguments",
+      "expected",
+      "actual",
+      "comparison",
+      "amount",
+      "seconds",
+      "currency",
+      "payment",
+      "maximum",
+      "failure",
+      "received_inputs",
+      "capture",
+      "exit_code",
+      "can_stop",
+      "has_older"
+    ],
+    "title": "TrialReceipt",
+    "type": "object"
+  },
+  "AvailableOriginals": {
+    "$defs": {
+      "FileListing": {
+        "additionalProperties": false,
+        "description": "Metadata observed on the source page. No document has been transferred.",
+        "properties": {
+          "name": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$",
+            "title": "Name",
+            "type": "string"
+          },
+          "bytes": {
+            "maximum": 524288,
+            "minimum": 1,
+            "title": "Bytes",
+            "type": "integer"
+          },
+          "sha256": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          },
+          "version": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "bytes",
+          "sha256",
+          "version"
+        ],
+        "title": "FileListing",
+        "type": "object"
+      },
+      "OriginalPin": {
+        "additionalProperties": false,
+        "properties": {
+          "target": {
+            "$ref": "#/$defs/OriginalTarget"
+          },
+          "basis": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Basis",
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target",
+          "basis",
+          "expires_at"
+        ],
+        "title": "OriginalPin",
+        "type": "object"
+      },
+      "OriginalTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "call_id": {
+            "format": "uuid",
+            "title": "Call Id",
+            "type": "string"
+          },
+          "session_id": {
+            "format": "uuid",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "workspace": {
+            "format": "uuid",
+            "title": "Workspace",
+            "type": "string"
+          },
+          "workspace_revision": {
+            "format": "uuid",
+            "title": "Workspace Revision",
+            "type": "string"
+          },
+          "purpose": {
+            "const": "personal_program_trial",
+            "title": "Purpose",
+            "type": "string"
+          },
+          "retention_minutes": {
+            "title": "Retention Minutes",
+            "type": "integer"
+          },
+          "site": {
+            "title": "Site",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "file": {
+            "$ref": "#/$defs/FileListing"
+          }
+        },
+        "required": [
+          "call_id",
+          "session_id",
+          "workspace",
+          "workspace_revision",
+          "purpose",
+          "retention_minutes",
+          "site",
+          "path",
+          "key",
+          "file"
+        ],
+        "title": "OriginalTarget",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "items": {
+        "items": {
+          "$ref": "#/$defs/OriginalPin"
+        },
+        "title": "Items",
+        "type": "array"
+      },
+      "after": {
+        "anyOf": [
+          {
+            "format": "uuid",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "After"
+      }
+    },
+    "required": [
+      "items",
+      "after"
+    ],
+    "title": "AvailableOriginals",
+    "type": "object"
+  },
   "OriginalDecision": {
     "additionalProperties": false,
     "properties": {
@@ -199,6 +1267,32 @@
         ],
         "default": null,
         "title": "Cleared At"
+      },
+      "trial_task_id": {
+        "anyOf": [
+          {
+            "format": "uuid",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Trial Task Id"
+      },
+      "program_received_at": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Program Received At"
       }
     },
     "required": [

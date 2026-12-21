@@ -5,6 +5,7 @@ from typing import get_args
 
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 
+from app.application.workbench import program_inbox
 from app.application.workbench.execution_evidence import (
     ExecutionEvidence,
     read_operation,
@@ -161,9 +162,21 @@ async def history(repo, owner, pin, *, trial_id=None, before=None, workdraft=Non
         receipt = call["detail"].get("result")
         if isinstance(receipt, dict) and "received_inputs" in receipt:
             try:
-                received = program_input_receipt(receipt, snap.arguments)
+                received = program_input_receipt(
+                    receipt, snap.arguments, scope.originals
+                )
             except ValueError:
                 result = _Result("unknown", "unconfirmed")
+    originals = await program_inbox.history(repo, owner, tid, scope.originals)
+    if (
+        originals
+        and result.state == "succeeded"
+        and (
+            not received
+            or any(not o.program_received_at or not o.cleared_at for o in originals)
+        )
+    ):
+        result = _Result("unknown", "unconfirmed")
     state, actual = result.state, result.actual
     expected = scope.expected
     if expected is None:
@@ -173,6 +186,7 @@ async def history(repo, owner, pin, *, trial_id=None, before=None, workdraft=Non
     else:
         comparison = "pending" if state in ("queued", "running") else "unavailable"
     return TrialReceipt(
+        originals=originals,
         trial_id=scope.trial_id,
         task_id=task["id"],
         attempt_id=attempt["id"] if attempt else None,

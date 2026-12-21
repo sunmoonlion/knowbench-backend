@@ -74,7 +74,7 @@ def admit_program_input(
 
 
 def program_input(
-    revision: SourceRevision | SourceDraft, arguments: dict, image=None
+    revision: SourceRevision | SourceDraft, arguments: dict, image=None, *, originals=()
 ) -> dict:
     contract, environment = validate_program_input(revision, arguments, image)
     entry = contract.entrypoint.path
@@ -101,7 +101,7 @@ def program_input(
                     "sha256": checksum.removeprefix("sha256:"),
                 }
             ],
-            "inputs": [arguments_file(arguments)],
+            "inputs": [arguments_file(arguments), *originals],
         }
     ).model_dump(mode="json")
 

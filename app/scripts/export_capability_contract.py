@@ -33,6 +33,7 @@ from app.domain.workbench.formal_method_calls import (  # noqa: E402
 )
 from app.domain.workbench.program_inbox import (  # noqa: E402
     RETENTION_MINUTES,
+    AvailableOriginals,
     OriginalDecision,
     OriginalReceipt,
 )
@@ -405,6 +406,14 @@ examples["OriginalReceipt"] = OriginalReceipt.model_validate(
 ).model_dump(mode="json")
 examples["OriginalDecision"] = OriginalDecision(
     action="download", basis=digest(target)
+).model_dump(mode="json")
+examples["AvailableOriginals"] = AvailableOriginals.model_validate(
+    dict(
+        items=[
+            dict(target=target, basis=digest(target), expires_at="2026-11-13T00:30:00Z")
+        ],
+        after=None,
+    )
 ).model_dump(mode="json")
 local = json.loads(json.dumps(examples["BrowserRead"]))
 local.pop("browser_steps")

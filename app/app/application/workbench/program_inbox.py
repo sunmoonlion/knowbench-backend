@@ -20,8 +20,13 @@ from app.domain.workbench.errors import (
 from app.domain.workbench.formal_method_generated import FileManifestFields
 from app.domain.workbench.program_inbox import (
     RETENTION_MINUTES,
+    AvailableOriginals,
+    OriginalPin,
     OriginalReceipt,
+    OriginalRef,
     OriginalTarget,
+    TrialOriginal,
+    open_input,
     seal_input,
 )
 
@@ -242,6 +247,123 @@ async def decide(svc, owner, sid, action, decision):
     return await _finish(svc, owner, claim, "staged", sealed=sealed)
 
 
+async def available(svc, owner, after):
+    async with svc.repo.transaction():
+        limit = 12
+        rows = await svc.repo.available_originals(owner, after, limit + 1)
+        items = [
+            row.pin() for row in rows[:limit] if not await _invalid(svc, owner, row)
+        ]
+        return AvailableOriginals(
+            items=items,
+            after=rows[limit - 1].target.call_id if len(rows) > limit else None,
+        )
+
+
+async def review(
+    svc, owner, refs: list[OriginalRef], sandbox, arguments, *, task_id=None
+):
+    """Lock in one order for competing reviews. No plaintext is needed here."""
+    from app.domain.workbench.script_io import validate_manifest
+
+    pins = []
+    for ref in sorted(refs, key=lambda r: r.call_id):
+        receipt = await svc.repo.original_receipt(owner, ref.call_id, lock=True)
+        if (
+            not receipt
+            or receipt.status != "staged"
+            or receipt.basis != ref.basis
+            or receipt.target.call_id != ref.call_id
+            or str(receipt.trial_task_id) != str(task_id)
+            or str(receipt.target.workspace) != str(sandbox["id"])
+            or str(receipt.target.workspace_revision)
+            != str(sandbox["provision_revision"])
+            or await _invalid(svc, owner, receipt)
+        ):
+            raise CapabilityError("Check the original permission and workspace")
+        pins.append(receipt.pin())
+    if pins:
+        validate_manifest(arguments, pins)
+    return pins
+
+
+async def check_assignment(svc, owner, task_id, trial, sandbox, arguments):
+    current = await review(
+        svc,
+        owner,
+        [o.reference() for o in trial.originals],
+        sandbox,
+        arguments,
+        task_id=task_id,
+    )
+    if current != trial.originals:
+        raise CapabilityError("Original manifest changed")
+
+
+async def inputs(svc, owner, task_id, pins: list[OriginalPin]):
+    result = []
+    for pin in pins:
+        blob = await svc.repo.sealed_input(owner, task_id, pin)
+        if not blob:
+            raise CapabilityError("Original is no longer available")
+        result.append(open_input(svc.cipher, pin, blob))
+    return result
+
+
+async def history(repo, owner, task_id, pins):
+    if not pins:
+        return []
+    records = await repo.trial_originals(owner, task_id)
+    if len(records) != len(pins):
+        raise NotFound("Incomplete trial manifest")
+    result = []
+    for row, pin in zip(records, pins, strict=True):
+        if (
+            row.target != pin.target
+            or row.basis != pin.basis
+            or row.expires_at != pin.expires_at
+        ):
+            raise NotFound("Invalid trial manifest")
+        result.append(
+            TrialOriginal(
+                **pin.model_dump(),
+                program_received_at=row.program_received_at,
+                cleared_at=row.cleared_at,
+            )
+        )
+    return result
+
+
+async def settle_originals(repo, owner, call, result):
+    """Clear once. Only attest exact rows from the pinned job, even on partial delivery."""
+    from app.domain.workbench.program_execution import validate_program_environment
+    from app.domain.workbench.script_contract_generated import ScriptResult
+    from app.domain.workbench.source_tasks import SourceTask
+
+    task_id = call["task_id"]
+    task = await repo.get_task(str(task_id), owner_actor_id=owner)
+    try:
+        snap = SourceTask.load(task)
+    except CapabilityError:
+        # A corrupt approval can never attest delivery or roll back the job's meter.
+        await repo.release_trial_originals(owner, task_id, [])
+        return
+    if not snap.trial or not snap.trial.originals:
+        return
+    received = []
+    if result and snap.matches_script_call(task, call):
+        try:
+            validate_program_environment(result, snap.source, snap.program_image)
+            actual = ScriptResult.model_validate(result).received_inputs
+        except ValueError:
+            pass
+        else:
+            received = [
+                o.target.call_id for o in snap.trial.originals if o.expected() in actual
+            ]
+    await repo.release_trial_originals(owner, task_id, received)
+
+
 async def cleanup(svc):
     repo = svc.repo
     async with repo.transaction(independent=True):
@@ -250,5 +372,14 @@ async def cleanup(svc):
         owner = str(actor)
         async with repo.transaction(independent=True):
             receipt = await repo.original_receipt(owner, action, lock=True)
-            if status := await _invalid(svc, owner, receipt):
+            status = await _invalid(svc, owner, receipt)
+            if not status and receipt.status == "staged" and receipt.trial_task_id:
+                from app.domain.workbench.states import TASK_TERMINAL
+
+                task = await repo.get_task(
+                    str(receipt.trial_task_id), owner_actor_id=owner
+                )
+                if task["state"] in TASK_TERMINAL or task.get("cancel_requested_at"):
+                    status = "discarded"
+            if status:
                 await repo.update_original(owner, receipt, status)

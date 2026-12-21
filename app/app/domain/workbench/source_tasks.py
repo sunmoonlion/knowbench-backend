@@ -13,6 +13,7 @@ from app.domain.workbench.formal_method_execution_generated import (
 from app.domain.workbench.formal_method_generated import Strict
 from app.domain.workbench.program_controls import ProgramTarget
 from app.domain.workbench.program_drafts import DraftSource, DraftTarget, ProgramSource
+from app.domain.workbench.program_inbox import OriginalPin, OriginalRef, TrialOriginal
 from app.domain.workbench.script_contract_generated import (
     ProgramImage,
     ReceivedInput,
@@ -53,7 +54,14 @@ class _Sample(Strict):
 
 
 class TrialSample(ProgramTarget, _Sample):
-    pass
+    originals: list[OriginalRef] = Field(default_factory=list, max_length=7)
+
+    @field_validator("originals")
+    @classmethod
+    def distinct_claims(cls, value):
+        if len({f.call_id for f in value}) != len(value):
+            raise ValueError("Duplicate original")
+        return value
 
 
 class DraftSample(DraftTarget, _Sample):
@@ -77,6 +85,9 @@ def trial_target(ref) -> ProgramTarget | DraftTarget:
 
 
 class TrialScope(Strict):
+    originals: list[OriginalPin] = Field(
+        default_factory=list, max_length=7, exclude_if=lambda value: not value
+    )
     trial_id: UUID
     sandbox: UUID
     revision: UUID
@@ -85,6 +96,9 @@ class TrialScope(Strict):
 
 
 class TrialOffer(Strict):
+    originals: list[OriginalPin] = Field(
+        default_factory=list, max_length=7, exclude_if=lambda value: not value
+    )
     trial_id: UUID
     basis: str
     maximum: str
@@ -108,6 +122,9 @@ TrialFailure = ProgramFailure | Literal["authority", "execution", "unconfirmed"]
 
 
 class TrialReceipt(Strict):
+    originals: list[TrialOriginal] = Field(
+        default_factory=list, max_length=7, exclude_if=lambda value: not value
+    )
     trial_id: UUID
     task_id: UUID
     attempt_id: UUID | None
@@ -228,7 +245,7 @@ class SourceTask(Strict):
         except ValidationError as exc:
             raise CapabilityError("Invalid registered source task") from exc
         if isinstance(snap.source, DraftSource) and (
-            not snap.trial or snap.program_image is not None
+            not snap.trial or snap.program_image is not None or snap.trial.originals
         ):
             raise CapabilityError(
                 "Drafts require a private trial in the baseline environment"
