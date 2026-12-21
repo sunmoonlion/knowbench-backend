@@ -19769,6 +19769,14 @@
             "title": "Script Quote",
             "type": "object"
           },
+          "program_files": {
+            "items": {
+              "$ref": "#/$defs/ProgramFile"
+            },
+            "maxItems": 7,
+            "title": "Program Files",
+            "type": "array"
+          },
           "registered_source": {
             "$ref": "#/$defs/FormalMethodSource"
           }
@@ -21124,6 +21132,64 @@
           "version"
         ],
         "title": "ProgramEnvironment",
+        "type": "object"
+      },
+      "ProgramFile": {
+        "additionalProperties": false,
+        "properties": {
+          "call_id": {
+            "format": "uuid",
+            "title": "Call Id",
+            "type": "string"
+          },
+          "name": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$",
+            "title": "Name",
+            "type": "string"
+          },
+          "version": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+            "title": "Version",
+            "type": "string"
+          },
+          "bytes": {
+            "maximum": 524288,
+            "minimum": 1,
+            "title": "Bytes",
+            "type": "integer"
+          },
+          "sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          },
+          "workspace": {
+            "format": "uuid",
+            "title": "Workspace",
+            "type": "string"
+          },
+          "workspace_revision": {
+            "format": "uuid",
+            "title": "Workspace Revision",
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "call_id",
+          "name",
+          "version",
+          "bytes",
+          "sha256",
+          "workspace",
+          "workspace_revision",
+          "expires_at"
+        ],
+        "title": "ProgramFile",
         "type": "object"
       },
       "ProgramTarget": {
@@ -22924,6 +22990,14 @@
             "title": "Script Quote",
             "type": "object"
           },
+          "program_files": {
+            "items": {
+              "$ref": "#/$defs/ProgramFile"
+            },
+            "maxItems": 7,
+            "title": "Program Files",
+            "type": "array"
+          },
           "registered_source": {
             "$ref": "#/$defs/FormalMethodSource"
           }
@@ -24279,6 +24353,64 @@
           "version"
         ],
         "title": "ProgramEnvironment",
+        "type": "object"
+      },
+      "ProgramFile": {
+        "additionalProperties": false,
+        "properties": {
+          "call_id": {
+            "format": "uuid",
+            "title": "Call Id",
+            "type": "string"
+          },
+          "name": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$",
+            "title": "Name",
+            "type": "string"
+          },
+          "version": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+            "title": "Version",
+            "type": "string"
+          },
+          "bytes": {
+            "maximum": 524288,
+            "minimum": 1,
+            "title": "Bytes",
+            "type": "integer"
+          },
+          "sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          },
+          "workspace": {
+            "format": "uuid",
+            "title": "Workspace",
+            "type": "string"
+          },
+          "workspace_revision": {
+            "format": "uuid",
+            "title": "Workspace Revision",
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "call_id",
+          "name",
+          "version",
+          "bytes",
+          "sha256",
+          "workspace",
+          "workspace_revision",
+          "expires_at"
+        ],
+        "title": "ProgramFile",
         "type": "object"
       },
       "ProgramTarget": {
@@ -26330,6 +26462,14 @@
             "title": "Script Quote",
             "type": "object"
           },
+          "program_files": {
+            "items": {
+              "$ref": "#/$defs/ProgramFile"
+            },
+            "maxItems": 7,
+            "title": "Program Files",
+            "type": "array"
+          },
           "registered_source": {
             "$ref": "#/$defs/FormalMethodSource"
           }
@@ -27686,6 +27826,64 @@
           "version"
         ],
         "title": "ProgramEnvironment",
+        "type": "object"
+      },
+      "ProgramFile": {
+        "additionalProperties": false,
+        "properties": {
+          "call_id": {
+            "format": "uuid",
+            "title": "Call Id",
+            "type": "string"
+          },
+          "name": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$",
+            "title": "Name",
+            "type": "string"
+          },
+          "version": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+            "title": "Version",
+            "type": "string"
+          },
+          "bytes": {
+            "maximum": 524288,
+            "minimum": 1,
+            "title": "Bytes",
+            "type": "integer"
+          },
+          "sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          },
+          "workspace": {
+            "format": "uuid",
+            "title": "Workspace",
+            "type": "string"
+          },
+          "workspace_revision": {
+            "format": "uuid",
+            "title": "Workspace Revision",
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "call_id",
+          "name",
+          "version",
+          "bytes",
+          "sha256",
+          "workspace",
+          "workspace_revision",
+          "expires_at"
+        ],
+        "title": "ProgramFile",
         "type": "object"
       },
       "ProgramTarget": {
@@ -29330,6 +29528,14 @@
             "title": "Script Quote",
             "type": "object"
           },
+          "program_files": {
+            "items": {
+              "$ref": "#/$defs/ProgramFile"
+            },
+            "maxItems": 7,
+            "title": "Program Files",
+            "type": "array"
+          },
           "registered_source": {
             "$ref": "#/$defs/FormalMethodSource"
           }
@@ -30759,6 +30965,64 @@
           "version"
         ],
         "title": "ProgramEnvironment",
+        "type": "object"
+      },
+      "ProgramFile": {
+        "additionalProperties": false,
+        "properties": {
+          "call_id": {
+            "format": "uuid",
+            "title": "Call Id",
+            "type": "string"
+          },
+          "name": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$",
+            "title": "Name",
+            "type": "string"
+          },
+          "version": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+            "title": "Version",
+            "type": "string"
+          },
+          "bytes": {
+            "maximum": 524288,
+            "minimum": 1,
+            "title": "Bytes",
+            "type": "integer"
+          },
+          "sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          },
+          "workspace": {
+            "format": "uuid",
+            "title": "Workspace",
+            "type": "string"
+          },
+          "workspace_revision": {
+            "format": "uuid",
+            "title": "Workspace Revision",
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "call_id",
+          "name",
+          "version",
+          "bytes",
+          "sha256",
+          "workspace",
+          "workspace_revision",
+          "expires_at"
+        ],
+        "title": "ProgramFile",
         "type": "object"
       },
       "ProgramTarget": {

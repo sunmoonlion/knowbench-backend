@@ -127,6 +127,7 @@ async def collect_case_evidence(repo, request, case, repetition, result) -> dict
             and snapshot.method_id == request.method_id
             and snapshot.draft == request.draft
             and snapshot.program_excerpt == case.input.program_excerpt
+            and snapshot.matches_originals(request.execution)
             and snapshot.caller == case.caller == result.get("caller", "host")
             and fingerprint(snapshot.arguments) == fingerprint(case.input.values),
             "case_snapshot_mismatch",
@@ -533,6 +534,23 @@ async def collect_case_evidence(repo, request, case, repetition, result) -> dict
                         adapter_result.get("function_receipt")
                         == {"call_id": call_id, "digest": source.digest},
                         "function_receipt_mismatch",
+                    )
+                if snapshot.originals:
+                    from app.domain.workbench.script_io import program_input_receipt
+
+                    program_input_receipt(adapter_result, arguments, snapshot.originals)
+                    files = result.get("program_files", [])
+                    require(
+                        len(files) == len(snapshot.originals)
+                        and all(
+                            row.get("cleared_at")
+                            and row.get("program_received_at")
+                            and all(
+                                row.get(k) == v for k, v in pin.program_file().items()
+                            )
+                            for pin, row in zip(snapshot.originals, files, strict=True)
+                        ),
+                        "program_delivery_mismatch",
                     )
                 returned = structured_outputs(request.draft, adapter_result)
                 bounded_json(returned)

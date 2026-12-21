@@ -256,9 +256,7 @@ async def submit(svc, owner, body: TrialApproval | DraftApproval, *, workdraft=N
         )
         if not made["created"]:
             raise IdempotencyConflict("Trial already exists")
-        for pin in offer.originals:
-            if not await repo.assign_original(owner, made["task_id"], pin):
-                raise StaleStateVersion("Original already assigned or unavailable")
+        await program_inbox.assign(repo, owner, made["task_id"], offer.originals)
         await repo.enqueue_command(
             session_id=sid,
             sandbox_id=str(sandbox["id"]),
@@ -293,7 +291,7 @@ async def _active_trial(svc, owner, task, *, collecting=False):
         raise CapabilityError("The trial sandbox changed")
     if snap.trial.originals:
         await program_inbox.check_assignment(
-            svc, owner, task["id"], snap.trial, sandbox, snap.arguments
+            svc, owner, task["id"], snap.trial.originals, sandbox, snap.arguments
         )
     if collecting and isinstance(snap.source, DraftSource):
         # A late result belongs to the approved trial even after editing or

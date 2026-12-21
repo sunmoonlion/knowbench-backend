@@ -1,5 +1,6 @@
 """Owner-confirmed downloads from original workbench lookups. Never retry a claim."""
 
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 
 from app.application.workbench.agent_service import AgentRefused
@@ -183,14 +184,14 @@ async def available(svc, owner, after):
 
 
 async def review(
-    svc, owner, refs: list[OriginalRef], sandbox, arguments, *, task_id=None
+    svc, owner, refs: list[OriginalRef], sandbox, arguments, *, task_id=None, lock=True
 ):
     """Lock in one order for competing reviews. No plaintext is needed here."""
     from app.domain.workbench.script_io import validate_manifest
 
     pins = []
     for ref in sorted(refs, key=lambda r: r.call_id):
-        receipt = await svc.repo.original_receipt(owner, ref.call_id, lock=True)
+        receipt = await svc.repo.original_receipt(owner, ref.call_id, lock=lock)
         if (
             not receipt
             or receipt.status != "staged"
@@ -209,20 +210,69 @@ async def review(
     return pins
 
 
-async def check_assignment(svc, owner, task_id, trial, sandbox, arguments):
+async def formal_selection(svc, owner, files, arguments):
+    if not files:
+        return ()
+    from app.application.workbench.source_tasks import trial_sandbox
+
+    sandbox = await trial_sandbox(svc.repo, owner, lock=True)
+    refs = [OriginalRef(call_id=file.call_id, basis=file.basis) for file in files]
+    return tuple(await review(svc, owner, refs, sandbox, arguments))
+
+
+async def formal_receipts(repo, task, snapshot):
+    rows = await history(
+        repo, str(task["owner_actor_id"]), task["id"], snapshot.originals
+    )
+    return [
+        dict(
+            row.program_file(),
+            program_received_at=row.program_received_at,
+            cleared_at=row.cleared_at,
+        )
+        for row in rows
+    ]
+
+
+async def assign(repo, owner, task_id, pins):
+    for pin in pins:
+        if not await repo.assign_original(owner, task_id, pin):
+            raise StaleStateVersion("Original already assigned or unavailable")
+
+
+async def check_assignment(svc, owner, task_id, pins, sandbox, arguments, *, lock=True):
     current = await review(
         svc,
         owner,
-        [o.reference() for o in trial.originals],
+        [o.reference() for o in pins],
         sandbox,
         arguments,
         task_id=task_id,
+        lock=lock,
     )
-    if current != trial.originals:
+    if current != list(pins):
         raise CapabilityError("Original manifest changed")
 
 
-async def inputs(svc, owner, task_id, pins: list[OriginalPin]):
+async def check_formal_assignment(
+    svc, owner, task_id, snapshot, arguments, *, preview=False
+):
+    from app.application.workbench.source_tasks import trial_sandbox
+
+    if snapshot.originals:
+        sandbox = await trial_sandbox(svc.repo, owner)
+        await check_assignment(
+            svc,
+            owner,
+            task_id,
+            snapshot.originals,
+            sandbox,
+            arguments,
+            lock=not preview,
+        )
+
+
+async def inputs(svc, owner, task_id, pins: Sequence[OriginalPin]):
     result = []
     for pin in pins:
         blob = await svc.repo.sealed_input(owner, task_id, pin)
@@ -256,33 +306,21 @@ async def history(repo, owner, task_id, pins):
     return result
 
 
-async def settle_originals(repo, owner, call, result):
+async def settle_originals(repo, owner, task_id, job, result):
     """Clear once. Only attest exact rows from the pinned job, even on partial delivery."""
     from app.domain.workbench.program_execution import validate_program_environment
     from app.domain.workbench.script_contract_generated import ScriptResult
-    from app.domain.workbench.source_tasks import SourceTask
 
-    task_id = call["task_id"]
-    task = await repo.get_task(str(task_id), owner_actor_id=owner)
-    try:
-        snap = SourceTask.load(task)
-    except CapabilityError:
-        # A corrupt approval can never attest delivery or roll back the job's meter.
-        await repo.release_trial_originals(owner, task_id, [])
-        return
-    if not snap.trial or not snap.trial.originals:
-        return
     received = []
-    if result and snap.matches_script_call(task, call):
+    if result and job:
+        revision, _, originals, image = job
         try:
-            validate_program_environment(result, snap.source, snap.program_image)
+            validate_program_environment(result, revision, image)
             actual = ScriptResult.model_validate(result).received_inputs
         except ValueError:
             pass
         else:
-            received = [
-                o.target.call_id for o in snap.trial.originals if o.expected() in actual
-            ]
+            received = [o.target.call_id for o in originals if o.expected() in actual]
     await repo.release_trial_originals(owner, task_id, received)
 
 

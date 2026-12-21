@@ -10,6 +10,7 @@ from app.domain.workbench.capabilities import PairedTarget, Strict
 from app.domain.workbench.connection_changes import ConnectionReceipt
 from app.domain.workbench.connection_oauth import AuthorizationTerms
 from app.domain.workbench.formal_method_admission_generated import FormalMethodSource
+from app.domain.workbench.formal_method_execution_generated import ProgramFile
 from app.domain.workbench.formal_method_generated import (
     FileManifestFields,
     ManifestLabels,
@@ -400,6 +401,9 @@ class FormalScriptDetail(CommonCallDetail):
 
 
 class DirectScriptDetail(FormalScriptDetail):
+    program_files: list[ProgramFile] = Field(
+        default_factory=list, max_length=7, exclude_if=lambda value: not value
+    )
     source_asset_id: None
     registered_source: FormalMethodSource
 

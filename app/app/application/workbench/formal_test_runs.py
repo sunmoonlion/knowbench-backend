@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import ROUND_DOWN, Decimal
 from typing import Any, cast
 
+from app.application.workbench import program_inbox
 from app.application.workbench.business_approval import matches_business_request
 from app.application.workbench.formal_evidence import collect_case_evidence
 from app.application.workbench.formal_execution import FormalExecution
@@ -221,6 +222,13 @@ class FormalExecutions:
                     )
             else:
                 owner = await self.author(request)
+                for case, n in expanded(request):
+                    await program_inbox.formal_selection(
+                        self.capabilities,
+                        owner,
+                        request.execution.files_for(case.case_id, n),
+                        case.input.values,
+                    )
                 if (
                     not isinstance(request.draft.definition.procedure, Orchestration)
                     and request.draft.definition.procedure.implementation.kind
@@ -310,6 +318,10 @@ class FormalExecutions:
             result = row.get("result") or initial_case(case, n, row)
             if not row.get("result") and row.get("task_id"):
                 task = await self.repo.get_task(str(row["task_id"]))
+                if request.execution.files_for(case.case_id, n):
+                    result["program_files"] = await program_inbox.formal_receipts(
+                        self.repo, task, snapshot_for_task(task)
+                    )
                 attempts = await self.repo.list_attempts(str(task["id"]))
                 result = {
                     **result,
@@ -338,6 +350,21 @@ class FormalExecutions:
                                 str(call["interaction_id"]), owner_actor_id=owner
                             )
                             token = call["detail"].get("approval_token")
+                            if result.get("program_files"):
+                                try:
+                                    await program_inbox.check_formal_assignment(
+                                        self.capabilities,
+                                        owner,
+                                        task["id"],
+                                        snapshot_for_task(task),
+                                        call["detail"]["arguments"],
+                                        preview=True,
+                                    )
+                                except WorkbenchError:
+                                    token = None
+                                    result["detail"] = (
+                                        "原件、权限或工作区已变化，请停止本轮并回原问题核对。"
+                                    )
                             decisions = [
                                 o["value"]
                                 for o in approval_options(interaction)
@@ -684,6 +711,30 @@ class FormalExecutions:
                     "tool_call_id": invocation["call_id"],
                     "method_call_id": str(call["parent_call_id"]),
                 }
+        if request.execution.files_for(case.case_id, n):
+            # Settlement clears on receipt. Also clear assignments cancelled or
+            # rejected before dispatch without inferring a delivery.
+            await self.repo.release_trial_originals(
+                str(task["owner_actor_id"]), task["id"], []
+            )
+            try:
+                pinned = snapshot_for_task(task)
+                if not pinned.matches_originals(request.execution):
+                    raise ValueError("Original assignment changed")
+                files = await program_inbox.formal_receipts(self.repo, task, pinned)
+                result["program_files"] = files
+                if outcome == "succeeded" and any(
+                    not f["program_received_at"] or not f["cleared_at"] for f in files
+                ):
+                    raise ValueError("Missing program receipt")
+            except (ValueError, NotFound):
+                result.update(
+                    status="failed",
+                    outcome="failed",
+                    detail="程序原件交接或清退记录待核",
+                    assertions=[],
+                )
+                actual = {}
         result = FormalExecutionCaseResult.model_validate(result).model_dump(
             mode="json"
         )
@@ -1251,6 +1302,16 @@ async def advance_formal(conductor, run_id):
                         run, request, forced="failed", detail=str(exc)[:1000]
                     )
                     return
+            try:
+                pins = await program_inbox.formal_selection(
+                    svc.capabilities,
+                    account.actor_id,
+                    request.execution.files_for(case.case_id, repetition),
+                    case.input.values,
+                )
+            except WorkbenchError as exc:
+                await svc.finish(run, request, forced="failed", detail=str(exc)[:1000])
+                return
             session = await SessionService(repo).start(
                 owner_actor_id=account.actor_id,
                 kind="expert",
@@ -1260,6 +1321,7 @@ async def advance_formal(conductor, run_id):
             )
             snapshot = FormalTaskSnapshot(
                 runtime_contract=FORMAL_RUNTIME,
+                originals=pins,
                 run_id=request.run_id,
                 case_id=case.case_id,
                 repetition=repetition,
@@ -1302,6 +1364,7 @@ async def advance_formal(conductor, run_id):
                 snapshot=PinnedFormalMethod(snapshot, str(request.revision)),
             )
             task_id = made["task_id"]
+            await program_inbox.assign(repo, account.actor_id, task_id, pins)
             await repo.update_test_case(
                 run_id,
                 current["case_id"],

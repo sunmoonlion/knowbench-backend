@@ -445,6 +445,19 @@ class FormalHostCalls:
             ),
             "operation_digest": policy.policy_digest,
         }
+        originals = (
+            snapshot.originals if isinstance(snapshot, FormalTaskSnapshot) else ()
+        )
+        if originals:
+            from app.application.workbench.program_inbox import check_formal_assignment
+
+            if str(source_owner) != str(owner) or source.kind != "registered_script":
+                raise CapabilityError(
+                    "Originals require the author's registered program"
+                )
+            await check_formal_assignment(
+                self.capabilities, owner, task_id, snapshot, arguments
+            )
         if isinstance(snapshot, FormalTaskSnapshot) and snapshot.program_excerpt:
             from app.application.workbench.method_access import check_access
 
@@ -561,6 +574,8 @@ class FormalHostCalls:
                 self.capabilities, owner, source_owner, asset["program"]
             )
             admit_program_input(asset["program"], arguments, image)
+            if originals:
+                intent["program_files"] = [o.program_file() for o in originals]
             if image:
                 intent["program_image"] = image.model_dump(mode="json")
         if source.kind in ("skill_script", "registered_script"):
@@ -682,6 +697,7 @@ class FormalHostCalls:
             or case.caller != snapshot.caller
             or case.input.model_prompt != snapshot.model_prompt
             or case.input.program_excerpt != snapshot.program_excerpt
+            or not snapshot.matches_originals(request.execution)
             or not 1 <= snapshot.repetition <= case.repetitions
             or digest(case.input.values) != digest(snapshot.arguments)
         ):
@@ -955,6 +971,11 @@ class FormalHostCalls:
                                 else {}
                             ),
                             "arguments": context.intent["arguments"],
+                            **(
+                                {"program_files": context.intent["program_files"]}
+                                if "program_files" in context.intent
+                                else {}
+                            ),
                             **(
                                 {
                                     "instruction_quote": model_quote,

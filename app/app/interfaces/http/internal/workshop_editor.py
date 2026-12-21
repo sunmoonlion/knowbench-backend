@@ -9,6 +9,10 @@ from app.application.errors.exceptions import ForbiddenError
 from app.application.workbench.workshop_editor import edit
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import WorkbenchError
+from app.domain.workbench.formal_method_execution_generated import (
+    ProgramFileOffer,
+    ProgramFilePage,
+)
 from app.domain.workbench.workshop_editor import EditorCommand, EditorReply
 from app.interfaces.endpoints.capability_dependencies import method_read_service
 from app.interfaces.endpoints.workbench_routes import _http, require_workbench_enabled
@@ -35,6 +39,28 @@ async def author(
     if not user:
         raise ForbiddenError()
     return str(user.id)
+
+
+@router.get("/program-editor/originals")
+async def workshop_originals(
+    owner: Annotated[str, Depends(author)],
+    after: UUID | None = None,
+    svc=Depends(method_read_service),
+) -> ProgramFilePage:
+    """KnowLab step ④ selects metadata only under the original author's exchanged login."""
+    from app.application.workbench.program_inbox import available
+
+    try:
+        page = await available(svc, owner, after)
+        return ProgramFilePage(
+            items=tuple(
+                ProgramFileOffer(**pin.program_file(), basis=pin.basis)
+                for pin in page.items
+            ),
+            after=page.after,
+        )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
 
 
 @router.post("/program-editor/{workdraft}/{draft}")

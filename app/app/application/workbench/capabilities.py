@@ -2096,6 +2096,7 @@ class Capabilities:
                 from app.domain.workbench.formal_model import (
                     is_probe_call,
                     probe_context,
+                    probe_reply,
                 )
 
                 bound = selected["runtime"]["formal_probe"]
@@ -2108,11 +2109,7 @@ class Capabilities:
                     != selected["runtime"]["token_hash"]
                 ):
                     raise Forbidden("Operation belongs to another model probe")
-                return {
-                    "call_id": call_id,
-                    "status": observed_status(call),
-                    "result": public_result(call["detail"].get("result"), call_id),
-                }
+                return probe_reply(call)
             if (
                 call["session_id"] != session_id
                 or call["detail"].get("method") != selected["runtime"].get("method")

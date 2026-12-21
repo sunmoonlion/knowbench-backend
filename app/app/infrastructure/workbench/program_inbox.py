@@ -98,7 +98,7 @@ class ProgramInbox:
             await self.session.execute(
                 text("""
             UPDATE workbench_program_inbox i SET trial_task_id=t.id FROM workbench_tasks t
-            WHERE t.id=:task AND t.owner_actor_id=:o AND t.pack_source='program-trial'
+            WHERE t.id=:task AND t.owner_actor_id=:o AND t.pack_source IN ('program-trial','formal-test')
               AND i.owner_actor_id=:o AND i.call_id=:call AND i.basis=:basis
               AND i.trial_task_id IS NULL AND i.status='staged' AND i.expires_at>clock_timestamp()
             RETURNING i.call_id

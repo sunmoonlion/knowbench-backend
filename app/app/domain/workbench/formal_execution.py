@@ -34,6 +34,7 @@ from app.domain.workbench.ordinary_expert import (
     ConsumerMethod,
     ConsumerPlan,
 )
+from app.domain.workbench.program_inbox import OriginalPin
 from app.domain.workbench.source_tasks import PROGRAM_TASKS
 
 DIRECT_TASK_SOURCES = (*PROGRAM_TASKS, *BOUNDED_TURNS)
@@ -74,6 +75,9 @@ class FormalTaskSnapshot(Strict):
     method_id: UUID
     draft: FormalMethodDraft
     arguments: dict[str, Any]
+    originals: tuple[OriginalPin, ...] = Field(
+        default=(), max_length=7, exclude_if=lambda value: not value
+    )
     definition_digest: str = Field(pattern=r"^sha256:[a-f0-9]{64}$")
     dependencies: tuple[FrozenFormalMethod, ...] = Field(
         default=(), max_length=1000, exclude_if=lambda value: not value
@@ -103,6 +107,16 @@ class FormalTaskSnapshot(Strict):
 
     @model_validator(mode="after")
     def pinned(self):
+        if self.originals and (
+            self.caller != "host"
+            or self.dependencies
+            or not isinstance(self.draft.definition.procedure, ToolProcedure)
+            or not self.draft.source
+            or self.draft.source.kind != "registered_script"
+            or [o.target.call_id for o in self.originals]
+            != sorted({o.target.call_id for o in self.originals})
+        ):
+            raise ValueError("Invalid original assignment for a formal program trial")
         dependencies = {
             (f.reference.method_id, f.reference.version): f for f in self.dependencies
         }
@@ -154,6 +168,12 @@ class FormalTaskSnapshot(Strict):
     @property
     def driver(self):
         return "model" if self.uses_probe else "host"
+
+    def matches_originals(self, execution):
+        refs = execution.files_for(self.case_id, self.repetition)
+        return [(o.target.call_id, o.basis) for o in self.originals] == sorted(
+            (ref.call_id, ref.basis) for ref in refs
+        )
 
     def execution_source(self, frozen):
         return next(

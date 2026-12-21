@@ -16,13 +16,13 @@ from app.domain.workbench.formal_model import (
     PROBE_SERVER,
     PROBE_TOOL,
     probe_event,
+    probe_reply,
     validate_model_call,
     verified_probe_profile,
 )
 from app.domain.workbench.formal_slot_schema import slot_object_schema
 from app.domain.workbench.pricing import cumulative_of, fresh_usage
 from app.domain.workbench.program_extraction import extraction_schema
-from app.domain.workbench.skill_execution import public_result
 
 EVENTS = (
     "turn/started",
@@ -183,6 +183,7 @@ async def collect_model_provenance(
             case.uses_probe
             and case.caller == snapshot.caller == result.get("caller", "host")
             and snapshot.program_excerpt == case.input.program_excerpt
+            and snapshot.matches_originals(request.execution)
             and snapshot.model_prompt == case.input.model_prompt
             and snapshot.model_probe == request.execution.model_probe
             and attempt.get("turn_ids") == [turn]
@@ -322,14 +323,7 @@ async def collect_model_provenance(
             )
             delivered = json.loads(content[0]["text"]) if len(content) == 1 else None
             require(
-                delivered
-                == {
-                    "call_id": str(call["id"]),
-                    "status": call["status"],
-                    "result": public_result(
-                        call["detail"].get("result"), str(call["id"])
-                    ),
-                },
+                delivered == probe_reply(call),
                 "model_delivered_result_mismatch",
             )
             require(

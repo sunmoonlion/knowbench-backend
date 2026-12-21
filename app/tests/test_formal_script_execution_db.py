@@ -181,6 +181,7 @@ async def script_setup(
     public_review=False,
     registered=False,
     prepare_program=None,
+    operations=(OPERATION,),
     accept=True,
 ):
     await admission_setup(db)
@@ -313,7 +314,7 @@ async def script_setup(
             repo,
             Remote(),
             CIPHER,
-            operations=(OPERATION,),
+            operations=operations,
             script_executor=executor,
             program_access=program_access,
             script_tariff=TARIFF.model_copy(update={"provisioner_url": executor.url})

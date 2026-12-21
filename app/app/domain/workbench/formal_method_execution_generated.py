@@ -15,7 +15,7 @@ from fractions import Fraction
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import Field, JsonValue, model_validator
+from pydantic import AwareDatetime, Field, JsonValue, model_validator
 
 from app.domain.workbench.formal_method_admission_generated import (
     Caller,
@@ -360,29 +360,18 @@ class ModelProbeLimits(Strict):
     max_method_calls: int = Field(strict=True, ge=1, le=1)
 
 
-class FormalExecutionSpec(Strict):
-    models: TrialModels | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
-    suite: FormalTestSuite
-    runner: Runner
-    budget: Budget
-    timeout_seconds: int = Field(strict=True, ge=60, le=86400)
-    max_wait_seconds: int = Field(strict=True, ge=60, le=604800)
-    model_probe: ModelProbeLimits | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
-
-    @model_validator(mode="after")
-    def probe_scope(self):
-        if any(c.uses_probe for c in self.suite.cases) != (
-            self.model_probe is not None
-        ):
-            raise ValueError("Model limits are required exactly when model cases exist")
-        return self
+class ProgramOriginalRef(Strict):
+    call_id: UUID
+    basis: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
-class FormalExecutionInput(Strict):
+class CaseOriginals(Strict):
+    case_id: CaseId
+    repetition: int = Field(strict=True, ge=1, le=10)
+    files: tuple[ProgramOriginalRef, ...] = Field(min_length=1, max_length=7)
+
+
+class AuthorTrial(Strict):
     suite: FormalTestSuiteDraft
     runner: Runner
     budget: Budget
@@ -391,15 +380,54 @@ class FormalExecutionInput(Strict):
     model_probe: ModelProbeLimits | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # A one-use selection is bound to this run, never to the portable suite.
+    originals: tuple[CaseOriginals, ...] = Field(
+        default=(), max_length=50, exclude_if=lambda value: not value
+    )
+
+    def files_for(self, case_id: str, repetition: int):
+        return next(
+            (
+                row.files
+                for row in self.originals
+                if (row.case_id, row.repetition) == (case_id, repetition)
+            ),
+            (),
+        )
 
     @model_validator(mode="after")
-    def probe_scope(self):
+    def trial_scope(self):
         if any(c.uses_probe for c in self.suite.cases) != (
             self.model_probe is not None
         ):
             raise ValueError("Model limits are required exactly when model cases exist")
+        available = {
+            (case.case_id, n)
+            for case in self.suite.cases
+            if case.caller == "host"
+            for n in range(1, case.repetitions + 1)
+        }
+        seen: set[UUID] = set()
+        for row in self.originals:
+            key = (row.case_id, row.repetition)
+            if key not in available:
+                raise ValueError("Select one manifest for an existing host repetition")
+            available.remove(key)
+            for file in row.files:
+                if file.call_id in seen:
+                    raise ValueError("An original can only be assigned once")
+                seen.add(file.call_id)
         return self
 
+
+class FormalExecutionSpec(AuthorTrial):
+    suite: FormalTestSuite
+    models: TrialModels | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+
+class FormalExecutionInput(AuthorTrial):
     def freeze(self) -> FormalExecutionSpec:
         return FormalExecutionSpec.model_validate(
             {
@@ -494,6 +522,13 @@ class FormalMethodExecutionRequest(Strict):
             )
 
         p = self.draft.definition.procedure
+        if self.execution.originals and (
+            not isinstance(p, ToolProcedure)
+            or self.draft.source is None
+            or self.draft.source.kind != "registered_script"
+            or self.dependencies
+        ):
+            raise ValueError("Only a direct registered program can receive originals")
         extraction = p.program_extraction if isinstance(p, ToolProcedure) else None
         for case in self.execution.suite.cases:
             if (case.input.program_excerpt is not None) != (extraction is not None):
@@ -884,7 +919,53 @@ class ProgramTrace(Strict):
         )
 
 
+class ProgramFile(Strict):
+    call_id: UUID
+    name: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
+
+    @model_validator(mode="after")
+    def safe_file(self):
+        if (
+            self.name.lower() == "arguments.json"
+            or self.name.endswith(".")
+            or ".." in self.name
+        ):
+            raise ValueError("Invalid program file name")
+        return self
+
+    version: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+    bytes: int = Field(strict=True, ge=1, le=512 * 1024)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    workspace: UUID
+    workspace_revision: UUID
+    expires_at: AwareDatetime
+
+
+class ProgramFileOffer(ProgramFile, ProgramOriginalRef):
+    """A private, temporary selection. The program never receives this proof."""
+
+
+class ProgramFilePage(Strict):
+    items: tuple[ProgramFileOffer, ...] = Field(max_length=12)
+    after: UUID | None
+
+    @model_validator(mode="after")
+    def cursor(self):
+        ids = [item.call_id for item in self.items]
+        if ids != sorted(set(ids)) or (self.after and ids and self.after < ids[-1]):
+            raise ValueError("Invalid original page")
+        return self
+
+
+class ProgramFileReceipt(ProgramFile):
+    program_received_at: AwareDatetime | None
+    cleared_at: AwareDatetime | None
+
+
 class FormalExecutionCaseResult(Strict):
+    program_files: tuple[ProgramFileReceipt, ...] = Field(
+        default=(), max_length=7, exclude_if=lambda value: not value
+    )
     verified_steps: PartialReport | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -914,6 +995,23 @@ class FormalExecutionCaseResult(Strict):
 
     @model_validator(mode="after")
     def caller_trace(self):
+        if self.program_files and (
+            self.caller != "host"
+            or not self.task_id
+            or len({row.call_id for row in self.program_files})
+            != len(self.program_files)
+            or (
+                self.outcome == "succeeded"
+                and (
+                    not self.program_trace
+                    or any(
+                        not row.program_received_at or not row.cleared_at
+                        for row in self.program_files
+                    )
+                )
+            )
+        ):
+            raise ValueError("Program file evidence is incomplete")
         extraction = (
             self.program_trace is not None and self.program_trace.executor == "codex"
         )
@@ -962,6 +1060,42 @@ class FormalMethodExecutionResult(Strict):
 
     @model_validator(mode="after")
     def identity(self):
+        delivered = set()
+        for case in self.cases:
+            for row in case.program_files:
+                if row.call_id in delivered or (
+                    row.program_received_at and not row.cleared_at
+                ):
+                    raise ValueError("Invalid original handoff evidence")
+                delivered.add(row.call_id)
+        for action in self.actions:
+            case = next(
+                (
+                    c
+                    for c in self.cases
+                    if (c.case_id, c.repetition) == (action.case_id, action.repetition)
+                ),
+                None,
+            )
+            files = (
+                [
+                    row.model_dump(
+                        mode="json", exclude={"program_received_at", "cleared_at"}
+                    )
+                    for row in case.program_files
+                ]
+                if case
+                else []
+            )
+            if files != action.subject.get("program_files", []) or (
+                files
+                and (
+                    not case
+                    or not case.program_trace
+                    or any(row.cleared_at for row in case.program_files)
+                )
+            ):
+                raise ValueError("Approval differs from the original assignment")
         traces = [c.program_trace for c in self.cases if c.program_trace]
         if self.program_charges:
             charges = self.program_charges

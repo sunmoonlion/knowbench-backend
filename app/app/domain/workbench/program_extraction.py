@@ -195,6 +195,10 @@ def program_trace(snapshot: FormalTaskSnapshot, intent: dict) -> ProgramTrace:
     excerpt = snapshot.program_excerpt
     if not snapshot.draft.source or snapshot.draft.source.kind != "registered_script":
         raise ValueError("Program trace requires a pinned program")
+    if intent.get("program_files", []) != [
+        o.program_file() for o in snapshot.originals
+    ]:
+        raise ValueError("Original manifest differs from the approved files")
     if (event is not None) != (excerpt is not None):
         raise ValueError("The program executor differs from the approved procedure")
     arguments = program_arguments(snapshot, event) if excerpt else snapshot.arguments

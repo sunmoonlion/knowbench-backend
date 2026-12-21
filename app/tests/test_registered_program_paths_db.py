@@ -1,5 +1,6 @@
 """Two independent author trials on one immutable program, through the provisioner."""
 
+import json
 import os
 from decimal import Decimal
 from uuid import uuid4
@@ -7,17 +8,21 @@ from uuid import uuid4
 import pytest
 from examples.fulfillment.prepare import arguments
 from formal_model_support import ModelServer, model_runner, pending_model_call
+from sqlalchemy import text
 from test_capabilities_db import OWNER, service
 from test_formal_execution_db import approve, settle, status
 from test_formal_method_admission_db import setup as admission_setup
 from test_formal_method_admission_db import validation_request
-from test_formal_script_execution_db import TARIFF, collect_script
+from test_formal_script_execution_db import TARIFF, collect_script, script_setup
 from test_fulfillment_example import document, program
 from test_program_contracts import DATE_DIFFERENCE_PROGRAM, date_difference_contract
+from test_program_inbox_db import file_operations, listings
+from test_trial_originals_db import BATCH
 from test_workbench_ledger_db import db as db
 from test_workbench_ledger_db import seed
 from test_workbench_task_runtime_db import close
 
+from app.application.workbench import program_inbox as inbox
 from app.application.workbench.formal_test_runs import FormalExecutions
 from app.application.workbench.test_runs import KnowbotTestConductor
 from app.bootstrap.workbench import workbench_stores
@@ -47,7 +52,7 @@ def example(name):
     )
 
 
-def trial(source, contract, env, values, expected, field=None):
+def trial(source, contract, env, values, expected, field=None, *, files=()):
     cmd = validation_request(source).model_dump(mode="json", by_alias=True)
     definition = cmd["draft"]["definition"]
     access = ScriptOperation.author_access(TARIFF, contract)
@@ -64,8 +69,8 @@ def trial(source, contract, env, values, expected, field=None):
         return {
             key: dict(
                 description=key,
-                required=True,
-                on_missing="fail",
+                required=key in schema["required"],
+                on_missing="fail" if key in schema["required"] else "omit",
                 meaning={},
                 schema=value,
             )
@@ -113,7 +118,7 @@ def trial(source, contract, env, values, expected, field=None):
             ],
         )
     ).freeze()
-    execution = dict(
+    execution: dict = dict(
         suite=suite.model_dump(mode="json"),
         runner=dict(kind="user", environment_id=env, workspace_root="/home/u/research"),
         budget=dict(limit="3", currency="CNY"),
@@ -122,8 +127,123 @@ def trial(source, contract, env, values, expected, field=None):
     )
     if field:
         execution["model_probe"] = dict(max_turns=1, max_method_calls=1)
+    if files:
+        execution["originals"] = [dict(case_id="program", repetition=1, files=files)]
     cmd.update(contract="knowlab/formal-method-execution/v1", execution=execution)
     return FormalMethodExecutionRequest.model_validate(cmd)
+
+
+@pytest.mark.parametrize(
+    "failure", ["cancel", "decline", "missing", "replaced", "revoked", "expired"]
+)
+async def test_formal_original_assignment_fails_closed(db, monkeypatch, failure):
+    from app.domain.workbench.capabilities import CapabilityError
+    from app.domain.workbench.script_pricing import script_preview_matches
+
+    req, script, _, executor = await script_setup(
+        db, registered=True, accept=False, operations=file_operations(False)
+    )
+    async with listings(db, monkeypatch, BATCH) as (svc, source, claims):
+
+        def factory(repo):
+            current = script(repo)
+            current.browser_executor = source
+            return current
+
+        conductor = KnowbotTestConductor(
+            workbench_stores(db), formal_capabilities=factory
+        )
+        pins = [
+            (await inbox.decide(svc, *args, confirm)).pin() for args, confirm in claims
+        ]
+        raw = req.model_dump(mode="json", by_alias=True)
+        case = req.execution.suite.cases[0]
+        files = [p.reference().model_dump(mode="json") for p in pins]
+        raw["execution"]["originals"] = [
+            dict(case_id=case.case_id, repetition=1, files=files)
+        ]
+        req = FormalMethodExecutionRequest.model_validate(raw)
+        rid = str(req.run_id)
+        async with db() as s:
+            repo = WorkbenchRepository(s)
+            trials = FormalExecutions(repo, factory(repo))
+            files[0]["basis"] = "0" * 64
+            with pytest.raises(CapabilityError):
+                await trials.accept(
+                    FormalMethodExecutionRequest.model_validate(raw), caller="knowlab"
+                )
+            await trials.accept(req, caller="knowlab")
+        await conductor.advance(rid)
+        pending = await status(db, req, factory)
+        [action] = pending["actions"]
+        cid = action["call_id"]
+        async with db() as s:
+            repo = WorkbenchRepository(s)
+            original = await repo.capability_call(OWNER, cid)
+            assert script_preview_matches(action["subject"], original["detail"])
+            assert not script_preview_matches(
+                dict(action["subject"], program_files=[]), original["detail"]
+            )
+            assert not (await inbox.available(factory(repo), OWNER, None)).items
+            resumed = await FormalExecutions(repo, factory(repo)).accept(
+                req, caller="knowlab"
+            )
+            assert resumed["actions"][0]["call_id"] == cid
+        if failure == "cancel":
+            async with db() as s:
+                repo = WorkbenchRepository(s)
+                await FormalExecutions(repo, factory(repo)).cancel(
+                    req.owner_subject, rid, caller="knowlab"
+                )
+        elif failure == "decline":
+            await approve(db, req, factory, pending, decision="decline")
+        elif failure in ("revoked", "expired"):
+            if failure == "revoked":
+                async with db.begin() as s:
+                    await s.execute(
+                        text(
+                            "update workbench_capability_assets set revision=revision+1 where kind='connection'"
+                        )
+                    )
+            else:
+                from unittest.mock import Mock
+
+                monkeypatch.setattr(
+                    inbox,
+                    "datetime",
+                    Mock(now=lambda _: max(p.expires_at for p in pins)),
+                )
+            assert not (await status(db, req, factory))["actions"]
+            with pytest.raises(CapabilityError):
+                await approve(db, req, factory, pending)
+            async with db() as s:
+                repo = WorkbenchRepository(s)
+                await FormalExecutions(repo, factory(repo)).cancel(
+                    req.owner_subject, rid, caller="knowlab"
+                )
+        else:
+            await approve(db, req, factory, pending)
+            [run] = executor.calls
+            receipt = executor.receipts[run]["result"]["received_inputs"]
+            assert len(receipt) == 5
+            if failure == "missing":
+                receipt.pop()
+            else:
+                receipt[-1]["sha256"] = "0" * 64
+            await collect_script(db, factory)
+        await settle(conductor, req)
+        report = await status(db, req, factory)
+        assert report["status"] in ("failed", "cancelled"), report["status"]
+        assert not report["admission"]["receipt"]
+        [row] = report["cases"]
+        assert row["outcome"] != "succeeded"
+        assert all(f["cleared_at"] for f in row["program_files"])
+        transferred = failure in ("missing", "replaced")
+        assert sum(bool(f["program_received_at"]) for f in row["program_files"]) == (
+            3 if transferred else 0
+        )
+        assert len(executor.calls) == int(transferred)
+        assert source.sent == 4
 
 
 async def exercise(db, req, conductor, factory, values, runner=None):
@@ -136,6 +256,15 @@ async def exercise(db, req, conductor, factory, values, runner=None):
     [action] = waiting["actions"]
     subject = action["subject"]
     assert subject["arguments"] == values
+    selected = req.execution.files_for("program", 1)
+    if selected:
+        files = subject["program_files"]
+        assert {f["call_id"] for f in files} == {str(r.call_id) for r in selected}
+        assert {f["name"] for f in files} == {name for name, _ in BATCH}
+        assert all(
+            not {"account", "device_id", "path", "basis", "data_base64"} & f.keys()
+            for f in files
+        )
     assert req.draft.source
     assert subject["registered_source"]["digest"] == req.draft.source.digest
     await approve(db, req, factory, waiting)
@@ -144,8 +273,22 @@ async def exercise(db, req, conductor, factory, values, runner=None):
         await runner.wait_drivers(timeout=30)
     await settle(conductor, req)
     report = await status(db, req, factory)
-    assert report["status"] == "passed", report.get("error")
+    assert report["status"] == "passed", [
+        (row["outcome"], row["detail"], row["assertions"]) for row in report["cases"]
+    ]
     [case] = report["cases"]
+    if selected:
+        assert all(
+            f["program_received_at"] and f["cleared_at"] for f in case["program_files"]
+        )
+        assert [
+            {
+                k: v
+                for k, v in row.items()
+                if k not in ("program_received_at", "cleared_at")
+            }
+            for row in case["program_files"]
+        ] == subject["program_files"]
     charges = report["program_charges"]
     assert Decimal(charges["program"]) > 0
     assert (Decimal(charges["model"]) > 0) == bool(runner)
@@ -165,18 +308,52 @@ async def exercise(db, req, conductor, factory, values, runner=None):
     not os.environ.get("SCRIPT_TEST_PROVISIONER_URL"),
     reason="requires local isolated provisioner",
 )
-@pytest.mark.parametrize("name", ["dates", "fulfillment"])
-async def test_registered_program_paths(db, name):
-    draft, values, expected, field = example(name)
+@pytest.mark.parametrize("name", ["dates", "fulfillment", "originals"])
+async def test_registered_program_paths(db, name, monkeypatch):
     await admission_setup(db)
-    env, sandbox, _ = await seed(db)
+    if name != "originals":
+        env, sandbox, _ = await seed(db)
+        await paths(db, name, env, sandbox)
+        return
+    second = [
+        (name, raw.replace(b"DEMO-12", b"DEMO-22").replace(b"A10", b"A90"))
+        for name, raw in BATCH
+    ]
+    async with listings(db, monkeypatch, BATCH + second) as (svc, source, claims):
+        refs = [
+            (await inbox.decide(svc, *args, confirm))
+            .pin()
+            .reference()
+            .model_dump(mode="json")
+            for args, confirm in claims
+        ]
+        current = await svc.repo.get_session(claims[0][0][1], owner_actor_id=OWNER)
+        await paths(
+            db,
+            "fulfillment",
+            str(current["environment_id"]),
+            str(current["sandbox_id"]),
+            refs=refs,
+            downloads=source,
+        )
+        assert source.sent == 8
+
+
+async def paths(db, name, env, sandbox, *, refs=(), downloads=None):
+    draft, values, expected, field = example(name)
+    if refs:
+        values = dict(source_mode="originals", batch="DEMO-12", as_of="2026-12-20")
     executor = SkillExecutor(
         os.environ["SCRIPT_TEST_PROVISIONER_URL"],
         os.environ["SCRIPT_TEST_PROVISIONER_TOKEN"],
     )
 
     def factory(repo):
-        svc = service(repo)
+        svc = (
+            service(repo, operations=file_operations(False)) if refs else service(repo)
+        )
+        if downloads:
+            svc.browser_executor = downloads
         svc.operations.script_tariff = TARIFF.model_copy(
             update={"provisioner_url": executor.url}
         )
@@ -196,13 +373,22 @@ async def test_registered_program_paths(db, name):
         ]
         assert draft.program_contract
         assert source["entry"] == draft.program_contract.entrypoint.path
-        direct = trial(source, draft.program_contract, env, values, expected)
+        direct = trial(
+            source, draft.program_contract, env, values, expected, files=refs[:4]
+        )
         await FormalExecutions(repo, svc).accept(direct, caller="knowlab")
 
     conductor = KnowbotTestConductor(workbench_stores(db), formal_capabilities=factory)
     first, outputs = await exercise(db, direct, conductor, factory, values)
     assert first["executor"] == "runtime"
-    req = trial(source, draft.program_contract, env, values, expected, field)
+    if refs:
+        values = {**values, "batch": "DEMO-22"}
+        expected = json.loads(
+            json.dumps(expected).replace("DEMO-12", "DEMO-22").replace("A10", "A90")
+        )
+    req = trial(
+        source, draft.program_contract, env, values, expected, field, files=refs[4:]
+    )
     fake, runner = ModelServer(), None
     fake.arguments = {field: dict(value=values[field], line=2)}
     await fake.start()
@@ -210,8 +396,15 @@ async def test_registered_program_paths(db, name):
         conductor, runner = await model_runner(db, fake, req, factory, sandbox)
         second, actual = await exercise(db, req, conductor, factory, values, runner)
         assert second["executor"] == "codex" and second["lines"] == {field: 2}
-        assert first["arguments_digest"] == second["arguments_digest"]
-        assert actual == outputs
+        if refs:
+            assert first["arguments_digest"] != second["arguments_digest"]
+            assert actual == expected and actual != outputs
+            prompt = str(fake.turn_inputs)
+            assert all(ref["call_id"] not in prompt for ref in refs)
+            assert "orders.csv" not in prompt and "A900" not in prompt
+        else:
+            assert first["arguments_digest"] == second["arguments_digest"]
+            assert actual == outputs
         assert len(fake.turn_inputs) == 1 and not fake.failures
     finally:
         if runner:

@@ -1,5 +1,6 @@
 """A host-only author trial with a bounded Codex step and one isolated script."""
 
+import json
 from decimal import Decimal
 
 import pytest
@@ -143,6 +144,12 @@ async def test_extraction_dispatch_approval_usage_and_retained_evidence(db):
         assert case["program_trace"]["executor"] == "codex"
         assert case["program_trace"]["lines"] == {"to": 2}
         assert case["model_trace"]["tool_call_id"]
+        [reply] = fake.responses
+        [content] = reply["result"]["content"]
+        assert json.loads(content["text"]) == {
+            "call_id": case["call_id"],
+            "status": "succeeded",
+        }
         async with db() as session:
             repo = WorkbenchRepository(session)
             run = await repo.get_test_run(str(req.run_id))

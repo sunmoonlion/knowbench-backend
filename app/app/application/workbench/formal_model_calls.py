@@ -12,6 +12,7 @@ from app.domain.workbench.formal_model import (
     PROBE_SERVER,
     PROBE_TOOL,
     probe_event,
+    probe_reply,
     validate_model_call,
 )
 from app.domain.workbench.formal_slot_schema import slot_object_schema
@@ -196,11 +197,7 @@ class FormalModelCalls:
                     "extraction_event": arguments if snapshot.program_excerpt else None,
                 },
             )
-        return {
-            "call_id": call["id"],
-            "status": call["status"],
-            "result": call["detail"].get("result"),
-        }
+        return probe_reply(call)
 
     async def existing_model(self, owner, call):
         selected = await self.repo.capability_selection(owner, call["session_id"])

@@ -69,6 +69,7 @@ def script_preview_matches(subject: dict, intent: dict) -> bool:
         and subject.get("data_transfer") == transfer
         and subject.get("purpose") == intent.get("purpose")
         and subject.get("registered_source") == intent.get("registered_source")
+        and subject.get("program_files") == intent.get("program_files")
         and subject.get("script_quote") == intent.get("script_quote")
         and digest(subject.get("arguments")) == digest(intent["arguments"])
     )

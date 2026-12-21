@@ -49,6 +49,17 @@ def is_probe_call(intent: dict) -> bool:
     )
 
 
+def probe_reply(call: dict) -> dict:
+    """Extraction ends at the argument boundary. Only the host consumes script IO."""
+    from app.domain.workbench.skill_execution import observed_status, public_result
+
+    reply: dict = {"call_id": str(call["id"]), "status": observed_status(call)}
+    detail = call["detail"]
+    if detail.get("execution_kind") == "formal_probe":
+        reply["result"] = public_result(detail.get("result"), call["id"])
+    return reply
+
+
 def probe_context(intent: dict) -> dict:
     return intent.get("formal_host") or intent.get("formal_probe") or {}
 

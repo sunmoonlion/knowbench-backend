@@ -52,6 +52,16 @@ class OriginalPin(Strict):
     def reference(self):
         return OriginalRef(call_id=self.target.call_id, basis=self.basis)
 
+    def program_file(self):
+        """Metadata for the author's approval. No device, account, URL or source path."""
+        return {
+            "call_id": str(self.target.call_id),
+            "workspace": str(self.target.workspace),
+            "workspace_revision": str(self.target.workspace_revision),
+            "expires_at": self.model_dump(mode="json")["expires_at"],
+            **self.target.file.model_dump(mode="json"),
+        }
+
     def expected(self):
         file = self.target.file
         return ReceivedInput(name=file.name, bytes=file.bytes, sha256=file.sha256)
