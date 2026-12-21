@@ -14,6 +14,7 @@ from test_program_environment_requests_db import draft
 from test_workbench_ledger_db import db as db
 from test_workbench_routes import principal
 
+from app.domain.workbench.capabilities import digest
 from app.interfaces.http.middleware import auth
 
 
@@ -117,8 +118,17 @@ async def test_author_registers_without_skill_or_incubation(author, db):
         program_contract=program.program_contract.model_dump(mode="json"),
     )
     versions = ROOT + "/sources/" + saved["source_id"]
+    # The first listing has no prior controls or recommendation decisions.
+    basis = digest([str(OWNER), saved["source_id"], 1, saved["digest"], 1, 0, 0])
     assert (await client.get(versions + "?revision=1")).json() == [
-        {**saved, "state": "active", "unread": False}
+        {
+            **saved,
+            "state": "active",
+            "unread": False,
+            "access": "owner",
+            "recommended": False,
+            "recommendation_basis": basis,
+        }
     ]
     revision = versions + "/1?digest=" + saved["digest"]
     got = await client.get(revision)
@@ -152,9 +162,14 @@ async def test_author_registers_without_skill_or_incubation(author, db):
     assert (await client.post(url, json=cmd, headers=headers)).json() == receipt
     assert (await client.get(versions + "?revision=1")).status_code == 409
     rows = (await client.get(versions + "?revision=2")).json()
-    assert [r["version"] for r in rows] == [2, 1] and all(
-        "content" not in r for r in rows
-    )
+    assert [r["version"] for r in rows] == [2, 1]
+    for row in rows:
+        assert "content" not in row and row["access"] == "owner"
+        assert row["recommended"] is False
+        assert row["recommendation_basis"] == digest(
+            [str(OWNER), saved["source_id"], row["version"], row["digest"], 2, 0, 0]
+        )
+    assert rows[1]["recommendation_basis"] != basis
     client.cookies.set(auth._web_profile.session_cookie_name, "other")
     for location in (path, second, revision, versions + "?revision=2"):
         assert (await client.get(location)).status_code == 404
