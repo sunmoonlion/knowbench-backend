@@ -13,6 +13,8 @@ from app.domain.workbench.registry_sources import RegisteredSource
 Action = Literal["disable", "resume", "withdraw", "delete"]
 DeletionBlock = Literal[
     "drafts",
+    "workshop",
+    "skill_editions",
     "frozen",
     "trials",
     "tasks",
@@ -86,6 +88,25 @@ class ProgramImpact(Strict):
     unverified: bool
 
 
+class ProgramUses(Strict):
+    """References captured by the author. A missing count is never zero."""
+
+    workshop: int | None = Field(ge=0)
+    drafts: int = Field(ge=0)
+    trials: int = Field(ge=0)
+    retention: int = Field(ge=0)
+    skill_editions: int = Field(ge=0)
+    experts: int | None = Field(ge=0)
+    sessions: int | None = Field(ge=0)
+    discovery: tuple[Literal["chat", "work"], ...]
+    registration: Literal["active", "disabled", "withdrawn", "unavailable"]
+
+
+class OwnerImpact(ProgramImpact):
+    # Decisions are immutable. Earlier decisions did not record reference counts.
+    uses: ProgramUses | None
+
+
 class EnvironmentTarget(Strict):
     scope: Literal["cloud"]
     fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -128,17 +149,17 @@ class ProgramReceipt(ProgramTarget):
     action: Action | Intervention
     state: State
     changed_at: datetime
+    impact: OwnerImpact | None
 
 
 class ProgramControl(ProgramTarget):
-    skill_editions: int = Field(ge=0)
     state: State
     suspended: bool
     environment_suspended: bool
     revision: int
     allowed: list[Action]
     deletion_blocks: list[DeletionBlock]
-    impact: ProgramImpact
+    impact: OwnerImpact
     impact_digest: str
     latest: ProgramReceipt | None
     unread: bool

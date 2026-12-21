@@ -129,7 +129,8 @@ FROM affected GROUP BY category ORDER BY category
 
 _RECEIPT = """
     SELECT c.operation_id,c.source_id,c.version,c.digest,c.revision,c.action,c.changed_at,
-           c.command_digest,c.remains_disabled,n.seen_at IS NULL AS unread,s.erased_at
+           c.command_digest,c.remains_disabled,n.seen_at IS NULL AS unread,s.erased_at,
+           CASE WHEN c.restriction_id IS NULL THEN c.impact END AS impact
     FROM workbench_program_changes c JOIN workbench_program_notices n USING (owner_actor_id,operation_id)
     LEFT JOIN workbench_registry_sources s ON s.owner_actor_id=c.owner_actor_id AND s.deletion_id=c.operation_id
     WHERE c.owner_actor_id=:owner

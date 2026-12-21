@@ -80,6 +80,7 @@ from app.interfaces.endpoints.capability_dependencies import (
     method_read_service,
     service,
 )
+from app.interfaces.endpoints.program_reference_routes import Workshop
 from app.interfaces.endpoints.workbench_routes import _actor, _http
 from app.interfaces.http.middleware.auth import get_web_current_user
 
@@ -350,6 +351,7 @@ async def decide_draft(
 )
 async def program_control(
     source_id: UUID,
+    workshop: Workshop,
     response: Response,
     version: int = Path(ge=1, le=2147483647),
     digest: str = Query(pattern=r"^sha256:[a-f0-9]{64}$"),
@@ -363,6 +365,7 @@ async def program_control(
             svc.repo,
             _actor(user),
             ProgramTarget(source_id=source_id, version=version, digest=digest),
+            workshop=workshop.inventory,
         )
     except WorkbenchError as exc:
         raise _http(exc) from exc
@@ -373,6 +376,7 @@ async def program_control(
 )
 async def change_program(
     body: ProgramChange,
+    workshop: Workshop,
     response: Response,
     user: Principal = Depends(get_web_current_user),
     svc=Depends(service),
@@ -380,7 +384,9 @@ async def change_program(
     """The shared center confirms the exact impact shown to the owner."""
     response.headers["Cache-Control"] = "private, no-store"
     try:
-        return await program_controls.change(svc, _actor(user), body)
+        return await program_controls.change(
+            svc, _actor(user), body, workshop=workshop.inventory
+        )
     except WorkbenchError as exc:
         raise _http(exc) from exc
 

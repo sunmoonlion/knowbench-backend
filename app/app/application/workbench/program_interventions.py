@@ -9,7 +9,11 @@ from app.application.workbench.program_controls import program_impact, review_ve
 from app.application.workbench.program_environment_requests import selected_image
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.environment_checks import verified_image
-from app.domain.workbench.program_controls import EnvironmentGrant, InterventionGrant
+from app.domain.workbench.program_controls import (
+    EnvironmentGrant,
+    InterventionGrant,
+    ProgramImpact,
+)
 from app.domain.workbench.program_execution import program_environment
 from app.domain.workbench.registry_sources import ProgramContract
 from app.domain.workbench.script_contract_generated import program_baseline
@@ -75,7 +79,7 @@ async def review(repo, grants, actor, issue, reported, *, environment, lock=Fals
         action = "reopen" if view.suspended else "suspend"
         revision, impact, evidence, versions = (
             view.revision,
-            view.impact,
+            ProgramImpact.model_validate(view.impact.model_dump(exclude={"uses"})),
             view.impact_digest,
             1,
         )

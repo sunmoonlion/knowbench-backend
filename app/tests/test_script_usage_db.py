@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
-from program_control_fixture import command_for
+from program_control_fixture import command_for, empty_workshop
 from sqlalchemy import text
 from test_formal_execution_db import approve, status
 from test_formal_script_execution_db import (
@@ -170,7 +170,10 @@ async def test_real_container_control_during_direct_execution(db):
         await asyncio.sleep(1)
         pin = ProgramTarget(**{k: getattr(req, k) for k in ProgramTarget.model_fields})
         await controls.change(
-            svc, OWNER, await command_for(repo, OWNER, pin, "disable")
+            svc,
+            OWNER,
+            await command_for(repo, OWNER, pin, "disable"),
+            workshop=empty_workshop,
         )
         await svc.reconcile_scripts()
         first = await script_evidence(repo, tid)

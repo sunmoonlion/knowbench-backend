@@ -7,7 +7,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from program_control_fixture import command_for, withdraw
+from program_control_fixture import command_for, empty_workshop, withdraw
 from pydantic import ValidationError
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
@@ -279,11 +279,14 @@ async def test_resume_checks_current_access_and_rechecks_after_provider_lookup(
         svc = SimpleNamespace(repo=repo, program_access=[], script_executor=executor)
         await withdraw(repo, owner, cmd.source_id, cmd.version, cmd.digest)
         await controls.change(
-            svc, owner, await command_for(repo, owner, target, "disable")
+            svc,
+            owner,
+            await command_for(repo, owner, target, "disable"),
+            workshop=empty_workshop,
         )
         denied = await command_for(repo, owner, target, "resume")
         with pytest.raises(StaleStateVersion):
-            await controls.change(svc, owner, denied)
+            await controls.change(svc, owner, denied, workshop=empty_workshop)
         executor.offers.assert_not_awaited()
         with pytest.raises(NotFound):
             await controls.receipt(repo, owner, denied.operation_id)
@@ -297,23 +300,28 @@ async def test_resume_checks_current_access_and_rechecks_after_provider_lookup(
         executor.offers.side_effect = revoke_before_commit
         expired = await command_for(repo, owner, target, "resume")
         with pytest.raises(StaleStateVersion):
-            await controls.change(svc, owner, expired)
+            await controls.change(svc, owner, expired, workshop=empty_workshop)
         with pytest.raises(NotFound):
             await controls.receipt(repo, owner, expired.operation_id)
-        view = await controls.preview(repo, owner, target)
+        view = await controls.preview(repo, owner, target, workshop=empty_workshop)
         assert view.state == "disabled" and view.revision == 1
 
         svc.program_access = [access]
         executor.offers.side_effect = None
         restored = await controls.change(
-            svc, owner, await command_for(repo, owner, target, "resume")
+            svc,
+            owner,
+            await command_for(repo, owner, target, "resume"),
+            workshop=empty_workshop,
         )
         assert restored.state == "active" and restored.revision == 2
         await withdraw(repo, owner, target.source_id, target.version, target.digest)
         executor.offers.reset_mock()
         assert await select(db, owner, cmd, access, executor) == selected
         executor.offers.assert_not_awaited()
-        assert (await controls.preview(repo, owner, target)).state == "withdrawn"
+        assert (
+            await controls.preview(repo, owner, target, workshop=empty_workshop)
+        ).state == "withdrawn"
         executor.prepare.assert_not_awaited()
         executor.start.assert_not_awaited()
 

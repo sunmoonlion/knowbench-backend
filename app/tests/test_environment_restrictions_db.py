@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from program_control_fixture import command_for
+from program_control_fixture import command_for, empty_workshop
 from sqlalchemy import text
 from test_issue_programs_db import USER
 from test_program_environment_requests_db import draft
@@ -76,7 +76,7 @@ async def test_environment_scope_rechecked_and_owner_decisions_preserved(
     during = await register(db, peer, "3.13")
     async with db() as session:
         repo = WorkbenchRepository(session)
-        view = await controls.preview(repo, peer, other)
+        view = await controls.preview(repo, peer, other, workshop=empty_workshop)
         assert view.environment_suspended and view.unread and view.latest
         assert (
             view.latest.operation_id != held.operation_id
@@ -84,9 +84,9 @@ async def test_environment_scope_rechecked_and_owner_decisions_preserved(
         )
         assert str(x.staff.actor_id) not in view.model_dump_json()
         assert not (
-            await controls.preview(repo, peer, unaffected)
+            await controls.preview(repo, peer, unaffected, workshop=empty_workshop)
         ).environment_suspended
-        fresh = await controls.preview(repo, peer, during)
+        fresh = await controls.preview(repo, peer, during, workshop=empty_workshop)
         assert (
             fresh.state == "disabled"
             and fresh.environment_suspended
@@ -98,6 +98,7 @@ async def test_environment_scope_rechecked_and_owner_decisions_preserved(
             SimpleNamespace(repo=repo),
             peer,
             await command_for(repo, peer, other, "disable"),
+            workshop=empty_workshop,
         )
     lift = command(await x.show())
     x.offered.return_value = False
@@ -110,14 +111,14 @@ async def test_environment_scope_rechecked_and_owner_decisions_preserved(
     assert (await x.show()).program_check.access == "suspended"
     async with db() as session:
         repo = WorkbenchRepository(session)
-        view = await controls.preview(repo, peer, other)
+        view = await controls.preview(repo, peer, other, workshop=empty_workshop)
         assert not view.environment_suspended and view.state == "disabled"
         assert (
             view.latest and view.latest.state == "disabled" and "resume" in view.allowed
         )
-        original = await controls.preview(repo, USER, x.pin)
+        original = await controls.preview(repo, USER, x.pin, workshop=empty_workshop)
         assert original.suspended and not original.environment_suspended
-        restored = await controls.preview(repo, peer, during)
+        restored = await controls.preview(repo, peer, during, workshop=empty_workshop)
         assert restored.state == "active" and restored.revision == 1
         assert (
             await session.scalar(
@@ -236,16 +237,23 @@ async def test_select_rechecks_hold_after_offer_and_recovery_preserves_binding(
     target = ProgramTarget(source_id=cmd.source_id, version=2, digest=cmd.digest)
     async with db() as session:
         assert (
-            await controls.preview(WorkbenchRepository(session), owner, target)
+            await controls.preview(
+                WorkbenchRepository(session), owner, target, workshop=empty_workshop
+            )
         ).state == "active"
     await restrict(db, image, 2, 1)
     assert await select(db, owner, cmd, access, executor) == selected
     async with db() as session:
         repo = WorkbenchRepository(session)
-        assert (await controls.preview(repo, owner, target)).environment_suspended
+        assert (
+            await controls.preview(repo, owner, target, workshop=empty_workshop)
+        ).environment_suspended
         assert not (
             await controls.preview(
-                repo, owner, target.model_copy(update={"version": 1})
+                repo,
+                owner,
+                target.model_copy(update={"version": 1}),
+                workshop=empty_workshop,
             )
         ).environment_suspended
         shown = SimpleNamespace(fingerprint=cmd.fingerprint, versions=1)

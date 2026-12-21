@@ -5,7 +5,10 @@ from uuid import UUID
 
 from pydantic import Field
 
-from app.domain.workbench.formal_method_admission_generated import ProgramDraftLink
+from app.domain.workbench.formal_method_admission_generated import (
+    ProgramDraftInventory,
+    ProgramDraftLink,
+)
 from app.domain.workbench.formal_method_generated import Strict
 from app.domain.workbench.program_controls import ProgramTarget
 
@@ -13,6 +16,10 @@ from app.domain.workbench.program_controls import ProgramTarget
 class DraftReferences(ProgramTarget):
     items: tuple[ProgramDraftLink, ...] = Field(max_length=12)
     after: UUID | None
+
+
+class DraftReport(DraftReferences):
+    inventory: ProgramDraftInventory
 
 
 class ProgramReference(Strict):

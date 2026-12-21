@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from formal_plan_support import freeze
-from program_control_fixture import command_for
+from program_control_fixture import command_for, empty_workshop
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from test_formal_execution_db import approve, settle, status
@@ -48,14 +48,20 @@ async def test_delete_only_the_confirmed_revision_and_recover_its_receipt(db, pr
         old = None
         if prior:
             old = await controls.change(
-                svc, OWNER, await command_for(repo, OWNER, pin, prior)
+                svc,
+                OWNER,
+                await command_for(repo, OWNER, pin, prior),
+                workshop=empty_workshop,
             )
         cmd = await command_for(repo, OWNER, pin, "delete")
 
     async def remove():
         async with db() as session:
             return await controls.change(
-                SimpleNamespace(repo=WorkbenchRepository(session)), OWNER, cmd
+                SimpleNamespace(repo=WorkbenchRepository(session)),
+                OWNER,
+                cmd,
+                workshop=empty_workshop,
             )
 
     a, b = await asyncio.gather(remove(), remove())
@@ -78,10 +84,18 @@ async def test_delete_only_the_confirmed_revision_and_recover_its_receipt(db, pr
             await controls.receipt(repo, OTHER, cmd.operation_id)
         with pytest.raises(StaleStateVersion):
             await controls.change(
-                svc, OWNER, cmd.model_copy(update={"operation_id": uuid4()})
+                svc,
+                OWNER,
+                cmd.model_copy(update={"operation_id": uuid4()}),
+                workshop=empty_workshop,
             )
         with pytest.raises(IdempotencyConflict):
-            await controls.change(svc, OWNER, cmd.model_copy(update={"version": 2}))
+            await controls.change(
+                svc,
+                OWNER,
+                cmd.model_copy(update={"version": 2}),
+                workshop=empty_workshop,
+            )
         assert [i["version"] for i in await repo.direct_registrations(OWNER)] == [2]
         with pytest.raises(StaleStateVersion):
             async with repo.transaction():
@@ -101,7 +115,9 @@ async def test_delete_only_the_confirmed_revision_and_recover_its_receipt(db, pr
         assert (
             await controls.receipt(repo, OWNER, cmd.operation_id, seen=True) == result
         )
-        assert (await controls.preview(repo, OWNER, pin)).allowed == []
+        assert (
+            await controls.preview(repo, OWNER, pin, workshop=empty_workshop)
+        ).allowed == []
         if old:
             assert await controls.receipt(repo, OWNER, old.operation_id) == old
         newest, first = await repo.program_versions(OWNER, key, 2)
@@ -151,7 +167,9 @@ async def test_cleanup_rolls_back_without_losing_the_operation(db, monkeypatch):
     async with db() as session:
         repo = WorkbenchRepository(session)
         cmd = await command_for(repo, OWNER, pin, "delete")
-        saved = await controls.change(service(repo), OWNER, cmd)
+        saved = await controls.change(
+            service(repo), OWNER, cmd, workshop=empty_workshop
+        )
     stores = workbench_stores(db)
     erase = WorkbenchRepository.erase_program
 
@@ -217,18 +235,18 @@ async def test_new_work_blocks_delete_until_settled_and_keeps_the_old_result(db)
         svc = service(repo)
         stale = await command_for(repo, OWNER, pin, "delete")
         tid = await confirm(svc, sid, req)
-        view = await controls.preview(repo, OWNER, pin)
+        view = await controls.preview(repo, OWNER, pin, workshop=empty_workshop)
         assert view.deletion_blocks == ["tasks"] and "delete" not in view.allowed
         with pytest.raises(StaleStateVersion):
-            await controls.change(svc, OWNER, stale)
+            await controls.change(svc, OWNER, stale, workshop=empty_workshop)
         await drive_script(svc, tid)
-        view = await controls.preview(repo, OWNER, pin)
+        view = await controls.preview(repo, OWNER, pin, workshop=empty_workshop)
         assert {"calls", "unsettled"}.issubset(view.deletion_blocks)
         await svc.reconcile_scripts()
         await drive_script(svc, tid)
-        assert (await controls.preview(repo, OWNER, pin)).deletion_blocks == [
-            "unsettled"
-        ]
+        assert (
+            await controls.preview(repo, OWNER, pin, workshop=empty_workshop)
+        ).deletion_blocks == ["unsettled"]
         await check_cost(repo, confirmed=False)
         async with db.begin() as account:
             await account.execute(
@@ -272,14 +290,23 @@ async def test_new_work_blocks_delete_until_settled_and_keeps_the_old_result(db)
                     and "delete" not in view.allowed
                 )
                 await altered.rollback()
-        assert not (await controls.preview(repo, OWNER, pin)).deletion_blocks
-        await controls.change(svc, OWNER, await command_for(repo, OWNER, pin, "delete"))
+        assert not (
+            await controls.preview(repo, OWNER, pin, workshop=empty_workshop)
+        ).deletion_blocks
+        await controls.change(
+            svc,
+            OWNER,
+            await command_for(repo, OWNER, pin, "delete"),
+            workshop=empty_workshop,
+        )
         with pytest.raises(NotFound):
             await preview(svc, OWNER, req)
     await controls.clean_programs(workbench_stores(db))
     async with db() as session:
         repo = WorkbenchRepository(session)
-        assert (await controls.preview(repo, OWNER, pin)).state == "deleted"
+        assert (
+            await controls.preview(repo, OWNER, pin, workshop=empty_workshop)
+        ).state == "deleted"
         await check_cost(repo, confirmed=True)
         assert await script_evidence(repo, tid) == original
     assert len(executor.calls) == 1
@@ -289,19 +316,25 @@ async def test_open_issue_keeps_its_exact_version(db, monkeypatch):
     _, _, pin, executor, _, _ = await case(db, monkeypatch)
     async with db() as session:
         repo = WorkbenchRepository(session)
-        view = await controls.preview(repo, OWNER, pin)
+        view = await controls.preview(repo, OWNER, pin, workshop=empty_workshop)
         assert "retention" in view.deletion_blocks and "delete" not in view.allowed
         with pytest.raises(StaleStateVersion):
             await controls.change(
                 SimpleNamespace(repo=repo),
                 OWNER,
                 await command_for(repo, OWNER, pin, "delete"),
+                workshop=empty_workshop,
             )
         _, first = await repo.program_versions(OWNER, pin.source_id, 2)
         earlier = ProgramTarget.model_validate(
             {k: first[k] for k in ProgramTarget.model_fields}
         )
-        assert "delete" in (await controls.preview(repo, OWNER, earlier)).allowed
+        assert (
+            "delete"
+            in (
+                await controls.preview(repo, OWNER, earlier, workshop=empty_workshop)
+            ).allowed
+        )
     assert len(executor.calls) == 1
 
 
@@ -313,7 +346,9 @@ async def test_accepted_trial_already_blocks_removal_before_its_first_call(db):
         source_id=UUID(source.source), version=int(source.version), digest=source.digest
     )
     async with db() as session:
-        view = await controls.preview(WorkbenchRepository(session), OWNER, pin)
+        view = await controls.preview(
+            WorkbenchRepository(session), OWNER, pin, workshop=empty_workshop
+        )
         assert "trials" in view.deletion_blocks and "delete" not in view.allowed
         assert not executor.calls
 
@@ -337,7 +372,7 @@ async def test_frozen_formal_method_retains_its_registered_program(db):
         await factory(repo).formal_sources.register(
             freeze(req, result), caller="knowlab"
         )
-        view = await controls.preview(repo, OWNER, pin)
+        view = await controls.preview(repo, OWNER, pin, workshop=empty_workshop)
         assert "trials" not in view.deletion_blocks and "frozen" in view.deletion_blocks
         assert view.impact.frozen == 1 and "delete" not in view.allowed
         assert len(executor.calls) == 1
@@ -358,18 +393,32 @@ async def test_pending_environment_request_invalidates_delete_preview(db):
             ProgramEnvironmentRequestCommand(operation_id=uuid4(), **pin.model_dump()),
         )
         with pytest.raises(StaleStateVersion):
-            await controls.change(svc, OWNER, stale)
-        assert (await controls.preview(repo, OWNER, pin)).deletion_blocks == [
-            "requests"
-        ]
+            await controls.change(svc, OWNER, stale, workshop=empty_workshop)
+        assert (
+            await controls.preview(repo, OWNER, pin, workshop=empty_workshop)
+        ).deletion_blocks == ["requests"]
         cmd = await command_for(repo, OWNER, pin, "withdraw")
-        assert (await controls.change(svc, OWNER, cmd)).state == "withdrawn"
-        assert "delete" in (await controls.preview(repo, OWNER, pin)).allowed
-        await controls.change(svc, OWNER, await command_for(repo, OWNER, pin, "delete"))
+        assert (
+            await controls.change(svc, OWNER, cmd, workshop=empty_workshop)
+        ).state == "withdrawn"
+        assert (
+            "delete"
+            in (
+                await controls.preview(repo, OWNER, pin, workshop=empty_workshop)
+            ).allowed
+        )
+        await controls.change(
+            svc,
+            OWNER,
+            await command_for(repo, OWNER, pin, "delete"),
+            workshop=empty_workshop,
+        )
     await controls.clean_programs(workbench_stores(db))
     async with db() as session:
         repo = WorkbenchRepository(session)
-        assert (await controls.preview(repo, OWNER, pin)).state == "deleted"
+        assert (
+            await controls.preview(repo, OWNER, pin, workshop=empty_workshop)
+        ).state == "deleted"
         _, receipt, active = await repo.program_environment(
             OWNER, pin.source_id, 1, pin.digest
         )

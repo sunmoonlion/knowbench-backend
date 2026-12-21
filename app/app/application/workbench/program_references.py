@@ -6,8 +6,7 @@ from app.domain.workbench.program_references import ProgramReference, ProgramRef
 from app.domain.workbench.registry_sources import RegisteredSource
 
 
-async def _owned(repo, owner, target):
-    row = await repo.program_control(owner, target)
+def program_pin(row, target):
     if not row.program_contract:
         raise NotFound("Program contract not found")
     return RegisteredSource(
@@ -20,31 +19,36 @@ async def _owned(repo, owner, target):
 
 async def check_owner(repo, owner, target):
     async with repo.transaction():
-        await _owned(repo, owner, target)
+        await repo.program_control(owner, target)
+
+
+async def references(repo, owner, pin) -> tuple[list[ProgramReference], str]:
+    settings = await repo.discovery_settings(owner)
+    rows = await repo.program_references(owner, pin)
+    defaults = tuple(kind for kind in ("chat", "work") if getattr(settings, kind))
+    items = [
+        ProgramReference.model_validate(
+            {
+                **{k: v for k, v in r.items() if k != "current_skill"},
+                "defaults": defaults if r["current_skill"] else (),
+            }
+        )
+        for r in rows
+    ]
+    stamp = digest(
+        [
+            str(owner),
+            pin.model_dump(mode="json"),
+            [r.model_dump(mode="json") for r in items],
+        ]
+    )
+    return items, stamp
 
 
 async def related(repo, owner, target, page, revision):
     async with repo.transaction():
-        pin = await _owned(repo, owner, target)
-        settings = await repo.discovery_settings(owner)
-        rows = await repo.program_references(owner, pin)
-        defaults = tuple(kind for kind in ("chat", "work") if getattr(settings, kind))
-        items = [
-            ProgramReference.model_validate(
-                {
-                    **{k: v for k, v in r.items() if k != "current_skill"},
-                    "defaults": defaults if r["current_skill"] else (),
-                }
-            )
-            for r in rows
-        ]
-        stamp = digest(
-            [
-                str(owner),
-                pin.model_dump(mode="json"),
-                [r.model_dump(mode="json") for r in items],
-            ]
-        )
+        row = await repo.program_control(owner, target)
+        items, stamp = await references(repo, owner, program_pin(row, target))
         start = (page - 1) * 12
         if (start and (not revision or start >= len(items))) or (
             revision and revision != stamp

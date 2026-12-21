@@ -1,34 +1,51 @@
 """Version controls for the shared program detail. Never dispatch as a side effect."""
 
 import logging
+from collections.abc import Awaitable, Callable
 from contextlib import aclosing
-from typing import get_args
+from typing import Literal, get_args
 
 from app.application.workbench.program_environment_requests import pinned_image
+from app.application.workbench.program_references import (
+    check_owner,
+    program_pin,
+    references,
+)
 from app.application.workbench.script_usage import meter_matches
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
+from app.domain.workbench.formal_method_admission_generated import ProgramDraftInventory
 from app.domain.workbench.program_controls import (
     RESULT,
     Action,
     DeletionBlock,
+    OwnerImpact,
     ProgramChange,
     ProgramControl,
     ProgramImpact,
     ProgramReceipt,
     ProgramTarget,
+    ProgramUses,
 )
 from app.domain.workbench.registry_sources import RegisteredSource
 from app.domain.workbench.script_contract_generated import program_baseline
 
 log = logging.getLogger(__name__)
+Inventory = Callable[[ProgramTarget], Awaitable[ProgramDraftInventory | None]]
 
 
 def _receipt(row):
     if not row:
         raise NotFound("Program decision not found")
     return ProgramReceipt(
-        **{key: row[key] for key in ProgramReceipt.model_fields if key != "state"},
+        **{
+            key: row[key]
+            for key in ProgramReceipt.model_fields
+            if key not in ("state", "impact")
+        },
+        impact=OwnerImpact.model_validate({"uses": None, **row.impact})
+        if row.impact
+        else None,
         state="deleted"
         if row.erased_at
         else "disabled"
@@ -55,7 +72,49 @@ def program_impact(facts):
     return ProgramImpact(**counts, guaranteed=0, unverified="unverified" in facts)
 
 
-async def review_version(repo, owner, target, *, lock=False):
+async def _owner_impact(repo, owner, target, row, facts, inventory):
+    # Count distinct method revisions and distinct sessions. Listing every path
+    # through the graph must not multiply the displayed impact.
+    items = []
+    ref_stamp = None
+    if row.program_contract:
+        items, ref_stamp = await references(repo, owner, program_pin(row, target))
+    discovery: set[Literal["chat", "work"]] = {
+        kind for item in items for kind in item.defaults
+    }
+    uses = ProgramUses(
+        workshop=inventory.total if inventory else None,
+        drafts=facts.get("drafts", (0,))[0],
+        trials=facts.get("trials", (0,))[0],
+        retention=facts.get("retention", (0,))[0],
+        skill_editions=facts.get("skill_editions", (0,))[0],
+        experts=len({(i.id, i.version) for i in items if i.kind == "expert"})
+        if ref_stamp
+        else None,
+        sessions=len({i.id for i in items if i.kind == "session"})
+        if ref_stamp
+        else None,
+        discovery=tuple(sorted(discovery)),
+        registration=(
+            "withdrawn"
+            if row.withdrawn_at
+            else "disabled"
+            if row.state == "disabled"
+            else "active"
+            if row.program_contract and row.verified
+            else "unavailable"
+        ),
+    )
+    impact = OwnerImpact(**program_impact(facts).model_dump(), uses=uses)
+    evidence = [
+        ref_stamp,
+        inventory.fingerprint if inventory else None,
+        uses.model_dump(mode="json"),
+    ]
+    return impact, evidence
+
+
+async def review_version(repo, owner, target, *, lock=False, inventory=None):
     row = await repo.program_control(owner, target, lock=lock)
     facts = await repo.program_impact(owner, target)
     revision = row.control_revision
@@ -78,6 +137,11 @@ async def review_version(repo, owner, target, *, lock=False):
             allowed.append("resume")
         allowed.append("withdraw")
     blocks = [key for key in get_args(DeletionBlock) if key in facts]
+    if not row.deletion_id:
+        if inventory is None and "unverified" not in blocks:
+            blocks.append("unverified")
+        elif inventory and inventory.total:
+            blocks.append("workshop")
     if state != "deleted" and not row.verified and "unverified" not in blocks:
         blocks.append("unverified")
     if not blocks and state != "deleted":
@@ -88,7 +152,7 @@ async def review_version(repo, owner, target, *, lock=False):
                     break
     if not blocks and not row.deletion_id:
         allowed.append("delete")
-    impact = program_impact(facts)
+    impact, evidence = await _owner_impact(repo, owner, target, row, facts, inventory)
     target_data = target.model_dump(mode="json")
     view = ProgramControl(
         **target_data,
@@ -98,20 +162,21 @@ async def review_version(repo, owner, target, *, lock=False):
         environment_suspended=row.environment_suspended_at is not None,
         allowed=allowed,
         deletion_blocks=blocks,
-        skill_editions=facts.get("skill_editions", (0,))[0],
         latest=_receipt(latest) if latest else None,
         unread=bool(latest and latest.unread),
         impact=impact,
         impact_digest=digest(
-            [str(owner), target_data, revision, state, allowed, blocks, facts]
+            [str(owner), target_data, revision, state, allowed, blocks, facts, evidence]
         ),
     )
     return view, row
 
 
-async def preview(repo, owner, target: ProgramTarget):
+async def preview(repo, owner, target: ProgramTarget, *, workshop: Inventory):
+    await check_owner(repo, owner, target)
+    inventory = await workshop(target)
     async with repo.transaction():
-        view, _ = await review_version(repo, owner, target)
+        view, _ = await review_version(repo, owner, target, inventory=inventory)
         return view
 
 
@@ -140,7 +205,7 @@ async def _resume_image(svc, owner, target, row):
         ) from exc
 
 
-async def change(svc, owner, command: ProgramChange):
+async def change(svc, owner, command: ProgramChange, *, workshop: Inventory):
     repo = svc.repo
     proof = digest(command.model_dump(mode="json"))
     target = ProgramTarget(
@@ -153,13 +218,19 @@ async def change(svc, owner, command: ProgramChange):
             raise IdempotencyConflict("This operation belongs to another decision")
         return _receipt(saved) if saved else None
 
+    # A repeated operation reads the saved receipt even if the workshop is down.
+    # Keep token exchange and the workshop read outside any version locks.
+    async with repo.transaction():
+        if saved := await prior():
+            return saved
+        await repo.program_control(owner, target)
+    inventory = await workshop(target)
     image = None
     if command.action == "resume":
-        # No external calls inside the write transaction, even for a retry.
         async with repo.transaction():
             if saved := await prior():
                 return saved
-            view, row = await review_version(repo, owner, target)
+            view, row = await review_version(repo, owner, target, inventory=inventory)
             _check(view, command)
             image = await _resume_image(svc, owner, target, row)
         if not svc.script_executor or not await svc.script_executor.offers(image):
@@ -171,7 +242,9 @@ async def change(svc, owner, command: ProgramChange):
         await repo.lock_direct_source(owner, target.source_id)
         if command.action == "withdraw":
             await repo.lock_program_environment_request(owner, target)
-        view, row = await review_version(repo, owner, target, lock=True)
+        view, row = await review_version(
+            repo, owner, target, lock=True, inventory=inventory
+        )
         _check(view, command)
         if image and image != await _resume_image(svc, owner, target, row):
             raise StaleStateVersion("The selected execution environment changed")

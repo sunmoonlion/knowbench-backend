@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
-from program_control_fixture import command_for
+from program_control_fixture import command_for, empty_workshop
 from sqlalchemy import text
 from test_issue_programs_db import USER, case
 from test_registry_source_tasks_db import confirm
@@ -140,7 +140,7 @@ async def test_only_exact_authority_can_decide_and_inspect_a_receipt(db, monkeyp
         await call(db, desk.receipt, operator(), x.key, cmd.operation_id)
     async with db() as session:
         repo = WorkbenchRepository(session)
-        view = await controls.preview(repo, USER, x.pin)
+        view = await controls.preview(repo, USER, x.pin, workshop=empty_workshop)
         assert (
             view.latest
             and view.suspended
@@ -158,10 +158,13 @@ async def test_only_exact_authority_can_decide_and_inspect_a_receipt(db, monkeyp
                 SimpleNamespace(repo=repo),
                 USER,
                 await command_for(repo, USER, x.pin, "resume"),
+                workshop=empty_workshop,
             )
         owner = await controls.receipt(repo, USER, view.latest.operation_id, seen=True)
         assert owner == view.latest
-        assert (await controls.preview(repo, USER, x.pin)).unread is False
+        assert (
+            await controls.preview(repo, USER, x.pin, workshop=empty_workshop)
+        ).unread is False
         for t in (
             "workbench_program_changes",
             "workbench_program_notices",
@@ -241,6 +244,7 @@ async def test_reopening_requires_fresh_proof_and_respects_owner_choice(
                 SimpleNamespace(repo=repo),
                 USER,
                 await command_for(repo, USER, x.pin, "disable"),
+                workshop=empty_workshop,
             )
         with pytest.raises(AppException) as stale:
             await x.send(earlier)
@@ -279,7 +283,7 @@ async def test_reopening_requires_fresh_proof_and_respects_owner_choice(
     assert page.program_check.receipt == page.execution.program
     async with db() as session:
         repo = WorkbenchRepository(session)
-        view = await controls.preview(repo, USER, x.pin)
+        view = await controls.preview(repo, USER, x.pin, workshop=empty_workshop)
         assert (
             view.latest
             and not view.suspended

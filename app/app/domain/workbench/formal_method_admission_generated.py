@@ -158,6 +158,13 @@ class ProgramDraftLink(Strict):
     title: str = Field(max_length=160)
 
 
+class ProgramDraftInventory(Strict):
+    """All matching current revisions for a single author and program pin."""
+
+    total: int = Field(strict=True, ge=0)
+    fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
 class ProgramDraftLinks(Strict):
     """Only the author's current draft headings, scoped to one exact program."""
 
@@ -165,12 +172,15 @@ class ProgramDraftLinks(Strict):
     version: int = Field(strict=True, ge=1, le=2147483647)
     digest: Digest
     owner_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+    inventory: ProgramDraftInventory
     items: tuple[ProgramDraftLink, ...] = Field(max_length=12)
     after: UUID | None
 
     @model_validator(mode="after")
     def ensure_order(self):
         ids = [item.method_id for item in self.items]
+        if len(ids) + int(self.after is not None) > self.inventory.total:
+            raise ValueError("Draft page exceeds the author's inventory")
         if ids != sorted(set(ids)) or (
             self.after is not None and (len(ids) != 12 or ids[-1] != self.after)
         ):

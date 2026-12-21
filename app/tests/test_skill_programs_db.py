@@ -4,7 +4,7 @@ import json
 from uuid import uuid4
 
 import pytest
-from program_control_fixture import command_for
+from program_control_fixture import command_for, empty_workshop
 from pydantic import ValidationError
 from skill_import_fixture import BASE
 from test_capabilities_db import service
@@ -61,7 +61,7 @@ async def disable(db, pin):
             ProgramTarget(**pin.model_dump(exclude={"contract_digest"})),
             "disable",
         )
-        await controls.change(service(repo), OWNER, cmd)
+        await controls.change(service(repo), OWNER, cmd, workshop=empty_workshop)
 
 
 async def test_exact_matches_stale_manual_choices_and_identity_isolation(db):
@@ -168,12 +168,18 @@ async def test_live_read_rechecks_disable_without_regrant_or_code(db):
 
     async with db() as s:
         repo = WorkbenchRepository(s)
-        impact = await controls.preview(repo, OWNER, target)
+        impact = await controls.preview(repo, OWNER, target, workshop=empty_workshop)
         assert (
-            impact.skill_editions == 1 and impact.impact_digest != before.impact_digest
+            impact.impact.uses
+            and impact.impact.uses.skill_editions == 1
+            and "skill_editions" in impact.deletion_blocks
+            and "delete" not in impact.allowed
+            and impact.impact.uses.sessions == 0
+            and impact.impact.uses.discovery == ("chat", "work")
+            and impact.impact_digest != before.impact_digest
         )
         with pytest.raises(StaleStateVersion):
-            await controls.change(service(repo), OWNER, before)
+            await controls.change(service(repo), OWNER, before, workshop=empty_workshop)
     _, _, sid = await seed(db, root="/home/u/research/fulfillment")
     async with db() as s:
         svc = service(WorkbenchRepository(s))
@@ -194,6 +200,11 @@ async def test_live_read_rechecks_disable_without_regrant_or_code(db):
             session, skill = data["items"]
             assert session["kind"] == "session" and session["id"] == str(sid)
             assert session["via_kind"] == "skill" and session["via_id"] == asset["id"]
+            current = await controls.preview(
+                svc.repo, OWNER, target, workshop=empty_workshop
+            )
+            assert current.impact.uses and current.impact.uses.sessions == 1
+            assert current.impact_digest != impact.impact_digest
             assert skill["kind"] == "skill" and skill["id"] == asset["id"]
             assert skill["defaults"] == ["chat", "work"]
             assert (

@@ -7,7 +7,7 @@ import httpx
 
 from app.application.errors.exceptions import BadGatewayError, ServiceUnavailableError
 from app.domain.workbench.formal_method_admission_generated import ProgramDraftLinks
-from app.domain.workbench.program_references import DraftReferences
+from app.domain.workbench.program_references import DraftReport
 
 
 async def draft_references(base, token, owner_digest, target, after, *, transport=None):
@@ -56,4 +56,14 @@ async def draft_references(base, token, owner_digest, target, after, *, transpor
             raise ValueError("Unrelated draft page")
     except ValueError as exc:
         raise BadGatewayError(code="workshop_invalid") from exc
-    return DraftReferences(**target.model_dump(), items=page.items, after=page.after)
+    if after is None and (
+        len(page.items) != min(page.inventory.total, 12)
+        or (page.after is not None) != (page.inventory.total > 12)
+    ):
+        raise BadGatewayError(code="workshop_invalid")
+    return DraftReport(
+        **target.model_dump(),
+        items=page.items,
+        after=page.after,
+        inventory=page.inventory,
+    )

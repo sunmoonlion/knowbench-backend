@@ -6,7 +6,7 @@ from typing import Literal
 from uuid import uuid4
 
 import pytest
-from program_control_fixture import command_for
+from program_control_fixture import command_for, empty_workshop
 from program_draft_fixture import fields
 from pydantic import ValidationError
 from sqlalchemy import text
@@ -48,9 +48,16 @@ async def test_concurrent_new_versions_require_explicit_comparison(db):
             await editor.write(repo, OWNER, uuid4(), edit(origin=pin, name=name))
             for name in ("One", "Two")
         ]
-        assert "drafts" in (await controls.preview(repo, OWNER, pin)).deletion_blocks
+        assert (
+            "drafts"
+            in (
+                await controls.preview(repo, OWNER, pin, workshop=empty_workshop)
+            ).deletion_blocks
+        )
         with pytest.raises(StaleStateVersion):
-            await controls.change(SimpleNamespace(repo=repo), OWNER, removal)
+            await controls.change(
+                SimpleNamespace(repo=repo), OWNER, removal, workshop=empty_workshop
+            )
 
     async def save(row):
         async with db() as s:
@@ -72,7 +79,9 @@ async def test_concurrent_new_versions_require_explicit_comparison(db):
             and latest.latest
             and latest.latest.version == 2
         )
-        assert (await controls.preview(repo, OWNER, pin)).deletion_blocks == ["drafts"]
+        assert (
+            await controls.preview(repo, OWNER, pin, workshop=empty_workshop)
+        ).deletion_blocks == ["drafts"]
         with pytest.raises(StaleStateVersion):
             await editor.write(
                 repo,
@@ -94,10 +103,20 @@ async def test_concurrent_new_versions_require_explicit_comparison(db):
                 revision=1, origin=pin, compared=latest.latest, fields=latest.fields
             ),
         )
-        assert "drafts" in (await controls.preview(repo, OWNER, pin)).deletion_blocks
+        assert (
+            "drafts"
+            in (
+                await controls.preview(repo, OWNER, pin, workshop=empty_workshop)
+            ).deletion_blocks
+        )
         saved = await editor.decide(repo, OWNER, latest.draft_id, decision(reviewed))
         assert saved.origin == pin and saved.compared == latest.latest
-        assert "delete" in (await controls.preview(repo, OWNER, pin)).allowed
+        assert (
+            "delete"
+            in (
+                await controls.preview(repo, OWNER, pin, workshop=empty_workshop)
+            ).allowed
+        )
         assert (
             saved.saved
             and saved.saved.version == 3
@@ -180,6 +199,7 @@ async def test_original_version_is_preserved_when_the_head_moves_or_is_removed(d
             await command_for(
                 repo, OWNER, pin.model_copy(update={"version": 3}), "delete"
             ),
+            workshop=empty_workshop,
         )
         with pytest.raises(StaleStateVersion):
             await editor.write(

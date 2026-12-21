@@ -13,7 +13,10 @@ async def test_program_link_response_must_belong_to_actor_and_version():
     url = "https://lab.test/api/internal/v1/knowlab"
     item = {"method_id": str(uuid4()), "title": "核对履约", "revision": 3}
     result = target.model_dump(mode="json") | dict(
-        owner_digest="a" * 64, items=[item], after=None
+        owner_digest="a" * 64,
+        items=[item],
+        after=None,
+        inventory={"total": 1, "fingerprint": "f" * 64},
     )
     status = 200
 
@@ -41,6 +44,8 @@ async def test_program_link_response_must_belong_to_actor_and_version():
         {"source_id": str(uuid4())},
         {"version": 2},
         {"digest": "sha256:" + "a" * 64},
+        {"inventory": {"total": 14, "fingerprint": "f" * 64}},
+        {"inventory": {"total": 0, "fingerprint": "f" * 64}},
         {"items": [item, item]},
         {"items": [item | {"source": "private"}]},
         {"after": item["method_id"]},
@@ -48,6 +53,7 @@ async def test_program_link_response_must_belong_to_actor_and_version():
         reply = result | wrong
         with pytest.raises(BadGatewayError):
             await get()
-    for status in (403, 404, 503):
+    for code in (403, 404, 503):
+        status = code
         with pytest.raises(ServiceUnavailableError):
             await get()

@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
-from program_control_fixture import command_for
+from program_control_fixture import command_for, empty_workshop
 from sqlalchemy import text
 from test_registry_source_tasks_db import confirm, drive_script, setup
 from test_runtime_issues_db import OWNER, call
@@ -126,7 +126,9 @@ async def test_lookup_stays_on_shared_v2_without_reading_contents(db, monkeypatc
         assert await inspect() == "eligible"
         for action_name, state in [("disable", "disabled"), ("withdraw", "withdrawn")]:
             cmd = await command_for(repo, USER, pin, action_name)
-            await controls.change(SimpleNamespace(repo=repo), USER, cmd)
+            await controls.change(
+                SimpleNamespace(repo=repo), USER, cmd, workshop=empty_workshop
+            )
             assert await inspect() == state
     assert len(executor.calls) == 1
     async with db.begin() as session:

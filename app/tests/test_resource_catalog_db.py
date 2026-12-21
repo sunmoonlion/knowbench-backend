@@ -114,12 +114,34 @@ async def test_resource_paging_rechecks_owner_filter_and_visibility(db):
         ).status_code == 405
         assert (await search(**next_page)).status_code == 200
         target = f"{ROOT}/sources/{second}/1"
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from app.domain.workbench.formal_method_admission_generated import (
+            ProgramDraftInventory,
+        )
+        from app.interfaces.endpoints.program_reference_routes import author_drafts
+
+        lookup = AsyncMock(return_value=None)
+        app.dependency_overrides[author_drafts] = lambda: SimpleNamespace(
+            inventory=lookup
+        )
+        offline = (
+            await http.get(
+                target + "/control", params={"digest": versions[0]["digest"]}
+            )
+        ).json()
+        assert offline["impact"]["uses"]["workshop"] is None
+        assert "withdraw" in offline["allowed"] and "delete" not in offline["allowed"]
+        lookup.return_value = ProgramDraftInventory(total=16, fingerprint="f" * 64)
         review = (
             await http.get(
                 target + "/control", params={"digest": versions[0]["digest"]}
             )
         ).json()
         assert review["state"] == "active"
+        assert review["impact"]["uses"]["workshop"] == 16
+        assert "workshop" in review["deletion_blocks"]
         command = dict(
             operation_id=str(uuid4()),
             source_id=str(second),
@@ -129,9 +151,36 @@ async def test_resource_paging_rechecks_owner_filter_and_visibility(db):
             action="withdraw",
             impact_digest=review["impact_digest"],
         )
+        lookup.return_value = ProgramDraftInventory(total=16, fingerprint="c" * 64)
+        stale = await http.post(ROOT + "/program-controls", json=command)
+        assert stale.status_code == 409
+        receipt_url = ROOT + "/program-controls/" + str(command["operation_id"])
+        assert (await http.get(receipt_url)).status_code == 404
+        fresh = (
+            await http.get(
+                target + "/control", params={"digest": versions[0]["digest"]}
+            )
+        ).json()
+        assert fresh["impact"] == review["impact"]
+        assert fresh["impact_digest"] != review["impact_digest"]
+        command["impact_digest"] = fresh["impact_digest"]
+        command["operation_id"] = str(uuid4())
         decision = await http.post(ROOT + "/program-controls", json=command)
         assert decision.status_code == 200, decision.text
         assert decision.json()["state"] == "withdrawn"
+        assert decision.json()["impact"] == review["impact"]
+        lookup.return_value = ProgramDraftInventory(total=0, fingerprint="d" * 64)
+        current = (
+            await http.get(
+                target + "/control", params={"digest": versions[0]["digest"]}
+            )
+        ).json()
+        assert current["latest"] == decision.json()
+        assert current["impact"]["uses"]["registration"] == "withdrawn"
+        assert current["impact"]["uses"]["workshop"] == 0
+        lookup.side_effect = AssertionError(
+            "idempotent lookup must not depend on workshop"
+        )
         assert (
             await http.post(ROOT + "/program-controls", json=command)
         ).json() == decision.json()
