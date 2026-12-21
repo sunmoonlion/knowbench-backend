@@ -200,6 +200,6 @@ async def dispatch(svc, owner, call, connection, intent, before_send):
         "isError": False,
         "structuredContent": {
             binding.argument_field: verified.argument,
-            binding.result_field: verified.value,
+            binding.result_field: verified.model_dump(mode="json")["value"],
         },
     }

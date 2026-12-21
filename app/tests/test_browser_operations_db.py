@@ -26,6 +26,7 @@ from app.domain.workbench.capabilities import (
     tool_key,
 )
 from app.domain.workbench.capability_contract import Call
+from app.domain.workbench.errors import NotFound
 from app.domain.workbench.mcp_services import lookup_digest, verify_registry
 from app.domain.workbench.operation_defaults import options
 from app.domain.workbench.skill_execution import public_call
@@ -95,6 +96,40 @@ SPEC = registered_service(MAIL).model_copy(
 )
 
 
+LISTING = dict(
+    name="shipments.csv",
+    version="r13",
+    bytes=544,
+    sha256="c69056675267b8c936480a3123426540ce092daf463bb5a00f032a80c0359f60",
+)
+MANIFEST = BrowserBinding.model_validate(
+    dict(
+        WEB.model_dump(),
+        description="Check a shipment file listing",
+        result_field="file",
+        form=dict(
+            WEB.form.model_dump(),
+            label="发货明细",
+            format=dict(
+                kind="file_manifest",
+                path="/export",
+                version_label="文件版本",
+                bytes_label="字节数",
+                sha256_label="SHA-256",
+            ),
+        ),
+    )
+)
+SHIPMENTS = McpOperation.model_validate(
+    dict(
+        ORDER.model_dump(),
+        version="2",
+        browser=MANIFEST,
+        descriptor_digest=digest(MANIFEST.descriptor("lookup")),
+    )
+)
+
+
 class Worker:
     def __init__(self):
         self.docs = []
@@ -102,6 +137,7 @@ class Worker:
         self.changed = False
         self.opens = 0
         self.corrupt = False
+        self.value: object = "2026-12-04"
 
     @asynccontextmanager
     async def connect(self, owner, run):
@@ -171,7 +207,7 @@ class Worker:
                     entryDigest=text_proof("1"),
                     resultDigest=text_proof("3"),
                     argument=self.key,
-                    value="2026-12-04",
+                    value=self.value,
                 ),
             ][self.seq - 2]
         return base64.b64encode(
@@ -233,9 +269,10 @@ def test_no_network_fallback_mixed_site_or_extra_input():
 
 
 @asynccontextmanager
-async def browser_connection(db, monkeypatch):
-    directory(monkeypatch, SPEC)
-    _, _, sid = await seed(db, operations=(ORDER,))
+async def browser_connection(db, monkeypatch, policy=ORDER):
+    spec = SPEC.model_copy(update=dict(lookup_digest=lookup_digest([policy])))
+    directory(monkeypatch, spec)
+    _, _, sid = await seed(db, operations=(policy,))
     remote = Remote()
     worker = Worker()
     async with db.begin() as s:
@@ -243,24 +280,120 @@ async def browser_connection(db, monkeypatch):
             text(
                 "UPDATE workbench_mcp_deployments SET config_digest=:hash WHERE service_id=:id"
             ),
-            dict(hash=SPEC.fingerprint, id=SPEC.service_id),
+            dict(hash=spec.fingerprint, id=spec.service_id),
         )
     async with db() as s:
         repo = WorkbenchRepository(s)
-        svc = service(repo, remote, operations=(ORDER,))
+        svc = service(repo, remote, operations=(policy,))
         svc.browser_executor = worker
         installed = await svc.create_connection(
             OWNER,
             ConnectionCreate(
                 operation_id=uuid4(),
                 name="Shipping",
-                service_id=SPEC.service_id,
+                service_id=spec.service_id,
                 service_revision=1,
                 auth="none",
                 target=CloudTarget(location="cloud_browser"),
             ),
         )
         yield repo, svc, worker, installed, sid
+
+
+def test_listing_pins_the_exact_read_and_never_accepts_a_destination():
+    from hashlib import sha256
+    from pathlib import Path
+
+    from app.domain.workbench.browser_operations import FileListing
+
+    raw = (Path(__file__).parent / "examples/fulfillment/shipments.csv").read_bytes()
+    assert len(raw) == LISTING["bytes"] and sha256(raw).hexdigest() == LISTING["sha256"]
+    assert SHIPMENTS.descriptor_digest != ORDER.descriptor_digest
+    assert (
+        SHIPMENTS.formal_fields()["browser"].model_dump()["format"]
+        == MANIFEST.preview()["format"]
+    )
+    with pytest.raises(ValueError):
+        verify_registry([SPEC], "test", [], [SHIPMENTS])
+    for extra in [
+        dict(url=MAIL),
+        dict(path="/tmp/name"),
+        dict(sha256="f" * 63),
+        dict(name="../orders"),
+        dict(name="ARGUMENTS.json"),
+        dict(version=""),
+        dict(bytes=True),
+        dict(bytes=0),
+        dict(bytes=524289),
+    ]:
+        with pytest.raises(ValueError):
+            FileListing.model_validate({**LISTING, **extra})
+    for extra in [
+        dict(path="/detail"),
+        dict(path="//other"),
+        dict(path="/../data"),
+        dict(path="/mcp"),
+        dict(bytes_label="文件"),
+        dict(url=MAIL),
+    ]:
+        form = MANIFEST.form.model_dump()
+        form["format"].update(extra)
+        with pytest.raises(ValueError):
+            BrowserBinding.model_validate(dict(MANIFEST.model_dump(), form=form))
+
+
+@pytest.mark.parametrize(
+    "value,status",
+    [
+        (LISTING, "succeeded"),
+        ("2026-12-04", "failed"),
+        (dict(LISTING, href=MAIL), "unknown"),
+    ],
+)
+async def test_only_approved_listing_and_no_repeat_after_verification(
+    db, monkeypatch, value, status
+):
+    async with browser_connection(db, monkeypatch, SHIPMENTS) as (
+        repo,
+        svc,
+        worker,
+        installed,
+        sid,
+    ):
+        worker.value = value
+        key = tool_key(installed["id"], "lookup")
+        selected = await svc.selection(OWNER, sid)
+        await svc.save_selection(
+            OWNER,
+            sid,
+            SelectionPut(
+                revision=selected["revision"],
+                tool_revisions={key: installed["revision"]},
+                purpose="Check file listing",
+            ),
+        )
+        runtime = await svc.prepare(OWNER, sid)
+        token = runtime["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
+            "Authorization"
+        ].split()[1]
+        requested = await request_call(svc, sid, token, key, dict(order="DEMO-12"))
+        call = await repo.capability_call(OWNER, requested["call_id"])
+        scope = public_call(call)["detail"]["approval"]["browser"]
+        assert scope == MANIFEST.preview() and worker.docs == []
+        result = await svc.decide(OWNER, call["id"], approval(call))
+        assert result["status"] == status, result["detail"]["result"]
+        original = await svc.decide(OWNER, call["id"], approval(call))
+        assert (
+            original["status"] == status and worker.docs == [1, 3] and worker.opens == 2
+        )
+        with pytest.raises(NotFound):
+            await repo.capability_call(str(uuid4()), call["id"])
+        if status == "succeeded":
+            assert original["detail"]["result"]["structuredContent"] == dict(
+                order="DEMO-12", file=LISTING
+            )
+        else:
+            assert "structuredContent" not in original["detail"]["result"]
 
 
 async def test_formal_catalog_pins_only_the_reviewed_read_and_never_the_account(

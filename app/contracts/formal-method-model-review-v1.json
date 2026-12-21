@@ -338,12 +338,19 @@
           "type": "string"
         },
         "format": {
-          "enum": [
-            "date",
-            "decimal"
+          "anyOf": [
+            {
+              "enum": [
+                "date",
+                "decimal"
+              ],
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/FileManifestFields"
+            }
           ],
-          "title": "Format",
-          "type": "string"
+          "title": "Format"
         },
         "location": {
           "const": "cloud_browser",
@@ -792,6 +799,53 @@
         "always_present"
       ],
       "title": "Export",
+      "type": "object"
+    },
+    "FileManifestFields": {
+      "additionalProperties": false,
+      "description": "A visible listing. The link is checked but never followed during lookup.",
+      "properties": {
+        "kind": {
+          "const": "file_manifest",
+          "title": "Kind",
+          "type": "string"
+        },
+        "path": {
+          "maxLength": 512,
+          "pattern": "^/[a-zA-Z0-9_/-]*$",
+          "title": "Path",
+          "type": "string"
+        },
+        "version_label": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Version Label",
+          "type": "string"
+        },
+        "bytes_label": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Bytes Label",
+          "type": "string"
+        },
+        "sha256_label": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "title": "Sha256 Label",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "path",
+        "version_label",
+        "bytes_label",
+        "sha256_label"
+      ],
+      "title": "FileManifestFields",
       "type": "object"
     },
     "FormalCaseExpectation": {

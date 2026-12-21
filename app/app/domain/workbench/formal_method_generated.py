@@ -453,7 +453,6 @@ class Lookup(Strict):
     result_label: BrowserLabel
     sends: BrowserField
     returns: BrowserField
-    format: Literal["date", "decimal"]
 
     @model_validator(mode="after")
     def distinct(self):
@@ -462,14 +461,39 @@ class Lookup(Strict):
         return self
 
 
+class FileManifestFields(Strict):
+    """A visible listing. The link is checked but never followed during lookup."""
+
+    kind: Literal["file_manifest"]
+    path: str = Field(max_length=512, pattern=r"^/[a-zA-Z0-9_/-]*$")
+    version_label: BrowserLabel
+    bytes_label: BrowserLabel
+    sha256_label: BrowserLabel
+
+    @model_validator(mode="after")
+    def controls(self):
+        labels = [self.version_label, self.bytes_label, self.sha256_label]
+        if "//" in self.path or any(
+            a != a.strip()
+            or any(b.startswith(a) for j, b in enumerate(labels) if i != j)
+            for i, a in enumerate(labels)
+        ):
+            raise ValueError("Expected a single file path and distinct metadata labels")
+        return self
+
+
 class BrowserLookup(Lookup):
+    format: Literal["date", "decimal"] | FileManifestFields
     location: Literal["cloud_browser"]
     result_path: str = Field(max_length=512, pattern=r"^/[a-zA-Z0-9_/-]*$")
     parameter: BrowserField
 
     @model_validator(mode="after")
     def path(self):
-        if "//" in self.result_path:
+        if "//" in self.result_path or (
+            isinstance(self.format, FileManifestFields)
+            and self.format.path == self.result_path
+        ):
             raise ValueError("Expected a single result path")
         return self
 
@@ -477,6 +501,7 @@ class BrowserLookup(Lookup):
 class PairedLookup(Lookup):
     """Pin the reviewed controls and binary or site, never a device or login."""
 
+    format: Literal["date", "decimal"]
     policy_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
     echo_label: BrowserLabel
 

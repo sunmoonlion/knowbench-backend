@@ -340,6 +340,49 @@ examples["BrowserRead"] = Call.model_validate(
         },
     }
 ).model_dump(mode="json", exclude_unset=True)
+listing = json.loads(json.dumps(examples["BrowserRead"]))
+view = listing["detail"]
+view.update(
+    arguments={"order": "DEMO-12"},
+    purpose="核对发货明细清单",
+    tool=dict(
+        name="shipment_listing",
+        description="Check the file listing",
+        inputSchema={"type": "object"},
+    ),
+    result=dict(
+        isError=False,
+        structuredContent=dict(
+            order="DEMO-12",
+            file=dict(
+                name="shipments.csv",
+                version="r13",
+                bytes=544,
+                sha256="c69056675267b8c936480a3123426540ce092daf463bb5a00f032a80c0359f60",
+            ),
+        ),
+    ),
+)
+view["approval"].update(
+    arguments_digest=digest(view["arguments"]),
+    operation="shipment_listing",
+    browser=dict(
+        lookup,
+        format=dict(
+            kind="file_manifest",
+            path="/export",
+            version_label="文件版本",
+            bytes_label="字节数",
+            sha256_label="SHA-256",
+        ),
+        result_label="发货明细",
+        returns="file",
+    ),
+)
+view["approval"]["resources"][0]["values"] = ["DEMO-12"]
+examples["BrowserListing"] = Call.model_validate(listing).model_dump(
+    mode="json", exclude_unset=True
+)
 local = json.loads(json.dumps(examples["BrowserRead"]))
 local.pop("browser_steps")
 local["status"] = "dispatching"

@@ -12,6 +12,8 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.domain.workbench.capabilities import CapabilityError
+from app.domain.workbench.formal_method_generated import FileManifestFields
+from app.domain.workbench.script_contract_generated import InputName
 
 Proof = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 Caption = Annotated[
@@ -56,7 +58,27 @@ class LookupResult(Binding):
         raise CapabilityError("Invalid result format")
 
 
-class ReadForm(LookupResult):
+class FileListing(Binding):
+    """Metadata observed on the source page. No document has been transferred."""
+
+    name: InputName
+    bytes: int = Field(ge=1, le=512 * 1024)
+    sha256: Proof
+    version: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+    @model_validator(mode="after")
+    def transferable(self):
+        if (
+            self.name.lower() == "arguments.json"
+            or self.name.endswith(".")
+            or ".." in self.name
+        ):
+            raise ValueError("Invalid source file listing")
+        return self
+
+
+class ReadForm(Binding):
+    format: Literal["date", "decimal"] | FileManifestFields
     entry: str = Field(min_length=10, max_length=512)
     result_path: str = Field(min_length=1, max_length=512)
     parameter: FieldName
@@ -87,7 +109,20 @@ class ReadForm(LookupResult):
             raise ValueError(
                 "A reviewed HTTPS origin and exact form paths are required"
             )
+        if isinstance(self.format, FileManifestFields) and self.format.path in (
+            site.path,
+            self.result_path,
+        ):
+            raise ValueError("A file must have its own reviewed path")
         return self
+
+    def check_value(self, value: str | FileListing):
+        if isinstance(self.format, FileManifestFields):
+            if isinstance(value, FileListing):
+                return
+        elif isinstance(value, str):
+            return LookupResult(format=self.format).check_value(value)
+        raise CapabilityError("Result differs from the approved format")
 
     def target(self, key: str):
         if not isinstance(key, str) or not KEY.fullmatch(key):
@@ -109,6 +144,9 @@ class LookupBinding(Binding):
             raise ValueError("Lookup key and result need distinct names")
         return self
 
+    def result_schema(self) -> dict:
+        return dict(type="string")
+
     def descriptor(self, name):
         return dict(
             name=name,
@@ -129,7 +167,7 @@ class LookupBinding(Binding):
                 required=[self.argument_field, self.result_field],
                 properties={
                     self.argument_field: dict(type="string"),
-                    self.result_field: dict(type="string"),
+                    self.result_field: self.result_schema(),
                 },
             ),
         )
@@ -147,6 +185,13 @@ class BrowserBinding(LookupBinding):
     inventory: BrowserInventory
     form: ReadForm
 
+    def result_schema(self) -> dict:
+        if not isinstance(self.form.format, FileManifestFields):
+            return super().result_schema()
+        schema = FileListing.model_json_schema()
+        schema["description"] = "Source listing only. No file downloaded or delivered."
+        return schema
+
     def preview(self):
         return dict(
             location="cloud_browser",
@@ -156,7 +201,7 @@ class BrowserBinding(LookupBinding):
             result_label=self.form.label,
             sends=self.argument_field,
             returns=self.result_field,
-            format=self.form.format,
+            format=self.form.model_dump(mode="json")["format"],
             driver=self.inventory.driver,
             version=self.inventory.version,
             browser=self.inventory.browser,
@@ -214,7 +259,7 @@ class Verified(Message):
     entryDigest: Proof
     resultDigest: Proof
     argument: str = Field(min_length=1, max_length=64)
-    value: str = Field(min_length=1, max_length=64)
+    value: Annotated[str, Field(min_length=1, max_length=64)] | FileListing
 
 
 def text_proof(text: str):
