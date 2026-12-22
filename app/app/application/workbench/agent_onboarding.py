@@ -248,21 +248,7 @@ class AgentOnboarding:
     async def _issue(
         self, provisioning: SandboxProvisioning, owner: str
     ) -> dict[str, Any]:
-        previous = await self.repo.get_relay_identity(owner)
-        if previous is not None:
-            revision = provisioning.identity_metadata(previous)["identity_revision"]
-            rotated = await provisioning.rotate_relay_identity_in_operation(
-                owner, revision
-            )
-            return rotated["relay"]
-        identity, token = await provisioning.ensure_relay_identity(owner)
-        if not token:
-            raise AgentPairingUnavailable("could not issue agent identity")
-        return {
-            "user": identity["relay_user"],
-            "agent_token": token,
-            **provisioning.identity_metadata(identity),
-        }
+        return await provisioning.issue_agent_identity_for_pairing_in_operation(owner)
 
     async def deny(self, *, owner_actor_id: str, pairing_id: str) -> None:
         async with self.repo.transaction():

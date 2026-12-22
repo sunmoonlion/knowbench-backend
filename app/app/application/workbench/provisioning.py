@@ -135,6 +135,66 @@ class SandboxProvisioning:
         row["_sandbox_token"] = sandbox_token
         return row, fresh
 
+    async def issue_agent_identity_for_pairing_in_operation(
+        self, owner: str
+    ) -> dict[str, Any]:
+        """换发本机 Link 凭据；不触碰独立的沙箱凭据或供给器。"""
+        old = await self.repo.get_relay_identity(owner)
+        if old is None:
+            identity, fresh = await self.ensure_relay_identity(owner)
+            if fresh is None:
+                raise ProvisionerFailed("could not issue agent identity")
+            return {
+                "url": self.relay_public_url,
+                "user": identity["relay_user"],
+                "agent_token": fresh,
+                **self.identity_metadata(identity),
+            }
+
+        relay_user = old["relay_user"]
+        old_agent = self.cipher.decrypt(old["agent_token_ciphertext"].encode()).decode()
+        sandbox_token = self.cipher.decrypt(
+            old["sandbox_token_ciphertext"].encode()
+        ).decode()
+        agent_token = (
+            self.issuer.agent_token(relay_user).token
+            if self.issuer is not None
+            else secrets.token_urlsafe(32)
+        )
+
+        # The account has one active local Link. Replace its agent credential,
+        # while preserving the separately scoped sandbox credential in both the
+        # identity store and relay. A pending or unavailable sandbox must not
+        # strand local-device pairing after the agent token has been rotated.
+        async with self.repo.transaction():
+            await self.repo.put_relay_identity(
+                owner,
+                relay_user=relay_user,
+                agent_token_ciphertext=self.cipher.encrypt(
+                    agent_token.encode()
+                ).decode(),
+                sandbox_token_ciphertext=old["sandbox_token_ciphertext"],
+            )
+        old_jti = jti_of(old_agent)
+        if old_jti:
+            await self.relay_admin.revoke_jti([old_jti])
+        else:
+            # Opaque development credentials have no per-token revoke. Replace
+            # the user's relay entry below with the unchanged sandbox credential.
+            await self.relay_admin.revoke(relay_user)
+        await self._register(relay_user, agent_token, sandbox_token)
+        async with self.repo.transaction():
+            await self.repo.mark_relay_registered(owner)
+        current = await self.repo.get_relay_identity(owner)
+        if current is None:
+            raise ProvisionerFailed("could not confirm agent identity")
+        return {
+            "url": self.relay_public_url,
+            "user": relay_user,
+            "agent_token": agent_token,
+            **self.identity_metadata(current),
+        }
+
     def _mint(self, relay_user: str) -> tuple[str, str]:
         if self.issuer is not None:
             return (
