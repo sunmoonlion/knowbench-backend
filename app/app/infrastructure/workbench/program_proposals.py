@@ -5,6 +5,7 @@ import json
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.application.ports.program_assistance import ProposalDecision, SavedExplanation
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
 
 
@@ -59,7 +60,7 @@ class ProgramProposals:
         return dict(row) if row else None
 
     async def program_decision(self, owner, draft, task_id):
-        return (
+        row = (
             (
                 await self.session.execute(
                     text("""
@@ -73,6 +74,7 @@ class ProgramProposals:
             .mappings()
             .one_or_none()
         )
+        return ProposalDecision.model_validate(dict(row)) if row is not None else None
 
     async def record_program_choice(
         self, owner, draft, task_id, decision, request_digest, revision
@@ -105,7 +107,7 @@ class ProgramProposals:
         else:
             condition = "draft_id=:draft AND revision=:revision"
             args = dict(draft=draft, revision=revision)
-        return (
+        row = (
             (
                 await self.session.execute(
                     text(
@@ -122,6 +124,7 @@ class ProgramProposals:
             .mappings()
             .one_or_none()
         )
+        return SavedExplanation.model_validate(dict(row)) if row is not None else None
 
     async def explanation_started(self, owner, draft, revision):
         return await self.session.scalar(

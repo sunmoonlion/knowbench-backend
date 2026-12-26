@@ -1,6 +1,9 @@
 """Retain evidence of one bounded inference and its settled root-task charge."""
 
+from __future__ import annotations
+
 from decimal import Decimal
+from typing import Any
 
 from app.application.workbench.formal_orchestration_execution import read_step_output
 from app.domain.workbench.capabilities import CapabilityError
@@ -8,7 +11,9 @@ from app.domain.workbench.formal_execution import validate_values
 from app.domain.workbench.formal_recursive import node_artifact
 
 
-def instruction_charge(task, attempt, entries):
+def instruction_charge(
+    task: dict[str, Any], attempt: dict[str, Any], entries: list[dict[str, Any]]
+) -> dict[str, Any] | None:
     """Reconcile one provider receipt to its own debit and the shared root total."""
     if str(attempt["task_id"]) != str(task["id"]):
         return None

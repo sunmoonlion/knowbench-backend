@@ -1,17 +1,29 @@
 """The default agent receives one budgeted task per approved request."""
 
-from decimal import Decimal
+from __future__ import annotations
 
+from decimal import Decimal
+from typing import TYPE_CHECKING, Any
+from uuid import UUID
+
+from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench.collaboration_runtime import runtime
 from app.application.workbench.ledger import Ledger
-from app.domain.workbench.ai_roles import EXECUTOR
-from app.domain.workbench.bounded_turn import BoundedTurn
+from app.domain.workbench.ai_roles import EXECUTOR, Role
+from app.domain.workbench.bounded_turn import BoundedTurn, PersonalOffer
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.models import HandoverRequest
 from app.domain.workbench.states import TASK_TERMINAL, TaskState
 
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
+    from app.application.workbench.instruction_requests import InstructionRequests
+    from app.domain.workbench.program_assistance import AssistanceRequest, ProgramTurn
+    from app.domain.workbench.skill_suggestions import SuggestionRequest, SuggestionTurn
+    from app.domain.workbench.wording_turn import WordingTurn
 
-async def enqueue(repo, snapshot: BoundedTurn, metadata: dict):
+
+async def enqueue(repo: WorkbenchStore, snapshot: BoundedTurn, metadata: dict) -> str:
     owner, sandbox = str(snapshot.owner), str(snapshot.sandbox)
     sid = await repo.create_session(
         owner_actor_id=owner,
@@ -43,7 +55,14 @@ async def enqueue(repo, snapshot: BoundedTurn, metadata: dict):
     return task["task_id"]
 
 
-async def approved_quote(engine, owner, task, caller, snap: BoundedTurn, role):
+async def approved_quote(
+    engine: InstructionRequests,
+    owner: str,
+    task: dict[str, Any],
+    caller: str,
+    snap: BoundedTurn,
+    role: Role,
+) -> dict[str, Any]:
     session = await engine.controlled_session(owner, task)
     if (
         caller != snap.origin
@@ -64,7 +83,9 @@ async def approved_quote(engine, owner, task, caller, snap: BoundedTurn, role):
     return {**quote, "caller": caller, "snapshot_digest": task["pack_digest"]}
 
 
-async def executor_quote(svc, owner, *, pin=None):
+async def executor_quote(
+    svc: Capabilities, owner: str, *, pin: dict[str, Any] | None = None
+) -> tuple[dict[str, Any], dict[str, Any], str]:
     sandbox = await svc.repo.current_sandbox(owner, for_update=True)
     if not sandbox or not svc.instruction_service:
         raise CapabilityError("No approved execution account")
@@ -80,7 +101,15 @@ async def executor_quote(svc, owner, *, pin=None):
     return route, sandbox, account["connection_name"] or route["provider"]
 
 
-def release_basis(origin, owner, target, request, material, route, sandbox):
+def release_basis(
+    origin: str,
+    owner: str,
+    target: str | UUID,
+    request: AssistanceRequest | SuggestionRequest,
+    material: dict[str, str] | dict[int, str],
+    route: dict[str, Any],
+    sandbox: dict[str, Any],
+) -> str:
     definition = runtime.select()
     return digest(
         [
@@ -100,24 +129,38 @@ def release_basis(origin, owner, target, request, material, route, sandbox):
     )
 
 
-async def release_offer(svc, owner, origin, target, request, material, offer_type):
+async def release_offer[Offer: PersonalOffer](
+    svc: Capabilities,
+    owner: str,
+    origin: str,
+    target: str | UUID,
+    request: AssistanceRequest | SuggestionRequest,
+    material: dict[str, str] | dict[int, str],
+    offer_type: type[Offer],
+) -> tuple[Offer, dict[str, Any], dict[str, Any]]:
     route, sandbox, name = await executor_quote(svc, owner)
     basis = release_basis(origin, owner, target, request, material, route, sandbox)
-    offer = offer_type(
-        basis=basis,
-        material=material,
-        role="executor",
-        version=EXECUTOR.version,
-        connection=name,
-        destination=route["base_url"] + "/responses",
-        price_as_of=route["as_of"],
-        payer="personal_external",
-        **{k: route[k] for k in ("provider", "model", "currency", "maximum")},
+    offer = offer_type.model_validate(
+        dict(
+            basis=basis,
+            material=material,
+            role="executor",
+            version=EXECUTOR.version,
+            connection=name,
+            destination=route["base_url"] + "/responses",
+            price_as_of=route["as_of"],
+            payer="personal_external",
+            **{k: route[k] for k in ("provider", "model", "currency", "maximum")},
+        )
     )
     return offer, route, sandbox
 
 
-async def measured_turn(repo, task, snap):
+async def measured_turn(
+    repo: WorkbenchStore,
+    task: dict[str, Any],
+    snap: ProgramTurn | SuggestionTurn | WordingTurn,
+) -> tuple[dict[str, Any], dict[str, Any]]:
     """Preserve pending charges even if the original task reached a terminal state."""
     attempts = await repo.list_attempts(str(task["id"]))
     if len(attempts) > 1:

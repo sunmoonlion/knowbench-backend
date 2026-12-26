@@ -1,8 +1,12 @@
 """KnowService requests one bounded interactor turn using the customer's approval."""
 
+from __future__ import annotations
+
 from decimal import Decimal
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
+from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench.bounded_turns import approved_quote, enqueue
 from app.application.workbench.collaboration_runtime import runtime
 from app.application.workbench.instruction_models import InstructionModels
@@ -14,8 +18,14 @@ from app.domain.workbench.errors import IdempotencyConflict, NotFound
 from app.domain.workbench.service_answer import ServiceAnswer
 from app.domain.workbench.states import TASK_TERMINAL, TaskState
 
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
+    from app.application.workbench.instruction_requests import InstructionRequests
 
-async def review(svc, owner, question_hash):
+
+async def review(
+    svc: Capabilities, owner: str, question_hash: str
+) -> tuple[Price, dict[str, Any], dict[str, Any]]:
     factory = svc.instruction_service
     sandbox = await svc.repo.current_sandbox(owner, for_update=True)
     if not factory or not sandbox:
@@ -71,14 +81,18 @@ async def review(svc, owner, question_hash):
     return price, quote, sandbox
 
 
-async def approved_job(engine, owner, task, caller):
+async def approved_job(
+    engine: InstructionRequests, owner: str, task: dict[str, Any], caller: str
+) -> tuple[dict[str, Any], dict[str, Any]]:
     snap = ServiceAnswer.load(task)
     return await approved_quote(
         engine, owner, task, caller, snap, INTERACTOR
     ), snap.job()
 
 
-async def original(repo, owner, message):
+async def original(
+    repo: WorkbenchStore, owner: str, message: UUID
+) -> dict[str, Any] | None:
     return await repo.find_task_by_idempotency(
         tenant="default",
         owner_actor_id=owner,
@@ -87,7 +101,7 @@ async def original(repo, owner, message):
     )
 
 
-async def accept(svc, owner, body: Accept):
+async def accept(svc: Capabilities, owner: str, body: Accept) -> Answer:
     repo = svc.repo
     async with repo.transaction():
         # Serialize on the owner's sandbox, including simultaneous submissions.
@@ -114,7 +128,9 @@ async def accept(svc, owner, body: Accept):
         return await receipt(repo, owner, message, body.operation)
 
 
-async def receipt(repo, owner, message, operation):
+async def receipt(
+    repo: WorkbenchStore, owner: str, message: UUID, operation: UUID
+) -> Answer:
     task = await original(repo, owner, message)
     if not task:
         raise NotFound("No matching service answer")

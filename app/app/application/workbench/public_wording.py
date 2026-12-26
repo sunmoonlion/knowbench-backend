@@ -1,11 +1,16 @@
 """Public catalog maintenance under one approved platform allowance."""
 
+from __future__ import annotations
+
 import asyncio
 import logging
+from collections.abc import Callable
 from datetime import UTC, datetime
 from decimal import Decimal
+from typing import TYPE_CHECKING
 from uuid import NAMESPACE_URL, uuid5
 
+from app.application.ports.workbench import WorkbenchStore, WorkbenchStores
 from app.application.workbench.bounded_turns import enqueue
 from app.application.workbench.operation_labels import reference
 from app.application.workbench.public_operations import complete_public
@@ -14,8 +19,11 @@ from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.errors import WorkbenchError
 from app.domain.workbench.wording_turn import Approval, Target, WordingTurn, identity
 
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
 
-async def schedule(svc):
+
+async def schedule(svc: Capabilities) -> bool:
     """Discoveries are the durable input. A browser read or a personal refresh cannot enqueue."""
     repo = svc.repo
     async with repo.transaction(independent=True):
@@ -98,7 +106,11 @@ async def schedule(svc):
     return False
 
 
-async def maintain(stores, build, stopping):
+async def maintain(
+    stores: WorkbenchStores,
+    build: Callable[[WorkbenchStore], Capabilities],
+    stopping: asyncio.Event,
+) -> None:
     log = logging.getLogger(__name__)
     while not stopping.is_set():
         queued = False

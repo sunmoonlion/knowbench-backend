@@ -1,10 +1,15 @@
 """The draft owns its content. A metered suggestion cannot edit or register it."""
 
+from __future__ import annotations
+
 import asyncio
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from pydantic import ValidationError
 
+from app.application.ports.program_assistance import ProposalDecision, SavedExplanation
+from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench import program_drafts
 from app.application.workbench.bounded_turns import (
     approved_quote,
@@ -30,12 +35,17 @@ from app.domain.workbench.program_assistance import (
 from app.domain.workbench.program_drafts import (
     DraftEdit,
     IncompleteProgram,
+    ProgramDraft,
     ProgramFields,
 )
 from app.domain.workbench.program_inspection import InspectionRequest, inspect_candidate
 
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
+    from app.application.workbench.instruction_requests import InstructionRequests
 
-def matches(row, request):
+
+def matches(row: ProgramDraft, request: AssistanceRequest | SavedExplanation) -> bool:
     return (
         row.fields is not None
         and row.revision == request.revision
@@ -44,8 +54,10 @@ def matches(row, request):
     )
 
 
-async def _released(repo, owner, row, request: AssistanceRequest):
-    if not matches(row, request):
+async def _released(
+    repo: WorkbenchStore, owner: str, row: ProgramDraft, request: AssistanceRequest
+) -> dict[str, str]:
+    if row.fields is None or not matches(row, request):
         raise StaleStateVersion("Review the current draft before sending")
     if row.origin:
         await repo.check_draft_origin(owner, row.origin, row.reviewed)
@@ -65,7 +77,13 @@ async def _released(repo, owner, row, request: AssistanceRequest):
     return material
 
 
-async def receipt_for(repo, owner, row, task, decision=None):
+async def receipt_for(
+    repo: WorkbenchStore,
+    owner: str,
+    row: ProgramDraft,
+    task: dict[str, Any],
+    decision: ProposalDecision | None = None,
+) -> AssistanceReceipt:
     snap = ProgramTurn.load(task)
     if snap.draft_id != row.draft_id or str(snap.owner) != owner:
         raise CapabilityError("Invalid program request scope")
@@ -100,13 +118,23 @@ async def receipt_for(repo, owner, row, task, decision=None):
     )
 
 
-async def history(repo, owner, draft, operation=None, before=None, *, workdraft=None):
+async def history(
+    repo: WorkbenchStore,
+    owner: str,
+    draft: UUID,
+    operation: UUID | None = None,
+    before: UUID | None = None,
+    *,
+    workdraft: UUID | None = None,
+) -> AssistanceReceipt | None:
     row = await program_drafts.read(repo, owner, draft, workdraft=workdraft)
     task = await repo.program_request(owner, draft, operation=operation, before=before)
     return await receipt_for(repo, owner, row, task) if task else None
 
 
-async def price(svc, owner, row, request):
+async def price(
+    svc: Capabilities, owner: str, row: ProgramDraft, request: AssistanceRequest
+) -> tuple[AssistanceQuote, dict[str, Any], dict[str, Any]]:
     draft = row.draft_id
     repo = svc.repo
     material = await _released(repo, owner, row, request)
@@ -115,7 +143,15 @@ async def price(svc, owner, row, request):
     )
 
 
-async def start(repo, owner, draft, body, offer, route, sandbox):
+async def start(
+    repo: WorkbenchStore,
+    owner: str,
+    draft: UUID,
+    body: AssistanceApproval,
+    offer: AssistanceQuote,
+    route: dict[str, Any],
+    sandbox: dict[str, Any],
+) -> str:
     if body.basis != offer.basis:
         raise StaleStateVersion("Review the exact release and price again")
     snapshot = ProgramTurn(
@@ -132,7 +168,14 @@ async def start(repo, owner, draft, body, offer, route, sandbox):
     )
 
 
-async def review(svc, owner, draft, body: AssistanceRequest, *, workdraft=None):
+async def review(
+    svc: Capabilities,
+    owner: str,
+    draft: UUID,
+    body: AssistanceRequest,
+    *,
+    workdraft: UUID | None = None,
+) -> AssistanceQuote | AssistanceReceipt:
     repo = svc.repo
     request = body.request() if isinstance(body, AssistanceApproval) else body
     async with repo.transaction(independent=True):
@@ -173,7 +216,9 @@ async def review(svc, owner, draft, body: AssistanceRequest, *, workdraft=None):
         return await receipt_for(repo, owner, row, task)
 
 
-async def approved_job(engine, owner, task, caller):
+async def approved_job(
+    engine: InstructionRequests, owner: str, task: dict[str, Any], caller: str
+) -> tuple[dict[str, Any], dict[str, Any]]:
     snap = ProgramTurn.load(task)
     repo = engine.repo
     await repo.lock_draft(owner, snap.draft_id)
@@ -210,7 +255,9 @@ async def approved_job(engine, owner, task, caller):
     return route, snap.job(material)
 
 
-def _adopt(fields, request, proposal):
+def _adopt(
+    fields: ProgramFields, request: AssistanceRequest, proposal: Code | Explanation
+) -> ProgramFields:
     values = fields.model_dump()
     if isinstance(proposal, Explanation):
         if fields.purpose.strip() or "purpose" in fields.manual:
@@ -227,12 +274,20 @@ def _adopt(fields, request, proposal):
 
 
 async def choose(
-    repo, owner, draft, operation, body: AssistanceChoice, *, workdraft=None
-):
+    repo: WorkbenchStore,
+    owner: str,
+    draft: UUID,
+    operation: UUID,
+    body: AssistanceChoice,
+    *,
+    workdraft: UUID | None = None,
+) -> AssistanceReceipt:
     async with repo.transaction(independent=True):
         await repo.lock_draft(owner, draft)
         row = await program_drafts.read(repo, owner, draft, workdraft=workdraft)
         task = await repo.program_request(owner, draft, operation=operation)
+        if task is None:
+            raise StaleStateVersion("Check the original program request")
         decision = await repo.program_decision(owner, draft, task["id"])
         proof = digest(body.model_dump(mode="json"))
         if decision:
@@ -247,7 +302,7 @@ async def choose(
         revision = None
         if body.action == "adopt":
             snap = ProgramTurn.load(task)
-            if not receipt.current:
+            if not row.fields or not receipt.current:
                 raise StaleStateVersion("This suggestion belongs to an earlier draft")
             if row.origin:
                 await repo.check_draft_origin(owner, row.origin, row.reviewed)

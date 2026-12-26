@@ -1,7 +1,12 @@
 """Only selected lines enter the model. A receipt never changes installed dependencies."""
 
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any, overload
 from uuid import UUID
 
+from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench.bounded_turns import (
     approved_quote,
     enqueue,
@@ -13,6 +18,7 @@ from app.domain.workbench.ai_roles import EXECUTOR
 from app.domain.workbench.bounded_turn import SKILL_SUGGESTIONS
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
+from app.domain.workbench.skill_installation import SkillConfirmation
 from app.domain.workbench.skill_suggestions import (
     CitedSuggestion,
     ProgramChoice,
@@ -24,15 +30,21 @@ from app.domain.workbench.skill_suggestions import (
     SuggestionTurn,
 )
 
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
+    from app.application.workbench.instruction_requests import InstructionRequests
 
-def _source(row):
+
+def _source(row: Mapping[str, Any]) -> str:
     # Expired previews can be collected and the same UUID submitted again.
     return digest(
         [str(row["preview_id"]), row["source_digest"], row["expires_at"].isoformat()]
     )
 
 
-def _release(row, request):
+def _release(
+    row: Mapping[str, Any] | None, request: SuggestionRequest
+) -> dict[int, str]:
     if not row or row["expired"] or not row["preview"]:
         raise StaleStateVersion("Review an active Skill preview")
     data = row["preview"]
@@ -47,7 +59,13 @@ def _release(row, request):
     return request.excerpt(item["instructions"])
 
 
-async def _receipt(repo, owner, preview_id, task, row):
+async def _receipt(
+    repo: WorkbenchStore,
+    owner: str,
+    preview_id: UUID,
+    task: dict[str, Any],
+    row: Mapping[str, Any] | None,
+) -> SuggestionReceipt:
     snap = SuggestionTurn.load(task)
     if str(snap.owner) != owner or snap.preview_id != preview_id:
         raise NotFound("Skill request not found")
@@ -83,7 +101,13 @@ async def _receipt(repo, owner, preview_id, task, row):
     )
 
 
-async def history(repo, owner, preview_id, operation=None, before=None):
+async def history(
+    repo: WorkbenchStore,
+    owner: str,
+    preview_id: UUID | None,
+    operation: UUID | None = None,
+    before: UUID | None = None,
+) -> SuggestionReceipt | None:
     if operation and before:
         raise CapabilityError("Choose a receipt or an earlier request")
     task = await repo.skill_suggestion(
@@ -100,7 +124,21 @@ async def history(repo, owner, preview_id, operation=None, before=None):
     )
 
 
-async def review(svc, owner, preview_id, body: SuggestionRequest):
+@overload
+async def review(
+    svc: Capabilities, owner: str, preview_id: UUID, body: SuggestionApproval
+) -> SuggestionReceipt: ...
+
+
+@overload
+async def review(
+    svc: Capabilities, owner: str, preview_id: UUID, body: SuggestionRequest
+) -> SuggestionReceipt | SuggestionOffer: ...
+
+
+async def review(
+    svc: Capabilities, owner: str, preview_id: UUID, body: SuggestionRequest
+) -> SuggestionReceipt | SuggestionOffer:
     repo = svc.repo
     approved = isinstance(body, SuggestionApproval)
     async with repo.transaction(independent=True):
@@ -146,7 +184,9 @@ async def review(svc, owner, preview_id, body: SuggestionRequest):
         return await _receipt(repo, owner, preview_id, task, row)
 
 
-async def approved_job(engine, owner, task, caller):
+async def approved_job(
+    engine: InstructionRequests, owner: str, task: dict[str, Any], caller: str
+) -> tuple[dict[str, Any], dict[str, Any]]:
     snap = SuggestionTurn.load(task)
     repo = engine.repo
     row = await repo.skill_import(owner, snap.preview_id, lock=True)
@@ -174,7 +214,13 @@ async def approved_job(engine, owner, task, caller):
     return route, snap.job(material)
 
 
-async def attach_evidence(repo, owner, preview_id, body, fields):
+async def attach_evidence(
+    repo: WorkbenchStore,
+    owner: str,
+    preview_id: UUID,
+    body: SkillConfirmation,
+    fields: dict[str, Any],
+) -> None:
     """Resolve adoption under the install lock, with no model call or account binding."""
     receipts = {}
     for choice in body.adoptions:

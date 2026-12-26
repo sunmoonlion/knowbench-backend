@@ -1,5 +1,9 @@
 """Read-only program admission history. No task lookup may start or settle a run."""
 
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any, TypedDict
 from uuid import UUID
 
 from app.domain.workbench.capabilities import CapabilityError, digest
@@ -14,8 +18,18 @@ from app.domain.workbench.formal_method_execution_generated import (
     ProgramTrialRecord,
 )
 
+if TYPE_CHECKING:
+    from app.application.workbench.formal_methods import FormalMethods
 
-def _record(row, scope):
+
+class _Scope(TypedDict):
+    owner_subject: str
+    request_id: UUID
+    method_id: UUID
+    workdraft_id: UUID
+
+
+def _record(row: Mapping[str, Any], scope: _Scope) -> ProgramTrialRecord:
     request = FormalMethodValidationRequest.model_validate(row["request"])
     outcome = FormalMethodValidationResult.model_validate(row["result"])
     source = request.draft.source
@@ -51,7 +65,14 @@ def _record(row, scope):
     )
 
 
-async def program_checks(service, subject, request_id, method_id, workdraft_id, after):
+async def program_checks(
+    service: FormalMethods,
+    subject: str,
+    request_id: UUID,
+    method_id: UUID,
+    workdraft_id: UUID,
+    after: UUID | None,
+) -> dict[str, Any]:
     async with service.repo.transaction():
         actor = await service._owner(subject)
         rows = await service.repo.program_checks(
@@ -59,7 +80,7 @@ async def program_checks(service, subject, request_id, method_id, workdraft_id, 
         )
     if after and not rows:
         raise NotFound("Program check page not found")
-    scope = dict(
+    scope = _Scope(
         owner_subject=subject,
         request_id=request_id,
         method_id=method_id,

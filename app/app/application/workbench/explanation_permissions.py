@@ -1,5 +1,12 @@
 """A reopen can consume a reviewed permission once. A lookup never consumes it."""
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+from uuid import UUID
+
+from app.application.ports.program_assistance import SavedExplanation
+from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench import program_assistance as assistance
 from app.application.workbench import program_drafts
 from app.domain.workbench.bounded_turn import PROGRAM_ASSISTANCE
@@ -8,13 +15,20 @@ from app.domain.workbench.explanation_permissions import (
     Allow,
     Check,
     Complete,
+    ExplanationApproval,
     ExplanationPermission,
     PermissionCommand,
     Withdraw,
 )
+from app.domain.workbench.program_drafts import ProgramDraft
+
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
 
 
-async def _view(repo, owner, row, saved):
+async def _view(
+    repo: WorkbenchStore, owner: str, row: ProgramDraft, saved: SavedExplanation | None
+) -> ExplanationPermission:
     if not saved or saved.draft_id != row.draft_id:
         raise NotFound("Explanation permission not found")
     receipt = None
@@ -22,7 +36,7 @@ async def _view(repo, owner, row, saved):
         task = await repo.program_request(
             owner, row.draft_id, operation=saved.operation_id
         )
-        if task["id"] != saved.task_id:
+        if not task or task["id"] != saved.task_id:
             raise IdempotencyConflict("Check the original explanation request")
         receipt = await assistance.receipt_for(repo, owner, row, task)
     if saved.withdrawn_at:
@@ -37,7 +51,7 @@ async def _view(repo, owner, row, saved):
         status = "allowed"
     return ExplanationPermission.model_validate(
         {
-            k: saved[k]
+            k: getattr(saved, k)
             for k in (
                 "draft_id",
                 "operation_id",
@@ -53,7 +67,9 @@ async def _view(repo, owner, row, saved):
     )
 
 
-async def _grant(svc, owner, row, approval):
+async def _grant(
+    svc: Capabilities, owner: str, row: ProgramDraft, approval: ExplanationApproval
+) -> None:
     repo = svc.repo
     draft = row.draft_id
     other = await repo.explanation_permission(owner, draft=draft, revision=row.revision)
@@ -72,7 +88,14 @@ async def _grant(svc, owner, row, approval):
     await repo.permit_explanation(owner, draft, approval, offer)
 
 
-async def manage(svc, owner, draft, command: PermissionCommand, *, workdraft=None):
+async def manage(
+    svc: Capabilities,
+    owner: str,
+    draft: UUID,
+    command: PermissionCommand,
+    *,
+    workdraft: UUID | None = None,
+) -> ExplanationPermission | None:
     repo = svc.repo
     op = (
         command.approval.operation_id

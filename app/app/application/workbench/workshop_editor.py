@@ -1,7 +1,12 @@
 """Resolve the tool scope, then use the same editor operations as the center."""
 
-import asyncio
+from __future__ import annotations
 
+import asyncio
+from typing import TYPE_CHECKING
+from uuid import UUID
+
+from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench import (
     explanation_permissions,
     program_assistance,
@@ -12,12 +17,21 @@ from app.application.workbench import (
 from app.domain.workbench import workshop_editor as commands
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import IdempotencyConflict, NotFound
-from app.domain.workbench.program_drafts import DraftDecision
+from app.domain.workbench.program_drafts import DraftDecision, ProgramDraft
 from app.domain.workbench.program_inspection import inspect_candidate
 from app.domain.workbench.script_pricing import ScriptOperation
 
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
 
-async def _adoption_status(repo, owner, workdraft, draft, cmd: commands.CheckAdoption):
+
+async def _adoption_status(
+    repo: WorkbenchStore,
+    owner: str,
+    workdraft: UUID,
+    draft: UUID,
+    cmd: commands.CheckAdoption,
+) -> ProgramDraft | None:
     row = await program_drafts.read(repo, owner, draft, workdraft=workdraft)
     if not row.operation_id:
         return None
@@ -35,7 +49,13 @@ async def _adoption_status(repo, owner, workdraft, draft, cmd: commands.CheckAdo
     return row
 
 
-async def edit(svc, owner, workdraft, draft, cmd: commands.EditorCommand):
+async def edit(
+    svc: Capabilities,
+    owner: str,
+    workdraft: UUID,
+    draft: UUID,
+    cmd: commands.EditorCommand,
+) -> commands.EditorResult:
     repo = svc.repo
     if isinstance(cmd, commands.Open):
         return await repo.program_draft(owner, draft, workdraft=workdraft)

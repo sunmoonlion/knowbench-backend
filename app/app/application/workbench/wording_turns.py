@@ -1,8 +1,12 @@
 """Offer, accept and verify one MCP explanation. A read cannot dispatch inference."""
 
+from __future__ import annotations
+
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
+from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench.bounded_turns import (
     approved_quote,
     enqueue,
@@ -16,9 +20,11 @@ from app.domain.workbench.ai_roles import EXECUTOR
 from app.domain.workbench.bounded_turn import MCP_WORDING
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
+from app.domain.workbench.mcp_services import McpService
 from app.domain.workbench.operation_labels import Correction
 from app.domain.workbench.wording_turn import (
     Approval,
+    MaintenanceGrant,
     Offer,
     Target,
     WordingReceipt,
@@ -27,19 +33,30 @@ from app.domain.workbench.wording_turn import (
     identity,
 )
 
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
+    from app.application.workbench.instruction_requests import InstructionRequests
 
-def description(tool):
+
+def description(tool: dict[str, Any]) -> str:
     content = tool.get("description", "")
     if not content.strip() or len(content) > 4000:
         raise CapabilityError("A concise, original description is required")
     return content
 
 
-def fingerprint(grant):
+def fingerprint(grant: MaintenanceGrant | None) -> str | None:
     return digest(grant.model_dump(mode="json")) if grant else None
 
 
-def approval_basis(owner, sandbox, scope, spec, route, grant_basis):
+def approval_basis(
+    owner: str,
+    sandbox: dict[str, Any],
+    scope: str,
+    spec: McpService,
+    route: dict[str, Any],
+    grant_basis: str | None,
+) -> str:
     """Rebuild exactly what was approved, including the provisioned sandbox revision."""
     definition = runtime.select()
     return digest(
@@ -59,7 +76,13 @@ def approval_basis(owner, sandbox, scope, spec, route, grant_basis):
     )
 
 
-async def quote(svc, owner, scope, spec, grant=None):
+async def quote(
+    svc: Capabilities,
+    owner: str,
+    scope: str,
+    spec: McpService,
+    grant: MaintenanceGrant | None = None,
+) -> tuple[dict[str, Any], str, dict[str, Any], str]:
     pin = None
     if grant:
         pin = {
@@ -79,7 +102,7 @@ async def quote(svc, owner, scope, spec, grant=None):
     return route, basis, sandbox, name
 
 
-async def result(repo, task):
+async def result(repo: WorkbenchStore, task: dict[str, Any]) -> WordingReceipt:
     snap = WordingTurn.load(task)
     record, refs = await measured_turn(repo, task, snap)
     if record["state"] == "ready":
@@ -89,7 +112,9 @@ async def result(repo, task):
     return WordingReceipt.model_validate(record)
 
 
-async def personal(svc, owner, account, target: Target):
+async def personal(
+    svc: Capabilities, owner: str, account: UUID, target: Target
+) -> Offer | WordingReceipt:
     """Review one live definition or fetch its receipt. Only an explicit approval can create a turn."""
     repo = svc.repo
     async with repo.transaction(independent=True):
@@ -157,7 +182,9 @@ async def personal(svc, owner, account, target: Target):
         )
 
 
-async def current(repo, snap):
+async def current(
+    repo: WorkbenchStore, snap: WordingTurn
+) -> tuple[McpService, dict[str, Any] | None, str]:
     owner = str(snap.owner)
     request = snap.request
     if snap.account:
@@ -221,14 +248,18 @@ async def current(repo, snap):
     return spec, asset, description(tool)
 
 
-async def approved_job(engine, owner, task, caller):
+async def approved_job(
+    engine: InstructionRequests, owner: str, task: dict[str, Any], caller: str
+) -> tuple[dict[str, Any], dict[str, Any]]:
     snap = WordingTurn.load(task)
     _, _, content = await current(engine.repo, snap)
     route = await approved_quote(engine, owner, task, caller, snap, EXECUTOR)
     return route, snap.job(content)
 
 
-async def apply_result(repo, task, output):
+async def apply_result(
+    repo: WorkbenchStore, task: dict[str, Any], output: dict[str, Any]
+) -> dict[str, bool]:
     """Store only an outcome in the task. Late or rejected text never becomes searchable."""
     snap = WordingTurn.load(task)
     wording = snap.validate_output(output)

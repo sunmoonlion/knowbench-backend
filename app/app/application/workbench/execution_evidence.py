@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import (
@@ -405,7 +405,13 @@ async def _review_families(
     )
 
 
-async def read_operation(repo, owner, task, attempt, result):
+async def read_operation(
+    repo: WorkbenchStore,
+    owner: str,
+    task: dict[str, Any],
+    attempt: dict[str, Any],
+    result: ExecutionEvidence,
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
     entries = await repo.ledger_list(str(task["id"]))
     call = None
     if (attempt.get("refs") or {}).get("capability_call_id"):
@@ -425,7 +431,7 @@ async def read_operation(repo, owner, task, attempt, result):
 
 async def _attempt(
     repo: WorkbenchStore, owner: str, source: dict, result: ExecutionEvidence
-):
+) -> None:
     task_id, attempt_id = str(source["task_id"]), str(source["attempt_id"])
     task = await repo.get_task(task_id, owner_actor_id=owner)
     attempt = await repo.get_attempt(attempt_id)

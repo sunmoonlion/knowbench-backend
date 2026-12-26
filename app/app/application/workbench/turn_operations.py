@@ -1,11 +1,16 @@
 """Owner-visible account evidence for one acknowledged conversation turn."""
 
+from __future__ import annotations
+
 from datetime import UTC, datetime
+from typing import Any, Literal
 
+from app.application.ports.workbench import WorkbenchStore
 from app.domain.workbench.capabilities import tool_key
+from app.domain.workbench.skill_dependencies import SkillOperations
 
 
-def _current(runtime, revision):
+def _current(runtime: dict[str, Any], revision: int) -> bool:
     if runtime.get("selection_revision") != revision or not runtime.get("gateway_hash"):
         return False
     try:
@@ -14,7 +19,14 @@ def _current(runtime, revision):
         return False
 
 
-def _state(runtime, observed, key, spec, reviewed, current):
+def _state(
+    runtime: dict[str, Any],
+    observed: list[str] | None,
+    key: str,
+    spec: dict[str, Any],
+    reviewed: SkillOperations,
+    current: bool,
+) -> Literal["available", "closed", "blocked", "missing", "unverified"]:
     if observed is None:
         return "unverified"
     if key not in observed:
@@ -39,7 +51,13 @@ def _state(runtime, observed, key, spec, reviewed, current):
     return "available"
 
 
-async def turn_operations(repo, owner, session, selection, reviewed):
+async def turn_operations(
+    repo: WorkbenchStore,
+    owner: str,
+    session: dict[str, Any],
+    selection: dict[str, Any],
+    reviewed: SkillOperations,
+) -> dict[str, Any] | None:
     """Inventory is recorded at start. Never transfer names to another account or turn."""
     runtime = selection["runtime"]
     turn = runtime.get("turn_id")
@@ -55,8 +73,8 @@ async def turn_operations(repo, owner, session, selection, reviewed):
         return None
     thread = session.get("thread_id")
     mounted = runtime.get("mounted") or {}
-    verified = thread and mounted.get("thread_id") == thread
-    observed = mounted.get("names") if verified else None
+    verified_thread = thread if thread and mounted.get("thread_id") == thread else None
+    observed = mounted.get("names") if verified_thread else None
     if not isinstance(observed, list) or not all(isinstance(n, str) for n in observed):
         observed = None
     result = {"turn_id": turn, "operations": []}
@@ -73,9 +91,9 @@ async def turn_operations(repo, owner, session, selection, reviewed):
         name = spec["tool"]["name"]
         if key != tool_key(connection, name):
             continue
-        if records is None and verified and runtime.get("token_hash"):
+        if records is None and verified_thread and runtime.get("token_hash"):
             entries = await repo.turn_operation_records(
-                owner, str(session["id"]), thread, turn, runtime["token_hash"]
+                owner, str(session["id"]), verified_thread, turn, runtime["token_hash"]
             )
             records = {
                 (str(r["connection_id"]), r["revision"], r["name"]): r for r in entries
