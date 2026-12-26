@@ -265,8 +265,13 @@ async def test_multi_warehouse_trial_reads_four_separate_originals(
             "arguments.json",
             *(name for name, _ in BATCH),
         }
-        assert len(result["originals"]) == 4 and all(
-            i["program_received_at"] and i["cleared_at"] for i in result["originals"]
+        originals = result["originals"]
+        assert len(originals) == 4
+        # One result attests and clears all four originals in a single update.
+        received = originals[0]["program_received_at"]
+        assert received and all(
+            item["program_received_at"] == item["cleared_at"] == received
+            for item in originals
         )
         assert result["amount"] and result["seconds"]
         local = [i["target"] for i in result["originals"] if "device_id" in i["target"]]

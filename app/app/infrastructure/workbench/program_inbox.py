@@ -132,14 +132,14 @@ class ProgramInbox:
         return [OriginalReceipt.model_validate(dict(row)) for row in rows]
 
     async def release_trial_originals(self, owner, task_id, verified):
-        # A late confirmation can fill a gap, never rewrite cleanup or another receipt.
+        # Stamp the whole batch once. A later confirmation preserves the original cleanup.
         await self.session.execute(
             text("""
             UPDATE workbench_program_inbox SET
                status=CASE WHEN status='staged' THEN 'discarded' ELSE status END,
-               cleared_at=coalesce(cleared_at,clock_timestamp()),sealed=NULL,
+               cleared_at=coalesce(cleared_at,statement_timestamp()),sealed=NULL,
                program_received_at=CASE WHEN call_id=ANY(CAST(:received AS uuid[]))
-                                        THEN coalesce(program_received_at,clock_timestamp())
+                                        THEN coalesce(program_received_at,statement_timestamp())
                                         ELSE program_received_at END
              WHERE owner_actor_id=:o AND trial_task_id=:task
                AND (status='staged' OR (cleared_at IS NOT NULL AND program_received_at IS NULL

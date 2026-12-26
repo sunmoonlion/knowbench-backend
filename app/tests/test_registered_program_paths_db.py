@@ -325,6 +325,9 @@ async def late_receipt(db, req, conductor, factory, executor, cid, failure):
         )
         assert bool(row.program_received_at) == confirmed
         assert bool(view["program_received_at"]) == confirmed
+        if confirmed:
+            assert row.cleared_at and row.program_received_at
+            assert row.program_received_at > row.cleared_at
     assert (await status(db, req, factory)) == after
     assert charges["pending"] is True
     from test_script_holds_db import Receiver, enable_trial_author
