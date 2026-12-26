@@ -11,11 +11,12 @@ from app.application.workbench.tool_registry import registered_call
 from app.domain.workbench.call_approval import action_digest
 from app.domain.workbench.capabilities import ActionDecision, CapabilityError, tool_key
 from app.domain.workbench.errors import Forbidden, InteractionRejected
+from app.domain.workbench.models import InteractionPrompt
 from app.domain.workbench.native_approval import approval_options, business_subject
 from app.domain.workbench.script_pricing import script_preview_matches
 from app.domain.workbench.skill_execution import public_call
 from app.domain.workbench.tokens import token_hash
-from app.domain.workbench.tool_operations import OperationCatalog
+from app.domain.workbench.tool_operations import OperationCatalog, reviewed_zero_cost
 
 if TYPE_CHECKING:
     from app.application.workbench.capabilities import Capabilities
@@ -214,3 +215,77 @@ async def business_response(
         **({"remember_read": True} if body.remember_read else {}),
         "answer_id": str(body.answer_id or iid),
     }
+
+
+def action_prompt(call_id: str, intent: dict[str, Any]) -> InteractionPrompt:
+    operation = intent.get("operation", {})
+    return InteractionPrompt(
+        title="确认运行技能脚本"
+        if intent.get("execution_kind") == "skill_script"
+        else "确认外部工具操作",
+        question="请核对技能、脚本和输入。本次在隔离云端容器执行，不读取本地项目、不连接网络。"
+        if intent.get("execution_kind") == "skill_script"
+        else "请核对账号、操作和完整参数。连接成功并不表示批准本次操作。",
+        options=[
+            {"value": "accept", "label": "仅允许这次"},
+            *(
+                [
+                    {
+                        "value": "accept_read_scope",
+                        "label": "在所示范围和期限内允许重复读取",
+                    }
+                ]
+                if intent.get("read_offer_key")
+                else []
+            ),
+            {"value": "decline", "label": "拒绝"},
+        ],
+        subject={
+            "approval_kind": "business",
+            "threadId": intent["invocation"]["thread_id"],
+            "turnId": intent["invocation"]["turn_id"],
+            "capability_call_id": call_id,
+            "purpose": intent["purpose"],
+            **(
+                {"read_until": intent["read_offer_until"]}
+                if intent.get("read_offer_key")
+                else {}
+            ),
+            **(
+                {"attachments": operation["attachments"]}
+                if "attachments" in operation
+                else {}
+            ),
+            **(
+                {
+                    "data_transfer": operation["data_transfer"],
+                    "verified_zero_cost": reviewed_zero_cost(
+                        operation.get("formal_execution_cost")
+                    ),
+                }
+                if "data_transfer" in operation
+                else {}
+            ),
+            "connection": intent["connection_name"],
+            "connection_revision": intent["revision"],
+            "account": intent["account_label"],
+            "tool": intent["tool"]["name"],
+            "arguments": intent["arguments"],
+            **(
+                {
+                    "operation": {
+                        key: operation[key]
+                        for key in (
+                            "capability_ref",
+                            "version",
+                            "operation",
+                            "effect",
+                            "resources",
+                        )
+                    }
+                }
+                if operation
+                else {}
+            ),
+        },
+    )

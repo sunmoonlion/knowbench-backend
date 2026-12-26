@@ -435,12 +435,13 @@ async def test_stop_during_status_lookup_preserves_completion_and_does_not_submi
         assert sum(row["type"] == "capability/action_completed" for row in events) == 1
 
 
-async def test_input_ack_lost_check_only_the_original_job(db):
+@pytest.mark.parametrize("fault", [TimeoutError, RuntimeError])
+async def test_input_ack_lost_check_only_the_original_job(db, fault):
     sid, executor, _, key, token = await setup(db)
 
     async def lost(owner, run, body):
         executor.started.append((owner, run, body))
-        raise TimeoutError
+        raise fault("private failure after delivery")
 
     executor.start = lost
     async with db() as session:

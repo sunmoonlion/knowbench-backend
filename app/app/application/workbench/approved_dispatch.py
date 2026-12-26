@@ -6,7 +6,8 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
-from app.application.workbench import script_preparation
+from app.application.ports.workbench import WorkbenchStore
+from app.application.workbench import dispatch_authority, script_preparation
 from app.domain.workbench.capabilities import (
     CapabilityError,
     external_account,
@@ -27,7 +28,9 @@ class DeferredBeforeSend(Exception):
     """Only the live adapter can prove its first business send has not begun."""
 
 
-async def defer_unsent(svc, owner, call, intent):
+async def defer_unsent(
+    svc: Capabilities, owner: str, call: dict[str, Any], intent: dict[str, Any]
+) -> dict[str, Any]:
     repo = svc.repo
     async with repo.transaction(independent=True):
         await svc._locked_call_session(owner, call)
@@ -47,12 +50,12 @@ async def defer_unsent(svc, owner, call, intent):
         return public_call(await repo.capability_call(owner, call["id"]))
 
 
-def envelope(call):
+def envelope(call: dict[str, Any]) -> bool:
     intent = call["detail"]
     host = intent.get("formal_host") or {}
     return (
         not call.get("interaction_id")
-        and intent.get("business_approval_ref")
+        and bool(intent.get("business_approval_ref"))
         and intent.get("execution_kind")
         in ("formal_function", "formal_mcp", "formal_script", "formal_a2a")
         and host.get("task_id") == str(call.get("task_id"))
@@ -60,7 +63,13 @@ def envelope(call):
     )
 
 
-async def check_control(repo, owner, call, *, revision=None):
+async def check_control(
+    repo: WorkbenchStore,
+    owner: str,
+    call: dict[str, Any],
+    *,
+    revision: int | None = None,
+) -> None:
     if not call.get("task_id"):
         return
     from app.application.workbench.collaboration_runtime import assignment_for
@@ -106,7 +115,9 @@ async def _verify(
         raise CapabilityError("The original approval is no longer valid")
     require_open_protocol(kind, intent.get("tool", {}).get("name", ""))
     await check_control(svc.repo, owner, call)
-    asset, read = await svc._verified_adapter(owner, call, intent, grants=grants)
+    asset, read = await dispatch_authority.verified_adapter(
+        svc, owner, call, intent, grants=grants
+    )
     if external_account(asset):
         require_open_protocol("a2a")
     if asset["detail"].get("auth") == "bearer":
@@ -120,7 +131,9 @@ async def _verify(
     return asset, read, script_input
 
 
-async def record_dispatch(repo, owner, call, status):
+async def record_dispatch(
+    repo: WorkbenchStore, owner: str, call: dict[str, Any], status: str
+) -> None:
     await repo.update_call(owner, call["id"], status, call["detail"])
     if call["detail"].get("execution_kind") == "formal_method_model":
         await repo.update_call_status(owner, call["parent_call_id"], call["id"], status)
@@ -149,7 +162,7 @@ async def dispatch(svc: Capabilities, owner: str, call_id: str) -> dict[str, Any
         await dispatch_script(svc, owner, peek)
         return public_call(await repo.capability_call(owner, call_id))
     try:
-        grants = await svc._dispatch_grants(owner, peek["detail"])
+        grants = await dispatch_authority.grants(svc, owner, peek["detail"])
     except WorkbenchError:
         grants = None
     async with repo.transaction(independent=True):

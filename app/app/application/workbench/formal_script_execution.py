@@ -9,7 +9,11 @@ from typing import TYPE_CHECKING, Any
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 
 from app.application.ports.workbench import WorkbenchStore
-from app.application.workbench import script_preparation, script_stops
+from app.application.workbench import (
+    dispatch_authority,
+    script_preparation,
+    script_stops,
+)
 from app.application.workbench.script_budget import settle
 from app.application.workbench.script_poll import poll
 from app.domain.workbench.capabilities import CapabilityError
@@ -262,7 +266,7 @@ async def _collect(svc: Capabilities, call: dict[str, Any]) -> None:
     grants = {}
     if authorized:
         try:
-            grants = await svc._dispatch_grants(owner, intent)
+            grants = await dispatch_authority.grants(svc, owner, intent)
         except WorkbenchError:
             authorized = False
     contract_error: ProgramFailure | None = None

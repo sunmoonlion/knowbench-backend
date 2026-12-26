@@ -25,12 +25,18 @@ from app.application.ports.capability_services import (
 )
 from app.application.ports.oauth import AccountTransport, PageRecorder
 from app.application.ports.workbench import Cipher, WorkbenchStore
-from app.application.workbench import script_stops, skill_script_receipts, skill_use
+from app.application.workbench import (
+    dispatch_adapters,
+    dispatch_authority,
+    runtime_preparation,
+    script_stops,
+    skill_script_dispatch,
+    skill_script_receipts,
+    skill_use,
+)
 from app.application.workbench.browser_lookup import CloudBrowser
 from app.application.workbench.call_policy import (
     authorize_operation,
-    send_mcp,
-    verify_managed_operation,
 )
 from app.application.workbench.calls import call_context
 from app.application.workbench.data_function import DataFunction
@@ -43,9 +49,6 @@ from app.application.workbench.gateway_helpers import (
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.method_access import check_access, declared_access
 from app.application.workbench.method_authorizations import (
-    bind_method_permissions,
-)
-from app.application.workbench.method_authorizations import (
     permission_status as method_permission_status,
 )
 from app.application.workbench.method_capabilities import (
@@ -53,6 +56,7 @@ from app.application.workbench.method_capabilities import (
     method_scope,
     selection_issues,
 )
+from app.application.workbench.method_withdrawal import withdraw_path
 from app.application.workbench.operation_labels import account_labels
 from app.application.workbench.public_operations import listing_summary
 from app.application.workbench.resource_permissions import (
@@ -63,7 +67,6 @@ from app.application.workbench.resource_waits import hold_permission
 from app.application.workbench.reviewer_choices import ReviewerChoices
 from app.application.workbench.scoped_data_functions import KnowbaseDataClient
 from app.application.workbench.skill_programs import programs_for
-from app.application.workbench.task_output_reader import TOOL as TASK_OUTPUT_TOOL
 from app.application.workbench.tokens import TokenIssuer
 from app.application.workbench.tool_invocation import (
     ToolInvocation,
@@ -76,7 +79,7 @@ from app.application.workbench.tool_registry import (
     registered_call,
 )
 from app.application.workbench.turn_operations import turn_operations
-from app.domain.workbench.call_approval import read_offer, scoped_result
+from app.domain.workbench.call_approval import read_offer
 from app.domain.workbench.capabilities import (
     SESSION_TOOL_LIMIT,
     ActionDecision,
@@ -111,7 +114,6 @@ from app.domain.workbench.operation_defaults import (
     reviewed_operation,
     selection_proof,
 )
-from app.domain.workbench.operation_needs import HELPER
 from app.domain.workbench.platform_skills import PublishedSkill
 from app.domain.workbench.platform_tools import DATA_PLANNING_TOOLS
 from app.domain.workbench.projects import ExecutionScene
@@ -121,7 +123,6 @@ from app.domain.workbench.service_functions import FunctionRevision
 from app.domain.workbench.skill_dependencies import SkillOperations
 from app.domain.workbench.skill_execution import (
     public_call,
-    script_tool,
 )
 from app.domain.workbench.skill_package import (
     SkillRead,
@@ -138,7 +139,6 @@ from app.domain.workbench.states import (
 from app.domain.workbench.tool_operations import (
     McpOperation,
     OperationCatalog,
-    reviewed_zero_cost,
 )
 from app.domain.workbench.tool_registry import (
     ToolRegistration,
@@ -1022,129 +1022,6 @@ class Capabilities:
             )
         return await self.view(owner, session_id, selected)
 
-    async def withdraw_path(
-        self,
-        owner: str,
-        session_id: str,
-        scope: dict[str, Any],
-        selected: dict[str, Any],
-        paths: dict[str, dict[str, Any]],
-        *,
-        reason: str,
-    ) -> dict[str, Any]:
-        """The task and session are locked. Stop only this authorized invocation."""
-        from app.application.workbench.method_calls import root_call
-        from app.domain.workbench.method_authorization import MethodAuthorization
-
-        root = await root_call(self.repo, scope["task"])
-        raw = await self.repo.method_authorization(owner, root["id"], lock=True)
-        if raw is None:
-            raise CapabilityError("This method has no confirmed permissions")
-        old = MethodAuthorization.model_validate(raw)
-        context = scope["context"]
-        detail = paths.get(context) or {}
-        signed = detail.get("authorization") or {}
-        if signed.get("call_id") != root["id"] or not signed.get("invocation_id"):
-            raise CapabilityError("This path has no confirmed permissions")
-        retained = tuple(g for g in old.grants if g.confirmation_context != context)
-        other = any(
-            key != context
-            and (doc.get("authorization") or {}).get("call_id") == root["id"]
-            and not doc["authorization"].get("withdrawn")
-            for key, doc in paths.items()
-        )
-        revoked = old.model_copy(
-            update={
-                "grants": retained,
-                "revoked": old.revoked or not (other or retained),
-                "revision": old.revision + 1,
-            }
-        )
-        paths[context] = {**detail, "authorization": {**signed, "withdrawn": True}}
-        await self.repo.save_method_authorization(
-            owner,
-            session_id,
-            revoked.model_dump(mode="json"),
-            previous=old.revision,
-        )
-        if signed["invocation_id"] != root["id"]:
-            child_raw = await self.repo.method_authorization(
-                owner, signed["invocation_id"], lock=True
-            )
-            if child_raw:
-                child = MethodAuthorization.model_validate(child_raw)
-                if str(child.parent_call_id) != root["id"] or any(
-                    g.confirmation_context != context for g in child.grants
-                ):
-                    raise CapabilityError("Method permission path changed")
-                await self.repo.save_method_authorization(
-                    owner,
-                    session_id,
-                    child.model_copy(
-                        update={
-                            "revoked": True,
-                            "revision": child.revision + 1,
-                        }
-                    ).model_dump(mode="json"),
-                    previous=child.revision,
-                )
-        await self.repo.append_event(
-            session_id=session_id,
-            task_id=str(scope["task"]["id"]),
-            kind="task",
-            event_type="method/permissionsRevoked",
-            payload={
-                "call_id": root["id"],
-                "revision": revoked.revision,
-                "context": context,
-                "invocation_id": signed["invocation_id"],
-                "grants": signed["grants"],
-                "reason": reason,
-            },
-        )
-        runtime = selected["runtime"]
-        if (runtime.get("method") or {}).get("context") == context:
-            await self.repo.capability_runtime(
-                owner,
-                session_id,
-                {**runtime, "aborted": True, "status": "completed"},
-            )
-        attempt = scope.get("attempt")
-        if attempt and attempt["status"] not in ATTEMPT_TERMINAL:
-            await self.repo.update_attempt(
-                str(attempt["id"]),
-                refs={
-                    **(attempt.get("refs") or {}),
-                    "permission_revocation": {
-                        "call_id": root["id"],
-                        "revision": revoked.revision,
-                        "context": scope["context"],
-                        "resource_request_id": resource_request_id(
-                            scope["task"], scope
-                        ),
-                    },
-                },
-            )
-        # A withdrawn permission invalidates an unexecuted action immediately.
-        # Keep a running/unknown receipt intact; stopping a turn is separate.
-        task = scope["task"]
-        if task["state"] == TaskState.WAITING and attempt:
-            # All live requests in the revoked method attempt lose their basis,
-            # even if the display pointer happened to name its native sibling.
-            waits = await self.repo.task_waits(str(task["id"]))
-            if any(
-                str(row.get("attempt_id")) == str(attempt["id"])
-                and (row.get("capability_call_id") or row.get("request_id"))
-                for row in waits
-            ):
-                await self.repo.cancel_pending_interactions(
-                    task_id=str(task["id"]),
-                    reason=reason,
-                    attempt_id=str(attempt["id"]),
-                )
-                await self.repo.recover_calls(owner, session_id)
-        return selected
-
     async def refresh_method_authority(self, expected: tuple[str, str]) -> None:
         """Persist a resource withdrawal before the runner's ordinary stop guard.
 
@@ -1191,7 +1068,8 @@ class Capabilities:
                 )
             except CapabilityError:
                 rows = await self.repo.resource_decisions(owner, expected[0])
-                await self.withdraw_path(
+                await withdraw_path(
+                    self.repo,
                     owner,
                     session_id,
                     scope,
@@ -1290,145 +1168,21 @@ class Capabilities:
                     "Capability changed during preparation", issues=fresh["issues"]
                 )
             if continuation:
-                from app.application.workbench.operation_needs import (
-                    ContinuationWithheld,
+                await runtime_preparation.restrict(
+                    self, owner, session_id, scene, selected, fresh, continuation
                 )
-
-                need = await self.repo.operation_need(owner, session_id, continuation)
-                if (
-                    scene != ExecutionScene.CONVERSATION
-                    or need.state != "queued"
-                    or need.blocked_reason
-                    or need.selected_revision != selected["revision"]
-                    or not need.choice
-                    or need.choice["key"] not in fresh["tools"]
-                    or any(
-                        issue["ref"] in ("runtime", need.choice["key"])
-                        for issue in fresh["issues"]
-                    )
-                ):
-                    raise ContinuationWithheld("not_loaded")
-                fresh.update(
-                    tools=[need.choice["key"]],
-                    purpose=need.demand["reason"],
-                    skills=[],
-                    skill_mode="explicit",
-                    formal_methods=[],
-                    issues=[],
-                )
-            tools = {}
-            inputs = []
-            packages = {}
-            formal_methods = (
-                fresh["formal_methods"] if scene == ExecutionScene.CONVERSATION else []
+            inputs: list[dict[str, Any]] = []
+            formal_methods = runtime_preparation.available_methods(fresh, scene, inputs)
+            (
+                session,
+                method_binding,
+                authorized,
+            ) = await runtime_preparation.method_authority(
+                self, owner, session, session_id, scene, fresh
             )
-            if fresh["issues"]:
-                # Conversation can continue without unusable capabilities. Never
-                # rewrite the user's selection or silently rebind a changed account.
-                blocked = {issue["ref"] for issue in fresh["issues"]}
-                from app.application.workbench.formal_session_tools import (
-                    formal_tool_key,
-                )
-                from app.domain.workbench.formal_method_generated import MethodRef
-
-                formal_methods = [
-                    ref
-                    for ref in formal_methods
-                    if formal_tool_key(MethodRef.model_validate(ref)) not in blocked
-                ]
-                fresh["tools"] = [key for key in fresh["tools"] if key not in blocked]
-                fresh["skills"] = [key for key in fresh["skills"] if key not in blocked]
-                if "runtime" in blocked:
-                    fresh["tools"], fresh["skills"], fresh["programs"] = [], [], []
-                    formal_methods = []
-                inputs.append(
-                    {
-                        "type": "text",
-                        "text": "Some selected capabilities are unavailable or have changed and are excluded from this turn. "
-                        "Continue only work that does not require them. If needed, ask the user to review Current capabilities; "
-                        "do not claim the missing operation was performed or substitute another account. Issues: "
-                        + json.dumps(fresh["issues"], ensure_ascii=False),
-                    }
-                )
-            method_binding = None
-            authorized = {}
-            if scene == ExecutionScene.METHOD and fresh["method"]:
-                session = await self.repo.get_session(session_id, owner_actor_id=owner)
-                scope = await method_scope(self.repo, owner, session, lock=True)
-                if (
-                    scope
-                    and not scope["special"]
-                    and (fresh["tools"] or fresh["skills"])
-                ):
-                    if not scope["attempt"]:
-                        raise CapabilityError("Method has no active attempt")
-                    paths = active_bindings(
-                        await self.repo.resource_decisions(
-                            owner, str(scope["task"]["id"])
-                        )
-                    )
-                    authorized = paths.get(scope["context"], {})
-                    method_binding = {
-                        "decision_id": authorized["decision_id"],
-                        "context": scope["context"],
-                        "task_id": str(scope["task"]["id"]),
-                        "attempt_id": str(scope["attempt"]["id"]),
-                        "step_id": scope["step"].step_id,
-                        "call_id": await bind_method_permissions(
-                            self.repo,
-                            owner,
-                            scope,
-                            authorized,
-                            resource_delegations=self.resource_delegations,
-                        ),
-                    }
-            for asset in assets:
-                if asset["kind"] == "connection":
-                    for tool in asset["detail"].get("tools", []):
-                        key = tool_key(asset["id"], tool["name"])
-                        if key in fresh["tools"]:
-                            tools[key] = {
-                                "source_asset_id": asset["id"],
-                                "connection_id": asset["id"]
-                                if asset["kind"] == "connection"
-                                else None,
-                                "revision": asset["revision"],
-                                "tool": tool,
-                                "service_url": asset["detail"]["url"],
-                                "operation_digest": self.operation(
-                                    asset, tool
-                                ).policy_digest,
-                                **(
-                                    {"access": authorized.get("access", {}).get(key)}
-                                    if method_binding
-                                    else {}
-                                ),
-                            }
-                elif asset["id"] in fresh["skills"]:
-                    packages[asset["id"]] = {
-                        "revision": asset["revision"],
-                        "digest": asset["detail"]["digest"],
-                    }
-                    tool = (
-                        script_tool(asset)
-                        if not method_binding
-                        and self.script_executor
-                        and not (
-                            self.operations.script_tariff
-                            and self.operations.script_tariff.per_container_second
-                        )
-                        else None
-                    )
-                    if tool:
-                        tools[tool_key(asset["id"], "skill_run")] = {
-                            "source_asset_id": asset["id"],
-                            "connection_id": asset["id"]
-                            if asset["kind"] == "connection"
-                            else None,
-                            "revision": asset["revision"],
-                            "tool": tool,
-                            "execution_kind": "skill_script",
-                        }
+            tools, packages = runtime_preparation.asset_tools(
+                self, assets, fresh, authorized, method_binding
+            )
             if formal_methods:
                 from app.application.workbench.formal_session_tools import (
                     FormalSessionTools,
@@ -1452,118 +1206,19 @@ class Capabilities:
                 programs = await turn_programs.prepare(
                     self, owner, fresh["programs"], tools, inputs
                 )
-            helper_names = (["action_result"] if tools else []) + (
-                ["skill_files", "skill_read"] if packages else []
+            helper_names, helper_digests = await runtime_preparation.helpers_for(
+                self, owner, session, session_id, scene, continuation, tools, packages
             )
-            helpers = await registered_helpers(self.repo, helper_names)
-            if set(helpers) != set(helper_names):
-                raise CapabilityError(
-                    "A required session tool is not registered; prepare again after registration"
-                )
-            if (
-                not continuation
-                and scene == ExecutionScene.CONVERSATION
-                and self.runtime_url
-                and session["kind"] in ("chat", "work")
-                and not session.get("archived_at")
-            ):
-                question = await self.repo.need_question(owner, session_id)
-                if (
-                    question
-                    and question.preparing
-                    and not question.parent
-                    and question.session_revision == session["state_version"]
-                ):
-                    requests = await registered_helpers(self.repo, [HELPER])
-                    if HELPER in requests:
-                        helper_names.append(HELPER)
-                        helpers.update(requests)
-            helper_digests = {
-                name: revision.digest for name, revision in helpers.items()
-            }
-            if len(packages) > 100:
-                raise CapabilityError(
-                    "More than 100 enabled Skills; limit this conversation's Skill scope"
-                )
-            if packages:
-                skill_details = {
-                    a["id"]: a["detail"] for a in fresh["available_skills"]
-                }
-                catalog = [
-                    {
-                        "skill_id": a["id"],
-                        "name": a["name"],
-                        "description": a["detail"]["description"],
-                        "version": a["detail"]["version"],
-                        "script_tool": tool_key(a["id"], "skill_run")
-                        if tool_key(a["id"], "skill_run") in tools
-                        else None,
-                        "program_dependency_count": len(
-                            skill_details[a["id"]].get("program_status", [])
-                        ),
-                        "unmatched_program_dependencies": sum(
-                            p["status"] != "matched"
-                            for p in skill_details[a["id"]].get("program_status", [])
-                        ),
-                        "connection_dependency_count": len(
-                            a["detail"].get("tool_requirements", [])
-                        ),
-                        "unresolved_connection_dependencies": sum(
-                            d["status"] not in ("selected", "outside_step")
-                            for d in skill_details[a["id"]]["dependency_status"]
-                        ),
-                    }
-                    for a in assets
-                    if a["id"] in packages
-                ]
-                inputs.append(
-                    {
-                        "type": "text",
-                        "text": (
-                            "Available user-installed Skills for this turn (scope="
-                            + fresh["skill_mode"]
-                            + "): "
-                            + json.dumps(catalog, ensure_ascii=False)
-                            + "\nChoose relevant Skills by name/description for the user's task, or follow the user's explicit Skill request. Before applying a Skill, use skill_read with its skill_id and path=SKILL.md to load its instructions, then read relevant references on demand. "
-                            "Use skill_files for file discovery. These files are in the platform, not the local filesystem. Paths are package-root-relative by default; for links in a document set relative_to to that document's returned path. "
-                            "When following the instructions for an operation that offers sunmoon_skill_id, supply its skill_id after loading all of SKILL.md this turn. Omit the field for unrelated operations. "
-                            "Skill discovery, selection and reading never grant tools. Continue independent work from supplied material. Ask for missing tools only when needed for a requested step. Keep that step outstanding until its operation is verified. "
-                            "When script_tool is present, use that tool to run a package script in an isolated cloud container after approval; it has no network, credentials or local project files. Never substitute cloud execution for an unavailable local project environment. Without script_tool, scripts are reference text only. "
-                            "Only the listed IDs and versions are available this turn. Other Skills named in their text are not implicitly enabled."
-                        ),
-                    }
-                )
-            # Only the discoverable descriptors affect the app-server subscription.
-            # Package identities, accounts and method attempts belong to this turn.
-            inventory = digest(
-                [
-                    self.runtime_url,
-                    bool(method_binding),
-                    helper_digests,
-                    {
-                        key: [
-                            {
-                                **spec["tool"],
-                                "inputSchema": skill_use.input_schema(spec, packages),
-                            },
-                            spec.get("execution_kind"),
-                        ]
-                        for key, spec in tools.items()
-                    },
-                ]
+            runtime_preparation.describe_skills(packages, fresh, assets, tools, inputs)
+            inventory, token = runtime_preparation.gateway(
+                self.runtime_url,
+                method_binding,
+                helper_digests,
+                tools,
+                packages,
+                selected,
+                previous_gateway,
             )
-            previous = selected["runtime"] or {}
-            if (
-                previous_gateway
-                and previous.get("status") == "completed"
-                and previous.get("inventory") == inventory
-                and secrets.compare_digest(
-                    previous.get("gateway_hash", ""), digest(previous_gateway)
-                )
-            ):
-                token = previous_gateway
-            else:
-                token = secrets.token_urlsafe(32)
             runtime = {
                 **gateway_scope(token, result_recipient),
                 "inventory": inventory,
@@ -1609,30 +1264,15 @@ class Capabilities:
                     }
                 )
             await self.repo.capability_runtime(owner, session_id, runtime)
-        config = disabled_mcp_config()
-        if tools or packages or HELPER in helper_names:
-            config = {
-                "mcp_servers.sunmoon_capabilities": {
-                    "enabled": True,
-                    "url": self.runtime_url.rstrip("/") + "/" + session_id,
-                    "http_headers": {"Authorization": "Bearer " + token},
-                    "enabled_tools": sorted(tools) + helper_names,
-                    "required": True,
-                    "startup_timeout_sec": 15,
-                    "tool_timeout_sec": 960
-                    if method_binding
-                    or any(
-                        spec.get("execution_kind")
-                        in (
-                            "skill_script",
-                            "formal_method_model",
-                            "conversation_program",
-                        )
-                        for spec in tools.values()
-                    )
-                    else 60,
-                }
-            }
+        config = runtime_preparation.gateway_config(
+            self.runtime_url,
+            session_id,
+            token,
+            helper_names,
+            tools,
+            packages,
+            method_binding,
+        )
         return {
             "config": config,
             "inputs": inputs,
@@ -2125,8 +1765,10 @@ class Capabilities:
                 source = await self.repo.capability_call(owner, origin)
                 intent["read_approval_until"] = source["read_scope_until"].isoformat()
             else:
-                iid, approval_token = await self._open_action_approval(
-                    session_id, call_id, binding, intent, identity
+                from app.application.workbench.business_approval import action_prompt
+
+                iid, approval_token = await self.record_approval(
+                    session_id, binding, action_prompt(call_id, intent), identity
                 )
             detail = {**intent, "approval_token": approval_token}
             context = await call_context(
@@ -2172,87 +1814,6 @@ class Capabilities:
             "status": "awaiting_approval",
             "message": "No external operation has run. Await the user's decision in the capability panel; do not report success. Read action_result after approval.",
         }
-
-    async def _open_action_approval(
-        self,
-        session_id: str,
-        call_id: str,
-        binding: dict[str, Any] | None,
-        intent: dict[str, Any],
-        identity: str,
-    ) -> tuple[str, str]:
-        operation = intent.get("operation", {})
-        prompt = InteractionPrompt(
-            title="确认运行技能脚本"
-            if intent.get("execution_kind") == "skill_script"
-            else "确认外部工具操作",
-            question="请核对技能、脚本和输入。本次在隔离云端容器执行，不读取本地项目、不连接网络。"
-            if intent.get("execution_kind") == "skill_script"
-            else "请核对账号、操作和完整参数。连接成功并不表示批准本次操作。",
-            options=[
-                {"value": "accept", "label": "仅允许这次"},
-                *(
-                    [
-                        {
-                            "value": "accept_read_scope",
-                            "label": "在所示范围和期限内允许重复读取",
-                        }
-                    ]
-                    if intent.get("read_offer_key")
-                    else []
-                ),
-                {"value": "decline", "label": "拒绝"},
-            ],
-            subject={
-                "approval_kind": "business",
-                "threadId": intent["invocation"]["thread_id"],
-                "turnId": intent["invocation"]["turn_id"],
-                "capability_call_id": call_id,
-                "purpose": intent["purpose"],
-                **(
-                    {"read_until": intent["read_offer_until"]}
-                    if intent.get("read_offer_key")
-                    else {}
-                ),
-                **(
-                    {"attachments": operation["attachments"]}
-                    if "attachments" in operation
-                    else {}
-                ),
-                **(
-                    {
-                        "data_transfer": operation["data_transfer"],
-                        "verified_zero_cost": reviewed_zero_cost(
-                            operation.get("formal_execution_cost")
-                        ),
-                    }
-                    if "data_transfer" in operation
-                    else {}
-                ),
-                "connection": intent["connection_name"],
-                "connection_revision": intent["revision"],
-                "account": intent["account_label"],
-                "tool": intent["tool"]["name"],
-                "arguments": intent["arguments"],
-                **(
-                    {
-                        "operation": {
-                            key: operation[key]
-                            for key in (
-                                "capability_ref",
-                                "version",
-                                "operation",
-                                "effect",
-                                "resources",
-                            )
-                        }
-                    }
-                    if operation
-                    else {}
-                ),
-            },
-        )
-        return await self.record_approval(session_id, binding, prompt, identity)
 
     async def record_approval(
         self,
@@ -2404,8 +1965,8 @@ class Capabilities:
             )
             intent = call["detail"]
             if body.decision == "accept":
-                await self._check_managed_action(
-                    owner, call, connection, selected, intent
+                await dispatch_authority.check_managed_action(
+                    self, owner, call, connection, selected, intent
                 )
                 if body.remember_read:
                     expiry = datetime.fromisoformat(intent["read_offer_until"])
@@ -2450,85 +2011,6 @@ class Capabilities:
                     row, "dispatch_check:" + type(exc).__name__[:80], 15
                 )
 
-    async def _check_managed_action(
-        self,
-        owner: str,
-        call: dict[str, Any],
-        connection: dict[str, Any],
-        selected: dict[str, Any] | None,
-        intent: dict[str, Any],
-    ) -> None:
-        from app.application.workbench.business_approval import require_action_context
-
-        session = await self.repo.get_session(call["session_id"], owner_actor_id=owner)
-        if not selected:
-            raise CapabilityError("The approved selection is unavailable")
-        key = require_action_context(session, selected, connection, call, intent)
-        if not intent.get("method") and (
-            session["wheel"] != Wheel.user
-            or session.get("active_task_id")
-            or not await self.repo.is_accepted_user_turn(
-                session_id=call["session_id"],
-                thread_id=intent["invocation"]["thread_id"],
-                turn_id=intent["invocation"]["turn_id"],
-            )
-        ):
-            raise CapabilityError("The approved chat turn is no longer active")
-        await check_runtime_method(
-            self.repo,
-            owner,
-            session,
-            selected["runtime"],
-            lock=True,
-            resource_delegations=self.resource_delegations,
-        )
-        if intent.get("method") != selected["runtime"].get("method"):
-            raise CapabilityError("Method approval belongs to another execution")
-        spec = selected["runtime"].get("tools", {}).get(key, {})
-        if intent.get("method") and spec.get("access") != intent.get("access"):
-            raise CapabilityError(
-                "Method permission changed after approval was requested"
-            )
-        from app.application.workbench import lookup_views
-
-        registered = registered_call(connection, intent)
-        await lookup_views.verify(self, owner, intent)
-        if basis := intent.get("skill_basis"):
-            if basis != await skill_use.basis(
-                self.repo,
-                owner,
-                selected["runtime"],
-                intent,
-                basis["skill_id"],
-                registered,
-            ):
-                raise CapabilityError("Skill read evidence changed")
-        if intent.get("read_offer_key"):
-            offer = await read_offer(self.repo, owner, intent, selected["runtime"], key)
-            if (
-                offer.get("read_offer_key") != intent["read_offer_key"]
-                or offer["read_offer_until"] != intent["read_offer_until"]
-            ):
-                raise CapabilityError(
-                    "The method read authorization or its term changed"
-                )
-        verify_managed_operation(self.operations, registered, connection, spec, intent)
-
-    async def _dispatch_grants(
-        self, owner: str, intent: dict[str, Any]
-    ) -> dict[str, Any]:
-        # Remote eligibility probes never run while holding a session lock.
-        if intent.get("execution_kind") == "formal_method_model":
-            reference = intent["formal_method"]["reference"]
-            await self.require_formal_use(owner, reference)
-            return {"qualified_reference": reference}
-        host = intent.get("formal_host")
-        if not host:
-            return {}
-        return await self.formal_sources.registry.task_grants(
-            host["task_id"], owner=owner
-        )
-
     async def _initial_send(
         self, owner: str, call: dict[str, Any], intent: dict[str, Any]
     ) -> None:
@@ -2555,7 +2037,7 @@ class Capabilities:
         collecting: bool = False,
     ) -> None:
         if grants is None:
-            grants = await self._dispatch_grants(owner, intent)
+            grants = await dispatch_authority.grants(self, owner, intent)
         async with self.repo.transaction():
             await self._locked_call_session(owner, call)
             current = await self.repo.capability_call(owner, call["id"], lock=True)
@@ -2571,148 +2053,8 @@ class Capabilities:
             await check_control(
                 self.repo, owner, current, revision=call.get("dispatch_revision")
             )
-            await self._verified_adapter(
-                owner, current, intent, grants=grants, collecting=collecting
-            )
-
-    async def _verified_adapter(
-        self,
-        owner: str,
-        current: dict[str, Any],
-        intent: dict[str, Any],
-        *,
-        grants: dict[str, Any] | None,
-        collecting: bool = False,
-    ) -> tuple[dict[str, Any], dict[str, Any] | None]:
-        selected = await self.repo.capability_selection(
-            owner, current["session_id"], lock=True
-        )
-        if (
-            intent.get("execution_kind") == "skill_script"
-            and self.operations.script_tariff
-            and self.operations.script_tariff.per_container_second
-        ):
-            raise CapabilityError(
-                "Metered script execution requires an approved root budget"
-            )
-        if current["detail"] != intent or (
-            intent.get("execution_kind") in ("formal_script", "skill_script")
-            and script_stops.stop_marker(intent)
-        ):
-            raise CapabilityError("The dispatch receipt changed")
-        if current.get("read_scope_key") and (
-            current["read_revoked_at"]
-            or current["read_scope_until"] <= datetime.now(UTC)
-        ):
-            raise CapabilityError("The read approval expired or was revoked")
-        if intent.get("execution_kind") in (
-            "formal_function",
-            "formal_mcp",
-            "formal_a2a",
-            "formal_script",
-            "formal_probe",
-            "formal_method_model",
-        ):
-            from app.application.workbench.formal_dispatch_authority import (
-                check_formal_dispatch,
-            )
-
-            return await check_formal_dispatch(
+            await dispatch_authority.verified_adapter(
                 self, owner, current, intent, grants=grants, collecting=collecting
-            )
-        asset = await self.repo.capability_asset(
-            owner, current["source_asset_id"], lock=True
-        )
-        await self._check_managed_action(owner, current, asset, selected, intent)
-        if intent.get(
-            "read_approval_id"
-        ) and not await self.repo.active_call_read_scope(
-            owner,
-            current["session_id"],
-            intent["read_offer_key"],
-            intent["operation"]["resources"],
-            origin=intent["read_approval_id"],
-        ):
-            raise CapabilityError("The read scope expired or was revoked")
-
-        return asset, None
-
-    async def _start_script(
-        self,
-        owner: str,
-        call: dict[str, Any],
-        intent: dict[str, Any],
-        script_input: dict[str, Any],
-    ) -> None:
-        from app.application.workbench.script_inputs import resolve_inputs
-        from app.domain.workbench.script_io import input_manifest
-
-        executor = self.script_executor
-        if executor is None:
-            raise CapabilityError("Script execution is unavailable")
-        call_id = call["id"]
-        await self._initial_send(owner, call, intent)
-        try:
-            inputs = await resolve_inputs(
-                self.repo, owner, call, self.script_material_source
-            )
-        except WorkbenchError:
-            raise
-        except Exception as exc:
-            raise CapabilityError("Authorized script inputs could not be read") from exc
-        script_input["inputs"] = inputs
-        try:
-            await executor.prepare(owner, call_id, script_input)
-            await self._check_before_send(owner, call, intent)
-            if inputs:
-                # A slow image pull must not extend a revoked material grant.
-                live = await resolve_inputs(
-                    self.repo, owner, call, self.script_material_source, recheck=True
-                )
-                if live != inputs:
-                    raise CapabilityError(
-                        "Approved script inputs changed while preparing the container"
-                    )
-                async with self.repo.transaction():
-                    await self._check_before_send(owner, call, intent)
-                    await self.repo.append_event(
-                        session_id=call["session_id"],
-                        task_id=call.get("task_id"),
-                        attempt_id=call.get("attempt_id"),
-                        kind="tool",
-                        event_type="capability/script_inputs_prepared",
-                        payload={
-                            "call_id": call_id,
-                            "subject_digest": call["digest"],
-                            "files": input_manifest(inputs),
-                        },
-                    )
-        except Exception as exc:
-            # Prepare sends only a digest. A failed or cancelled reservation has no script bytes.
-            try:
-                await executor.cancel(owner, call_id)
-            except Exception:
-                pass  # The empty receiver also has a Job deadline and TTL.
-            if isinstance(exc, WorkbenchError):
-                raise
-            raise CapabilityError(
-                "Script input was not delivered to the reserved container"
-            ) from exc
-        from app.domain.workbench.capabilities import ScriptInputNotSent
-
-        try:
-            await executor.start(owner, call_id, script_input)
-        except ScriptInputNotSent:
-            # Preparation created an empty receiver. Its input connection never opened.
-            try:
-                await executor.cancel(owner, call_id)
-            except Exception:
-                pass  # The Job's deadline still closes the empty receiver.
-            raise
-        except Exception as exc:
-            # The worker may already have the bytes. Collect this Job by call ID only.
-            await self.repo.record_call_poll(
-                call, "input_unconfirmed:" + type(exc).__name__[:80]
             )
 
     async def _dispatch_call(
@@ -2729,7 +2071,7 @@ class Capabilities:
         require_open_protocol(
             intent.get("execution_kind", ""), intent.get("tool", {}).get("name", "")
         )
-        if connection and external_account(connection):
+        if external_account(connection):
             require_open_protocol("a2a")
         call_id = call["id"]
         original_intent = digest(intent)
@@ -2759,105 +2101,16 @@ class Capabilities:
             if intent.get("execution_kind") == "skill_script":
                 if script_input is None:
                     raise CapabilityError("Script execution is unavailable")
-                await self._start_script(owner, call, intent, script_input)
+                await skill_script_dispatch.start(
+                    self, owner, call, intent, script_input
+                )
                 # The runner reconciles the asynchronous Job into this same call.
                 return public_call(await self.repo.capability_call(owner, call_id))
-            else:
-                if (intent.get("operation") or {}).get("local"):
-                    from app.application.workbench.link_dispatch import (
-                        dispatch as local_lookup,
-                    )
-
-                    result = await local_lookup(
-                        self, owner, call, connection, intent, before_send
-                    )
-                elif (intent.get("operation") or {}).get("browser"):
-                    from app.application.workbench.browser_lookup import (
-                        dispatch as browse,
-                    )
-
-                    result = await browse(
-                        self, owner, call, connection, intent, before_send
-                    )
-                elif connection["kind"] == "service_function":
-                    subject = await self.repo.subject_of_actor(owner)
-                    if not subject or self.data_function is None:
-                        raise CapabilityError(
-                            "KnowBase function execution is unavailable"
-                        )
-                    session = await self.repo.get_session(
-                        call["session_id"], owner_actor_id=owner
-                    )
-                    await before_send()
-                    receipt = await self.data_function.invoke(
-                        connection["function"],
-                        subject=subject,
-                        sandbox=str(session["sandbox_id"]),
-                        call_id=call_id,
-                        arguments=intent["function_arguments"],
-                        method_read=knowbase_read,
-                    )
-                    if (
-                        "material_sha256" in intent
-                        and receipt["output"]["source"]["sha256"]
-                        != intent["material_sha256"]
-                    ):
-                        raise CapabilityOutcomeUnknown(
-                            "KnowBase content differs from the confirmed material digest"
-                        )
-                    result = {
-                        "isError": False,
-                        "structuredContent": receipt["output"],
-                        **(
-                            {
-                                "content": [
-                                    {
-                                        "type": "text",
-                                        "text": json.dumps(
-                                            receipt["output"], ensure_ascii=False
-                                        ),
-                                    }
-                                ]
-                            }
-                            if knowbase_read
-                            else {}
-                        ),
-                        "function_receipt": {
-                            "call_id": receipt["call_id"],
-                            "digest": receipt["digest"],
-                        },
-                    }
-                elif (
-                    self.task_outputs_url
-                    and connection["detail"]["url"] == self.task_outputs_url
-                    and intent["tool"]["name"] == TASK_OUTPUT_TOOL
-                ):
-                    from app.application.workbench.task_output_reader import (
-                        read_approved,
-                    )
-
-                    await before_send()
-                    result = await read_approved(self.repo, owner, call, intent)
-                elif connection["detail"].get("auth") == "oauth":
-                    result = await self.oauth.call(
-                        owner, connection, intent, call=call, before_send=before_send
-                    )
-                else:
-                    if connection["detail"]["url"] in self.oauth.urls:
-                        raise CapabilityError(
-                            "This service requires a verified OAuth connection"
-                        )
-                    result = await send_mcp(
-                        self.remote,
-                        connection["detail"]["url"],
-                        await self.bearer(owner, connection),
-                        intent["tool"]["name"],
-                        intent["arguments"],
-                        before_send=before_send,
-                    )
-                result = scoped_result(intent.get("operation", {}), result)
-                status = "failed" if result.get("isError") else "succeeded"
-                intent["result"] = result
+            result = await dispatch_adapters.invoke(
+                self, owner, call, connection, intent, knowbase_read, before_send
+            )
+            status = "failed" if result.get("isError") else "succeeded"
+            intent["result"] = result
         except DeferredBeforeSend:
             return await defer_unsent(self, owner, call, intent)
         except CapabilityOutcomeUnknown as exc:

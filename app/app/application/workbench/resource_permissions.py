@@ -14,7 +14,12 @@ from app.application.workbench.method_authorizations import (
     confirm_method_permissions,
     permission_status,
 )
-from app.application.workbench.method_capabilities import selection_issues, step_scope
+from app.application.workbench.method_capabilities import (
+    resource_request_id,
+    selection_issues,
+    step_scope,
+)
+from app.application.workbench.method_withdrawal import withdraw_path
 from app.domain.workbench.capabilities import (
     CapabilityError,
     digest,
@@ -172,22 +177,6 @@ def _default(service, scope, assets, options):
     except CapabilityError:
         return None
     return choice
-
-
-def resource_request_id(task, scope):
-    return digest(
-        {
-            "task": str(task["id"]),
-            "owner": str(task["owner_actor_id"]),
-            "plan": task.get("accepted_plan_version"),
-            "snapshot": task.get("pack_digest"),
-            "requires": scope["requirements"].model_dump(mode="json"),
-            "access": [
-                r.model_dump(mode="json", exclude={"origin_steps"})
-                for r in scope["access_requirements"]
-            ],
-        }
-    )
 
 
 async def path_status(service, owner, scope, entry, assets):
@@ -475,7 +464,8 @@ async def decide_resource(service, owner, task_id, body: ResourceDecision):
             elif body.action == "withdraw" and "execution" in scope:
                 entry = {}
             elif body.action == "withdraw":
-                await service.withdraw_path(
+                await withdraw_path(
+                    repo,
                     owner,
                     sid,
                     scope,

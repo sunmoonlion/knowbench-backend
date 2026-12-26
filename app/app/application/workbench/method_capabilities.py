@@ -20,6 +20,22 @@ from app.domain.workbench.method_plan import PLAN_STEP
 from app.domain.workbench.states import ATTEMPT_TERMINAL, TaskState
 
 
+def resource_request_id(task: dict[str, Any], scope: dict[str, Any]) -> str:
+    return digest(
+        {
+            "task": str(task["id"]),
+            "owner": str(task["owner_actor_id"]),
+            "plan": task.get("accepted_plan_version"),
+            "snapshot": task.get("pack_digest"),
+            "requires": scope["requirements"].model_dump(mode="json"),
+            "access": [
+                r.model_dump(mode="json", exclude={"origin_steps"})
+                for r in scope["access_requirements"]
+            ],
+        }
+    )
+
+
 async def method_scope(repo, owner, session, *, lock=False):
     if session["wheel"] == "user" or not session.get("active_task_id"):
         return None
