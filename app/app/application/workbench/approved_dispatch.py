@@ -1,7 +1,10 @@
 """The only recoverable boundary is a persisted, unclaimed business approval."""
 
+from __future__ import annotations
+
 from datetime import UTC, datetime
 from decimal import Decimal
+from typing import TYPE_CHECKING, Any
 
 from app.application.workbench import script_preparation
 from app.domain.workbench.capabilities import (
@@ -11,6 +14,9 @@ from app.domain.workbench.capabilities import (
 )
 from app.domain.workbench.errors import WorkbenchError
 from app.domain.workbench.skill_execution import execution_input, public_call
+
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
 
 
 class DispatchHeld(CapabilityError):
@@ -75,7 +81,9 @@ async def check_control(repo, owner, call, *, revision=None):
         raise CapabilityError("The step has been paused")
 
 
-async def _verify(svc, owner, call, grants):
+async def _verify(
+    svc: Capabilities, owner: str, call: dict[str, Any], grants: dict[str, Any]
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None, dict[str, Any] | None]:
     intent = call["detail"]
     approval = call.get("business_decision") or {}
     kind = intent.get("execution_kind", "")
@@ -107,6 +115,8 @@ async def _verify(svc, owner, call, grants):
         await svc.bearer(owner, asset)
     script_input = None
     if kind == "skill_script":
+        if not asset:
+            raise CapabilityError("The approved skill package is unavailable")
         resources = await svc.repo.skill_package_files(owner, asset["id"])
         script_input = execution_input(asset, intent["arguments"], resources)
     return asset, read, script_input
@@ -130,7 +140,7 @@ async def record_dispatch(repo, owner, call, status):
     )
 
 
-async def dispatch(svc, owner, call_id):
+async def dispatch(svc: Capabilities, owner: str, call_id: str) -> dict[str, Any]:
     repo = svc.repo
     peek = await repo.capability_call(owner, call_id)
     if peek["status"] != "pending_dispatch" or script_preparation.deferred(peek):

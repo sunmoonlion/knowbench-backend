@@ -1,5 +1,10 @@
 """Resolve the active frozen step using the existing task/plan/attempt ledger."""
 
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Any
+
 from app.application.workbench.execution_plan import (
     active_method_step,
     display_for_task,
@@ -68,7 +73,9 @@ def step_scope(task, step, attempt=None):
     }
 
 
-def selection_issues(scope, detail, assets):
+def selection_issues(
+    scope: dict[str, Any], detail: dict[str, Any], assets: Sequence[dict[str, Any]]
+) -> list[dict[str, str]]:
     requirements = scope["requirements"]
     chosen_tools = set(detail.get("tools", []))
     chosen_skills = set(detail.get("skills", []))

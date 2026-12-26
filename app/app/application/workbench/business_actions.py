@@ -1,10 +1,18 @@
 """Per-path business choices for an ordinary, confirmed host execution."""
 
+from __future__ import annotations
+
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.errors import StaleStateVersion
 from app.domain.workbench.formal_execution import expanded_plan, plan_slot
+from app.domain.workbench.formal_method_generated import (
+    FormalMethodDefinition,
+    ToolProcedure,
+)
+from app.domain.workbench.formal_method_plan_generated import ExpandedPlan, PlanNode
 from app.domain.workbench.match_requirements import digest
 from app.domain.workbench.method_authorization import (
     METHOD_SCOPE_HOURS,
@@ -17,11 +25,14 @@ from app.domain.workbench.ordinary_expert import (
 )
 
 
-def _rules(root, graph, leaf, operation):
+def _rules(
+    root: FormalMethodDefinition, graph: ExpandedPlan, leaf: PlanNode, operation: str
+) -> list[list[dict[str, Any]]] | None:
     """Permission identifiers may change across the chain. Compare the actual scopes."""
     # A reviewed form grants a single interactive lookup. Even a method-wide
     # read agreement cannot preapprove the operator's next window or submission.
-    if leaf.definition.procedure.implementation.lookup:
+    procedure = leaf.definition.procedure
+    if not isinstance(procedure, ToolProcedure) or procedure.implementation.lookup:
         return None
     (need,) = leaf.definition.access_requirements
     ancestors = [

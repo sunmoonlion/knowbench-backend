@@ -1,8 +1,14 @@
 """Registered conversation and resource helpers on the session-scoped MCP gateway."""
 
-import secrets
+from __future__ import annotations
 
+import secrets
+from collections.abc import Collection
+from typing import TYPE_CHECKING, Any
+
+from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench.call_policy import verify_managed_operation
+from app.application.workbench.tool_invocation import ToolInvocation
 from app.application.workbench.tool_registry import registered_call
 from app.domain.workbench.call_approval import action_digest
 from app.domain.workbench.capabilities import CapabilityError, digest, tool_key
@@ -12,6 +18,9 @@ from app.domain.workbench.service_functions import FunctionRevision, ServiceFunc
 from app.domain.workbench.skill_execution import observed_status, public_result
 from app.domain.workbench.skill_package import SkillRead
 from app.domain.workbench.tool_schema import schema_validator
+
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
 
 
 def gateway_scope(token: str, result_recipient: str | None = None) -> dict[str, str]:
@@ -34,7 +43,7 @@ def _object(properties, required):
     }
 
 
-def helper_revisions():
+def helper_revisions() -> dict[str, FunctionRevision]:
     text = {"type": "string"}
     index = {"type": "integer", "minimum": 0}
     skill = {"skill_id": text, "version": text}
@@ -133,7 +142,9 @@ def helper_revisions():
     }
 
 
-async def registered_helpers(repo, names):
+async def registered_helpers(
+    repo: WorkbenchStore, names: Collection[str]
+) -> dict[str, FunctionRevision]:
     if not names:
         return {}
     expected = helper_revisions()
@@ -146,7 +157,9 @@ async def registered_helpers(repo, names):
     return {r.name: r for r in rows if r == expected.get(r.name)}
 
 
-async def available_helpers(repo, runtime, tools):
+async def available_helpers(
+    repo: WorkbenchStore, runtime: dict[str, Any], tools: Collection[str]
+) -> dict[str, FunctionRevision]:
     pins = runtime.get("helper_digests", {})
     names = (
         [HELPER]
@@ -163,7 +176,7 @@ async def available_helpers(repo, runtime, tools):
     return {name: r for name, r in live.items() if r.digest == pins[name]}
 
 
-def descriptor(revision):
+def descriptor(revision: FunctionRevision) -> dict[str, Any]:
     return {
         "name": revision.name,
         "description": revision.contract.description,
@@ -176,7 +189,13 @@ def descriptor(revision):
     }
 
 
-async def action_result(svc, selected, token, invocation, call_id):
+async def action_result(
+    svc: Capabilities,
+    selected: dict[str, Any],
+    token: str,
+    invocation: ToolInvocation,
+    call_id: str,
+) -> dict[str, Any]:
     """Resolve the selected operation before returning its result to the model."""
     runtime = selected["runtime"]
     if not runtime.get("tools") or runtime.get("formal_probe"):
@@ -210,7 +229,9 @@ async def action_result(svc, selected, token, invocation, call_id):
     return value
 
 
-async def managed_result(svc, selected, call):
+async def managed_result(
+    svc: Capabilities, selected: dict[str, Any], call: dict[str, Any]
+) -> dict[str, Any]:
     """Project chat and stream results under the locked session and selection."""
     detail = call["detail"]
     owner = selected["owner_actor_id"]
@@ -228,7 +249,9 @@ async def managed_result(svc, selected, call):
     }
 
 
-async def _check_result_scope(svc, owner, selected, call):
+async def _check_result_scope(
+    svc: Capabilities, owner: str, selected: dict[str, Any], call: dict[str, Any]
+) -> None:
     detail = call["detail"]
     key = tool_key(call["source_asset_id"], detail["tool"]["name"])
     spec = selected["runtime"]["tools"].get(key)

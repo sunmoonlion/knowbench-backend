@@ -1,12 +1,23 @@
 """Bind an account to a selected tool instance. A choice never grants access."""
 
+from __future__ import annotations
+
+from typing import Any
+
 from app.application.workbench.method_access import check_requirement
 from app.domain.workbench.capabilities import CapabilityError
-from app.domain.workbench.formal_method_generated import is_material_read_implementation
+from app.domain.workbench.formal_method_generated import (
+    ImplementationRef,
+    is_material_read_implementation,
+)
 from app.domain.workbench.formal_method_plan_generated import BatchItem
 from app.domain.workbench.match_requirements import digest
 from app.domain.workbench.method_authorization import covers_requirement
-from app.domain.workbench.tool_registry import connection_registration
+from app.domain.workbench.method_capabilities import (
+    AccessRequirement,
+)
+from app.domain.workbench.tool_operations import McpOperation, OperationCatalog
+from app.domain.workbench.tool_registry import ToolRegistration, connection_registration
 
 
 def _objects(node):
@@ -29,7 +40,12 @@ def slot_of(root, node, need):
     )
 
 
-def exact_policy(asset, operations, impl, need):
+def exact_policy(
+    asset: dict[str, Any],
+    operations: OperationCatalog,
+    impl: ImplementationRef,
+    need: AccessRequirement,
+) -> tuple[ToolRegistration, McpOperation]:
     registration = connection_registration(asset, impl.entry)
     if (
         registration.source != impl.kind
@@ -38,6 +54,8 @@ def exact_policy(asset, operations, impl, need):
     ):
         raise CapabilityError("Connection does not match the selected method")
     policy = operations.formal_policy(registration)
+    if not isinstance(policy, McpOperation):
+        raise CapabilityError("The selected connection requires a reviewed operation")
     policy.require_location(asset["detail"])
     if policy.version != impl.version or policy.formal_lookup() != impl.lookup:
         raise CapabilityError("Connection policy is no longer valid")

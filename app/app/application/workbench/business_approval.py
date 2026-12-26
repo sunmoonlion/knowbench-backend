@@ -1,6 +1,10 @@
 """Bind either business decision route to the same locked action and question."""
 
+from __future__ import annotations
+
+from collections.abc import Sequence
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
 
 from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench.tool_registry import registered_call
@@ -11,9 +15,19 @@ from app.domain.workbench.native_approval import approval_options, business_subj
 from app.domain.workbench.script_pricing import script_preview_matches
 from app.domain.workbench.skill_execution import public_call
 from app.domain.workbench.tokens import token_hash
+from app.domain.workbench.tool_operations import OperationCatalog
+
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
 
 
-def require_action_context(session, selected, connection, call, intent):
+def require_action_context(
+    session: dict[str, Any],
+    selected: dict[str, Any] | None,
+    connection: dict[str, Any],
+    call: dict[str, Any],
+    intent: dict[str, Any],
+) -> str:
     """Review and dispatch must refer to the same selection, account and live turn."""
     if not intent.get("operation"):
         raise CapabilityError("Operation policy changed; request approval again")
@@ -53,7 +67,12 @@ def require_action_context(session, selected, connection, call, intent):
     return key
 
 
-async def calls_for_review(svc, owner: str, session, calls):
+async def calls_for_review(
+    svc: Capabilities,
+    owner: str,
+    session: dict[str, Any],
+    calls: Sequence[dict[str, Any]],
+) -> list[dict[str, Any]]:
     """Hide stale approvals without changing the original question or its reply."""
     from app.application.workbench.turn_programs import approvable
 
@@ -97,7 +116,13 @@ async def calls_for_review(svc, owner: str, session, calls):
     return views
 
 
-def _operation_current(session, selected, operations, asset, call):
+def _operation_current(
+    session: dict[str, Any],
+    selected: dict[str, Any] | None,
+    operations: OperationCatalog,
+    asset: dict[str, Any] | None,
+    call: dict[str, Any],
+) -> bool:
     intent = call["detail"]
     if not asset or asset["id"] != call["source_asset_id"]:
         return False

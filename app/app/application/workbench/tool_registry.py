@@ -1,14 +1,24 @@
 """API registration projections for platform definitions and user discovery snapshots."""
 
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from typing import Any
+
 from app.domain.workbench.capabilities import (
     CapabilityError,
     external_account,
     require_open_protocol,
     tool_key,
 )
+from app.domain.workbench.method_capabilities import (
+    MethodCapabilities,
+)
 from app.domain.workbench.native_functions import BINDINGS, native_registration
 from app.domain.workbench.operation_defaults import operation_pin, selection_proof
+from app.domain.workbench.operation_labels import Label
 from app.domain.workbench.skill_execution import script_tool
+from app.domain.workbench.tool_operations import McpOperation, OperationCatalog
 from app.domain.workbench.tool_registry import (
     ToolRegistration,
     ToolRegistry,
@@ -37,7 +47,12 @@ def mcp_catalog(url: str, tools: list[dict], *, protocol="mcp") -> ToolRegistry:
     return ToolRegistry.snapshot(protocol, url, tools)
 
 
-def _review(catalog, asset, tool, policies=None):
+def _review(
+    catalog: OperationCatalog,
+    asset: dict[str, Any],
+    tool: dict[str, Any],
+    policies: Mapping[str, McpOperation] | None = None,
+) -> dict[str, Any]:
     """Explain the stored descriptor even when the account or action is on hold."""
     key = tool_key(asset["id"], tool["name"])
     policy = policies.get(key) if policies is not None else None
@@ -74,16 +89,28 @@ def _review(catalog, asset, tool, policies=None):
     }
 
 
-def operation_evidence(catalog, asset, original):
+def operation_evidence(
+    catalog: OperationCatalog,
+    asset: dict[str, Any] | None,
+    original: dict[str, Any] | None,
+) -> dict[str, dict[str, Any]]:
     if not asset or asset["kind"] != "connection":
         return {}
+    if not original:
+        raise CapabilityError("The original connection is unavailable")
     return {
         tool["key"]: _review(catalog, original, tool)
         for tool in asset["detail"]["tools"]
     }
 
 
-def operation_accounts(catalog, assets, policies, labels, requirements):
+def operation_accounts(
+    catalog: OperationCatalog,
+    assets: Sequence[dict[str, Any]],
+    policies: Mapping[str, McpOperation],
+    labels: Mapping[str, Label],
+    requirements: MethodCapabilities | None,
+) -> list[dict[str, Any]]:
     """Keep incomplete listings visible even for an account with no prior tools."""
     from app.domain.workbench.method_capabilities import matches_tool
 

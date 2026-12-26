@@ -5,11 +5,14 @@ description nor a method declaration constitutes a user authorization. The
 returned decision is evidence for the existing Interaction, not an approval.
 """
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 from typing import Any
 
 from app.application.workbench.method_access import check_access
 from app.domain.workbench.capabilities import CapabilityError, digest
+from app.domain.workbench.service_functions import FunctionRevision
 from app.domain.workbench.tool_operations import OperationCatalog
 from app.domain.workbench.tool_registry import ToolRegistration
 
@@ -26,7 +29,7 @@ def authorize_operation(
     *,
     operations: OperationCatalog | None = None,
     method: bool = False,
-    native_function=None,
+    native_function: FunctionRevision | None = None,
     access: dict | None = None,
     operation_digest: str | None = None,
     paired: dict | None = None,
@@ -109,7 +112,13 @@ def authorize_operation(
     )
 
 
-def verify_managed_operation(operations, registered, connection, spec, intent):
+def verify_managed_operation(
+    operations: OperationCatalog,
+    registered: ToolRegistration,
+    connection: dict[str, Any],
+    spec: dict[str, Any],
+    intent: dict[str, Any],
+) -> None:
     """Dispatch and model receipt reads use the very same operation terms."""
     decision = authorize_operation(
         registered,

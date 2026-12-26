@@ -1,6 +1,9 @@
 """Recheck the consumed formal approval at the adapter's send boundary."""
 
+from __future__ import annotations
+
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
 
 from app.application.workbench.call_policy import authorize_operation
 from app.application.workbench.script_budget import check_reservation
@@ -13,10 +16,19 @@ from app.domain.workbench.method_authorization import (
 )
 from app.domain.workbench.states import TaskState
 
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
+
 
 async def check_formal_dispatch(
-    svc, owner, call, intent, *, grants=None, collecting=False
-):
+    svc: Capabilities,
+    owner: str,
+    call: dict[str, Any],
+    intent: dict[str, Any],
+    *,
+    grants: dict[str, Any] | None = None,
+    collecting: bool = False,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     repo = svc.repo
     from app.domain.workbench.formal_model import is_probe_call
 
@@ -44,17 +56,23 @@ async def check_formal_dispatch(
         intent.get("execution_kind") == "formal_function" or function_probe
     )
     read = None
-    if registered_function:
+    if registered_function or intent.get("execution_kind") == "formal_script":
+        if not host:
+            raise CapabilityError("Missing formal host binding")
         from app.application.workbench.formal_host_calls import FormalHostCalls
 
+        probe = function_probe if registered_function else is_probe_call(intent)
         context = await FormalHostCalls(svc).context(
             owner,
             host["task_id"],
             host["attempt_id"],
-            caller="model" if function_probe else "host",
+            caller="model" if probe else "host",
             grants=grants,
+            extraction_event=None
+            if registered_function
+            else intent.get("extraction_event"),
         )
-        if function_probe:
+        if probe:
             from app.application.workbench.formal_model_calls import (
                 FormalModelCalls,
                 bind_model_intent,
@@ -62,45 +80,25 @@ async def check_formal_dispatch(
 
             bind_model_intent(
                 context, await FormalModelCalls(svc).existing_model(owner, call)
-            )
-        if context.identity != call["digest"]:
-            raise CapabilityError(
-                "Function registration, approval or data scope changed"
             )
         asset, registration = context.asset, context.registration
-        read = context.knowbase_read
-    elif intent.get("execution_kind") == "formal_script":
-        from app.application.workbench.formal_host_calls import FormalHostCalls
-
-        context = await FormalHostCalls(svc).context(
-            owner,
-            host["task_id"],
-            host["attempt_id"],
-            grants=grants,
-            caller="model" if is_probe_call(intent) else "host",
-            extraction_event=intent.get("extraction_event"),
-        )
-        if is_probe_call(intent):
-            from app.application.workbench.formal_model_calls import (
-                FormalModelCalls,
-                bind_model_intent,
-            )
-
-            bind_model_intent(
-                context, await FormalModelCalls(svc).existing_model(owner, call)
-            )
-        await check_reservation(repo, context.task, call, collecting=collecting)
-        asset = context.asset
-        if (
-            call["source_asset_id"] != context.intent["source_asset_id"]
-            or context.identity != call["digest"]
-            or not svc.script_executor
-            or call["detail"]["script_quote"] != intent.get("script_quote")
-        ):
-            raise CapabilityError(
-                "Formal script approval or root budget reservation changed"
-            )
-        registration = context.registration
+        if registered_function:
+            if context.identity != call["digest"]:
+                raise CapabilityError(
+                    "Function registration, approval or data scope changed"
+                )
+            read = context.knowbase_read
+        else:
+            await check_reservation(repo, context.task, call, collecting=collecting)
+            if (
+                call["source_asset_id"] != context.intent["source_asset_id"]
+                or context.identity != call["digest"]
+                or not svc.script_executor
+                or call["detail"]["script_quote"] != intent.get("script_quote")
+            ):
+                raise CapabilityError(
+                    "Formal script approval or root budget reservation changed"
+                )
     else:
         asset = await repo.capability_asset(owner, call["source_asset_id"], lock=True)
         registration = registered_call(asset, intent)

@@ -1,13 +1,19 @@
 """One Codex tool permission. The broker separately verifies any business action."""
 
-from datetime import UTC, datetime
+from __future__ import annotations
 
+from datetime import UTC, datetime
+from typing import Any
+from uuid import UUID
+
+from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench.method_capabilities import check_runtime_method
 from app.application.workbench.skill_use import FIELD
 from app.domain.workbench.capabilities import tool_key
 from app.domain.workbench.errors import WorkbenchError
 from app.domain.workbench.native_approval import digest
 from app.domain.workbench.native_registry import MCP_ELICITATION, MCP_TOOL_CALL
+from app.domain.workbench.resource_delegation import ResourceDelegationCatalog
 
 SERVER = "sunmoon_capabilities"
 TITLE = "Codex 执行许可｜调用 MCP 工具"
@@ -18,7 +24,7 @@ OPTIONS = (
 )
 
 
-def permission_id(row):
+def permission_id(row: dict[str, Any]) -> UUID | None:
     """A resolved native answer is separate from the connector's business approval."""
     permission = row.get("native_permission")
     if not permission:
@@ -42,10 +48,12 @@ def permission_id(row):
     args = dict(d["arguments"])
     if basis := d.get("skill_basis"):
         args[FIELD] = basis["skill_id"]
-    return permission["id"] if mcp.get("arguments_digest") == digest(args) else None
+    if mcp.get("arguments_digest") != digest(args):
+        return None
+    return UUID(str(permission["id"]))
 
 
-def subject(proposal, params):
+def subject(proposal: dict[str, Any], params: dict[str, Any]) -> dict[str, Any]:
     return {
         **proposal,
         "method": MCP_ELICITATION,
@@ -58,7 +66,14 @@ def subject(proposal, params):
     }
 
 
-async def proposal(repo, session, params, *, lock=False, delegations=None):
+async def proposal(
+    repo: WorkbenchStore,
+    session: dict[str, Any],
+    params: dict[str, Any],
+    *,
+    lock: bool = False,
+    delegations: ResourceDelegationCatalog | None = None,
+) -> dict[str, Any] | None:
     meta = params.get("_meta")
     if not isinstance(meta, dict) or meta.get("codex_approval_kind") != MCP_TOOL_CALL:
         return None
@@ -72,10 +87,10 @@ async def proposal(repo, session, params, *, lock=False, delegations=None):
         params.get("mode") != "form"
         or params.get("requestedSchema") != {"type": "object", "properties": {}}
         or params.get("serverName") != SERVER
-        or not all(
-            isinstance(k, str) and k.strip() and len(k) <= 200
-            for k in (thread, turn, tool)
-        )
+        or not isinstance(thread, str)
+        or not isinstance(turn, str)
+        or not isinstance(tool, str)
+        or not all(k.strip() and len(k) <= 200 for k in (thread, turn, tool))
         or session.get("thread_id") != thread
         or session.get("archived_at")
         or not isinstance(args, dict)

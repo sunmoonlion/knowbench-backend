@@ -17,7 +17,9 @@ from app.domain.workbench.method_plan import PLAN_STEP
 from app.domain.workbench.states import TaskState, Wheel
 
 
-async def thread_inventory(client, thread_id):
+async def thread_inventory(
+    client: AppServerConnection, thread_id: str
+) -> list[dict[str, Any]]:
     """Read a complete inventory; truncated/error responses never mean empty."""
     rows, cursor, seen = [], None, set()
     for _ in range(8):

@@ -144,6 +144,8 @@ def mcp_quote(leaf, root, accounts, assets, operations, values, pending):
     except CapabilityError:
         return None, "operation_unverified"
     cost = policy.formal_execution_cost
+    if cost is None:
+        return None, "operation_unverified"
     return {
         "maximum": cost.incremental_cost,
         "currency": cost.currency,

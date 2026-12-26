@@ -1,5 +1,7 @@
 """Persist and recheck host-bound authority using the existing confirmation flow."""
 
+from __future__ import annotations
+
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
@@ -409,7 +411,7 @@ async def check_method_permissions(
     scope: dict,
     runtime: dict,
     *,
-    resource_delegations=None,
+    resource_delegations: ResourceDelegationCatalog | None = None,
 ) -> None:
     """Every dispatch, approval and recovery reads live persisted ancestors."""
     task = scope["task"]
