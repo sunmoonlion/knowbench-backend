@@ -1,7 +1,11 @@
 """The original task, accepted steps and resource versions define each decision."""
 
+from __future__ import annotations
+
 from collections import Counter
+from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from app.application.workbench.execution_plan import display_for_task
@@ -23,6 +27,7 @@ from app.domain.workbench.method_capabilities import (
     matches_skill,
     matches_tool,
 )
+from app.domain.workbench.packs import StepContract
 from app.domain.workbench.resource_permissions import (
     ResourceChoice,
     ResourceDecision,
@@ -34,6 +39,9 @@ from app.domain.workbench.resource_permissions import (
 )
 from app.domain.workbench.skill_dependencies import SkillDependency, SkillOperations
 from app.domain.workbench.states import TASK_TERMINAL
+
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
 
 
 def active_bindings(rows):
@@ -48,7 +56,13 @@ def task_choice(entry):
     )
 
 
-def _available(service, scope, assets):
+def _available(
+    service: Capabilities, scope: dict[str, Any], assets: list[dict[str, Any]]
+) -> tuple[
+    list[ResourceOption],
+    dict[str, tuple[dict[str, Any], dict[str, Any]]],
+    SkillOperations,
+]:
     requirements = scope["requirements"]
     reviewed = SkillOperations(service.operations, assets)
     by_tool = {}
@@ -106,7 +120,12 @@ def _available(service, scope, assets):
     return options, by_tool, reviewed
 
 
-def _bindings(service, scope, assets, choice):
+def _bindings(
+    service: Capabilities,
+    scope: dict[str, Any],
+    assets: list[dict[str, Any]],
+    choice: ResourceChoice,
+) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     options, by_tool, reviewed = _available(service, scope, assets)
     issues = selection_issues(scope, choice.model_dump(), assets)
     if issues or not set(choice.tools + choice.skills) <= {
@@ -207,7 +226,11 @@ def _check_scope(options, requirements):
     )
 
 
-def managed_steps(task, workflow, attempt):
+def managed_steps(
+    task: dict[str, Any],
+    workflow: Sequence[StepContract],
+    attempt: dict[str, Any] | None,
+) -> Iterator[tuple[int, StepContract, dict[str, Any]]]:
     """Resolve the same accepted step contexts for grants and impact reviews."""
     cursor = int(task["current_step"])
     for i, step in enumerate(workflow):
@@ -221,7 +244,14 @@ def managed_steps(task, workflow, attempt):
             yield i, step, scope
 
 
-async def inspect_resources(service, owner, task, session, rows, assets):
+async def inspect_resources(
+    service: Capabilities,
+    owner: str,
+    task: dict[str, Any],
+    session: dict[str, Any],
+    rows: list[dict[str, Any]],
+    assets: list[dict[str, Any]],
+) -> tuple[ResourcePage, dict[str, dict[str, Any]]]:
     repo = service.repo
     task_id = str(task["id"])
     now = datetime.now(UTC)

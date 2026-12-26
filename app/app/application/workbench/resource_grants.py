@@ -1,7 +1,10 @@
 """Project original owner decisions and recheck each path without dispatching or repairing."""
 
-from collections.abc import AsyncIterator
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Mapping
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid5
 
 from app.application.workbench.read_approvals import _revision
@@ -14,14 +17,25 @@ from app.domain.workbench.errors import (
     WorkbenchError,
 )
 from app.domain.workbench.method_capabilities import program_entry_key
-from app.domain.workbench.resource_grants import Grant, GrantGap, GrantPath, Grants
+from app.domain.workbench.resource_grants import (
+    Grant,
+    GrantFilters,
+    GrantGap,
+    GrantPath,
+    Grants,
+)
 from app.domain.workbench.skill_dependencies import SkillOperations
 from app.domain.workbench.skill_execution import script_tool
 from app.domain.workbench.states import TASK_TERMINAL
 from app.domain.workbench.tool_operations import reviewed_zero_cost
 
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
 
-def _installation(svc, asset, reviewed: SkillOperations):
+
+def _installation(
+    svc: Capabilities, asset: dict[str, Any], reviewed: SkillOperations
+) -> Grant:
     data = asset["detail"]
     status = asset["status"]
     common: dict = dict(
@@ -85,7 +99,13 @@ def _installation(svc, asset, reviewed: SkillOperations):
     )
 
 
-async def _qualifications(svc, owner, subject, now, assets) -> AsyncIterator[Grant]:
+async def _qualifications(
+    svc: Capabilities,
+    owner: str,
+    subject: str,
+    now: datetime,
+    assets: list[dict[str, Any]],
+) -> AsyncIterator[Grant]:
     reviewed = SkillOperations(svc.operations, assets)
     for asset in assets:
         if not external_account(asset) and asset["kind"] in ("connection", "skill"):
@@ -271,7 +291,14 @@ def _decision_paths(context, entry, receipt, live, closed, changes, assets):
             )
 
 
-async def _task(svc, owner, task_id, assets, items, gaps):
+async def _task(
+    svc: Capabilities,
+    owner: str,
+    task_id: UUID,
+    assets: list[dict[str, Any]],
+    items: list[Grant],
+    gaps: list[GrantGap],
+) -> None:
     repo = svc.repo
     task = await repo.get_task(str(task_id), owner_actor_id=owner)
     sid = str(task["session_id"])
@@ -411,7 +438,9 @@ def _execution_history(original, scope, ctx, history):
         yield grant
 
 
-def _session_grant(row, index, now):
+def _session_grant(
+    row: Mapping[str, Any], index: dict[str, dict[str, Any]], now: datetime
+) -> Grant:
     from app.domain.workbench.method_authorization import MethodAuthorization
 
     original = MethodAuthorization.model_validate(row["original"])
@@ -462,7 +491,13 @@ def _session_grant(row, index, now):
     )
 
 
-def _read(svc, row, asset, decisions, now):
+def _read(
+    svc: Capabilities,
+    row: Mapping[str, Any],
+    asset: dict[str, Any] | None,
+    decisions: set[tuple[str, str | None]],
+    now: datetime,
+) -> Grant:
     op = row["op"]
     state = "unverified"
     if row["read_revoked_at"]:
@@ -520,7 +555,7 @@ def _read(svc, row, asset, decisions, now):
     )
 
 
-def _matching_grant(item: Grant, filters) -> Grant | None:
+def _matching_grant(item: Grant, filters: GrantFilters) -> Grant | None:
     if (
         filters.task_id
         and item.task_id != filters.task_id
@@ -594,7 +629,13 @@ def _visible(item, view):
     return True
 
 
-def _page(owner, items, filters, gaps, now):
+def _page(
+    owner: str,
+    items: list[Grant],
+    filters: GrantFilters,
+    gaps: list[GrantGap],
+    now: datetime,
+) -> Grants:
     matches = [grant for item in items if (grant := _matching_grant(item, filters))]
     unverified = sum(_visible(x, "unverified") for x in matches)
     rows = [x for x in matches if _visible(x, filters.view)]
@@ -672,7 +713,9 @@ def _page(owner, items, filters, gaps, now):
     )
 
 
-async def search(svc, owner, subject, filters):
+async def search(
+    svc: Capabilities, owner: str, subject: str, filters: GrantFilters
+) -> Grants:
     now = await svc.repo.history_clock()
     assets = await svc.repo.capability_assets(owner)
     index = {a["id"]: a for a in assets}

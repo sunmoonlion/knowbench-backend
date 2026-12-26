@@ -1,8 +1,15 @@
 """One inert preview, one selected package and one owner-bound installation."""
 
-import asyncio
-from uuid import uuid4
+from __future__ import annotations
 
+import asyncio
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Any
+from uuid import UUID, uuid4
+
+from pydantic import BaseModel
+
+from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench import skill_versions as versions
 from app.application.workbench.resource_handoffs import require_open
 from app.application.workbench.skill_programs import verify_choices
@@ -14,15 +21,22 @@ from app.domain.workbench.skill_installation import (
     TECHNICAL_NAME,
     ArchiveInput,
     RepositoryInput,
+    SkillConfirmation,
     SkillPreview,
+    WrittenInput,
     candidate,
     repository_packages,
 )
 from app.domain.workbench.skill_package import instruction_package, unpack_skill
 from app.domain.workbench.skill_programs import SkillPrograms
 
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
 
-def platform_package(svc, source):
+
+def platform_package(
+    svc: Capabilities, source: PlatformInput
+) -> tuple[dict[str, Any], dict[str, Any]]:
     publication = published(svc.platform_skills, source)
     package = instruction_package(publication.content)
     item = candidate(package)
@@ -30,7 +44,7 @@ def platform_package(svc, source):
     return item, package
 
 
-def local_package(source):
+def local_package(source: WrittenInput | ArchiveInput) -> dict[str, Any]:
     if isinstance(source, ArchiveInput):
         return unpack_skill(source.archive_base64)
     return instruction_package(source.content)
@@ -40,7 +54,7 @@ class RepositoryUnavailable(CapabilityError):
     code = "skill_repository_unavailable"
 
 
-async def download(svc, source: RepositoryInput):
+async def download(svc: Capabilities, source: RepositoryInput) -> dict[str, Any]:
     if svc.skill_source is None:
         raise CapabilityError("Repository installation is not configured")
     try:
@@ -49,16 +63,19 @@ async def download(svc, source: RepositoryInput):
         raise RepositoryUnavailable("The public repository could not be read") from exc
 
 
-def active(row):
+def _active_preview(row: Mapping[str, Any] | None) -> Mapping[str, Any]:
     if not row:
         raise NotFound("Skill preview not found")
     if row["expired"] or not row["preview"]:
         raise StaleStateVersion("Review the Skill again")
-    return row["preview"]
+    return row
 
 
-def page(row, search="", offset=0) -> dict:
-    data = active(row)
+def page(
+    row: Mapping[str, Any] | None, search: str = "", offset: int = 0
+) -> dict[str, Any]:
+    row = _active_preview(row)
+    data = row["preview"]
     all_items = data["candidates"]
     key = search.strip().casefold()
     items = [
@@ -78,7 +95,13 @@ def page(row, search="", offset=0) -> dict:
     )
 
 
-async def present_page(repo, owner, row, search="", offset=0):
+async def present_page(
+    repo: WorkbenchStore,
+    owner: str,
+    row: Mapping[str, Any] | None,
+    search: str = "",
+    offset: int = 0,
+) -> dict[str, Any]:
     result = page(row, search, offset)
     programs = SkillPrograms(await repo.direct_registrations(owner))
     if result["kind"] != "platform" and programs.options():
@@ -92,7 +115,7 @@ async def present_page(repo, owner, row, search="", offset=0):
     return result
 
 
-async def preview(svc, owner, body: SkillPreview):
+async def preview(svc: Capabilities, owner: str, body: SkillPreview) -> dict[str, Any]:
     fingerprint = digest(body.model_dump(mode="json"))
     async with svc.repo.transaction():
         row = await svc.repo.skill_import(owner, body.preview_id)
@@ -101,7 +124,7 @@ async def preview(svc, owner, body: SkillPreview):
                 raise IdempotencyConflict("Skill preview changed or cancelled")
             return await present_page(svc.repo, owner, row)
     source = body.source
-    data: dict = {"source": source.model_dump()}
+    data: dict[str, Any] = {"source": source.model_dump()}
     if isinstance(source, PlatformInput):
         item, _ = platform_package(svc, source)
         data["candidates"] = [item]
@@ -134,7 +157,9 @@ async def preview(svc, owner, body: SkillPreview):
         )
 
 
-async def receipt(svc, owner, operation_id, confirmation=None):
+async def receipt(
+    svc: Capabilities, owner: str, operation_id: UUID, confirmation: str | None = None
+) -> dict[str, Any] | None:
     saved = await svc.repo.skill_import_receipt(owner, operation_id)
     if saved:
         if confirmation is not None and confirmation != saved["confirmation_digest"]:
@@ -147,7 +172,9 @@ async def receipt(svc, owner, operation_id, confirmation=None):
     return None
 
 
-async def materialize(svc, preview_id, data, selected):
+async def materialize(
+    svc: Capabilities, preview_id: UUID, data: dict[str, Any], selected: dict[str, Any]
+) -> dict[str, Any]:
     source = SkillPreview.model_validate(
         dict(preview_id=preview_id, source=data["source"])
     ).source
@@ -181,7 +208,9 @@ async def materialize(svc, preview_id, data, selected):
     return package
 
 
-def _requirements(items, declared, *, platform):
+def _requirements(
+    items: Sequence[BaseModel], declared: list[dict[str, Any]], *, platform: bool
+) -> list[dict[str, Any]]:
     confirmed = [r.model_dump(mode="json") for r in items]
     if not all(r in confirmed for r in declared):
         raise StaleStateVersion("Review the declared dependencies")
@@ -194,7 +223,9 @@ def _requirements(items, declared, *, platform):
     ]
 
 
-def selected_skill(data, body):
+def selected_skill(
+    data: dict[str, Any], body: SkillConfirmation
+) -> tuple[dict[str, Any], dict[str, Any]]:
     item = next((i for i in data["candidates"] if i["path"] == body.path), None)
     if not item or data["source"]["kind"] != body.kind or body.digest != item["digest"]:
         raise StaleStateVersion("Review the selected source and package")
@@ -230,7 +261,14 @@ def selected_skill(data, body):
     return item, fields
 
 
-async def install(svc, owner, preview_id, body, *, handoff=None):
+async def install(
+    svc: Capabilities,
+    owner: str,
+    preview_id: UUID,
+    body: SkillConfirmation,
+    *,
+    handoff: UUID | None = None,
+) -> dict[str, Any]:
     proof = digest(
         dict(
             preview=str(preview_id),
@@ -243,7 +281,7 @@ async def install(svc, owner, preview_id, body, *, handoff=None):
         previous = await receipt(svc, owner, body.operation_id, proof)
         if previous:
             return previous
-        data = active(row)
+        data = _active_preview(row)["preview"]
         item, fields = selected_skill(data, body)
     material = await materialize(
         svc, preview_id, data, {k: v for k, v in item.items() if k != "comparison"}
@@ -265,7 +303,7 @@ async def install(svc, owner, preview_id, body, *, handoff=None):
             return previous
         if await svc.repo.skill_decision(owner, body.operation_id):
             raise IdempotencyConflict("Review the original Skill decision")
-        if active(current) != data:
+        if _active_preview(current)["preview"] != data:
             raise StaleStateVersion("Review the new Skill preview")
         await require_open(svc, owner, handoff, "skill")
         await attach_evidence(svc.repo, owner, preview_id, body, fields)

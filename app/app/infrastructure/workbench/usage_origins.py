@@ -161,4 +161,4 @@ class UsageOrigins:
                 turn=turn,
             ),
         )
-        return result.mappings().all()
+        return [dict(item) for item in result.mappings()]

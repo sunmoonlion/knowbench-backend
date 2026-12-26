@@ -1,16 +1,36 @@
 """Review an installation before changing availability or returning to a retained edition."""
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+from uuid import UUID
+
+from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench.execution_plan import display_for_task
 from app.application.workbench.resource_permissions import managed_steps, path_status
 from app.application.workbench.skill_versions import current, edition, pin
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
-from app.domain.workbench.skill_changes import SkillImpact, SkillReceipt, SkillUse
+from app.domain.workbench.skill_changes import (
+    Action,
+    SkillChange,
+    SkillImpact,
+    SkillReceipt,
+    SkillUse,
+)
 from app.domain.workbench.skill_impact import skill_uses
 from app.domain.workbench.skill_package import delivery_files
 
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
 
-async def _selected_uses(svc, owner, tasks, editions):
+
+async def _selected_uses(
+    svc: Capabilities,
+    owner: str,
+    tasks: list[dict[str, Any]],
+    editions: list[dict[str, Any]],
+) -> tuple[dict[tuple[str, str, str], dict[str, Any]], list[tuple[str, str, str]]]:
     """Recheck only remaining confirmed choices. Never reissue a task permission."""
     if not tasks:
         return {}, []
@@ -53,7 +73,15 @@ async def _selected_uses(svc, owner, tasks, editions):
     return uses, decisions
 
 
-async def preview(svc, owner, asset_id, action, target=None, *, lock=False):
+async def preview(
+    svc: Capabilities,
+    owner: str,
+    asset_id: str,
+    action: Action,
+    target: UUID | None = None,
+    *,
+    lock: bool = False,
+) -> tuple[SkillImpact, dict[str, Any], list[dict[str, Any]]]:
     repo = svc.repo
     rows = await repo.skill_editions(owner, asset_id, lock=lock)
     head = current(rows)
@@ -73,9 +101,9 @@ async def preview(svc, owner, asset_id, action, target=None, *, lock=False):
         and head["status"] != "active"
     ):
         raise StaleStateVersion("Check tracking on this repository first")
-    target = str(target or asset_id)
-    if (target != str(asset_id)) != (action == "switch") or not any(
-        r["id"] == target for r in rows
+    target_id = str(target or asset_id)
+    if (target_id != str(asset_id)) != (action == "switch") or not any(
+        r["id"] == target_id for r in rows
     ):
         raise CapabilityError("Choose a retained edition from this installation")
     if any(r["status"] != head["status"] for r in rows):
@@ -97,7 +125,7 @@ async def preview(svc, owner, asset_id, action, target=None, *, lock=False):
     )
     affected["uses"] = skill_uses(tasks, rows, calls, selected)
     result = SkillImpact.model_validate(
-        dict(pin=pin(head), target=target, action=action, basis="", **affected)
+        dict(pin=pin(head), target=target_id, action=action, basis="", **affected)
     )
     result.basis = digest(
         [
@@ -110,7 +138,9 @@ async def preview(svc, owner, asset_id, action, target=None, *, lock=False):
     return result, head, rows
 
 
-async def receipt(repo, owner, operation, proof=None):
+async def receipt(
+    repo: WorkbenchStore, owner: str, operation: UUID, proof: str | None = None
+) -> SkillReceipt | None:
     saved = await repo.skill_decision(owner, operation)
     if saved is None:
         if proof is None:
@@ -145,7 +175,9 @@ async def receipt(repo, owner, operation, proof=None):
     )
 
 
-async def change(svc, owner, asset_id, body):
+async def change(
+    svc: Capabilities, owner: str, asset_id: str, body: SkillChange
+) -> SkillReceipt:
     repo = svc.repo
     proof = digest([str(asset_id), body.model_dump(mode="json")])
     async with repo.transaction():
@@ -189,4 +221,7 @@ async def change(svc, owner, asset_id, body):
             proof,
             evidence,
         )
-        return await receipt(repo, owner, body.operation_id, proof)
+        saved = await receipt(repo, owner, body.operation_id, proof)
+        if saved is None:
+            raise NotFound("Skill decision receipt not found")
+        return saved

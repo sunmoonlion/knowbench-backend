@@ -1,13 +1,20 @@
 """Resolve an operator's decision against a real, enabled registry release."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 from datetime import datetime
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
 from app.domain.workbench.errors import NotFound, StaleStateVersion
 from app.domain.workbench.program_controls import PlatformAccess, ProgramListing
 from app.domain.workbench.registry_sources import RegisteredSource
 from app.domain.workbench.source_licenses import SourceLicense
+
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
+    from app.application.workbench.formal_methods import FormalMethods
 
 
 @dataclass(frozen=True)
@@ -17,7 +24,7 @@ class Edition:
     epoch: int
     registered_at: datetime
 
-    def listing(self):
+    def listing(self) -> ProgramListing:
         rights = self.license.program
         assert rights
         info = self.source.model_dump()
@@ -44,7 +51,14 @@ class Edition:
         )
 
 
-async def published(methods, subject, *, source_id=None, version=None, lock=False):
+async def published(
+    methods: FormalMethods,
+    subject: str | None,
+    *,
+    source_id: str | UUID | None = None,
+    version: int | str | None = None,
+    lock: bool = False,
+) -> dict[tuple[UUID, int], Edition]:
     """Apply the subject, validity and visibility tests before grouping or counting."""
     if not subject:
         return {}
@@ -90,17 +104,30 @@ async def published(methods, subject, *, source_id=None, version=None, lock=Fals
     return result
 
 
-async def versions(svc, owner, subject, source_id, revision):
+async def versions(
+    svc: Capabilities, owner: str, subject: str | None, source_id: UUID, revision: int
+) -> list[ProgramListing]:
     rows = await published(svc.formal_sources, subject, source_id=source_id)
     if not rows:
-        return await svc.repo.program_versions(owner, source_id, revision)
+        return [
+            ProgramListing.model_validate(row)
+            for row in await svc.repo.program_versions(owner, source_id, revision)
+        ]
     items = [row.listing() for row in rows.values()]
     if items[0].version != revision:
         raise StaleStateVersion("Reload available program versions")
     return items
 
 
-async def resolve(methods, subject, source_id, version, checksum, *, action):
+async def resolve(
+    methods: FormalMethods,
+    subject: str | None,
+    source_id: str | UUID,
+    version: int | str,
+    checksum: str,
+    *,
+    action: Literal["trial", "reference"],
+) -> Edition | None:
     choices = await published(
         methods, subject, source_id=source_id, version=version, lock=True
     )
@@ -120,7 +147,9 @@ async def resolve(methods, subject, source_id, version, checksum, *, action):
     return edition
 
 
-async def trial_authority(methods, owner, row, current):
+async def trial_authority(
+    methods: FormalMethods | None, owner: str, row: dict[str, Any], current: str
+) -> str:
     """Historical evidence survives withdrawal. Its original permission may not."""
     if not methods or not row["source_id"]:
         return "unknown"

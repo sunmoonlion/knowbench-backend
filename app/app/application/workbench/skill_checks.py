@@ -1,12 +1,20 @@
 """Check the recorded repository and directory without installing or executing anything."""
 
-import asyncio
+from __future__ import annotations
 
+import asyncio
+from typing import Any, Protocol
+
+from app.application.ports.workbench import WorkbenchStore
 from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.skill_installation import repository_packages
 
 
-def inspect_path(result, path):
+class SkillReader(Protocol):
+    async def fetch(self, url: str) -> dict[str, Any]: ...
+
+
+def inspect_path(result: dict[str, Any], path: str) -> dict[str, str]:
     packages = repository_packages(
         result["archive"], result["prefix"], commit=result["commit"], only=path
     )
@@ -18,7 +26,7 @@ def inspect_path(result, path):
     return {"commit": result["commit"], "digest": item["digest"]}
 
 
-async def check_source(repo, reader):
+async def check_source(repo: WorkbenchStore, reader: SkillReader) -> int:
     async with repo.transaction():
         rows = await repo.claim_skill_source()
     if not rows:

@@ -31,7 +31,7 @@ class ResourceHandoffRepository:
             text("SELECT pg_advisory_xact_lock(hashtextextended(:key,119))"),
             {"key": f"{owner}:{operation}"},
         )
-        return (
+        row = (
             (
                 await self.session.execute(
                     text("""
@@ -44,8 +44,10 @@ class ResourceHandoffRepository:
             .first()
         )
 
+        return dict(row) if row else None
+
     async def insert_handoff(self, values):
-        return (
+        row = (
             (
                 await self.session.execute(
                     text("""
@@ -60,6 +62,8 @@ class ResourceHandoffRepository:
             .mappings()
             .one()
         )
+
+        return dict(row)
 
     async def resource_handoff(self, owner, reference, *, lock=False):
         row = (
@@ -82,7 +86,7 @@ class ResourceHandoffRepository:
         )
         if not row:
             raise NotFound("Resource handoff not found")
-        return row
+        return dict(row)
 
     async def advance_handoff(self, owner, reference, expected, status, asset=None):
         if reference is None:

@@ -1,11 +1,17 @@
 """Keep immutable package identity separate from the owner's current choice."""
 
+from __future__ import annotations
+
+from typing import Any
+
+from app.application.ports.workbench import WorkbenchStore
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import StaleStateVersion
 from app.domain.workbench.skill_execution import script_warnings
+from app.domain.workbench.skill_installation import SkillConfirmation, SkillPin
 
 
-def pin(row):
+def pin(row: dict[str, Any]) -> dict[str, Any]:
     return dict(
         installation_id=row["installation_id"],
         revision=row["installation_revision"],
@@ -13,7 +19,7 @@ def pin(row):
     )
 
 
-def edition(row):
+def edition(row: dict[str, Any]) -> dict[str, Any]:
     detail = row["detail"]
     return dict(
         id=row["id"],
@@ -37,14 +43,14 @@ def edition(row):
     )
 
 
-def current(rows):
+def current(rows: list[dict[str, Any]]) -> dict[str, Any]:
     for row in rows:
         if row["id"] == row["current_id"]:
             return row
     raise StaleStateVersion("The current Skill is unavailable")
 
 
-def history(rows) -> dict:
+def history(rows: list[dict[str, Any]]) -> dict[str, Any]:
     selected = current(rows)
     return dict(
         pin=pin(selected),
@@ -68,14 +74,16 @@ def history(rows) -> dict:
     )
 
 
-def match_target(rows, target):
+def match_target(rows: list[dict[str, Any]], target: dict[str, Any]) -> dict[str, Any]:
     head = current(rows)
     if pin(head) != target or head["status"] != "active":
         raise StaleStateVersion("Refresh the installation before comparing editions")
     return head
 
 
-def same_source(rows, data, path):
+def same_source(
+    rows: list[dict[str, Any]], data: dict[str, Any], path: str
+) -> dict[str, Any] | None:
     matching = []
     for row in rows:
         if data["source"]["kind"] == "platform":
@@ -95,7 +103,7 @@ def same_source(rows, data, path):
     return matching[0] if matching else None
 
 
-def changed_release(other, data):
+def changed_release(other: dict[str, Any], data: dict[str, Any]) -> bool:
     if data["source"]["kind"] == "platform":
         prior = other["detail"]["platform"]
         candidate = data["source"]
@@ -108,7 +116,7 @@ def changed_release(other, data):
     return other["detail"]["source"]["commit"] != data["commit"]
 
 
-def compatible_source(head, source):
+def compatible_source(head: dict[str, Any], source: dict[str, Any]) -> None:
     origin = head["detail"].get("imported_from")
     kind = source["kind"]
     if (
@@ -130,7 +138,9 @@ def compatible_source(head, source):
     raise StaleStateVersion("Use the original installation source")
 
 
-def comparison(head, data, item):
+def comparison(
+    head: dict[str, Any], data: dict[str, Any], item: dict[str, Any]
+) -> dict[str, Any]:
     old = edition(head)
     selected = {k: v for k, v in item.items() if k != "comparison"}
     return dict(
@@ -154,7 +164,9 @@ def comparison(head, data, item):
     )
 
 
-async def compare_import(repo, owner, target, data):
+async def compare_import(
+    repo: WorkbenchStore, owner: str, target: SkillPin | None, data: dict[str, Any]
+) -> None:
     source = data["source"]
     if target:
         rows = await repo.skill_editions(owner, str(target.asset_id))
@@ -175,7 +187,13 @@ async def compare_import(repo, owner, target, data):
                 item["comparison"] = comparison(other, data, item)
 
 
-async def change_target(repo, owner, data, item, body):
+async def change_target(
+    repo: WorkbenchStore,
+    owner: str,
+    data: dict[str, Any],
+    item: dict[str, Any],
+    body: SkillConfirmation,
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
     changes = item.get("comparison")
     if (body.switch.model_dump(mode="json") if body.switch else None) != (
         changes and changes["switch"]
@@ -191,7 +209,9 @@ async def change_target(repo, owner, data, item, body):
     return head, rows
 
 
-def identical_version(rows, fields, label):
+def identical_version(
+    rows: list[dict[str, Any]], fields: dict[str, Any], label: str
+) -> dict[str, Any] | None:
     for row in rows:
         old = row["detail"]
         if fields.get("platform"):

@@ -10,22 +10,17 @@ class ResourceGrantsRepository:
     session: AsyncSession
 
     async def grant_registrations(self, owner):
-        return (
-            (
-                await self.session.execute(
-                    text("""
+        result = await self.session.execute(
+            text("""
             SELECT source_id,version,kind,name,withdrawn_at,disabled_at,
                    registered_at,control_changed_at,
                    program_contract->'entrypoint' AS program_entry,
                    program_contract->'alternatives' AS alternatives
             FROM workbench_registry_sources WHERE owner_actor_id=:owner
         """),
-                    {"owner": owner},
-                )
-            )
-            .mappings()
-            .all()
+            {"owner": owner},
         )
+        return [dict(row) for row in result.mappings()]
 
     async def grant_tasks(self, owner, task_id):
 
@@ -74,7 +69,7 @@ class ResourceGrantsRepository:
         """),
             {"owner": owner, "task": task_id},
         )
-        return result.mappings().all()
+        return [dict(row) for row in result.mappings()]
 
     async def session_method_grants(self, owner):
 
@@ -102,4 +97,4 @@ class ResourceGrantsRepository:
         """),
             {"owner": owner},
         )
-        return result.mappings().all()
+        return [dict(row) for row in result.mappings()]

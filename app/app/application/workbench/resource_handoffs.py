@@ -1,6 +1,11 @@
 """Read the original task or selection without preparing a turn or granting access."""
 
+from __future__ import annotations
+
+from collections.abc import Mapping
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any, Literal
+from uuid import UUID
 
 from app.application.workbench.commission_view import task_location
 from app.application.workbench.resource_permissions import resource_page
@@ -13,13 +18,25 @@ from app.domain.workbench.errors import (
     TestManagedInKnowlab,
 )
 from app.domain.workbench.resource_handoffs import (
+    HandoffChoice,
     HandoffReceipt,
     HandoffRequest,
+    Kind,
     ReturnLocation,
 )
 
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
 
-async def _origin(svc, owner, sid, task_id, key, need_id):
+
+async def _origin(
+    svc: Capabilities,
+    owner: str,
+    sid: str | UUID | None,
+    task_id: str | UUID | None,
+    key: str | None,
+    need_id: UUID | None,
+) -> tuple[ReturnLocation, str, bool, int | None, str | None]:
     repo = svc.repo
     project = commission = None
     group_revision = selection_revision = None
@@ -103,7 +120,11 @@ async def _origin(svc, owner, sid, task_id, key, need_id):
     return where, facts, closed, selection_revision, group_revision
 
 
-def _receipt(row, location, source):
+def _receipt(
+    row: Mapping[str, Any],
+    location: ReturnLocation | None,
+    source: Literal["current", "changed", "closed", "expired", "unavailable"],
+) -> HandoffReceipt:
     return HandoffReceipt(
         authorization_id=row.get("authorization_id"),
         location=location,
@@ -123,7 +144,7 @@ def _receipt(row, location, source):
     )
 
 
-async def resolve(svc, owner, reference):
+async def resolve(svc: Capabilities, owner: str, reference: UUID) -> HandoffReceipt:
     row = await svc.repo.resource_handoff(owner, reference)
     try:
         location, basis, closed, _, _ = await _origin(
@@ -147,7 +168,7 @@ async def resolve(svc, owner, reference):
     return _receipt(row, location, state)
 
 
-async def issue(svc, owner, body: HandoffRequest):
+async def issue(svc: Capabilities, owner: str, body: HandoffRequest) -> HandoffReceipt:
     fingerprint = digest(body.model_dump(mode="json"))
     async with svc.repo.transaction():
         prior = await svc.repo.handoff_operation(owner, body.operation_id)
@@ -182,7 +203,9 @@ async def issue(svc, owner, body: HandoffRequest):
         return _receipt(row, location, "current")
 
 
-async def require_open(svc, owner, reference, kind):
+async def require_open(
+    svc: Capabilities, owner: str, reference: UUID | None, kind: Kind
+) -> None:
     if reference is None:
         return
     row = await svc.repo.resource_handoff(owner, reference, lock=True)
@@ -194,7 +217,7 @@ async def require_open(svc, owner, reference, kind):
         raise StaleStateVersion("Check the original maintenance receipt")
 
 
-async def cancel(svc, owner, reference):
+async def cancel(svc: Capabilities, owner: str, reference: UUID) -> HandoffReceipt:
     async with svc.repo.transaction():
         row = await svc.repo.resource_handoff(owner, reference, lock=True)
         if row["status"] == "open":
@@ -202,7 +225,9 @@ async def cancel(svc, owner, reference):
         return await resolve(svc, owner, reference)
 
 
-async def choose(svc, owner, reference, body):
+async def choose(
+    svc: Capabilities, owner: str, reference: UUID, body: HandoffChoice
+) -> HandoffReceipt:
     async with svc.repo.transaction():
         row = await svc.repo.resource_handoff(owner, reference, lock=True)
         if (

@@ -1,7 +1,11 @@
 """Evidence of applying a selected Skill belongs to the broker, never to the provider."""
 
+from __future__ import annotations
+
+from typing import Any
 from uuid import UUID
 
+from app.application.ports.workbench import WorkbenchStore
 from app.domain.workbench.capabilities import CapabilityError, skill_snapshot
 from app.domain.workbench.errors import Forbidden
 from app.domain.workbench.tool_registry import ToolRegistration
@@ -9,7 +13,7 @@ from app.domain.workbench.tool_registry import ToolRegistration
 FIELD = "sunmoon_skill_id"
 
 
-def supports_basis(spec, packages):
+def supports_basis(spec: dict[str, Any], packages: dict[str, Any] | None) -> bool:
     schema = spec["tool"]["inputSchema"]
     properties = schema.get("properties")
     # Do not mask provider fields, extend an open object, or alter formal parameters.
@@ -24,7 +28,9 @@ def supports_basis(spec, packages):
     )
 
 
-def input_schema(spec, packages):
+def input_schema(
+    spec: dict[str, Any], packages: dict[str, Any] | None
+) -> dict[str, Any]:
     schema = spec["tool"]["inputSchema"]
     if not supports_basis(spec, packages):
         return schema
@@ -41,7 +47,9 @@ def input_schema(spec, packages):
     }
 
 
-def separate(spec, runtime, arguments):
+def separate(
+    spec: dict[str, Any], runtime: dict[str, Any], arguments: dict[str, Any]
+) -> tuple[dict[str, Any], str | None]:
     if FIELD not in arguments or not supports_basis(spec, runtime.get("packages")):
         return arguments, None
     native = arguments.copy()
@@ -57,7 +65,7 @@ def separate(spec, runtime, arguments):
     return native, skill
 
 
-def step_operations(runtime):
+def step_operations(runtime: dict[str, Any]) -> frozenset[tuple[str, str]] | None:
     """Only the active step's bound tools are visible when reading instructions."""
     if not runtime.get("method"):
         return None
@@ -68,7 +76,9 @@ def step_operations(runtime):
     )
 
 
-def _check_dependency(detail, intent, registered: ToolRegistration):
+def _check_dependency(
+    detail: dict[str, Any], intent: dict[str, Any], registered: ToolRegistration
+) -> None:
     # The model's read receipt is not evidence for the account or contract.
     if registered.source != "mcp":
         return
@@ -86,7 +96,14 @@ def _check_dependency(detail, intent, registered: ToolRegistration):
             raise Forbidden("The selected operation differs from this Skill dependency")
 
 
-async def basis(repo, owner, runtime, intent, skill_id, registered: ToolRegistration):
+async def basis(
+    repo: WorkbenchStore,
+    owner: str,
+    runtime: dict[str, Any],
+    intent: dict[str, Any],
+    skill_id: str,
+    registered: ToolRegistration,
+) -> dict[str, Any]:
     """Validate the original read at approval and before each actual send."""
     pin = runtime.get("packages", {}).get(skill_id)
     invocation = intent["invocation"]
@@ -101,7 +118,13 @@ async def basis(repo, owner, runtime, intent, skill_id, registered: ToolRegistra
     )
 
 
-async def verify_original_read(repo, owner, selection, intent, registered):
+async def verify_original_read(
+    repo: WorkbenchStore,
+    owner: str,
+    selection: dict[str, Any],
+    intent: dict[str, Any],
+    registered: ToolRegistration,
+) -> None:
     """A file can be claimed after another turn has replaced the live runtime."""
     evidence = intent["skill_basis"]
     try:
@@ -134,7 +157,15 @@ async def verify_original_read(repo, owner, selection, intent, registered):
         raise CapabilityError("Skill read evidence changed")
 
 
-async def _verified_read(repo, owner, intent, skill_id, registered, pin, scope):
+async def _verified_read(
+    repo: WorkbenchStore,
+    owner: str,
+    intent: dict[str, Any],
+    skill_id: str,
+    registered: ToolRegistration,
+    pin: dict[str, Any],
+    scope: str,
+) -> dict[str, Any]:
     invocation = intent["invocation"]
     asset = await repo.capability_asset(owner, skill_id, lock=True)
     detail = asset["detail"]

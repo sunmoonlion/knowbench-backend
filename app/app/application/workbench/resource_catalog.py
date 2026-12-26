@@ -1,11 +1,16 @@
 """Authorize before filtering, sorting, counting or resuming a personal list."""
 
+from __future__ import annotations
+
+from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any, Literal
 from unicodedata import normalize
 
 from app.application.workbench.platform_programs import published
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import StaleStateVersion
+from app.domain.workbench.method_capabilities import ProgramCaller
 from app.domain.workbench.platform_skills import newer
 from app.domain.workbench.resource_catalog import (
     PersonalResourcePage,
@@ -14,8 +19,13 @@ from app.domain.workbench.resource_catalog import (
 )
 from app.domain.workbench.skill_dependencies import SkillOperations
 
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
 
-def _callers(limits):
+
+def _callers(
+    limits: Iterable[ProgramCaller | None] | None,
+) -> Literal["runtime", "codex", "both", "varies"] | None:
     available = set(limits or ())
     if not available:
         return None
@@ -24,11 +34,11 @@ def _callers(limits):
     return available.pop() or "both"
 
 
-def _fold(text):
+def _fold(text: str) -> str:
     return normalize("NFKC", text).strip().casefold()
 
 
-def _builtins(locale):
+def _builtins(locale: str) -> Iterator[Resource]:
     zh = locale == "zh-CN"
     yield Resource(
         id="materials",
@@ -46,7 +56,7 @@ def _builtins(locale):
     )
 
 
-def _origin(detail, locale):
+def _origin(detail: dict[str, Any], locale: str) -> str | None:
     if source := detail.get("source"):
         return (
             (source["repository"] + "/" + source["path"]).rstrip("/")
@@ -59,10 +69,12 @@ def _origin(detail, locale):
         "markdown": "Markdown 文件" if zh else "Markdown file",
         "zip": "ZIP 包" if zh else "ZIP archive",
         "written": "本人编写" if zh else "Written by me",
-    }.get(detail.get("imported_from"), "来源待核" if zh else "Source unverified")
+    }.get(detail.get("imported_from") or "", "来源待核" if zh else "Source unverified")
 
 
-def _item(row, reviewed: SkillOperations, enabled, locale):
+def _item(
+    row: dict[str, Any], reviewed: SkillOperations, enabled: set[str], locale: str
+) -> Resource:
     kind = row["kind"]
     detail = row["detail"]
     status = row["status"]
@@ -132,7 +144,9 @@ def _item(row, reviewed: SkillOperations, enabled, locale):
     )
 
 
-async def search(svc, owner: str, query: ResourceSearch) -> PersonalResourcePage:
+async def search(
+    svc: Capabilities, owner: str, query: ResourceSearch
+) -> PersonalResourcePage:
     rows = await svc.repo.personal_resource_rows(owner)
     for row in rows:
         if row["kind"] == "skill" and newer(svc.platform_skills, row["detail"]):

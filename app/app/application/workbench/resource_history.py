@@ -1,9 +1,14 @@
 """Read the original ledger only. Opening a page never runs a connector or recovery."""
 
+from __future__ import annotations
+
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from datetime import datetime
+from decimal import Decimal
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
+from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench.native_mcp import permission_id
 from app.application.workbench.script_usage import confirmed_charges, meter_matches
 from app.domain.workbench.billing_receipt import verified_receipt
@@ -17,8 +22,13 @@ from app.domain.workbench.resource_history import (
     UsagePage,
 )
 
+if TYPE_CHECKING:
+    from app.application.workbench.formal_methods import FormalMethods
 
-async def _script_billing(repo, owner, row, meters):
+
+async def _script_billing(
+    repo: WorkbenchStore, owner: str, row: dict[str, Any], meters: list[dict[str, Any]]
+) -> tuple[dict[UUID, Decimal], Literal["CNY", "USD"] | None]:
     if not row["script_debit"]:
         return {}, None
     ref = row["record_id"]
@@ -49,7 +59,7 @@ async def _script_billing(repo, owner, row, meters):
     return {}, None
 
 
-def _item(row, charges):
+def _item(row: dict[str, Any], charges: dict[UUID, Decimal]) -> dict[str, Any]:
     amount = charges.get(row["record_id"])
     fee = (
         "confirmed"
@@ -68,7 +78,9 @@ def _item(row, charges):
     return item
 
 
-def _seek(owner, filters, now):
+def _seek(
+    owner: str, filters: UsageFilters, now: datetime
+) -> tuple[datetime, tuple[datetime, UUID] | None]:
     if not filters.cursor:
         return min(filters.as_of or now, now), None
     try:
@@ -91,7 +103,7 @@ def _seek(owner, filters, now):
         ) from exc
 
 
-def _binding(owner, filters, stamp, at, after):
+def _binding(owner: str, filters: UsageFilters, stamp: str, at: str, after: str) -> str:
     return digest(
         [
             str(owner),
@@ -103,7 +115,7 @@ def _binding(owner, filters, stamp, at, after):
     )
 
 
-async def history(repo, owner, filters: UsageFilters):
+async def history(repo: WorkbenchStore, owner: str, filters: UsageFilters) -> UsagePage:
     end, after = _seek(owner, filters, await repo.history_clock())
     rows = await repo.usage_rows(owner, filters, end, after)
     counts = rows[0]
@@ -133,7 +145,7 @@ async def history(repo, owner, filters: UsageFilters):
     )
 
 
-def _current(row):
+def _current(row: dict[str, Any]) -> str:
     d = row["d"]
     # A revoked grant remains revoked even when its account also needs repair.
     if row["read_key"]:
@@ -188,7 +200,7 @@ def _current(row):
     return "unknown"
 
 
-def _decision(row):
+def _decision(row: dict[str, Any]) -> str:
     d = row["d"]
     if d.get("business_approval_ref"):
         return "early"
@@ -217,7 +229,9 @@ def _decision(row):
     return "none"
 
 
-async def current_authority(repo, owner, row):
+async def current_authority(
+    repo: WorkbenchStore, owner: str, row: dict[str, Any]
+) -> str:
     """Read a single operation's current local evidence without preparing work."""
     from app.domain.workbench.method_authorization import (
         MethodAuthorization,
@@ -243,7 +257,13 @@ async def current_authority(repo, owner, row):
     return current
 
 
-async def detail(repo, owner, record_id, *, methods=None):
+async def detail(
+    repo: WorkbenchStore,
+    owner: str,
+    record_id: UUID,
+    *,
+    methods: FormalMethods | None = None,
+) -> UsageDetail:
     from app.domain.workbench.formal_method_generated import MethodRef
 
     row = await repo.usage_evidence(owner, record_id)

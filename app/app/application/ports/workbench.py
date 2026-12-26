@@ -17,6 +17,7 @@ from uuid import UUID
 from app.application.ports.program_assistance import ProgramAssistanceStore
 from app.application.ports.program_choices import ProgramChoices
 from app.application.ports.programs import ProgramStore
+from app.application.ports.resource_center import ResourceCenterStore
 from app.domain.workbench.collaboration_rules import CollaborationRules
 from app.domain.workbench.commission_budget import CommissionBudget
 from app.domain.workbench.connection_credentials import Credential
@@ -163,7 +164,9 @@ class AppServerConnector(Protocol):
         ...
 
 
-class WorkbenchStore(ProgramChoices, ProgramAssistanceStore, ProgramStore, Protocol):
+class WorkbenchStore(
+    ProgramChoices, ResourceCenterStore, ProgramAssistanceStore, ProgramStore, Protocol
+):
     async def scene_function_revisions(self, bindings: dict, *, scene: str) -> list: ...
 
     async def active_source_tasks(self, sandbox_ids: set[str]) -> list[str]: ...
@@ -245,6 +248,15 @@ class WorkbenchStore(ProgramChoices, ProgramAssistanceStore, ProgramStore, Proto
     async def change_skill_status(
         self, owner: str, installation: str, previous: str, status: str
     ) -> set[str]: ...
+    async def claim_skill_source(self) -> list[dict[str, Any]]: ...
+    async def finish_skill_check(
+        self,
+        row: dict[str, Any],
+        *,
+        issue: str | None = None,
+        commit: str | None = None,
+        digest: str | None = None,
+    ) -> bool: ...
     async def skill_write_lock(self, owner: str) -> None: ...
     async def skill_editions(
         self, owner: str, asset_id: str | None = None, *, lock: bool = False

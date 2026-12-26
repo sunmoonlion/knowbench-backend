@@ -1,5 +1,10 @@
 """Resolve scene candidates from KnowBench registrations and intersect current grants."""
 
+from __future__ import annotations
+
+from typing import Any
+from uuid import UUID
+
 from app.application.workbench import platform_programs
 from app.domain.workbench.capabilities import (
     CapabilityError,
@@ -14,7 +19,11 @@ from app.domain.workbench.formal_method_generated import (
     FormalMethodDefinition,
     MethodRef,
 )
-from app.domain.workbench.method_capabilities import ProgramInterface
+from app.domain.workbench.method_capabilities import (
+    ProgramInterface,
+    SampleComparison,
+    SampleQuery,
+)
 from app.domain.workbench.method_search import positive_fields, search_terms
 from app.domain.workbench.registry_sources import RegisteredSource, SourceRevision
 from app.domain.workbench.script_pricing import ScriptOperation
@@ -31,8 +40,11 @@ class SceneRegistry:
 
     @staticmethod
     def direct_source(
-        revision: RegisteredSource, *, basis="owner", entry_key: str | None = None
-    ):
+        revision: RegisteredSource,
+        *,
+        basis: str = "owner",
+        entry_key: str | None = None,
+    ) -> FormalMethodSource:
         if revision.kind == "script":
             if revision.program_contract is None:
                 raise CapabilityError("Registered program lacks a pinned contract")
@@ -54,20 +66,26 @@ class SceneRegistry:
             license_basis=basis,
         )
 
-    def _require_matching_source(self, source, revision):
+    def _require_matching_source(
+        self, source: FormalMethodSource, revision: RegisteredSource
+    ) -> None:
         if self.direct_source(revision, entry_key=source.entry) != source:
             raise CapabilityError(
                 "Direct implementation differs from its registered revision"
             )
 
-    async def check_direct_source(self, owner, source):
+    async def check_direct_source(
+        self, owner: str, source: FormalMethodSource
+    ) -> RegisteredSource:
         metadata = await self.repo.source_metadata(
             owner, source.source, int(source.version), source.digest
         )
         self._require_matching_source(source, metadata)
         return metadata
 
-    async def read_direct_source(self, owner, source):
+    async def read_direct_source(
+        self, owner: str, source: FormalMethodSource
+    ) -> SourceRevision:
         row = await self.repo.direct_revision(
             owner, source.source, int(source.version), source.digest
         )
@@ -76,7 +94,9 @@ class SceneRegistry:
         return revision
 
     @staticmethod
-    def registered_asset(source, revision):
+    def registered_asset(
+        source: FormalMethodSource, revision: RegisteredSource
+    ) -> dict[str, Any]:
         return {
             "kind": source.kind,
             "id": str(revision.source_id),
@@ -86,7 +106,9 @@ class SceneRegistry:
             "detail": {},
         }
 
-    async def execution_asset(self, owner, source):
+    async def execution_asset(
+        self, owner: str, source: FormalMethodSource
+    ) -> dict[str, Any]:
         require_open_protocol(source.kind)
         if source.kind == "service_function":
             from app.domain.workbench.source_licenses import SourceIdentity
@@ -122,7 +144,9 @@ class SceneRegistry:
             raise CapabilityError("This run has no selected installation")
         return await self.repo.capability_asset(owner, str(source.asset_id), lock=True)
 
-    async def program_samples(self, subject, query):
+    async def program_samples(
+        self, subject: str, query: SampleQuery
+    ) -> SampleComparison:
         from app.application.workbench import program_samples
 
         async with self.repo.transaction():
@@ -130,8 +154,13 @@ class SceneRegistry:
             return await program_samples.review(self.repo, owner, query)
 
     async def program_interface(
-        self, subject, source_id, version, source_digest, entry_key: str
-    ):
+        self,
+        subject: str,
+        source_id: UUID,
+        version: int,
+        source_digest: str,
+        entry_key: str,
+    ) -> ProgramInterface:
         async with self.repo.transaction():
             owner = await self.methods._owner(subject)
             edition = await platform_programs.resolve(
@@ -174,7 +203,7 @@ class SceneRegistry:
                 output_schema=contract.output_schema,
             )
 
-    async def sources(self, subject):
+    async def sources(self, subject: str) -> dict[str, Any]:
         async with self.repo.transaction():
             owner = await self.methods._owner(subject)
             assets = await self.repo.capability_assets(owner)
@@ -200,7 +229,9 @@ class SceneRegistry:
                     if src.kind in ("skill_instruction", "skill_script"):
                         detail = asset["detail"]
                         captions[len(candidates)] = {
-                            "title": (detail.get("display_name") or asset["name"])[:100],
+                            "title": (detail.get("display_name") or asset["name"])[
+                                :100
+                            ],
                             "purpose": detail["description"][:280],
                             "category": "",
                         }
@@ -213,7 +244,7 @@ class SceneRegistry:
                         ):
                             captions[len(candidates)] = caption.wording.model_dump()
                     candidates.append(src)
-            programs = [
+            programs: list[tuple[RegisteredSource, bool, str, str | None]] = [
                 (
                     RegisteredSource.model_validate(
                         {key: row[key] for key in RegisteredSource.model_fields}
@@ -512,7 +543,9 @@ class SceneRegistry:
             result[ref] = definition
         return result
 
-    async def planning_definition(self, owner, reference, *, experts_only=False):
+    async def planning_definition(
+        self, owner: str, reference: MethodRef, *, experts_only: bool = False
+    ) -> FormalMethodDefinition:
 
         result = await self.planning_definitions(
             owner, [reference], experts_only=experts_only

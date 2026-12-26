@@ -1,11 +1,19 @@
 """Use the center's own program catalog. Never register, authorize or run on import."""
 
+from __future__ import annotations
+
+from collections.abc import Iterable
+from typing import Any
+
+from app.application.ports.workbench import WorkbenchStore
 from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.errors import NotFound, StaleStateVersion
 from app.domain.workbench.skill_programs import SkillPrograms
 
 
-async def programs_for(repo, owner, assets):
+async def programs_for(
+    repo: WorkbenchStore, owner: str, assets: Iterable[dict[str, Any]]
+) -> SkillPrograms:
     ids = {
         requirement["source_id"]
         for asset in assets
@@ -17,7 +25,9 @@ async def programs_for(repo, owner, assets):
     )
 
 
-async def verify_choices(repo, owner, fields):
+async def verify_choices(
+    repo: WorkbenchStore, owner: str, fields: dict[str, Any]
+) -> None:
     """Declarations may be unresolved. Additional choices must still be available."""
     # Lock matching declarations too so a concurrent stop sees the new reference.
     choices = fields.get("program_requirements", [])
