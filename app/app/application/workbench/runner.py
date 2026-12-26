@@ -36,15 +36,15 @@ from app.application.workbench import (
     turn_recovery,
 )
 from app.application.workbench.catalog import retirement_code
-from app.application.workbench.default_agent import Assignment, DefaultAgent
+from app.application.workbench.conversation_start import PreparedStart, prepare_start
+from app.application.workbench.default_agent import Assignment
 from app.application.workbench.deliverable_check import DeliverableCheck
 from app.application.workbench.execution_evidence import tool_snapshot, with_family
 from app.application.workbench.expert_data import data_session_note
 from app.application.workbench.ledger import Ledger
-from app.application.workbench.method_tools import bind_turn, capture_attempt
+from app.application.workbench.method_tools import capture_attempt
 from app.application.workbench.runtime_tools import (
     declared_data_tools,
-    mounted_session_tools,
     unavailable_data_tools,
 )
 from app.application.workbench.session_service import SessionService
@@ -55,12 +55,12 @@ from app.application.workbench.turn_models import (
     mount_identity,
     require_turn_route,
 )
+from app.application.workbench.turn_watch import TurnWatch
 from app.domain.workbench import hierarchical_planning as htn
 from app.domain.workbench import native_approval, step_progress
 from app.domain.workbench.ai_roles import DEFAULT_MODEL, RoleUnavailable
 from app.domain.workbench.capabilities import disabled_mcp_config
 from app.domain.workbench.compute_progress import (
-    MISSING_TASK_MESSAGE,
     ComputeProgressGuard,
 )
 from app.domain.workbench.data_planning import (
@@ -72,6 +72,7 @@ from app.domain.workbench.deliverables import changed_paths
 from app.domain.workbench.errors import (
     StaleStateVersion,
     WheelHeldByOther,
+    WorkbenchError,
 )
 from app.domain.workbench.expert_lookup import LOOKUP_SECONDS, LookupGuard
 from app.domain.workbench.memory import memory_note
@@ -1364,7 +1365,7 @@ class SandboxLink:
             else None
         )
 
-        def register_turn(result):
+        def register_turn(result: object) -> None:
             nonlocal turn_id
             turn = _start_receipt(result, thread_id)
             if turn is not None:
@@ -1425,186 +1426,10 @@ class SandboxLink:
                 self._forget_turn(thread_id, turn_id)
                 self.turn_usage.pop((thread_id, turn_id), None)
             raise
-        started, waited_before = loop.time(), self.waited(thread_id)
-        capability_waiting = False
-        try:
-            if expected_attempt is not None:
-                try:
-                    async with self.runner.stores() as repo:
-                        bound = await bind_turn(
-                            repo,
-                            expected_attempt,
-                            thread_id,
-                            turn_id,
-                            execution_tools=execution_tools,
-                        )
-                except (
-                    Exception
-                ):  # Retain the actual turn/usage even if persistence failed.
-                    log.exception("method turn binding failed thread=%s", thread_id)
-                    bound = False
-                waiter["attempt_bound"].set_result(bound)
-                if not bound:
-                    waiter["error"] = "execution changed before turn binding"
-                    try:
-                        await client.request(
-                            "turn/interrupt",
-                            {"threadId": thread_id, "turnId": turn_id},
-                            timeout=30,
-                        )
-                    except AppServerError:
-                        log.warning(
-                            "method turn interrupt unconfirmed thread=%s", thread_id
-                        )
-            # 这一步的时限不算等人答的时间：专家停下来问人时，钟停着（2026-10-19 K19 第 2 稿：
-            # 所有者思考作答的时间算进了 15 分钟，这一步超时判失败，问题还挂着、测试卡死）
-            while True:
-                if waiter["future"].done():
-                    break
-                if expected_attempt and self.capability_scopes.get(thread_id):
-                    waiting, revoked = await self.method_capability_state(
-                        expected_attempt
-                    )
-                    if revoked:
-                        await self._stop_guarded_turn(
-                            client,
-                            thread_id,
-                            turn_id,
-                            waiter,
-                            "revoked",
-                            stage="permission",
-                        )
-                        break
-                    if waiting != capability_waiting:
-                        if waiting:
-                            self._wait_started(thread_id)
-                        else:
-                            self._wait_ended(thread_id)
-                        capability_waiting = waiting
-                if guard := waiter["idle_guard"]:
-                    now = loop.time() - self.waited(thread_id)
-                    guard.tick(now)
-                    await self._notice_stall(waiter, guard, now)
-                if (
-                    (planning and waiter["planning_guard"].failure)
-                    or ((lookup or sealed) and waiter["lookup_guard"].failure)
-                    or (waiter["compute_guard"] and waiter["compute_guard"].failure)
-                    or (waiter["idle_guard"] and waiter["idle_guard"].failure)
-                    or (waiter["probe_guard"] and waiter["probe_guard"].failure)
-                ):
-                    break
-                left = (
-                    (timeout if timeout is not None else float("inf"))
-                    + (self.waited(thread_id) - waited_before)
-                    - (loop.time() - started)
-                )
-                if left <= 0:
-                    raise TimeoutError
-                try:
-                    await asyncio.wait_for(
-                        asyncio.shield(waiter["future"]),
-                        min(
-                            left,
-                            0.25
-                            if planning
-                            or lookup
-                            or sealed
-                            or probe
-                            or waiter["compute_guard"]
-                            else 5.0,
-                        ),
-                    )
-                    break
-                except TimeoutError:
-                    continue
-            if probe and waiter["probe_guard"].failure:
-                await self._stop_guarded_turn(
-                    client,
-                    thread_id,
-                    turn_id,
-                    waiter,
-                    waiter["probe_guard"].failure,
-                    stage="tool",
-                )
-                waiter["error"] = waiter["probe_guard"].failure
-            elif planning and waiter["planning_guard"].failure:
-                await self._stop_guarded_turn(
-                    client,
-                    thread_id,
-                    turn_id,
-                    waiter,
-                    waiter["planning_guard"].failure,
-                    stage="planning",
-                )
-            elif (lookup or sealed) and waiter["lookup_guard"].failure:
-                await self._stop_guarded_turn(
-                    client,
-                    thread_id,
-                    turn_id,
-                    waiter,
-                    waiter["lookup_guard"].failure,
-                    stage="lookup",
-                )
-            elif waiter["compute_guard"] and waiter["compute_guard"].failure:
-                await self._stop_guarded_turn(
-                    client,
-                    thread_id,
-                    turn_id,
-                    waiter,
-                    waiter["compute_guard"].failure,
-                    stage="tool",
-                )
-                if waiter["tool_failure"]:
-                    waiter["error"] = MISSING_TASK_MESSAGE
-            elif waiter["idle_guard"] and waiter["idle_guard"].failure:
-                await self._stop_guarded_turn(
-                    client,
-                    thread_id,
-                    turn_id,
-                    waiter,
-                    waiter["idle_guard"].failure,
-                    stage="idle",
-                )
-            # 真 app-server 的 thread/tokenUsage 可能晚于 turn/completed 到达：留一小段宽限期再撤 waiter
-            for _ in range(20):
-                if waiter["reported"]:
-                    break
-                await asyncio.sleep(0.1)
-        except TimeoutError:
-            waiter["timed_out"] = True
-            if probe:
-                await self._stop_guarded_turn(
-                    client, thread_id, turn_id, waiter, "time_limit", stage="tool"
-                )
-            elif planning or lookup:
-                await self._stop_guarded_turn(
-                    client,
-                    thread_id,
-                    turn_id,
-                    waiter,
-                    "time_limit",
-                    stage="planning" if planning else "lookup",
-                )
-            elif waiter["idle_guard"]:
-                await self._stop_guarded_turn(
-                    client, thread_id, turn_id, waiter, "time_limit", stage="idle"
-                )
-            else:
-                waiter["error"] = "turn timed out"
-                try:
-                    await client.request(
-                        "turn/interrupt",
-                        {"threadId": thread_id, "turnId": turn_id},
-                        timeout=30,
-                    )
-                except Exception:  # noqa: BLE001
-                    pass
-        except ConnectionError as exc:
-            waiter["error"] = f"connection lost: {exc}"
-        finally:
-            if capability_waiting:
-                self._wait_ended(thread_id)
-            self._forget_turn(thread_id, turn_id)
+        watch = TurnWatch(self, client, thread_id, turn_id, waiter)
+        await watch.wait(
+            expected_attempt, execution_tools, within=timeout, lookup=lookup
+        )
         # 这一轮花的 = 这一轮里每次调用相加。不拿这条线的累计来算
         used = self.turn_usage.pop((thread_id, turn_id), Usage())
         stop = self.user_stops.pop(thread_id, None)
@@ -1643,53 +1468,6 @@ class SandboxLink:
                 waiter["tool_failure"] or waiter["tool_stop_unconfirmed"]
             ),
         )
-
-    async def _stop_guarded_turn(
-        self,
-        client: AppServerConnection,
-        thread_id: str,
-        turn_id: str,
-        waiter: dict[str, Any],
-        reason: str,
-        *,
-        stage: str,
-    ) -> None:
-        """Never offer a retry while the preceding provider turn might still run."""
-        confirmed = waiter["future"].done()
-        if not confirmed:
-            try:
-                await client.request(
-                    "turn/interrupt",
-                    {"threadId": thread_id, "turnId": turn_id},
-                    timeout=30,
-                )
-                try:
-                    await asyncio.wait_for(asyncio.shield(waiter["future"]), 5)
-                    confirmed = True
-                except TimeoutError:
-                    confirmed = await self.turn_running(thread_id, turn_id) is False
-            except Exception:  # noqa: BLE001
-                # A completed turn may reject interruption; only live idle
-                # metadata (not that error) can still prove it has stopped.
-                confirmed = await self.turn_running(thread_id, turn_id) is False
-        prefix = {
-            "planning": "data_planning",
-            "lookup": "expert_lookup",
-            "tool": "tool_execution",
-            "idle": "step_progress",
-            "permission": "method_permission",
-        }[stage]
-        waiter["error"] = f"{prefix}_{reason}"
-        if confirmed:
-            waiter[f"{stage}_failure"] = reason
-            # Late usage still belongs to the interrupted turn.
-            for _ in range(20):
-                if waiter["reported"]:
-                    break
-                await asyncio.sleep(0.1)
-        else:
-            waiter[f"{stage}_stop_unconfirmed"] = True
-            waiter["error"] += ": stop not confirmed; execution requires recovery"
 
     async def stop_and_confirm(
         self, thread_id: str | None, within: float, *, turn_id: str | None = None
@@ -1773,7 +1551,7 @@ class SandboxLink:
                 {"threadId": thread_id, "includeTurns": False},
                 timeout=30,
             )
-        except Exception:  # noqa: BLE001
+        except (OSError, RuntimeError, ValueError, WorkbenchError):
             return None
         thread = read.get("thread") if isinstance(read, dict) else None
         if not isinstance(thread, dict) or not thread_agrees(read, thread_id):
@@ -2307,19 +2085,6 @@ class SandboxLink:
             response = {"decision": response}
         fut.set_result(response)
         return True
-
-
-@dataclass(frozen=True)
-class PreparedStart:
-    agent: DefaultAgent
-    link: SandboxLink
-    client: AppServerConnection
-    thread_id: str
-    inputs: list[dict[str, Any]]
-    settings: dict[str, Any]
-    scope: str | None
-    tools: list[str] | None
-    mounted: list[str] | None
 
 
 class Runner:
@@ -3166,67 +2931,7 @@ class Runner:
                 claim_generation=str(cmd.get("lease_generation")),
             )
             if kind == "approval.respond":
-                pending = link.pending_threads.get(payload["request_id"])
-                binding = link.pending_bindings.get(payload["request_id"])
-                if (
-                    not pending
-                    or not binding
-                    or binding != payload.get("native_binding")
-                    or not payload.get("interaction_id")
-                    or not pending[1]
-                    or link.active_turns.get(pending[0]) != pending[1]
-                ):
-                    raise RuntimeError(
-                        "Original request is no longer waiting on this channel"
-                    )
-                if await link.session_for_thread(pending[0], repo) != session_id:
-                    raise RuntimeError("Approval belongs to another session")
-                original = await repo.get_interaction(payload["interaction_id"])
-                subject = original["prompt"]["subject"]
-                if (
-                    str(original["session_id"]) != session_id
-                    or original["status"] != "consumed"
-                    or original["responded_by"] != session["owner_actor_id"]
-                    or not isinstance(payload.get("response"), dict)
-                    or original["response"] != payload["response"]
-                    or subject.get("request_id") != payload.get("request_id")
-                    or subject.get("native_binding") != binding
-                    or original["subject_digest"] != payload.get("subject_digest")
-                    or (
-                        original["subject_digest"]
-                        and native_approval.digest(original["prompt"])
-                        != original["subject_digest"]
-                    )
-                    or (
-                        original["attempt_id"]
-                        and original["task_id"] != session["active_task_id"]
-                    )
-                ):
-                    raise RuntimeError("Original answer could not be verified")
-                async with repo.transaction():
-                    if original["task_id"]:
-                        current = await repo.get_task(
-                            str(original["task_id"]),
-                            owner_actor_id=str(session["owner_actor_id"]),
-                            for_update=True,
-                        )
-                        if (
-                            current.get("paused_at")
-                            or current.get("cancel_requested_at")
-                            or current["control_revision"]
-                            != payload.get("control_revision")
-                            or current.get("active_attempt_id")
-                            != original["attempt_id"]
-                            or current["state"] not in ("RUNNING", "QUEUED", "WAITING")
-                        ):
-                            raise StaleStateVersion(
-                                "The original reply is no longer dispatchable"
-                            )
-                    if original.get("expires_at") and original[
-                        "expires_at"
-                    ] <= datetime.now(UTC):
-                        raise StaleStateVersion("The original request has expired")
-                    await repo.require_dispatch(cmd, begin=True)
+                await native_replies.require_original(link, repo, session, cmd)
         if kind == "task.reconnect":
             await self._reconnect_task(payload, session, link)
             return
@@ -3267,118 +2972,7 @@ class Runner:
                 session = await repo.get_session(session_id)
         if kind == "turn.start":
             assert agent is not None
-            continuation = payload.get("operation_need")
-            if continuation:
-                try:
-                    await link.ensure_thread(session["thread_id"])
-                except Exception as exc:
-                    raise operation_needs.ContinuationWithheld("sandbox") from exc
-            else:
-                session = await self._ensure_session_thread(link, client, session)
-            if session["wheel"] != payload["by"]:
-                raise RuntimeError(
-                    f"wheel is held by {session['wheel']}; turn by {payload['by']} refused"
-                )
-            plan = await self.turn_plan(
-                session=session, scene=ExecutionScene.CONVERSATION
-            )
-            plan = await plan.assigned(agent.assignment, self.stores, session)
-            await link.announce(session["thread_id"], plan)
-            capability_inputs = await link.prepare_capabilities(
-                session["thread_id"],
-                scene=ExecutionScene.CONVERSATION,
-                result_recipient=agent.assignment.result_recipient(),
-                **({"continuation": continuation} if continuation else {}),
-            )
-            prepared_scope = link.capability_scopes.get(session["thread_id"])
-            execution_tools = (
-                tool_snapshot(link.capability_config.get(session["thread_id"]))
-                if prepared_scope
-                else None
-            )
-            await link.configure_search_scope(
-                session["thread_id"], restricted=bool(continuation)
-            )
-            mounted = await mounted_session_tools(
-                client, session["thread_id"], execution_tools
-            )
-            link.models[session["thread_id"]] = plan.settings["model"]
-            async with self.stores() as repo, repo.transaction():
-                current = await repo.get_session(session_id, for_update=True)
-                if (
-                    current["wheel"] != "user"
-                    or current["thread_id"] != session["thread_id"]
-                    or current["state_version"] != session["state_version"]
-                ):
-                    raise StaleStateVersion("Session changed before dispatch")
-                await repo.require_dispatch(cmd, scope=prepared_scope)
-                row = await repo.accepted_request(
-                    str(current["owner_actor_id"]), payload["request_id"]
-                )
-                if (
-                    not row
-                    or str(row["session_id"]) != str(session_id)
-                    or str(row["command_id"]) != cmd["id"]
-                    or row["session_revision"] != current["state_version"]
-                    or row["ack_count"]
-                ):
-                    raise StaleStateVersion("Start already acknowledged or replaced")
-                if row["operation_id"]:
-                    await SessionService(repo).bind_user_interrupt(current, row)
-                    await repo.withdraw_prepared_start(cmd)
-                    await repo.append_event(
-                        session_id=session_id,
-                        kind="turn",
-                        event_type="turn/cancelled",
-                        payload={
-                            "request_id": row["request_id"],
-                            "operation_id": str(row["operation_id"]),
-                        },
-                    )
-                    return
-                await require_turn_route(
-                    repo, current, agent.assignment, linked=link.sandbox
-                )
-                if continuation:
-                    if not self.capabilities:
-                        raise operation_needs.ContinuationWithheld("runtime")
-                    await operation_needs.require_prepared(
-                        self.capabilities(repo), current, payload, prepared_scope
-                    )
-                # A plain reply can still be verified if the only optional tool
-                # could propose a need. Native history rejects any actual tool item.
-                if (
-                    (
-                        not prepared_scope
-                        or execution_tools in ([], [operation_needs.HELPER])
-                    )
-                    and not continuation
-                    and not capability_inputs
-                    and session["kind"] in ("chat", "work")
-                    and link.sandbox.get("codex_version") == CODEX_VERSION
-                ):
-                    await repo.bind_native_turn(
-                        cmd,
-                        turn_recovery.native_binding(
-                            current,
-                            link.sandbox,
-                            payload,
-                            agent.assignment.record(),
-                            scope=prepared_scope or None,
-                            tools=execution_tools,
-                        ),
-                    )
-            return PreparedStart(
-                agent=agent,
-                link=link,
-                client=client,
-                thread_id=session["thread_id"],
-                inputs=capability_inputs,
-                settings=plan.settings,
-                scope=prepared_scope,
-                tools=execution_tools,
-                mounted=mounted,
-            )
+            return await prepare_start(self, agent, link, client, session, cmd)
         raise RuntimeError(f"unknown command kind {kind}")
 
     async def _verify_interrupt(self, repo: WorkbenchStore, cmd: dict) -> bool:

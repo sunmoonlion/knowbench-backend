@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from app.application.ports.workbench import (
@@ -22,6 +23,7 @@ from app.domain.workbench import native_approval
 from app.domain.workbench.errors import (
     MethodPlanInvalid,
     NotFound,
+    StaleStateVersion,
 )
 from app.domain.workbench.native_permissions import inside, permission_profile
 from app.domain.workbench.native_registry import (
@@ -376,3 +378,62 @@ async def matches_method_turn(
         return False
     attempt = await repo.get_attempt(str(active))
     return (attempt.get("refs") or {}).get("runtime_turn_id") == params["turnId"]
+
+
+async def require_original(
+    link: SandboxLink,
+    repo: WorkbenchStore,
+    session: dict[str, Any],
+    cmd: dict[str, Any],
+) -> None:
+    """Only this answered interaction may release its waiting channel."""
+    payload, session_id = cmd["payload"], cmd["session_id"]
+    pending = link.pending_threads.get(payload["request_id"])
+    binding = link.pending_bindings.get(payload["request_id"])
+    if (
+        not pending
+        or not binding
+        or binding != payload.get("native_binding")
+        or not payload.get("interaction_id")
+        or not pending[1]
+        or link.active_turns.get(pending[0]) != pending[1]
+    ):
+        raise RuntimeError("Original request is no longer waiting on this channel")
+    if await link.session_for_thread(pending[0], repo) != session_id:
+        raise RuntimeError("Approval belongs to another session")
+    original = await repo.get_interaction(payload["interaction_id"])
+    subject = original["prompt"]["subject"]
+    if (
+        str(original["session_id"]) != session_id
+        or original["status"] != "consumed"
+        or original["responded_by"] != session["owner_actor_id"]
+        or not isinstance(payload.get("response"), dict)
+        or original["response"] != payload["response"]
+        or subject.get("request_id") != payload.get("request_id")
+        or subject.get("native_binding") != binding
+        or original["subject_digest"] != payload.get("subject_digest")
+        or (
+            original["subject_digest"]
+            and native_approval.digest(original["prompt"]) != original["subject_digest"]
+        )
+        or (original["attempt_id"] and original["task_id"] != session["active_task_id"])
+    ):
+        raise RuntimeError("Original answer could not be verified")
+    async with repo.transaction():
+        if original["task_id"]:
+            current = await repo.get_task(
+                str(original["task_id"]),
+                owner_actor_id=str(session["owner_actor_id"]),
+                for_update=True,
+            )
+            if (
+                current.get("paused_at")
+                or current.get("cancel_requested_at")
+                or current["control_revision"] != payload.get("control_revision")
+                or current.get("active_attempt_id") != original["attempt_id"]
+                or current["state"] not in ("RUNNING", "QUEUED", "WAITING")
+            ):
+                raise StaleStateVersion("The original reply is no longer dispatchable")
+        if original.get("expires_at") and original["expires_at"] <= datetime.now(UTC):
+            raise StaleStateVersion("The original request has expired")
+        await repo.require_dispatch(cmd, begin=True)

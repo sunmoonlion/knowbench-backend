@@ -278,6 +278,9 @@ class AppServerClient:
                 )
             )
             return await asyncio.wait_for(fut, timeout)
+        except websockets.ConnectionClosed as exc:
+            # The frame may already have reached the server. Do not resend it.
+            raise ConnectionError("App-server request delivery unconfirmed") from exc
         finally:
             self._pending.pop(rid, None)
 

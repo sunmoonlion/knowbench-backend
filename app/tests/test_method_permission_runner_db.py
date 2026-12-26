@@ -51,16 +51,17 @@ class MissingUsageServer(PlanningServer):
 
 
 @pytest.mark.parametrize(
-    "stubborn,usage_known,early_usage",
+    "stubborn,usage_known,early_usage,also_stalled",
     [
-        (False, True, False),
-        (True, False, False),
-        (False, False, False),
-        (False, True, True),
+        (False, True, False, False),
+        (True, False, False, False),
+        pytest.param(True, False, False, True, id="simultaneous-revocation-and-stall"),
+        (False, False, False, False),
+        (False, True, True, False),
     ],
 )
 async def test_permission_revocation_stops_only_current_attempt(
-    db, stubborn, usage_known, early_usage
+    db, stubborn, usage_known, early_usage, also_stalled, monkeypatch
 ):
     fake = (PlanningServer if usage_known and not early_usage else MissingUsageServer)(
         quiet=True
@@ -75,6 +76,19 @@ async def test_permission_revocation_stops_only_current_attempt(
         runner, sb, sid, thread = await _started(db, fake, kind="expert")
         _, attempt = await _task(db, sid, "permission", attempt=True)
         link = runner.links[sb]
+        if also_stalled:
+            read_state = link.method_capability_state
+
+            async def revoke_with_stall(expected):
+                waiting, revoked = await read_state(expected)
+                if revoked:
+                    # The guard can trip while the permission query is awaiting storage.
+                    link.turn_waiters[thread, "planning-turn"][
+                        "compute_guard"
+                    ].failure = "missing_task"
+                return waiting, revoked
+
+            monkeypatch.setattr(link, "method_capability_state", revoke_with_stall)
         running = asyncio.create_task(link.run_turn(thread, "work", timeout=20))
         for _ in range(200):
             if link.active_turns.get(thread):

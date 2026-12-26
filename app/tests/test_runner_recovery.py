@@ -147,6 +147,27 @@ async def test_transient_mode_note_error_allows_retry():
     assert client.request.await_count == 2
 
 
+async def test_interrupted_socket_never_replays_the_turn_request():
+    import pytest
+    import websockets
+
+    from app.infrastructure.workbench.app_server_client import AppServerClient
+
+    client = AppServerClient(
+        "ws://test", "test", on_notification=AsyncMock(), on_server_request=AsyncMock()
+    )
+    client._ws = AsyncMock()
+    client._ws.send.side_effect = websockets.ConnectionClosed(None, None)
+    client.server_info = {"userAgent": "test"}
+    client.closed.clear()
+    with pytest.raises(ConnectionError, match="unconfirmed"):
+        await client.request(
+            "turn/interrupt", {"threadId": "original", "turnId": "one"}
+        )
+    client._ws.send.assert_awaited_once()
+    assert not client._pending
+
+
 async def test_malformed_error_completes_pending_request():
     from unittest.mock import MagicMock
 
