@@ -40,6 +40,9 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 type PermissionBinding = tuple[dict[str, Any], str, str]
+# The native protocol wraps each question's selected strings in its own answers map.
+type AnswersByQuestion = dict[str, dict[str, list[str]]]
+type UserAnswers = dict[str, AnswersByQuestion]
 
 
 def optional_id(value: Any) -> str | None:

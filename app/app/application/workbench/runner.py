@@ -1895,7 +1895,9 @@ class SandboxLink:
         if result is not None:
             await client.respond(rid, result)
 
-    async def _user_answers(self, rid: Any, params: dict[str, Any]):
+    async def _user_answers(
+        self, rid: Any, params: dict[str, Any]
+    ) -> native_replies.UserAnswers | None:
         request_id = f"{self.sandbox_id}:{rid}"
         questions = [
             {

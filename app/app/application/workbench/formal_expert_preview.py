@@ -27,6 +27,7 @@ from app.domain.workbench.formal_method_plan_generated import (
     BatchRows,
     ExpandedPlan,
     InvalidObjectList,
+    PlanNode,
     SlotSourcePolicyError,
     UnmatchedCandidate,
     expand_unique_plan,
@@ -38,6 +39,7 @@ from app.domain.workbench.formal_method_plan_generated import (
 from app.domain.workbench.method_authorization import (
     METHOD_SCOPE_HOURS,
 )
+from app.domain.workbench.tool_operations import OperationCatalog
 
 if TYPE_CHECKING:
     from app.application.workbench.find_expert import FindExpertService
@@ -123,8 +125,16 @@ def project_arguments(node, parent_values, parent_pending):
     return values, pending
 
 
-def mcp_quote(leaf, root, accounts, assets, operations, values, pending):
-    proc = leaf.definition.procedure
+def mcp_quote(
+    leaf: PlanNode,
+    proc: ToolProcedure,
+    root: dict[str, Any],
+    accounts: dict[str, dict[str, Any]],
+    assets: dict[str, dict[str, Any]],
+    operations: OperationCatalog,
+    values: dict[str, Any],
+    pending: dict[str, Any],
+) -> tuple[dict[str, Any] | None, str | None]:
     impl = proc.implementation
     requirements = leaf.definition.access_requirements
     if len(requirements) != 1:
@@ -283,7 +293,14 @@ async def execution_preview(
                 if k not in invalid_accounts
             }
             quote, problem = mcp_quote(
-                node, selected, accounts, assets_by_id, operations, values, pending
+                node,
+                proc,
+                selected,
+                accounts,
+                assets_by_id,
+                operations,
+                values,
+                pending,
             )
             if problem:
                 issue(problem, node.path)

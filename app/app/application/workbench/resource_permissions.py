@@ -414,7 +414,9 @@ async def resource_receipt(service, owner, task_id, operation_id):
     return ResourceReceipt.model_validate(rows[0]["receipt"])
 
 
-async def decide_resource(service, owner, task_id, body: ResourceDecision):
+async def decide_resource(
+    service: Capabilities, owner: str, task_id: str, body: ResourceDecision
+) -> ResourceReceipt:
     repo = service.repo
     fingerprint = digest(body.model_dump(mode="json"))
     async with repo.transaction():
