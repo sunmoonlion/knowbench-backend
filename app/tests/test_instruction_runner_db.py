@@ -562,3 +562,48 @@ async def test_unit_cannot_use_another_task_identifier(db):
     with pytest.raises(ProvisionerFailed, match="another task"):
         await request(OWNER, str(uuid4()), "POST", "prepare")
     assert not s.units.ops and not s.units.scopes
+
+
+@pytest.mark.parametrize("content", [b"{", b"null", b"{}", b'{"uid":"bad"}'])
+async def test_unreadable_prepare_keeps_attempt_for_observation(db, content):
+    s = await stack(db)
+    seen = []
+
+    async def provision(request):
+        seen.append((request.method, request.url.path.rsplit("/", 1)[-1]))
+        if request.method == "POST":
+            return httpx.Response(200, content=content)
+        return httpx.Response(404)
+
+    s.driver.units.transport = httpx.MockTransport(provision)
+    await drive(s)
+    await drive(s)
+    assert seen == [("POST", "prepare"), ("GET", "reservation")]
+    async with s.host() as svc:
+        (attempt,) = await svc.repo.list_attempts(s.task)
+        task = await svc.repo.get_task(s.task)
+        assert task["state"] == "RUNNING"
+        assert task["active_attempt_id"] == attempt["id"]
+        assert attempt["refs"]["instruction_unit"]["prepare_requested"]
+        assert "instruction_gateway" not in attempt["refs"]
+    assert not s.turns
+
+
+@pytest.mark.parametrize("status", [{"ready": "false"}, {"uid": str(uuid4())}])
+async def test_unverified_gateway_does_not_start_worker(db, status):
+    s = await stack(db)
+    s.units.ready = True
+    request = s.units.request
+
+    async def changed(owner, task, method, path, **kwargs):
+        result = await request(owner, task, method, path, **kwargs)
+        if method == "GET" and path == s.units.uid:
+            return {**result, **status}
+        return result
+
+    s.units.request = changed
+    await drive(s)
+    assert not s.turns
+    assert not any(path.endswith("/worker") for _, path in s.units.ops)
+    async with s.host() as svc:
+        assert (await svc.repo.get_task(s.task))["state"] == "RUNNING"

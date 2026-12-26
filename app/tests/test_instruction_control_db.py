@@ -442,7 +442,9 @@ async def test_codex_with_external_gateway_and_real_https_control(
                 f"{PROBES}:/probe:ro",
                 "--entrypoint",
                 "python3",
-                "luna-local/sandbox:codex-0.170.0",
+                os.getenv(
+                    "CODEX_INSTRUCTION_TEST_IMAGE", "luna-local/sandbox:codex-0.170.0"
+                ),
                 "/probe/codex_instruction.py",
                 "--host-meter",
                 stdin=asyncio.subprocess.PIPE,

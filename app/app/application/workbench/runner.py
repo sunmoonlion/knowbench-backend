@@ -4650,7 +4650,7 @@ class Runner:
 
             probe = bool(task and is_formal_model(task))
         initial_model = link.initial_model
-        if probe:
+        if task is not None and probe:
             from app.application.workbench.trial_models import probe_approval
 
             approved = probe_approval(task, session).roles["executor"]

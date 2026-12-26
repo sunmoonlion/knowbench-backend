@@ -1,14 +1,28 @@
 """Resolve just the model duties in a fixed graph. Never supply keys to a preview."""
 
-from dataclasses import dataclass, field
+from __future__ import annotations
 
-from app.domain.workbench.ai_roles import EXECUTOR, REVIEWER
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+from uuid import UUID
+
+from app.application.ports.workbench import WorkbenchStore
+from app.domain.workbench.ai_roles import EXECUTOR, REVIEWER, Role
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.ordinary_expert import TaskModel
 from app.domain.workbench.review_routes import RouteKey
 
+if TYPE_CHECKING:
+    from app.application.workbench.find_expert import FindExpertService
+    from app.application.workbench.instruction_requests import InstructionRequests
+    from app.domain.workbench.formal_method_generated import FormalMethodDefinition
+    from app.domain.workbench.formal_method_plan_generated import ExpandedPlan
 
-async def retain_rates(repo, owner, quotes):
+
+async def retain_rates(
+    repo: WorkbenchStore, owner: str | UUID, quotes: Iterable[dict[str, Any]]
+) -> None:
     # Keep only the server-approved rate and policy hash. No key, destination
     # or account label is copied into the shared price evidence.
     for quote in quotes:
@@ -19,7 +33,7 @@ async def retain_rates(repo, owner, quotes):
         )
 
 
-def matches(option, selection):
+def matches(option: dict[str, Any], selection: dict[str, Any]) -> bool:
     return (option["credential_id"], option["model"]) == (
         selection["credential_id"],
         selection["model"],
@@ -28,22 +42,22 @@ def matches(option, selection):
 
 @dataclass
 class InstructionModels:
-    rows: list[dict] = field(default_factory=list)
-    pins: dict[str, dict] = field(default_factory=dict)
-    quotes: dict[str, dict] = field(default_factory=dict)
+    rows: list[dict[str, Any]] = field(default_factory=list)
+    pins: dict[str, dict[str, Any]] = field(default_factory=dict)
+    quotes: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def select(
         self,
-        role,
-        credentials,
-        quotes,
-        default,
-        preference,
-        selections,
-        frozen,
+        role: Role,
+        credentials: dict[str, dict[str, Any]],
+        quotes: list[dict[str, Any]],
+        default: Callable[[dict[str, Any]], bool],
+        preference: dict[str, Any] | None,
+        selections: dict[str, dict[str, Any]],
+        frozen: dict[str, dict[str, Any]] | None,
         *,
-        gap=None,
-    ):
+        gap: str | None = None,
+    ) -> dict[str, Any] | None:
         # The browser can only identify a credential and model. Provider, duty,
         # version, destination and price always come from the current catalog.
         choices = []
@@ -133,14 +147,14 @@ class InstructionModels:
         self.pins[role.id] = pin
         return pin
 
-    def route(self, reviewer):
+    def route(self, reviewer: bool) -> dict[str, Any]:
         key = REVIEWER.id if reviewer else EXECUTOR.id
         if key not in self.quotes:
             raise CapabilityError("Check the model connection and independent review")
         return self.quotes[key]
 
 
-def approved(quote, pin):
+def approved(quote: dict[str, Any], pin: dict[str, Any]) -> dict[str, Any]:
     return {
         **quote,
         "model_source": pin["source"],
@@ -150,15 +164,15 @@ def approved(quote, pin):
 
 
 async def resolve_models(
-    svc,
-    owner,
-    session,
-    currency,
+    svc: InstructionRequests,
+    owner: str,
+    session: dict[str, Any],
+    currency: str,
     *,
-    requirement=None,
-    selections=None,
-    frozen=None,
-):
+    requirement: str | None = None,
+    selections: dict[str, dict[str, Any]] | None = None,
+    frozen: dict[str, dict[str, Any]] | None = None,
+) -> InstructionModels:
     result = InstructionModels()
     choices = selections or {}
     prefs = await svc.repo.get_prefs(owner) if frozen is None else {}
@@ -250,7 +264,7 @@ async def resolve_models(
     return result
 
 
-def uses_instructions(graph):
+def uses_instructions(graph: ExpandedPlan | None) -> bool:
     from app.domain.workbench.formal_method_generated import ToolProcedure
 
     return bool(
@@ -264,12 +278,21 @@ def uses_instructions(graph):
     )
 
 
-async def models_for_graph(service, owner, task, definition, graph, selections):
+async def models_for_graph(
+    service: FindExpertService,
+    owner: str,
+    task: dict[str, Any],
+    definition: FormalMethodDefinition,
+    graph: ExpandedPlan | None,
+    selections: dict[str, dict[str, Any]] | None,
+) -> InstructionModels:
     from app.domain.workbench.formal_method_plan_generated import review_group
 
     if not service.instruction_service or not uses_instructions(graph):
         return InstructionModels()
     edge = review_group(definition.procedure)
+    if service.formal_registry is None:
+        raise CapabilityError("Cannot confirm the model authority of this method")
     methods = service.formal_registry.methods
     svc = await service.instruction_service(methods, owner)
     session = await methods.repo.get_session(

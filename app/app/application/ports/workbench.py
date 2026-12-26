@@ -990,6 +990,10 @@ class WorkbenchStore(ProgramChoices, ProgramAssistanceStore, ProgramStore, Proto
         self, owner_actor_id: str, credential_id: str
     ) -> bool: ...
 
+    async def instruction_credential(
+        self, owner: str, credential_id: str, sandbox_id: str
+    ) -> dict[str, Any] | None: ...
+
     async def list_credentials(self, owner_actor_id: str) -> list[dict[str, Any]]: ...
     async def connection_page(
         self,

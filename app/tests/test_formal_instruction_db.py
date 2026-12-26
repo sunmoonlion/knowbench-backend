@@ -209,7 +209,7 @@ async def test_real_single_turn_instruction_on_isolated_codex(db):
         f"{PROBES}:/probe:ro",
         "--entrypoint",
         "python3",
-        "luna-local/sandbox:codex-0.170.0",
+        os.getenv("CODEX_INSTRUCTION_TEST_IMAGE", "luna-local/sandbox:codex-0.170.0"),
         "/probe/codex_instruction.py",
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,

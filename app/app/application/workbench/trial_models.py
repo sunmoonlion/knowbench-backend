@@ -1,7 +1,12 @@
 """Read-only trial model review. Bind the author's exact execution, never a method version."""
 
-from decimal import ROUND_DOWN, Decimal
+from __future__ import annotations
 
+from collections.abc import Sequence
+from decimal import ROUND_DOWN, Decimal
+from typing import TYPE_CHECKING, Any
+
+from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench.instruction_models import resolve_models, retain_rates
 from app.application.workbench.turn_models import (
     RouteWithheld,
@@ -10,9 +15,12 @@ from app.application.workbench.turn_models import (
 )
 from app.domain.workbench.ai_roles import EXECUTOR, REVIEWER
 from app.domain.workbench.capabilities import CapabilityError
+from app.domain.workbench.formal_method_admission_generated import FrozenFormalMethod
 from app.domain.workbench.formal_method_compiler_generated import FrozenMethod
 from app.domain.workbench.formal_method_execution_generated import (
+    FormalMethodExecutionRequest,
     TrialModelPreview,
+    TrialModels,
     fingerprint,
 )
 from app.domain.workbench.formal_method_generated import (
@@ -26,8 +34,15 @@ from app.domain.workbench.formal_method_plan_generated import (
     select_plan,
 )
 
+if TYPE_CHECKING:
+    from app.application.workbench.default_agent import Assignment
+    from app.application.workbench.formal_test_runs import FormalExecutions
+    from app.application.workbench.instruction_requests import InstructionRequests
 
-def activity(request, dependencies):
+
+def activity(
+    request: FormalMethodExecutionRequest, dependencies: Sequence[FrozenFormalMethod]
+) -> list[tuple[int, int, int]]:
     """Outer model cases and model-backed methods are separate execution paths."""
     cases = request.execution.suite.cases
     procedure = request.draft.definition.procedure
@@ -69,7 +84,7 @@ def activity(request, dependencies):
     return counts
 
 
-def probe_option(item):
+def probe_option(item: dict[str, Any] | None) -> dict[str, Any] | None:
     if item is None:
         return None
     return {k: v for k, v in item.items() if k != "connection_id"} | dict(
@@ -77,7 +92,7 @@ def probe_option(item):
     )
 
 
-def _probe_policy(sandbox, option):
+def _probe_policy(sandbox: dict[str, Any], option: dict[str, Any] | None) -> str:
     return fingerprint(
         [
             str(sandbox["id"]),
@@ -89,7 +104,7 @@ def _probe_policy(sandbox, option):
     )
 
 
-def probe_approval(task, session):
+def probe_approval(task: dict[str, Any], session: dict[str, Any]) -> TrialModels:
     """Use the same approved model for the dedicated thread and its only turn."""
     from app.domain.workbench.formal_execution import snapshot_for_task
 
@@ -106,7 +121,13 @@ def probe_approval(task, session):
     return models
 
 
-async def require_probe_route(repo, task, session, assignment, linked):
+async def require_probe_route(
+    repo: WorkbenchStore,
+    task: dict[str, Any],
+    session: dict[str, Any],
+    assignment: Assignment,
+    linked: dict[str, Any] | None,
+) -> None:
     """Verify the original approval against the channel that would receive the input."""
     models = probe_approval(task, session)
     role = models.roles["executor"]
@@ -124,7 +145,12 @@ async def require_probe_route(repo, task, session, assignment, linked):
         raise RouteWithheld()
 
 
-async def probe_models(repo, owner, sandbox, choices):
+async def probe_models(
+    repo: WorkbenchStore,
+    owner: str,
+    sandbox: dict[str, Any],
+    choices: dict[str, dict[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[str, str]]:
     available = await turn_models(
         repo, owner, sandbox, kind="formal_probe", role=EXECUTOR
     )
@@ -153,13 +179,19 @@ async def probe_models(repo, owner, sandbox, choices):
     return [row], {EXECUTOR.id: _probe_policy(sandbox, current)}
 
 
-def unapproved(request):
+def unapproved(request: FormalMethodExecutionRequest) -> FormalMethodExecutionRequest:
     return request.model_copy(
         update={"execution": request.execution.model_copy(update={"models": None})}
     )
 
 
-async def review_models(service, owner, request, choices, dependencies):
+async def review_models(
+    service: FormalExecutions,
+    owner: str,
+    request: FormalMethodExecutionRequest,
+    choices: dict[str, dict[str, Any]],
+    dependencies: Sequence[FrozenFormalMethod],
+) -> tuple[TrialModelPreview, dict[str, dict[str, Any]]]:
     base = unapproved(request)
     request_digest = base.fingerprint()
     try:
@@ -259,7 +291,12 @@ async def review_models(service, owner, request, choices, dependencies):
     ), quotes
 
 
-async def check_models(service, owner, request, dependencies):
+async def check_models(
+    service: FormalExecutions,
+    owner: str,
+    request: FormalMethodExecutionRequest,
+    dependencies: Sequence[FrozenFormalMethod],
+) -> None:
     supplied = request.execution.models
     review, quotes = await review_models(
         service, owner, request, supplied.choices() if supplied else {}, dependencies
@@ -273,7 +310,9 @@ async def check_models(service, owner, request, dependencies):
     await retain_rates(service.repo, owner, quotes.values())
 
 
-async def approved_trial(svc, approval, session):
+async def approved_trial(
+    svc: InstructionRequests, approval: TrialModels | None, session: dict[str, Any]
+) -> tuple[InstructionRequests, dict[str, dict[str, Any]]]:
     if approval is None or str(approval.sandbox_id) != str(session["sandbox_id"]):
         raise CapabilityError(
             "Trial model approval is missing or belongs to another sandbox"
@@ -295,13 +334,17 @@ async def approved_trial(svc, approval, session):
     }
 
 
-def check_route(approval, role, quote):
+def check_route(approval: TrialModels | None, role: str, quote: dict[str, Any]) -> None:
+    if role not in ("executor", "reviewer"):
+        raise CapabilityError("Unrecognized trial role")
     item = approval.roles.get(role) if approval else None
     if not item or item.policy != fingerprint(quote):
         raise CapabilityError("The approved trial route or tariff changed")
 
 
-async def probe_assignment(repo, task, assignment):
+async def probe_assignment(
+    repo: WorkbenchStore, task: dict[str, Any], assignment: Assignment
+) -> Assignment:
     """Pin only the model from this accepted run. Dispatch rechecks the mount."""
     from app.domain.workbench.ai_roles import DEFAULT_MODEL, RoleUnavailable
     from app.domain.workbench.review_routes import ModelConnection

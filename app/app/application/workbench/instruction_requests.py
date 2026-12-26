@@ -4,17 +4,22 @@ Used by the authorized execution host. The outbound transport owns the provider 
 and forwards only after the claim transaction has committed.
 """
 
+from __future__ import annotations
+
+from collections.abc import Iterable, Sequence
 from copy import copy
 from decimal import Decimal
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
+from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench.collaboration_runtime import check_review_rules
 from app.application.workbench.default_agent import verify_instruction_duty
 from app.application.workbench.instruction_models import resolve_models
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.tokens import InstructionGateway
 from app.application.workbench.trial_models import approved_trial, check_route
-from app.domain.workbench.ai_roles import EXECUTOR, instruction_role
+from app.domain.workbench.ai_roles import EXECUTOR, Role, instruction_role
 from app.domain.workbench.bounded_turn import (
     BOUNDED_TURNS,
     MCP_WORDING,
@@ -39,9 +44,12 @@ from app.domain.workbench.instruction_requests import (
     verify_instruction_body,
 )
 from app.domain.workbench.ordinary_expert import ORDINARY_SOURCE
-from app.domain.workbench.pricing import PriceList, Usage, resolve_prices
+from app.domain.workbench.pricing import PriceList, PriceSource, Usage, resolve_prices
 from app.domain.workbench.provider_url import validate_provider_base_url
 from app.domain.workbench.states import ATTEMPT_TERMINAL, AttemptState, TaskState
+
+if TYPE_CHECKING:
+    from app.application.workbench.formal_methods import FormalMethods
 
 
 async def gateway_binding(repo, owner: UUID, task_id: UUID, attempt_id: UUID):
@@ -78,15 +86,15 @@ async def issue_instruction_ticket(
 class InstructionRequests:
     def __init__(
         self,
-        formal,
-        owner,
+        formal: FormalMethods,
+        owner: str,
         routes: tuple[InstructionRoute, ...],
         provider: str,
         model: str,
         prices: PriceList,
         default_url: str,
-        credentials,
-    ):
+        credentials: Sequence[dict[str, Any]],
+    ) -> None:
         self.formal, self.repo = formal, formal.repo
         self.owner, self.routes = str(owner), routes
         self.provider, self.model = provider, model
@@ -97,8 +105,16 @@ class InstructionRequests:
 
     @classmethod
     async def for_account(
-        cls, formal, owner, *, routes, provider, model, prices, default_url
-    ):
+        cls,
+        formal: FormalMethods,
+        owner: str,
+        *,
+        routes: tuple[InstructionRoute, ...],
+        provider: str,
+        model: str,
+        prices: PriceSource,
+        default_url: str,
+    ) -> InstructionRequests:
         # Do not narrow the catalog to a personal preference. The same host
         # must be able to recheck an earlier decision after preferences change.
         return cls(
@@ -112,12 +128,12 @@ class InstructionRequests:
             await formal.repo.list_credentials(owner),
         )
 
-    def at_rates(self, quotes):
+    def at_rates(self, quotes: Sequence[dict[str, Any]]) -> InstructionRequests:
         locked = copy(self)
         locked.prices = quoted_prices(quotes)
         return locked
 
-    async def at_policies(self, policies):
+    async def at_policies(self, policies: Iterable[str]) -> InstructionRequests:
         rates = await self.repo.instruction_rates(
             self.owner, [p.removeprefix("sha256:") for p in set(policies)]
         )
@@ -125,10 +141,12 @@ class InstructionRequests:
         # quote still matches their signed policy. Never replace a missing part.
         return self.at_rates(rates) if rates else self
 
-    def is_default(self, quote):
+    def is_default(self, quote: dict[str, Any]) -> bool:
         return (quote["provider"], quote["model"]) == (self.provider, self.model)
 
-    def account_options(self, owner, session, currency):
+    def account_options(
+        self, owner: str, session: dict[str, Any], currency: str
+    ) -> list[dict[str, Any]]:
         """No secrets or locks. The selected physical row is locked again at claim."""
         if str(owner) != self.owner:
             raise CapabilityError("Instruction account owner changed")
@@ -160,7 +178,14 @@ class InstructionRequests:
                     options.append({**quote, "credential_id": key})
         return options
 
-    async def authority(self, owner, task, caller, *, grants=None):
+    async def authority(
+        self,
+        owner: str,
+        task: dict[str, Any],
+        caller: str,
+        *,
+        grants: dict[str, Any] | dict[tuple[str, object], Any] | None = None,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
         if task.get("pack_source") == SKILL_SUGGESTIONS:
             from app.application.workbench.skill_suggestions import (
                 approved_job as suggestion_job,
@@ -220,7 +245,9 @@ class InstructionRequests:
             "snapshot_digest": task["pack_digest"],
         }, instruction_job(request, entry, snapshot.arguments)
 
-    async def controlled_session(self, owner, task):
+    async def controlled_session(
+        self, owner: str, task: dict[str, Any]
+    ) -> dict[str, Any]:
         session = await self.repo.get_session(
             str(task["session_id"]), owner_actor_id=owner
         )
@@ -231,14 +258,22 @@ class InstructionRequests:
         return session
 
     @staticmethod
-    def check_case_budget(task, quote):
+    def check_case_budget(task: dict[str, Any], quote: dict[str, Any]) -> None:
         context = (task.get("original_input") or {}).get("client_context") or {}
         if context.get("entry") == "formal-method-execution" and Decimal(
             quote["maximum"]
         ) > Decimal(task["budget"]["limit"]):
             raise CapabilityError("Instruction route exceeds the frozen case budget")
 
-    async def account_quote(self, owner, session, currency, *, pin=None, role=EXECUTOR):
+    async def account_quote(
+        self,
+        owner: str,
+        session: dict[str, Any],
+        currency: str,
+        *,
+        pin: dict[str, Any] | None = None,
+        role: Role = EXECUTOR,
+    ) -> dict[str, Any]:
         if pin is None:
             pin = (await self.repo.get_prefs(owner))["role_bindings"].get(role.id)
             source = "personal" if pin else "default"
@@ -287,8 +322,14 @@ class InstructionRequests:
         }
 
     async def open(
-        self, owner, task_id, *, caller, gateway_uid: UUID | None = None, managed=False
-    ):
+        self,
+        owner: str,
+        task_id: str,
+        *,
+        caller: str,
+        gateway_uid: UUID | None = None,
+        managed: bool = False,
+    ) -> str:
         async with self.repo.transaction(independent=True):
             task = await self.repo.get_task(
                 task_id, owner_actor_id=owner, for_update=True
@@ -345,8 +386,16 @@ class InstructionRequests:
             return opened["attempt_id"]
 
     async def claim(
-        self, owner, task_id, attempt_id, *, caller, credential_id, turn_id, body
-    ):
+        self,
+        owner: str,
+        task_id: str,
+        attempt_id: str,
+        *,
+        caller: str,
+        credential_id: str,
+        turn_id: str,
+        body: dict[str, Any],
+    ) -> tuple[str, dict[str, Any]]:
         """The winning gateway receives the exact route and output-limited body once."""
         if not isinstance(turn_id, str) or not 0 < len(turn_id) <= 128:
             raise CapabilityError("Instruction request needs its observed turn")
@@ -420,15 +469,15 @@ class InstructionRequests:
 
     async def receipt(
         self,
-        owner,
-        task_id,
-        attempt_id,
+        owner: str,
+        task_id: str,
+        attempt_id: str,
         *,
-        turn_id,
-        response_id,
+        turn_id: str,
+        response_id: str,
         usage: Usage,
-        reported_model=None,
-    ):
+        reported_model: str | None = None,
+    ) -> None:
         await record_instruction_receipt(
             self.repo,
             owner,
@@ -442,16 +491,16 @@ class InstructionRequests:
 
 
 async def record_instruction_receipt(
-    repo,
-    owner,
-    task_id,
-    attempt_id,
+    repo: WorkbenchStore,
+    owner: str,
+    task_id: str,
+    attempt_id: str,
     *,
-    turn_id,
-    response_id,
+    turn_id: str,
+    response_id: str,
     usage: Usage,
-    reported_model=None,
-):
+    reported_model: str | None = None,
+) -> None:
     """Called only with complete provider usage. A lost response leaves the hold intact."""
     async with repo.transaction():
         await repo.get_task(task_id, owner_actor_id=owner, for_update=True)

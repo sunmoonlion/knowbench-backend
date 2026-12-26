@@ -154,4 +154,10 @@ class InstructionUnits:
             raise ProvisionerFailed(
                 f"Instruction provisioner returned {result.status_code}"
             )
-        return result.json()
+        try:
+            receipt = result.json()
+        except ValueError:
+            raise ProvisionerFailed("Unreadable instruction receipt") from None
+        if not isinstance(receipt, dict):
+            raise ProvisionerFailed("Unexpected instruction receipt")
+        return receipt

@@ -1,10 +1,19 @@
 """Drive a retained single-turn instruction trial on its dedicated provisioned unit."""
 
+from __future__ import annotations
+
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any, Protocol
 from uuid import UUID
 
-from app.application.ports.workbench import AppServerError
+from app.application.ports.workbench import (
+    AppServerConnection,
+    AppServerError,
+    WorkbenchStore,
+    WorkbenchStores,
+)
 from app.application.workbench.default_agent import verify_instruction_duty
 from app.application.workbench.instruction_requests import (
     InstructionRequests,
@@ -21,6 +30,7 @@ from app.application.workbench.provisioning import (
     ProvisionerFailed,
     ProvisioningUnavailable,
 )
+from app.application.workbench.tokens import TokenIssuer
 from app.domain.workbench.bounded_turn import (
     BOUNDED_TURNS,
     MCP_WORDING,
@@ -35,8 +45,10 @@ from app.domain.workbench.formal_execution import (
     host_snapshot,
     validate_values,
 )
+from app.domain.workbench.instruction_requests import InstructionRoute
 from app.domain.workbench.models import InteractionPrompt
 from app.domain.workbench.ordinary_expert import ORDINARY_SOURCE
+from app.domain.workbench.pricing import PriceSource
 from app.domain.workbench.states import (
     ATTEMPT_TERMINAL,
     TASK_TERMINAL,
@@ -45,25 +57,58 @@ from app.domain.workbench.states import (
     WaitingReason,
 )
 
+if TYPE_CHECKING:
+    from cryptography.fernet import Fernet
+
+    from app.application.workbench.formal_methods import FormalMethods
+
+
+class InstructionUnits(Protocol):
+    def for_attempt(
+        self, attempt: dict[str, Any]
+    ) -> Callable[..., Awaitable[dict[str, Any] | None]]: ...
+
+
 log = logging.getLogger(__name__)
+
+
+def _unit_uid(receipt: dict[str, Any] | None, key: str = "uid") -> str:
+    value = receipt.get(key) if receipt is not None else None
+    if isinstance(value, str):
+        try:
+            return str(UUID(value))
+        except ValueError:
+            pass
+    raise ProvisionerFailed("Unconfirmed instruction unit identity")
+
+
+def _status(receipt: dict[str, Any] | None) -> dict[str, Any]:
+    if (
+        receipt is None
+        or not isinstance(receipt.get("ready"), bool)
+        or not isinstance(receipt.get("phase"), str)
+    ):
+        raise ProvisionerFailed("Unconfirmed instruction unit status")
+    _unit_uid(receipt)
+    return receipt
 
 
 class InstructionRunner:
     def __init__(
         self,
-        stores,
-        formal,
-        units,
-        connector,
-        issuer,
+        stores: WorkbenchStores,
+        formal: Callable[[WorkbenchStore], FormalMethods],
+        units: InstructionUnits | None,
+        connector: Callable[..., AppServerConnection],
+        issuer: TokenIssuer | None,
         *,
-        routes,
-        provider,
-        model,
-        prices,
-        default_url,
-        credential_cipher=None,
-    ):
+        routes: tuple[InstructionRoute, ...],
+        provider: str,
+        model: str,
+        prices: PriceSource,
+        default_url: str,
+        credential_cipher: Fernet | None = None,
+    ) -> None:
         self.provider = provider
         self.credential_cipher = credential_cipher
         self.stores, self.formal, self.units, self.connector, self.issuer = (
@@ -81,10 +126,17 @@ class InstructionRunner:
         )
 
     @property
-    def configured(self):
+    def configured(self) -> bool:
         return self.units is not None and self.issuer is not None
 
-    async def service(self, repo, owner):
+    def _unit(
+        self, attempt: dict[str, Any]
+    ) -> Callable[..., Awaitable[dict[str, Any] | None]]:
+        if self.units is None:
+            raise ProvisioningUnavailable("Instruction execution is unavailable")
+        return self.units.for_attempt(attempt)
+
+    async def service(self, repo: WorkbenchStore, owner: str) -> InstructionRequests:
         return await InstructionRequests.for_account(
             self.formal(repo),
             owner,
@@ -95,7 +147,7 @@ class InstructionRunner:
             default_url=self.default_url,
         )
 
-    async def start(self, task_id):
+    async def start(self, task_id: str) -> tuple[str, str] | None:
         from app.application.workbench.commission_control import held
 
         async with self.stores() as repo, repo.transaction():
@@ -139,14 +191,14 @@ class InstructionRunner:
             )
             return owner, str(attempt)
 
-    async def gateway(self, owner, task_id, attempt_id):
+    async def gateway(self, owner: str, task_id: str, attempt_id: str) -> str | None:
         async with self.stores() as repo, repo.transaction():
             task = await repo.get_task(task_id, owner_actor_id=owner, for_update=True)
             attempt = await repo.get_attempt(attempt_id, for_update=True)
             refs = attempt["refs"]
             if bound := refs.get("instruction_gateway"):
                 return bound["uid"]
-            request = self.units.for_attempt(attempt)
+            request = self._unit(attempt)
             unit = refs["instruction_unit"]
             prepare = (
                 not unit.get("prepare_requested")
@@ -173,16 +225,18 @@ class InstructionRunner:
             # A timeout/cancelled HTTP request can still be in flight. Observation
             # after takeover may finish the original reservation only on its exact PVC.
             pod = await request(owner, task_id, "GET", "reservation", absent=True)
-            if not pod:
+            if pod is None:
                 return None
             if pod.get("state") == "pvc_only":
-                proof_uid = str(UUID(pod["proof_uid"]))
+                proof_uid = _unit_uid(pod, "proof_uid")
                 pod = await request(
                     owner, task_id, "POST", "prepare", params={"proof_uid": proof_uid}
                 )
-        return await self.remember_gateway(owner, task_id, attempt_id, pod["uid"])
+        return await self.remember_gateway(owner, task_id, attempt_id, _unit_uid(pod))
 
-    async def remember_gateway(self, owner, task_id, attempt_id, uid):
+    async def remember_gateway(
+        self, owner: str, task_id: str, attempt_id: str, uid: str
+    ) -> str:
         uid = str(UUID(uid))
         async with self.stores() as repo, repo.transaction():
             task = await repo.get_task(task_id, owner_actor_id=owner, for_update=True)
@@ -210,7 +264,14 @@ class InstructionRunner:
                 )
         return uid
 
-    async def bind(self, owner, task_id, attempt_id, uid, turn=None):
+    async def bind(
+        self,
+        owner: str,
+        task_id: str,
+        attempt_id: str,
+        uid: str,
+        turn: str | None = None,
+    ) -> None:
         async with self.stores() as repo:
             ticket = await issue_instruction_ticket(
                 repo,
@@ -221,7 +282,7 @@ class InstructionRunner:
                 gateway_uid=UUID(uid),
             )
             attempt = await repo.get_attempt(attempt_id)
-            request = self.units.for_attempt(attempt)
+            request = self._unit(attempt)
             refs = attempt["refs"]
             quote = refs["instruction_quote"]
             model = quote["model"]
@@ -275,7 +336,15 @@ class InstructionRunner:
             },
         )
 
-    async def capture(self, owner, task_id, attempt_id, worker, thread, turn=None):
+    async def capture(
+        self,
+        owner: str,
+        task_id: str,
+        attempt_id: str,
+        worker: str,
+        thread: str,
+        turn: str | None = None,
+    ) -> bool:
         async with self.stores() as repo, repo.transaction():
             task = await repo.get_task(task_id, owner_actor_id=owner, for_update=True)
             attempt = await repo.get_attempt(attempt_id, for_update=True)
@@ -314,14 +383,14 @@ class InstructionRunner:
 
     async def finish(
         self,
-        task_id,
-        attempt_id,
+        task_id: str,
+        attempt_id: str | None,
         *,
-        thread=None,
-        outputs=None,
-        code=None,
-        expired=False,
-    ):
+        thread: str | None = None,
+        outputs: dict[str, Any] | None = None,
+        code: str | None = None,
+        expired: bool = False,
+    ) -> None:
         async with self.stores() as repo, repo.transaction():
             task = await repo.get_task(task_id, for_update=True)
             if task["state"] in TASK_TERMINAL or str(
@@ -478,7 +547,9 @@ class InstructionRunner:
                 reason={"code": code or "instruction_completed"},
             )
 
-    async def drive(self, task_id, *, leaf_attempt_id=None):
+    async def drive(
+        self, task_id: str, *, leaf_attempt_id: str | None = None
+    ) -> bool | None:
         attempt_id = thread = None
         try:
             if leaf_attempt_id is None:
@@ -541,7 +612,7 @@ class InstructionRunner:
                 verify_instruction_duty(refs, job)
                 if quote != refs["instruction_quote"]:
                     raise CapabilityError("Instruction route changed")
-            request = self.units.for_attempt(attempt)
+            request = self._unit(attempt)
             uid = await self.gateway(owner, task_id, attempt_id)
             if uid is None:
                 return
@@ -551,7 +622,7 @@ class InstructionRunner:
                 if not turn:
                     return
                 await self.renew(owner, task_id, attempt_id, uid, turn)
-                worker = await request(owner, task_id, "PUT", uid + "/worker")
+                worker = _status(await request(owner, task_id, "PUT", uid + "/worker"))
                 if worker["uid"] != dispatch["worker"] or not worker["ready"]:
                     return
                 try:
@@ -584,33 +655,35 @@ class InstructionRunner:
                     )
                 return
             await self.renew(owner, task_id, attempt_id, uid, None)
-            gateway = await request(owner, task_id, "GET", uid)
+            gateway = _status(await request(owner, task_id, "GET", uid))
+            if gateway["uid"] != uid:
+                raise ProvisionerFailed("Instruction gateway identity mismatch")
             if gateway["phase"] in ("Failed", "Succeeded"):
                 raise CapabilityError("Instruction gateway stopped")
             if not gateway["ready"]:
                 return
-            worker = await request(owner, task_id, "PUT", uid + "/worker")
+            worker = _status(await request(owner, task_id, "PUT", uid + "/worker"))
             if worker["phase"] in ("Failed", "Succeeded"):
                 raise CapabilityError("Instruction worker stopped")
             if not worker["ready"]:
                 return
             worker_uid = str(UUID(worker["uid"]))
 
-            async def take(tid):
+            async def take(tid: str) -> bool:
                 nonlocal thread
                 if await self.capture(owner, task_id, attempt_id, worker_uid, tid):
                     thread = tid
                     return True
                 return False
 
-            async def observed(turn):
-                if not await self.capture(
+            async def observed(turn: str) -> None:
+                if thread is None or not await self.capture(
                     owner, task_id, attempt_id, worker_uid, thread, turn
                 ):
                     raise CapabilityError("Instruction stopped before dispatch")
                 await self.bind(owner, task_id, attempt_id, uid, turn)
 
-            async def reject(observed_thread):
+            async def reject(observed_thread: str) -> None:
                 if thread and thread == observed_thread:
                     await self.update_unit(task_id, attempt_id, protocol_error=True)
 
@@ -668,7 +741,9 @@ class InstructionRunner:
                 task_id, attempt_id, thread=thread, code="instruction_trial_failed"
             )
 
-    async def renew(self, owner, task_id, attempt_id, uid, turn):
+    async def renew(
+        self, owner: str, task_id: str, attempt_id: str, uid: str, turn: str | None
+    ) -> None:
         async with self.stores() as repo:
             unit = (await repo.get_attempt(attempt_id))["refs"]["instruction_unit"]
             if (
@@ -684,7 +759,9 @@ class InstructionRunner:
             bound_turn=turn,
         )
 
-    async def update_unit(self, task_id, attempt_id, **changes):
+    async def update_unit(
+        self, task_id: str, attempt_id: str, **changes: object
+    ) -> None:
         async with self.stores() as repo, repo.transaction():
             await repo.get_task(task_id, for_update=True)
             attempt = await repo.get_attempt(attempt_id, for_update=True)
@@ -692,7 +769,7 @@ class InstructionRunner:
             refs["instruction_unit"] = {**refs["instruction_unit"], **changes}
             await repo.update_attempt(attempt_id, refs=refs)
 
-    async def cleanup(self, owner, task_id, attempt_id):
+    async def cleanup(self, owner: str, task_id: str, attempt_id: str) -> None:
         async with self.stores() as repo:
             attempt = await repo.get_attempt(attempt_id)
             refs = attempt["refs"]
@@ -700,7 +777,7 @@ class InstructionRunner:
                 "instruction_unit"
             ].get("pending"):
                 return
-        request = self.units.for_attempt(attempt)
+        request = self._unit(attempt)
         uid = (refs.get("instruction_gateway") or {}).get("uid")
         if not uid:
             if not refs["instruction_unit"].get("prepare_requested"):
@@ -709,7 +786,7 @@ class InstructionRunner:
             reservation = await request(
                 owner, task_id, "GET", "reservation", absent=True
             )
-            if not reservation:
+            if reservation is None:
                 if refs["instruction_unit"].get("cleanup_proof_uid"):
                     await self.update_unit(task_id, attempt_id, pending=False)
                 # Otherwise a timed-out prepare might still arrive.
@@ -719,7 +796,7 @@ class InstructionRunner:
                     raise CapabilityError(
                         "Gateway proof missing on a started instruction"
                     )
-                proof_uid = str(UUID(reservation["proof_uid"]))
+                proof_uid = _unit_uid(reservation, "proof_uid")
                 await self.update_unit(task_id, attempt_id, cleanup_proof_uid=proof_uid)
                 await request(
                     owner,
@@ -731,7 +808,7 @@ class InstructionRunner:
                 # Foreground deletion may still be waiting for dependent resources.
                 return
             uid = await self.remember_gateway(
-                owner, task_id, attempt_id, reservation["uid"]
+                owner, task_id, attempt_id, _unit_uid(reservation)
             )
         settled = {"settled_attempt": attempt_id}
         pod = await request(owner, task_id, "GET", uid, absent=True)
@@ -751,7 +828,7 @@ class InstructionRunner:
         await request(owner, task_id, "DELETE", uid + "/proof", params=settled)
         await self.update_unit(task_id, attempt_id, pending=False)
 
-    async def reconcile(self, sandbox_ids):
+    async def reconcile(self, sandbox_ids: list[str]) -> None:
         if not self.configured:
             return
         async with self.stores() as repo, repo.transaction():

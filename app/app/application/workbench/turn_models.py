@@ -3,16 +3,25 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Literal, TypedDict
+from typing import TYPE_CHECKING, Any, Literal, TypedDict
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.domain.workbench.ai_roles import DEFAULT_MODEL, INTERACTOR, RoleUnavailable
+from app.application.ports.workbench import WorkbenchStore
+from app.domain.workbench.ai_roles import (
+    DEFAULT_MODEL,
+    INTERACTOR,
+    Role,
+    RoleUnavailable,
+)
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import StaleStateVersion
 from app.domain.workbench.review_routes import Identifier, ModelConnection
 from app.domain.workbench.turn_budget import TurnBudget, TurnScene
+
+if TYPE_CHECKING:
+    from app.application.workbench.default_agent import Assignment
 
 
 class Selection(BaseModel):
@@ -88,7 +97,7 @@ class TurnModels:
         ), option["revision"]
 
 
-def usable_on_sandbox(row, sandbox):
+def usable_on_sandbox(row: dict[str, Any], sandbox: dict[str, Any]) -> bool:
     return (
         row["status"] == "active"
         and str(row["id"]) == str(sandbox.get("model_credential_id"))
@@ -96,7 +105,7 @@ def usable_on_sandbox(row, sandbox):
     )
 
 
-def _option(row, name):
+def _option(row: dict[str, Any] | None, name: str | None) -> dict[str, Any]:
     if row is None:
         return dict(
             **DEFAULT_MODEL.model_dump(),
@@ -118,7 +127,14 @@ def _option(row, name):
 
 
 async def turn_models(
-    repo, owner, sandbox, *, kind, project_id=None, session=None, role=INTERACTOR
+    repo: WorkbenchStore,
+    owner: str,
+    sandbox: dict[str, Any],
+    *,
+    kind: str,
+    project_id: str | UUID | None = None,
+    session: dict[str, Any] | None = None,
+    role: Role = INTERACTOR,
 ) -> TurnModels:
     prefs = await repo.get_prefs(owner)
     preference = prefs["role_bindings"].get(role.id)
@@ -166,7 +182,7 @@ async def turn_models(
     )
 
 
-def mount_identity(sandbox):
+def mount_identity(sandbox: dict[str, Any]) -> tuple[object, ...]:
     # A status refresh alone can change the provision revision. The live
     # channel belongs to its actual endpoint, capability and mounted account.
     return tuple(
@@ -186,7 +202,13 @@ class RouteWithheld(RoleUnavailable):
     """Only raised by the local account gate before a native turn is issued."""
 
 
-async def require_turn_route(repo, session, assignment, *, linked=None):
+async def require_turn_route(
+    repo: WorkbenchStore,
+    session: dict[str, Any],
+    assignment: Assignment,
+    *,
+    linked: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
     """Validate the original choice again at the dispatch boundary."""
     if (
         assignment.platform_budget

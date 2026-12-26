@@ -1,6 +1,9 @@
 """Bind a single fixed-plan inference to its private method, input versions and approved route."""
 
+from __future__ import annotations
+
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
 
 from app.application.workbench.artifact_read_authority import EVENT, check, planned_read
 from app.application.workbench.collaboration_runtime import check_review_rules
@@ -14,6 +17,7 @@ from app.application.workbench.review_route_evidence import review_route
 from app.application.workbench.trial_models import approved_trial, check_route
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.formal_execution import (
+    FormalTaskSnapshot,
     dependency_for_step,
     execution_slot,
     expanded_plan,
@@ -30,6 +34,9 @@ from app.domain.workbench.method_authorization import (
 from app.domain.workbench.method_capabilities import AccessRequirement
 from app.domain.workbench.ordinary_expert import ORDINARY_SOURCE, ConsumerPlan
 from app.domain.workbench.tool_registry import ToolRegistration
+
+if TYPE_CHECKING:
+    from app.application.workbench.instruction_requests import InstructionRequests
 
 
 async def leaf_input(svc, owner, task, attempt, snapshot, frozen, child, arguments):
@@ -108,7 +115,12 @@ async def leaf_input(svc, owner, task, attempt, snapshot, frozen, child, argumen
     return job, asset, quote, registration, requirement, operation, binding
 
 
-async def leaf_quote(svc, owner, task, snapshot):
+async def leaf_quote(
+    svc: InstructionRequests,
+    owner: str,
+    task: dict[str, Any],
+    snapshot: FormalTaskSnapshot | ConsumerPlan,
+) -> dict[str, Any]:
     ordinary = isinstance(snapshot, ConsumerPlan)
     from app.application.workbench.instruction_models import resolve_models
     from app.domain.workbench.formal_method_plan_generated import review_group
