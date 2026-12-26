@@ -495,7 +495,7 @@ async def amend_personal_operation(
     from app.application.workbench.operation_labels import correct_private
 
     try:
-        return await correct_private(svc, _actor(user), str(asset_id), body)
+        return await correct_private(svc, _actor(user), asset_id, body)
     except WorkbenchError as exc:
         raise _http(exc) from exc
 

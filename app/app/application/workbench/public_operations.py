@@ -1,11 +1,22 @@
 """Inspect a deployed anonymous listing. Never use an account list as fallback."""
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+from uuid import UUID
+
+from app.application.ports.workbench import WorkbenchStore
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.errors import NotFound, StaleStateVersion
 from app.domain.workbench.mcp_refresh import fingerprint
+from app.domain.workbench.mcp_services import McpService
+from app.domain.workbench.tool_operations import OperationCatalog
+
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
 
 
-def listing_summary(row):
+def listing_summary(row: dict[str, Any] | None) -> dict[str, Any] | None:
     if not row:
         return None
     return dict(
@@ -16,14 +27,24 @@ def listing_summary(row):
     )
 
 
-async def personal_page(svc, owner, service_id, revision, basis, q, offset):
+async def personal_page(
+    svc: Capabilities,
+    owner: str,
+    service_id: UUID,
+    revision: int,
+    basis: str | None,
+    q: str,
+    offset: int,
+) -> dict[str, Any]:
     spec = (await svc.repo.personal_mcp_services(owner)).get(service_id)
     if not spec:
         raise NotFound("Service unavailable")
     return await page(svc.repo, svc.operations, spec, revision, basis, q, offset)
 
 
-async def complete_public(repo, spec, revision, basis):
+async def complete_public(
+    repo: WorkbenchStore, spec: McpService, revision: int, basis: str | None
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     row = (await repo.public_mcp_listings([spec])).get(spec.service_id)
     if not row or row["status"] != "complete":
         raise NotFound("No public operations")
@@ -41,7 +62,15 @@ async def complete_public(repo, spec, revision, basis):
     return row, tools
 
 
-async def page(repo, operations, spec, revision, basis, q, offset):
+async def page(
+    repo: WorkbenchStore,
+    operations: OperationCatalog,
+    spec: McpService,
+    revision: int,
+    basis: str | None,
+    q: str,
+    offset: int,
+) -> dict[str, Any]:
     from app.application.workbench.operation_labels import reference
 
     row, tools = await complete_public(repo, spec, revision, basis)

@@ -308,7 +308,9 @@ class AgentOnboarding:
                 }
             return {"status": str(row["status"])}
 
-    async def _expire_pairing(self, pairing_id, row, now) -> str | None:
+    async def _expire_pairing(
+        self, pairing_id: str, row: dict[str, Any], now: datetime
+    ) -> str | None:
         status = _status_at(row, now)
         if row["status"] == status:
             return None

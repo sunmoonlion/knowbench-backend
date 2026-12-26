@@ -14,6 +14,7 @@ from decimal import Decimal
 from typing import Any, Protocol
 from uuid import UUID
 
+from app.application.ports.operation_requests import OperationRequests
 from app.application.ports.program_assistance import ProgramAssistanceStore
 from app.application.ports.program_choices import ProgramChoices
 from app.application.ports.programs import ProgramStore
@@ -165,7 +166,12 @@ class AppServerConnector(Protocol):
 
 
 class WorkbenchStore(
-    ProgramChoices, ResourceCenterStore, ProgramAssistanceStore, ProgramStore, Protocol
+    OperationRequests,
+    ProgramChoices,
+    ResourceCenterStore,
+    ProgramAssistanceStore,
+    ProgramStore,
+    Protocol,
 ):
     async def scene_function_revisions(self, bindings: dict, *, scene: str) -> list: ...
 
@@ -1247,7 +1253,6 @@ class WorkbenchStore(
 
     async def require_clear_dispatch(self, session_id: str) -> None: ...
 
-    async def waiting_needs(self, held: set[str]) -> list[Any]: ...
     async def block_queued_need(self, command: str, reason: str) -> None: ...
 
     async def lock_turn_request(self, owner: str, request_id: str) -> None: ...

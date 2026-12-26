@@ -1,16 +1,34 @@
 """Project labels only onto authorized UI results. Native definitions stay unchanged."""
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+from uuid import UUID
+
+from app.application.ports.workbench import WorkbenchStore
 from app.domain.workbench.capabilities import digest, external_account, tool_key
 from app.domain.workbench.errors import NotFound, StaleStateVersion
-from app.domain.workbench.mcp_services import current_service
+from app.domain.workbench.mcp_services import McpService, current_service
+from app.domain.workbench.operation_labels import Correction, Label
 from app.domain.workbench.tool_registry import (
     ToolRegistration,
     connection_registration,
     operation_held,
 )
+from app.domain.workbench.wording_turn import Target
+
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
 
 
-def reference(spec, listing, name, proof, *, asset=None):
+def reference(
+    spec: McpService,
+    listing: dict[str, Any] | None,
+    name: str,
+    proof: str,
+    *,
+    asset: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     return dict(
         ref=tool_key(asset["id"], name) if asset else name,
         service_id=spec.service_id,
@@ -25,7 +43,7 @@ def reference(spec, listing, name, proof, *, asset=None):
     )
 
 
-def visible(asset):
+def visible(asset: dict[str, Any]) -> bool:
     return (
         asset["kind"] == "connection"
         and asset["status"] == "active"
@@ -35,7 +53,9 @@ def visible(asset):
     )
 
 
-async def account_labels(repo, owner, assets):
+async def account_labels(
+    repo: WorkbenchStore, owner: str, assets: list[dict[str, Any]]
+) -> dict[str, Label]:
     assets = [a for a in assets if visible(a)]
     if not assets:
         return {}
@@ -63,8 +83,10 @@ async def account_labels(repo, owner, assets):
     return await repo.label_views(owner, refs)
 
 
-async def personal_definition(repo, owner, asset_id, body):
-    asset = await repo.capability_asset(owner, asset_id, lock=True)
+async def personal_definition(
+    repo: WorkbenchStore, owner: str, asset_id: UUID, body: Correction | Target
+) -> tuple[McpService, dict[str, Any], ToolRegistration, Label]:
+    asset = await repo.capability_asset(owner, str(asset_id), lock=True)
     if not visible(asset):
         raise NotFound("Connection unavailable")
     if (
@@ -88,7 +110,9 @@ async def personal_definition(repo, owner, asset_id, body):
     return spec, asset, tool, label
 
 
-async def correct_private(svc, owner, asset_id, body):
+async def correct_private(
+    svc: Capabilities, owner: str, asset_id: UUID, body: Correction
+) -> Label:
     async with svc.repo.transaction(independent=True):
         spec, asset, tool, _ = await personal_definition(
             svc.repo, owner, asset_id, body

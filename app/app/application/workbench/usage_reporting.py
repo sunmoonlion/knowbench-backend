@@ -1,29 +1,46 @@
 """Pass receipts to Billing without authority to issue work or debit an account."""
 
+from __future__ import annotations
+
 import asyncio
 import logging
-from decimal import Decimal
+from collections.abc import Awaitable, Callable, Mapping
+from decimal import Decimal, DecimalException
+from typing import Any, Protocol
 from uuid import UUID
 
-from app.domain.billing_usage import Quantities, UsageRecord
+from app.application.errors.exceptions import BadGatewayError, ServiceUnavailableError
+from app.domain.billing_usage import Quantities, UsageAck, UsageRecord
 from app.domain.workbench.billing_receipt import verified_receipt
 from app.domain.workbench.capabilities import digest
+
+
+class UsageQueue(Protocol):
+    async def claim(self) -> dict[str, Any] | None: ...
+    async def finish(
+        self, row: dict[str, Any], ack: UsageAck | None, issue: str | None
+    ) -> None: ...
+
+
+class UsageClient(Protocol):
+    async def send(self, record: UsageRecord, *, lookup: bool) -> UsageAck | None: ...
+
 
 logger = logging.getLogger(__name__)
 
 
-def measured(raw):
+def measured(raw: Mapping[str, int]) -> Quantities:
     parts = Quantities.model_validate({k: raw[k] for k in Quantities.model_fields})
     if sum(parts.model_dump().values()) != raw["total"]:
         raise ValueError("Token total differs")
     return parts
 
 
-def money(raw):
+def money(raw: Decimal | str | int | None) -> str | None:
     return None if raw is None else format(Decimal(raw), "f")
 
 
-def project(row) -> UsageRecord:
+def project(row: dict[str, Any]) -> UsageRecord:
     f = row["fact"]
     common = {
         k: f.get(k)
@@ -80,37 +97,48 @@ def project(row) -> UsageRecord:
     )
 
 
-async def deliver(queue, client) -> bool:
+async def deliver(queue: UsageQueue, client: UsageClient) -> bool:
     row = await queue.claim()
     if not row:
         return False
-    issue = "invalid_evidence"
-    ack = None
     try:
         record = project(row)
-        issue = "check_original"
+    except (KeyError, TypeError, ValueError, DecimalException):
+        logger.warning("Usage receipt %s has invalid evidence", row["ref"])
+        await queue.finish(row, None, "invalid_evidence")
+        return True
+
+    try:
         result = await client.send(record, lookup=True) if row["attempts"] > 1 else None
         if result is None:
             result = await client.send(record, lookup=False)
         if not result or not verified_receipt({**row, "ack": result}):
             raise ValueError("Unrelated usage receipt")
-        ack = result
-    except Exception:
-        # Do not expose validation inputs, user identities or remote response bodies.
-        logger.warning(
-            "Usage receipt %s requires reconciliation: %s", row["ref"], issue
-        )
-    await queue.finish(row, ack, None if ack else issue)
+    except (ValueError, OSError, ServiceUnavailableError, BadGatewayError):
+        # Never log validation inputs or remote response bodies.
+        logger.warning("Usage receipt %s requires reconciliation", row["ref"])
+        await queue.finish(row, None, "check_original")
+    else:
+        await queue.finish(row, result, None)
     return True
 
 
-async def poll(queue, client, stopping, deliver):
+async def poll[Queue, Client](
+    queue: Queue,
+    client: Client,
+    stopping: asyncio.Event,
+    deliver: Callable[[Queue, Client], Awaitable[bool]],
+) -> None:
     while not stopping.is_set():
         try:
             if await deliver(queue, client):
                 continue
-        except Exception:
-            logger.warning("Billing acknowledgement unavailable")
+        except Exception as exc:
+            # Isolate failures of both independent queues. A leased row is
+            # reconciled by its original reference after the lease expires.
+            logger.warning(
+                "Billing acknowledgement unavailable (%s)", type(exc).__name__
+            )
         try:
             await asyncio.wait_for(stopping.wait(), 5)
         except TimeoutError:

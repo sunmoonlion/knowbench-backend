@@ -5,6 +5,7 @@ import json
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
+import pytest
 from sqlalchemy import text
 from test_workbench_ledger_db import OWNER, seed
 from test_workbench_ledger_db import db as db
@@ -132,3 +133,59 @@ async def test_stale_worker_and_missing_evidence(db):
             == "invalid_evidence"
         )
     assert not client.lookups
+
+
+async def test_lost_receipt_and_lookup_timeout_never_reapply(db):
+    _, _, session = await seed(db)
+    ref, _, _ = await record(db, session)
+    queue = UsageQueue(db)
+
+    class DelayedReceiver(Receiver):
+        async def send(self, r, *, lookup):
+            if lookup and len(self.lookups) == 1:
+                self.lookups.append(lookup)
+                raise TimeoutError("lookup unavailable")
+            return await super().send(r, lookup=lookup)
+
+    receiver = DelayedReceiver()
+    assert await deliver(queue, receiver)
+    for _ in range(2):
+        async with db() as s, s.begin():
+            await s.execute(
+                text(
+                    "UPDATE workbench_usage_outbox SET next_check=now() WHERE ref=:ref"
+                ),
+                {"ref": ref},
+            )
+        assert await deliver(queue, receiver)
+    assert receiver.lookups == [False, True, True]
+    assert receiver.applied.reference == ref
+    assert not await deliver(queue, receiver)
+
+
+async def test_unexpected_failure_leaves_lease_and_does_not_classify_evidence(db):
+    _, _, session = await seed(db)
+    ref, _, _ = await record(db, session)
+    queue = UsageQueue(db)
+
+    class BrokenReceiver:
+        async def send(self, record, *, lookup):
+            assert not lookup and record.reference == ref
+            raise RuntimeError("client defect")
+
+    with pytest.raises(RuntimeError, match="client defect"):
+        await deliver(queue, BrokenReceiver())
+    async with db() as s:
+        row = (
+            await s.execute(
+                text("SELECT * FROM workbench_usage_outbox WHERE ref=:ref"),
+                {"ref": ref},
+            )
+        ).one()
+        assert (
+            row.attempts == 1
+            and row.next_check
+            and row.ack is None
+            and row.issue == "awaiting_ack"
+        )
+    assert await queue.claim() is None

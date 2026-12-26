@@ -9,6 +9,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.application.ports.workbench import WorkbenchStore
+from app.application.workbench.reviewer_choices import ReviewerChoices
 from app.application.workbench.turn_models import usable_on_sandbox
 from app.domain.workbench.ai_roles import DEFAULT_MODEL, REVIEWER, ROLES, role_models
 from app.domain.workbench.errors import StaleStateVersion
@@ -27,7 +29,7 @@ class PreferenceChange(BaseModel):
     approval_policy: Literal["untrusted", "on-request", "never"] | None = None
 
     @model_validator(mode="after")
-    def known_changes(self):
+    def known_changes(self) -> PreferenceChange:
         if set(self.role_bindings) - set(ROLES):
             raise ValueError("Unknown AI role")
         if not self.role_bindings and not self.approval_policy:
@@ -41,7 +43,9 @@ class AccountConflict(StaleStateVersion):
     code = "role_account_conflict"
 
 
-def validate_selection(pins, options):
+def validate_selection(
+    pins: dict[str, dict[str, Any]], options: list[dict[str, Any]]
+) -> None:
     accounts = {}
     for role, pin in pins.items():
         kind = "review" if role == REVIEWER.id else "sandbox"
@@ -59,7 +63,9 @@ def validate_selection(pins, options):
         raise AccountConflict("Use a single sandbox account for " + details)
 
 
-async def model_settings(repo, owner, policy):
+async def model_settings(
+    repo: WorkbenchStore, owner: str, policy: ReviewerChoices
+) -> dict[str, Any]:
     prefs = await repo.get_prefs(owner)
     pins = dict(prefs["role_bindings"])
     if prefs["reviewer"]:
@@ -122,7 +128,9 @@ async def model_settings(repo, owner, policy):
     return state
 
 
-async def apply_preferences(repo, owner, policy, change: PreferenceChange):
+async def apply_preferences(
+    repo: WorkbenchStore, owner: str, policy: ReviewerChoices, change: PreferenceChange
+) -> dict[str, Any]:
     async with repo.transaction():
         await repo.lock_preferences(owner)
         view = await model_settings(repo, owner, policy)

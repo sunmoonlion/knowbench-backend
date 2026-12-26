@@ -3,6 +3,11 @@
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.application.ports.operation_requests import (
+    NeedEntry,
+    OriginalQuestion,
+    PendingNeed,
+)
 from app.domain.workbench.errors import NotFound, StaleStateVersion
 from app.infrastructure.workbench.mcp_intake import one
 
@@ -11,7 +16,7 @@ class OperationNeedRepository:
     session: AsyncSession
 
     async def need_question(self, owner, sid, request_id=None):
-        return await one(
+        row = await one(
             self.session,
             """
           SELECT r.request_id,r.cursor,r.session_revision,r.command_id,
@@ -30,6 +35,8 @@ class OperationNeedRepository:
             sid=sid,
             request=request_id,
         )
+
+        return OriginalQuestion.model_validate(row) if row else None
 
     async def register_need(
         self,
@@ -81,22 +88,17 @@ class OperationNeedRepository:
         )
         if not result:
             raise NotFound("Operation request not found")
-        return result
+        return NeedEntry.model_validate(result)
 
     async def operation_needs(self, owner, sid):
-        return (
-            (
-                await self.session.execute(
-                    text("""
+        result = await self.session.execute(
+            text("""
           SELECT * FROM workbench_operation_needs WHERE owner_actor_id=:owner AND session_id=:sid
           ORDER BY raised_at DESC
         """),
-                    dict(owner=owner, sid=sid),
-                )
-            )
-            .mappings()
-            .all()
+            dict(owner=owner, sid=sid),
         )
+        return [NeedEntry.model_validate(row) for row in result.mappings()]
 
     async def decided_need(self, owner, request_id):
         return await one(
@@ -136,7 +138,7 @@ class OperationNeedRepository:
         )
         if not updated:
             raise StaleStateVersion("Check the existing answer")
-        return updated
+        return NeedEntry.model_validate(updated)
 
     async def waiting_needs(self, held):
         # Never lock a request before its session. The dispatcher rechecks under both locks.
@@ -156,7 +158,7 @@ class OperationNeedRepository:
         """),
             dict(held=list(held)),
         )
-        return list(result.mappings().all())
+        return [PendingNeed.model_validate(item) for item in result.mappings()]
 
     async def continuation_hold(self, row):
         from app.infrastructure.workbench.repository import _same_turn

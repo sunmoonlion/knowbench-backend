@@ -1,11 +1,26 @@
 """Current connection and permission checks for both default columns."""
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+from uuid import UUID
+
 from app.domain.workbench.capabilities import CapabilityError, digest, external_account
 from app.domain.workbench.errors import NotFound, StaleStateVersion
-from app.domain.workbench.operation_defaults import DefaultReceipt, present
+from app.domain.workbench.operation_defaults import (
+    DefaultChange,
+    DefaultReceipt,
+    OperationDefaults,
+    present,
+)
+
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
 
 
-async def inspect(svc, owner, asset_id, *, lock=False):
+async def inspect(
+    svc: Capabilities, owner: str, asset_id: UUID, *, lock: bool = False
+) -> tuple[OperationDefaults, dict[str, Any], dict[str, dict[str, Any]]]:
     asset = await svc.repo.capability_asset(owner, str(asset_id), lock=lock)
     if asset["kind"] != "connection" or external_account(asset):
         raise NotFound("Connection not found")
@@ -14,7 +29,9 @@ async def inspect(svc, owner, asset_id, *, lock=False):
     return view, asset, entries
 
 
-async def save(svc, owner, asset_id, body):
+async def save(
+    svc: Capabilities, owner: str, asset_id: UUID, body: DefaultChange
+) -> DefaultReceipt:
     fingerprint = digest([str(asset_id), body.model_dump(mode="json")])
     async with svc.repo.transaction():
         prior = await svc.repo.lock_default_request(

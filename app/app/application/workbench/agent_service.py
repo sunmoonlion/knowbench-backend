@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 from typing import Any, Protocol
 
+from app.application.ports.workbench import WorkbenchStore
 from app.domain.workbench.errors import MachineNotConnected, WorkbenchError
 
 SERVICE_PROTOCOL = 1
@@ -148,7 +149,7 @@ class AgentService(Protocol):
 
 
 async def relay_target(
-    repo,
+    repo: WorkbenchStore,
     actor: str,
     environment_id: str,
     *,
@@ -188,8 +189,12 @@ async def relay_target(
 
 
 async def inspect_link(
-    repo, service: AgentService, owner: str, environment: str, device: str
-):
+    repo: WorkbenchStore,
+    service: AgentService,
+    owner: str,
+    environment: str,
+    device: str,
+) -> dict[str, Any]:
     """The center probes on explicit request. Never retry or assume a missing tool."""
     from uuid import uuid4
 

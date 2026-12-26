@@ -1,5 +1,16 @@
 """A verified model request may open a card. Only its owner may select and continue."""
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+from uuid import UUID
+
+from app.application.ports.operation_requests import (
+    NeedEntry,
+    OriginalQuestion,
+    PendingNeed,
+)
+from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench.gateway_helpers import check_output
 from app.domain.workbench.capabilities import SESSION_TOOL_LIMIT, digest
 from app.domain.workbench.errors import (
@@ -11,17 +22,22 @@ from app.domain.workbench.errors import (
 from app.domain.workbench.operation_needs import (
     HELPER,
     MissingOperation,
+    OperationDecision,
     OperationNeed,
     OperationNeeds,
     OperationOption,
+    OperationStop,
     append_operation,
     choices,
     named_targets,
     normalized,
 )
 
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
 
-def user_controls(session):
+
+def user_controls(session: dict[str, Any]) -> bool:
     return (
         session["kind"] in ("chat", "work")
         and session["wheel"] == "user"
@@ -30,7 +46,9 @@ def user_controls(session):
     )
 
 
-async def _session(repo, owner, sid, *, lock=False):
+async def _session(
+    repo: WorkbenchStore, owner: str, sid: str, *, lock: bool = False
+) -> dict[str, Any]:
     session = await repo.get_session(
         sid, owner_actor_id=owner, visible_only=True, for_update=lock
     )
@@ -39,7 +57,13 @@ async def _session(repo, owner, sid, *, lock=False):
     return session
 
 
-async def propose(svc, sid, token, args, meta):
+async def propose(
+    svc: Capabilities,
+    sid: str,
+    token: str,
+    args: dict[str, Any],
+    meta: dict[str, Any] | None,
+) -> dict[str, Any]:
     demand = MissingOperation.model_validate(args)
     repo = svc.repo
     async with svc.verified_helper(sid, token, HELPER, args, meta) as (
@@ -119,7 +143,14 @@ async def propose(svc, sid, token, args, meta):
         return result
 
 
-async def origin_hold(repo, session, row, question, *, continuing=False):
+async def origin_hold(
+    repo: WorkbenchStore,
+    session: dict[str, Any],
+    row: NeedEntry,
+    question: OriginalQuestion | None,
+    *,
+    continuing: bool = False,
+) -> str | None:
     if not user_controls(session) or session["state_version"] != row.session_revision:
         return "control"
     if (
@@ -156,7 +187,9 @@ async def origin_hold(repo, session, row, question, *, continuing=False):
     return None
 
 
-async def matches(svc, row, selected, *, lock=False):
+async def matches(
+    svc: Capabilities, row: NeedEntry, selected: dict[str, Any], *, lock: bool = False
+) -> tuple[list[OperationOption], str | None, list[dict[str, Any]]]:
     repo = svc.repo
     owner = str(row.owner_actor_id)
     assets = await repo.capability_assets(owner, lock=lock)
@@ -172,7 +205,9 @@ async def matches(svc, row, selected, *, lock=False):
     return options, reason, assets
 
 
-async def _view(svc, session, row):
+async def _view(
+    svc: Capabilities, session: dict[str, Any], row: NeedEntry
+) -> OperationNeed:
     repo = svc.repo
     sid = str(row.session_id)
     owner = str(row.owner_actor_id)
@@ -242,31 +277,33 @@ async def _view(svc, session, row):
                     if state == "version_hold"
                     else "dispatch"
                 )
-    return OperationNeed(
-        id=row.id,
-        request_id=row.request_id,
-        turn_id=row.turn_id,
-        raised_at=row.raised_at,
-        demand=row.demand,
-        status=status,
-        reason=reason,
-        revision=selected["revision"] if selected else 0,
-        options=options,
-        choice=row.choice,
-        decision_id=row.decision_id,
-        platform_budget=budget,
-        continuation_id=row.continuation_id,
-        continuation_turn=turn,
-        call_ids=await repo.continuation_calls(row, turn)
-        if turn and row.choice
-        else [],
+    return OperationNeed.model_validate(
+        dict(
+            id=row.id,
+            request_id=row.request_id,
+            turn_id=row.turn_id,
+            raised_at=row.raised_at,
+            demand=row.demand,
+            status=status,
+            reason=reason,
+            revision=selected["revision"] if selected else 0,
+            options=options,
+            choice=row.choice,
+            decision_id=row.decision_id,
+            platform_budget=budget,
+            continuation_id=row.continuation_id,
+            continuation_turn=turn,
+            call_ids=await repo.continuation_calls(row, turn)
+            if turn and row.choice
+            else [],
+        )
     )
 
 
-async def list_for_session(svc, owner, sid):
+async def list_for_session(svc: Capabilities, owner: str, sid: str) -> OperationNeeds:
     session = await _session(svc.repo, owner, sid)
     return OperationNeeds(
-        session_id=sid,
+        session_id=UUID(sid),
         items=[
             await _view(svc, session, row)
             for row in await svc.repo.operation_needs(owner, sid)
@@ -274,7 +311,9 @@ async def list_for_session(svc, owner, sid):
     )
 
 
-async def decide(svc, owner, sid, uid, body):
+async def decide(
+    svc: Capabilities, owner: str, sid: str, uid: UUID, body: OperationDecision
+) -> OperationNeed:
     repo = svc.repo
     fingerprint = digest(body.model_dump(mode="json"))
     async with repo.transaction(independent=True):
@@ -330,7 +369,9 @@ async def decide(svc, owner, sid, uid, body):
         return await _view(svc, session, changed)
 
 
-async def stop_waiting(svc, owner, sid, uid, body):
+async def stop_waiting(
+    svc: Capabilities, owner: str, sid: str, uid: UUID, body: OperationStop
+) -> OperationNeed:
     """Cancel the wait by its original decision. A queued round has its own stop control."""
     repo = svc.repo
     async with repo.transaction(independent=True):
@@ -347,12 +388,14 @@ async def stop_waiting(svc, owner, sid, uid, body):
 class ContinuationWithheld(Exception):
     """A verified pre-send refusal. Never use after invoking the host."""
 
-    def __init__(self, reason):
+    def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
 
 
-async def _pin(svc, row, selected):
+async def _pin(
+    svc: Capabilities, row: NeedEntry, selected: dict[str, Any] | None
+) -> OperationOption:
     if not svc.runtime_url:
         raise ContinuationWithheld("runtime")
     if not selected or selected["revision"] != row.selected_revision:
@@ -364,7 +407,12 @@ async def _pin(svc, row, selected):
     return choice
 
 
-async def _enqueue(svc, session, row, question):
+async def _enqueue(
+    svc: Capabilities,
+    session: dict[str, Any],
+    row: NeedEntry,
+    question: OriginalQuestion,
+) -> None:
     from uuid import uuid4
 
     from app.application.workbench import collaboration_runtime
@@ -442,7 +490,7 @@ async def _enqueue(svc, session, row, question):
     await repo.finish_waiting(row, request=request_id)
 
 
-async def schedule(svc, item):
+async def schedule(svc: Capabilities, item: PendingNeed) -> None:
     repo = svc.repo
     owner, sid = str(item.owner_actor_id), str(item.session_id)
     async with repo.transaction(independent=True):
@@ -452,8 +500,8 @@ async def schedule(svc, item):
             return
         question = await repo.need_question(owner, sid, row.request_id)
         reason = await origin_hold(repo, session, row, question)
-        if reason:
-            await repo.finish_waiting(row, reason=reason)
+        if reason or question is None:
+            await repo.finish_waiting(row, reason=reason or "replaced")
             return
         origin = await repo.accepted_request(owner, row.request_id)
         if not origin or not origin["finished"]:
@@ -464,7 +512,12 @@ async def schedule(svc, item):
             await repo.finish_waiting(row, reason=exc.reason)
 
 
-async def require_prepared(svc, session, payload, scope):
+async def require_prepared(
+    svc: Capabilities,
+    session: dict[str, Any],
+    payload: dict[str, Any],
+    scope: str | None,
+) -> None:
     owner = str(session["owner_actor_id"])
     sid = str(session["id"])
     repo = svc.repo
