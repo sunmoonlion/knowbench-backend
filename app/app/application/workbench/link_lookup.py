@@ -1,9 +1,13 @@
 """One approved lookup on a paired device, with independent step decisions."""
 
+from __future__ import annotations
+
 import asyncio
 import time
+from collections.abc import Awaitable, Callable
 from uuid import UUID
 
+from app.application.workbench.agent_service import AgentService
 from app.domain.workbench.capabilities import (
     CapabilityError,
     CapabilityOutcomeUnknown,
@@ -57,7 +61,7 @@ def verify_receipt(request: RecordedAction, receipt: LocalReceipt) -> None:
             raise CapabilityOutcomeUnknown("Unexpected local result format") from exc
 
 
-async def recover(service, request: RecordedAction) -> LocalReceipt:
+async def recover(service: AgentService, request: RecordedAction) -> LocalReceipt:
     """Read by the old binding. No creation, decision or new dispatch."""
     try:
         key = LocalKey.for_task(
@@ -74,7 +78,12 @@ async def recover(service, request: RecordedAction) -> LocalReceipt:
 
 
 class LocalReview:
-    def __init__(self, request: Begin, authorize, observe):
+    def __init__(
+        self,
+        request: Begin,
+        authorize: Callable[[], Awaitable[str]],
+        observe: Callable[[LocalReceipt], Awaitable[None]],
+    ) -> None:
         self.request = request
         self.authorize = authorize
         self.observe = observe

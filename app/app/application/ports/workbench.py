@@ -22,6 +22,7 @@ from app.application.ports.resource_center import ResourceCenterStore
 from app.domain.workbench.collaboration_rules import CollaborationRules
 from app.domain.workbench.commission_budget import CommissionBudget
 from app.domain.workbench.connection_credentials import Credential
+from app.domain.workbench.link_operations import Begin
 from app.domain.workbench.model_connections import (
     CreateConnection,
     EditConnection,
@@ -197,6 +198,15 @@ class WorkbenchStore(
     async def call_by_key(
         self, owner: str, session_id: str, key: str
     ) -> dict[str, Any] | None: ...
+    async def claim_link(self, owner: str, request: Begin) -> None: ...
+    async def link_action(self, owner: str, call_id: str) -> dict[str, Any]: ...
+    async def control_link(self, call_id: str, revision: int, control: str) -> None: ...
+    async def permit_link_step(
+        self, call_id: str, step: str, revision: int
+    ) -> None: ...
+    async def save_link_receipt(
+        self, call_id: str, receipt: dict[str, Any]
+    ) -> None: ...
     async def record_browser_step(
         self,
         owner: str,

@@ -1,5 +1,7 @@
 """Protect worker stdout even when the container runtime retains its logs."""
 
+from __future__ import annotations
+
 import base64
 import binascii
 from typing import Protocol
@@ -16,14 +18,14 @@ class BrowserStream(Protocol):
 
 
 class BrowserChannel:
-    def __init__(self, stream: BrowserStream):
+    def __init__(self, stream: BrowserStream) -> None:
         self.stream = stream
         self._key = AESGCM.generate_key(bit_length=256)
         self._reader = AESGCM(self._key)
         self._sequence = 0
         self.opened = False
 
-    async def open(self):
+    async def open(self) -> None:
         if self.opened:
             raise OSError("Browser stream already opened")
         self.opened = True

@@ -4,18 +4,30 @@ The gateway supplies registered captions only. No site text, control handles or
 Link screenshots become instructions. Every choice needs a new business approval.
 """
 
+from __future__ import annotations
+
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any
 
 from app.application.workbench.lookup_receipts import paired_proof, web_proof
+from app.application.workbench.tool_invocation import ToolInvocation
 from app.domain.workbench.call_approval import action_digest
 from app.domain.workbench.capabilities import CapabilityError, digest, tool_key
 from app.domain.workbench.errors import Forbidden
+from app.domain.workbench.tool_operations import McpOperation
+
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
+
 
 # No longer than a Link operation. Reading an old receipt does not refresh it.
 MAX_VIEW_AGE = 300
 
 
-def _controls(policy):
+def _controls(policy: McpOperation) -> dict[str, str]:
+    if not policy.lookup:
+        raise Forbidden("No reviewed lookup form")
     form = policy.lookup.form
     return {
         "tool": policy.tool_name,
@@ -25,8 +37,15 @@ def _controls(policy):
     }
 
 
-def _choices(svc, runtime, call, source):
+def _choices(
+    svc: Capabilities,
+    runtime: dict[str, Any],
+    call: dict[str, Any],
+    source: McpOperation,
+) -> Iterator[McpOperation]:
     available = svc.runtime_tools(runtime)
+    if not source.lookup:
+        raise Forbidden("No verified lookup was approved")
     original = source.lookup.key(call["detail"]["arguments"])
     for policy in svc.operations.lookup_operations(source.service_url):
         binding = policy.lookup
@@ -40,7 +59,10 @@ def _choices(svc, runtime, call, source):
             or spec.get("revision") != call["detail"]["revision"]
             or spec.get("operation_digest") != policy.policy_digest
             or policy.resources[0].resource_role != source.resources[0].resource_role
-            or (policy.local and policy.local.target != source.local.target)
+            or (
+                policy.local
+                and (not source.local or policy.local.target != source.local.target)
+            )
         ):
             continue
         try:
@@ -50,7 +72,9 @@ def _choices(svc, runtime, call, source):
         yield policy
 
 
-async def _evidence(svc, owner, call, source):
+async def _evidence(
+    svc: Capabilities, owner: str, call: dict[str, Any], source: McpOperation
+) -> dict[str, Any]:
     detail = call["detail"]
     decision = call.get("business_decision") or {}
     operation = detail["operation"]
@@ -68,7 +92,7 @@ async def _evidence(svc, owner, call, source):
         raise Forbidden("No verified lookup was approved")
     entry = None
     if source.browser:
-        steps = call.get("browser_steps")
+        steps = call.get("browser_steps") or []
         generation, proof = web_proof(steps)
         entries = [
             s["proof"]
@@ -82,7 +106,7 @@ async def _evidence(svc, owner, call, source):
         entry = entries[0]
         observed = datetime.fromisoformat(steps[-1]["recorded_at"])
         deadline = observed + timedelta(seconds=MAX_VIEW_AGE)
-    else:
+    elif source.local:
         request, proof = await paired_proof(
             svc.repo, owner, call, detail, source.local, operation["paired"]
         )
@@ -92,6 +116,8 @@ async def _evidence(svc, owner, call, source):
             observed + timedelta(seconds=MAX_VIEW_AGE),
             datetime.fromtimestamp(request.task.expires, UTC),
         )
+    else:
+        raise Forbidden("Missing lookup binding")
     return {
         "call_id": call["id"],
         "generation": generation,
@@ -105,7 +131,13 @@ async def _evidence(svc, owner, call, source):
     }
 
 
-async def record_read(svc, selected, invocation, call, value):
+async def record_read(
+    svc: Capabilities,
+    selected: dict[str, Any],
+    invocation: ToolInvocation,
+    call: dict[str, Any],
+    value: dict[str, Any],
+) -> None:
     """Called inside verified_helper after checking the recipient and account."""
     detail = call["detail"]
     op = detail.get("operation") or {}
@@ -142,11 +174,11 @@ async def record_read(svc, selected, invocation, call, value):
     }
 
 
-def _current(observation):
+def _current(observation: dict[str, Any]) -> bool:
     return datetime.now(UTC) < datetime.fromisoformat(observation["valid_until"])
 
 
-def proposal(runtime, intent):
+def proposal(runtime: dict[str, Any], intent: dict[str, Any]) -> dict[str, Any] | None:
     operation = intent.get("operation") or {}
     if not (operation.get("browser") or operation.get("local")):
         return None
@@ -169,13 +201,13 @@ def proposal(runtime, intent):
     return {"read_id": read["read_id"], **evidence}
 
 
-def require_current(runtime, intent):
+def require_current(runtime: dict[str, Any], intent: dict[str, Any]) -> None:
     basis = intent.get("view_basis")
     if basis and basis != proposal(runtime, intent):
         raise Forbidden("The reviewed page is no longer current")
 
 
-async def verify(svc, owner, intent):
+async def verify(svc: Capabilities, owner: str, intent: dict[str, Any]) -> None:
     basis = intent.get("view_basis")
     if not basis:
         return

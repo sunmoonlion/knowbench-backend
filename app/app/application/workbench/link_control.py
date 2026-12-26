@@ -1,20 +1,29 @@
 """Only the original owner may control a live action or fetch its final evidence."""
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
 from app.application.workbench.link_dispatch import record, result_for, route
 from app.application.workbench.link_lookup import TERMINAL, recover
 from app.domain.workbench.call_approval import action_digest
 from app.domain.workbench.capabilities import (
     CapabilityError,
     CapabilityOutcomeUnknown,
+    LinkControl,
     digest,
 )
 from app.domain.workbench.link_operations import LocalReceipt, RecordedAction
 from app.domain.workbench.skill_execution import public_call
 
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
+
+
 TARGET = {"pause": "pause", "resume": "run", "stop": "stop"}
 
 
-def _saved_outcome(saved) -> LocalReceipt | None:
+def _saved_outcome(saved: object) -> LocalReceipt | None:
     if saved is None:
         return None
     if not isinstance(saved, dict) or not isinstance(saved.get("status"), str):
@@ -27,7 +36,9 @@ def _saved_outcome(saved) -> LocalReceipt | None:
         raise CapabilityOutcomeUnknown("Invalid saved Link receipt") from None
 
 
-async def control(svc, owner, call_id, body):
+async def control(
+    svc: Capabilities, owner: str, call_id: str, body: LinkControl
+) -> dict[str, Any]:
     repo = svc.repo
     async with repo.transaction(independent=True):
         call = await repo.capability_call(owner, call_id, lock=True)

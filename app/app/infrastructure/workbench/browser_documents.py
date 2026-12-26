@@ -3,10 +3,12 @@
 import asyncio
 from email.message import Message
 from ipaddress import ip_address
+from typing import overload
 from urllib.parse import urlsplit
 
 import httpx
 
+from app.application.ports.oauth import BeforeSend
 from app.domain.workbench.browser_operations import FileListing, ReadForm
 from app.domain.workbench.capabilities import CapabilityError, CapabilityOutcomeUnknown
 from app.domain.workbench.formal_method_generated import FileManifestFields
@@ -22,13 +24,13 @@ class Documents:
         self.pin = None
         self.next = 1
 
-    async def read(self, step: int, authorize):
+    async def read(self, step: int, authorize: BeforeSend) -> str:
         if step not in (1, 3) or step != self.next:
             raise CapabilityError("Document already requested or out of sequence")
         self.next = 3 if step == 1 else 0
         return await self._get(self.entry if step == 1 else self.result, authorize)
 
-    async def original(self, listing: FileListing, authorize):
+    async def original(self, listing: FileListing, authorize: BeforeSend) -> bytes:
         # A separate approved action. Derive both route and query from the
         # reviewed form, never from an href or a client-provided filename.
         if self.next != 1 or not isinstance(self.format, FileManifestFields):
@@ -37,7 +39,19 @@ class Documents:
         target = urlsplit(self.result)._replace(path=self.format.path).geturl()
         return await self._get(target, authorize, listing)
 
-    async def _get(self, url, authorize, listing: FileListing | None = None):
+    @overload
+    async def _get(
+        self, url: str, authorize: BeforeSend, listing: None = None
+    ) -> str: ...
+
+    @overload
+    async def _get(
+        self, url: str, authorize: BeforeSend, listing: FileListing
+    ) -> bytes: ...
+
+    async def _get(
+        self, url: str, authorize: BeforeSend, listing: FileListing | None = None
+    ) -> str | bytes:
         address = await public_address(self.entry)
         ip, host = address
         identity = ip_address(ip)

@@ -154,6 +154,8 @@ class Link:
             status="completed",
             value=self.listing if self.mode.startswith("manifest") else "2026-04-18",
         )
+        if self.mode == "adapter_fault":
+            raise RuntimeError("local private error")
         if self.mode in ("loss", "manifest_loss"):
             raise TimeoutError
         await review(self.result)
@@ -379,7 +381,17 @@ async def paired_call(db, monkeypatch, mode):
 
 
 @pytest.mark.parametrize(
-    "mode", ["ok", "loss", "controls", "stop", "stale", "manifest_web", "manifest_loss"]
+    "mode",
+    [
+        "ok",
+        "loss",
+        "adapter_fault",
+        "controls",
+        "stop",
+        "stale",
+        "manifest_web",
+        "manifest_loss",
+    ],
 )
 async def test_device_approval_controls_and_recovery(db, monkeypatch, mode):
     listing = mode.startswith("manifest")
@@ -399,8 +411,9 @@ async def test_device_approval_controls_and_recovery(db, monkeypatch, mode):
                 assert len(result["local_progress"]["events"]) == 1
             return
         inspect = LinkControl(command="inspect", generation=1, control_revision=0)
-        if mode in ("loss", "manifest_loss"):
+        if mode in ("loss", "manifest_loss", "adapter_fault"):
             assert result["status"] == "unknown", result
+            assert "local private error" not in str(result)
             with pytest.raises(WorkbenchError):
                 await control(svc, str(uuid4()), cid, inspect)
             assert link.reads == 0 and history.status == "unknown"
@@ -421,7 +434,7 @@ async def test_device_approval_controls_and_recovery(db, monkeypatch, mode):
         await svc.decide(OWNER, cid, approval(call))
         await control(svc, OWNER, cid, inspect)
         assert (
-            link.reads == int(mode in ("loss", "manifest_loss"))
+            link.reads == int(mode in ("loss", "manifest_loss", "adapter_fault"))
             and link.starts == 1
             and link.probes == 2
         )

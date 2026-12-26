@@ -1,26 +1,52 @@
 """Coordinate one pre-approved read. Driver messages are observations, never authority."""
 
+from __future__ import annotations
+
 import asyncio
 import time
+from collections.abc import Awaitable, Callable, Sequence
+from contextlib import AbstractAsyncContextManager
+from typing import TYPE_CHECKING, Any, Protocol
 from uuid import UUID
 
 from pydantic import ValidationError
 
-from app.application.workbench.browser_channel import BrowserChannel
+from app.application.ports.oauth import BeforeSend, PageRecorder
+from app.application.workbench.browser_channel import BrowserChannel, BrowserStream
 from app.domain.workbench.browser_operations import (
+    Binding,
     BrowserBinding,
     Document,
+    FileListing,
     Inspected,
     InventoryReport,
+    Message,
+    ReadForm,
     Step,
     Stopped,
     Verified,
     text_proof,
 )
 from app.domain.workbench.capabilities import CapabilityError, CapabilityOutcomeUnknown
+from app.domain.workbench.tool_operations import McpOperation
+
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
 
 
-async def receive(channel, model):
+class DocumentSource(Protocol):
+    async def read(self, step: int, authorize: BeforeSend) -> str: ...
+    async def original(self, listing: FileListing, authorize: BeforeSend) -> bytes: ...
+
+
+class CloudBrowser(Protocol):
+    def connect(
+        self, owner: str, run: UUID
+    ) -> AbstractAsyncContextManager[BrowserStream]: ...
+    def documents(self, form: ReadForm, key: str) -> DocumentSource: ...
+
+
+async def receive[T: Binding](channel: BrowserChannel, model: type[T]) -> T:
     raw = await channel.receive()
     try:
         return model.model_validate_json(raw)
@@ -38,17 +64,17 @@ async def run_lookup(
     *,
     action: UUID,
     generation: int,
-    channel,
-    documents,
-    authorize,
-    observe,
+    channel: BrowserStream,
+    documents: DocumentSource,
+    authorize: BeforeSend,
+    observe: Callable[[str, int, str | None], Awaitable[None]],
     expected_entry: str | None = None,
-):
+) -> Verified:
     key = binding.key(arguments)
     sent = []
 
-    async def read(number):
-        async def dispatch():
+    async def read(number: int) -> tuple[str, str]:
+        async def dispatch() -> None:
             await authorize()
             await observe("request", number, None)
             sent.append(number)
@@ -60,7 +86,7 @@ async def run_lookup(
             raise CapabilityError("The original page changed before input")
         return page, proof
 
-    def identity(msg, number):
+    def identity(msg: Message, number: int) -> None:
         if msg.action != action or msg.generation != generation or msg.seq != number:
             raise CapabilityError("Wrong browser action, generation or sequence")
 
@@ -127,7 +153,13 @@ async def run_lookup(
         raise CapabilityError("Browser unavailable before dispatch") from None
 
 
-async def discover(executor, operations, owner, *, record_page=None):
+async def discover(
+    executor: CloudBrowser | None,
+    operations: Sequence[McpOperation],
+    owner: str,
+    *,
+    record_page: PageRecorder | None = None,
+) -> list[dict[str, Any]]:
     """Require a matching fresh sandbox inventory before publishing any mapping."""
     from uuid import uuid4
 
@@ -155,7 +187,14 @@ async def discover(executor, operations, owner, *, record_page=None):
     return tools
 
 
-async def dispatch(svc, owner, call, connection, intent, before_send):
+async def dispatch(
+    svc: Capabilities,
+    owner: str,
+    call: dict[str, Any],
+    connection: dict[str, Any],
+    intent: dict[str, Any],
+    before_send: BeforeSend,
+) -> dict[str, Any]:
     """Retain the one existing business approval and stop on every changed condition."""
     from app.domain.workbench.capabilities import digest
 
@@ -174,10 +213,10 @@ async def dispatch(svc, owner, call, connection, intent, before_send):
     generation = 1
     action = UUID(str(call["id"]))
 
-    async def authorize():
+    async def authorize() -> None:
         await svc._check_before_send(owner, call, intent)
 
-    async def observe(event, step, proof):
+    async def observe(event: str, step: int, proof: str | None) -> None:
         async with svc.repo.transaction(independent=True):
             current = await svc.repo.capability_call(owner, str(action), lock=True)
             if current["digest"] != call[

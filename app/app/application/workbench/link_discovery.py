@@ -1,15 +1,36 @@
 """Local availability comes from the selected owner's device, never a listing."""
 
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Any
+
+from app.application.ports.oauth import PageRecorder
 from app.application.workbench.agent_service import inspect_link
 from app.domain.workbench.capabilities import CapabilityError, PairedTarget
 from app.domain.workbench.errors import WorkbenchError
+from app.domain.workbench.tool_operations import McpOperation
+
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
 
 
-async def discover(svc, owner, operations, target, *, record_page=None):
+async def discover(
+    svc: Capabilities,
+    owner: str,
+    operations: Sequence[McpOperation],
+    target: dict[str, Any],
+    *,
+    record_page: PageRecorder | None = None,
+) -> list[dict[str, Any]]:
     if not svc.link_service:
         raise CapabilityError("The paired device service is not configured")
     choice = PairedTarget.model_validate(target)
-    selected = [op for op in operations if op.location == choice.location and op.local]
+    selected = [
+        (op.tool_name, op.local)
+        for op in operations
+        if op.location == choice.location and op.local
+    ]
     if not selected:
         raise CapabilityError("No reviewed local operation at this location")
     try:
@@ -26,7 +47,7 @@ async def discover(svc, owner, operations, target, *, record_page=None):
         choice.location.removeprefix("local_")
     ):
         raise CapabilityError("The selected device cannot perform this operation")
-    tools = [op.local.descriptor(op.tool_name) for op in selected]
+    tools = [binding.descriptor(name) for name, binding in selected]
     if record_page:
         await record_page(1, tools, None)
     return tools

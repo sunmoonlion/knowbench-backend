@@ -1,13 +1,21 @@
 """Check original browser and paired-device evidence for views and file handoff."""
 
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Any
+
+from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench.agent_service import relay_target
 from app.application.workbench.link_dispatch import result_for, snapshot
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.errors import NotFound
-from app.domain.workbench.link_operations import Begin, LocalReceipt
+from app.domain.workbench.link_operations import Begin, LinkBinding, LocalReceipt
 
 
-def web_proof(steps):
+def web_proof(
+    steps: Sequence[dict[str, Any]] | None,
+) -> tuple[int, dict[str, str | None]]:
     if not steps or steps[-1]["event"] != "verified" or not steps[-1].get("proof"):
         raise NotFound("Missing page result")
     end = steps[-1]
@@ -21,7 +29,14 @@ def web_proof(steps):
     return end["generation"], proof
 
 
-async def paired_proof(repo, owner, call, intent, binding, paired):
+async def paired_proof(
+    repo: WorkbenchStore,
+    owner: str,
+    call: dict[str, Any],
+    intent: dict[str, Any],
+    binding: LinkBinding,
+    paired: dict[str, Any],
+) -> tuple[Begin, str]:
     # A recorded result does not require new dispatch. Re-pairing or
     # changing the approved source still invalidates that input.
     user, device = await relay_target(
