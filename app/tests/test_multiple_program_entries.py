@@ -111,8 +111,8 @@ async def test_one_choice_and_one_approval_cannot_be_reused_for_another_entry(db
                     await preview(svc, OWNER, sample)
                 continue
             [pinned] = await review_selection(repo, OWNER, [raw], saving=True)
-            assert pinned["pin"]["entry_key"] == key
-            assert pinned["entry"] == key.split(":")[0]
+            assert pinned.pin.entry_key == key
+            assert pinned.entry == key.split(":")[0]
         fn = req.model_copy(update={"entry_key": "function:fulfillment"})
         cli = req.model_copy(update={"entry_key": "cli"})
         offer = await preview(svc, OWNER, fn)
