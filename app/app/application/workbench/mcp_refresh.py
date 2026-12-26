@@ -1,6 +1,10 @@
 """Claim before discovery. Publish only pages proved complete in the same scope."""
 
+from __future__ import annotations
+
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
+from uuid import UUID
 
 from app.domain.workbench.capabilities import (
     CapabilityError,
@@ -8,10 +12,21 @@ from app.domain.workbench.capabilities import (
     external_account,
 )
 from app.domain.workbench.errors import StaleStateVersion
-from app.domain.workbench.mcp_refresh import change_set, fingerprint
+from app.domain.workbench.mcp_refresh import (
+    RefreshReceipt,
+    RefreshRequest,
+    change_set,
+    fingerprint,
+)
+from app.domain.workbench.mcp_services import McpService
+
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
 
 
-async def refresh(svc, owner, asset_id, body):
+async def refresh(
+    svc: Capabilities, owner: str, asset_id: str, body: RefreshRequest
+) -> RefreshReceipt:
     repo = svc.repo
     async with repo.transaction(independent=True):
         prior = await repo.refresh_receipt(
@@ -37,7 +52,16 @@ async def refresh(svc, owner, asset_id, body):
     return await repo.refresh_receipt(owner, asset_id, body.operation_id)
 
 
-async def discover_account(svc, owner, asset, spec, attempt, *, resume, setup=None):
+async def discover_account(
+    svc: Capabilities,
+    owner: str,
+    asset: dict[str, Any],
+    spec: McpService,
+    attempt: UUID,
+    *,
+    resume: bool,
+    setup: UUID | None = None,
+) -> None:
     repo = svc.repo
     revision = asset["revision"]
     asset_id = asset["id"]

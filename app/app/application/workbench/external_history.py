@@ -1,7 +1,10 @@
 """Receipt-only actions for a person's existing external-agent account."""
 
+from __future__ import annotations
+
 from datetime import UTC, datetime, timedelta
-from uuid import uuid4
+from typing import Any
+from uuid import UUID, uuid4
 
 from app.domain.workbench.capabilities import (
     CapabilityAuthOutcomeUnknown,
@@ -14,6 +17,7 @@ from app.domain.workbench.errors import Forbidden, WorkbenchError
 from app.domain.workbench.external_history import (
     EXTERNAL_STATES,
     IN_FLIGHT,
+    ReceiptAction,
     matches_submission,
     original_receipt,
 )
@@ -44,7 +48,14 @@ class ExternalHistory:
             )
         return {"accounts": rows[:limit], "next": page(rows, limit, "activity")}
 
-    async def submissions(self, owner, connection, at, after, limit):
+    async def submissions(
+        self,
+        owner: str,
+        connection: str,
+        at: datetime | None,
+        after: UUID | None,
+        limit: int,
+    ) -> dict[str, Any]:
         async with self.repo.transaction():
             asset = await self.repo.capability_asset(owner, connection)
             if not external_account(asset):
@@ -61,7 +72,7 @@ class ExternalHistory:
                 "next": page(calls, limit, "created_at"),
             }
 
-    async def binding(self, owner, asset):
+    async def binding(self, owner: str, asset: dict[str, Any]) -> str:
         if asset["status"] != "active":
             return ""
         try:
@@ -70,7 +81,7 @@ class ExternalHistory:
         except CapabilityError:
             return ""
 
-    def allowed(self, asset, name, binding):
+    def allowed(self, asset: dict[str, Any], name: str, binding: str) -> bool:
         detail = asset["detail"]
         info = detail["oauth"]
         try:
@@ -93,7 +104,14 @@ class ExternalHistory:
             return False
         return True
 
-    async def view(self, owner, asset, call, *, binding=None):
+    async def view(
+        self,
+        owner: str,
+        asset: dict[str, Any],
+        call: dict[str, Any],
+        *,
+        binding: str | None = None,
+    ) -> dict[str, Any]:
         if binding is None:
             binding = await self.binding(owner, asset)
         proof = await self.repo.external_evidence(call)
@@ -181,7 +199,9 @@ class ExternalHistory:
             ),
         }
 
-    async def validated(self, owner, connection, call_id, body):
+    async def validated(
+        self, owner: str, connection: str, call_id: str, body: ReceiptAction
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
         initial = await self.repo.capability_call(owner, call_id)
         if (
             initial["session_id"] != str(body.session_id)
@@ -200,7 +220,9 @@ class ExternalHistory:
             )
         return asset, view
 
-    async def act(self, owner, connection, call_id, body):
+    async def act(
+        self, owner: str, connection: str, call_id: str, body: ReceiptAction
+    ) -> dict[str, Any]:
         async with self.repo.transaction():
             asset, view = await self.validated(owner, connection, call_id, body)
         name = operation(body.action, view["remote_id"])

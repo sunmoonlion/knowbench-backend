@@ -1,5 +1,10 @@
 """Connection management is separate from Skill installation and call approval."""
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+from uuid import UUID
+
 from app.application.workbench.mcp_refresh import discover_account
 from app.domain.workbench.capabilities import (
     CapabilityError,
@@ -7,11 +12,27 @@ from app.domain.workbench.capabilities import (
     external_account,
     tool_key,
 )
-from app.domain.workbench.connection_changes import ConnectionPreview, Impact
+from app.domain.workbench.connection_changes import (
+    Change,
+    ConnectionChange,
+    ConnectionPreview,
+    ConnectionReceipt,
+    Impact,
+)
 from app.domain.workbench.errors import NotFound, StaleStateVersion
 
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
 
-async def preview(svc, owner, connection, action, *, lock=False):
+
+async def preview(
+    svc: Capabilities,
+    owner: str,
+    connection: str,
+    action: Change,
+    *,
+    lock: bool = False,
+) -> tuple[ConnectionPreview, dict[str, Any]]:
     repo = svc.repo
     asset = await repo.capability_asset(owner, connection, lock=lock)
     if asset["kind"] != "connection":
@@ -48,7 +69,7 @@ async def preview(svc, owner, connection, action, *, lock=False):
         listing=sync.get("status") in ("fetching", "unknown"),
     )
     result = ConnectionPreview(
-        connection_id=connection,
+        connection_id=UUID(connection),
         revision=asset["revision"],
         action=action,
         impact=impact,
@@ -70,7 +91,9 @@ async def preview(svc, owner, connection, action, *, lock=False):
     return result, asset
 
 
-async def change(svc, owner, connection, body):
+async def change(
+    svc: Capabilities, owner: str, connection: str, body: ConnectionChange
+) -> ConnectionReceipt:
     repo = svc.repo
     proof = digest([connection, body.model_dump(mode="json")])
     async with repo.transaction(independent=True):

@@ -3,6 +3,7 @@
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.application.ports.oauth import Authorization, SetupRef
 from app.domain.workbench.capabilities import CapabilityError
 from app.infrastructure.workbench.mcp_intake import one
 
@@ -34,21 +35,16 @@ class Authorizations:
         )
 
     async def overdue_authorizations(self, owner):
-        return (
-            (
-                await self.session.execute(
-                    text("""
+        result = await self.session.execute(
+            text("""
             SELECT operation_id,handoff_id FROM workbench_mcp_oauth
               JOIN workbench_mcp_setups USING(owner_actor_id,operation_id)
             WHERE owner_actor_id=:owner AND status='authorizing' AND expires_at<=statement_timestamp()
             ORDER BY operation_id FOR UPDATE
             """),
-                    dict(owner=owner),
-                )
-            )
-            .mappings()
-            .all()
+            dict(owner=owner),
         )
+        return [SetupRef(**row) for row in result.mappings()]
 
     async def locked_authorization(
         self, owner, *, state=None, provider=None, operation=None
@@ -76,7 +72,7 @@ class Authorizations:
             raise CapabilityError(
                 "Check the original authorization with the same account"
             )
-        return row
+        return Authorization(**row)
 
     async def consume_verifier(self, owner, operation, fingerprint):
         taken = await one(

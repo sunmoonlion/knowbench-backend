@@ -1,15 +1,27 @@
 """External account authorizations scoped to one reviewed service and one asset."""
 
+from __future__ import annotations
+
 import asyncio
 import base64
 import hashlib
 import json
 import secrets
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlencode, urlsplit
+from uuid import UUID
 
-from cryptography.fernet import InvalidToken
+from cryptography.fernet import Fernet, InvalidToken
 
+from app.application.ports.oauth import (
+    AccountTransport,
+    Authorization,
+    BeforeSend,
+    PageRecorder,
+    SetupRef,
+)
 from app.application.workbench.call_policy import send_mcp
 from app.application.workbench.connection_setup import save_account
 from app.application.workbench.mcp_refresh import discover_account
@@ -24,13 +36,27 @@ from app.domain.workbench.capabilities import (
     require_open_protocol,
 )
 from app.domain.workbench.connection_credentials import seal, unseal
+from app.domain.workbench.connection_oauth import OAuthProvider, OAuthStart
+from app.domain.workbench.connection_setup import ConnectionResult
 from app.domain.workbench.errors import StaleStateVersion, WorkbenchError
+from app.domain.workbench.mcp_services import McpService
+
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities, McpPort
 
 
 class ConnectionOAuth:
     def __init__(
-        self, service, providers, transport, remote, cipher, web_origin, *, now=None
-    ):
+        self,
+        service: Capabilities,
+        providers: Sequence[OAuthProvider],
+        transport: AccountTransport | None,
+        remote: McpPort,
+        cipher: Fernet | None,
+        web_origin: str,
+        *,
+        now: Callable[[], datetime] | None = None,
+    ) -> None:
         self.service = service
         self.repo, self.transport, self.remote, self.cipher = (
             service.repo,
@@ -40,31 +66,42 @@ class ConnectionOAuth:
         )
         self.providers = {p.provider_id: p for p in providers}
         self.urls = {p.service_url for p in providers}
-        self.protocols = {p.service_url: p.protocol for p in providers}
+        self.protocols: dict[str, Literal["mcp", "a2a"]] = {
+            p.service_url: p.protocol for p in providers
+        }
         self.origin = web_origin.rstrip("/")
         self.now = now or (lambda: datetime.now(UTC))
 
-    def provider(self, provider_id):
-        provider = self.providers.get(provider_id)
+    def provider(self, provider_id: str | None) -> OAuthProvider:
+        provider = self.providers.get(provider_id) if provider_id else None
         if provider is None or self.cipher is None:
             raise CapabilityError("This connection provider is unavailable")
         return provider
 
-    def callback(self, provider):
+    def callback(self, provider: OAuthProvider) -> str:
         return f"{self.origin}/api/workbench/capabilities/oauth/{provider.provider_id}/callback"
 
-    def encrypt(self, value):
+    def encrypt(self, value: str) -> str:
+        if self.cipher is None:
+            raise CapabilityError("The connection credential key is unavailable")
         return self.cipher.encrypt(json.dumps(value).encode()).decode()
 
-    def decrypt(self, value):
+    def decrypt(self, value: str | None) -> str:
+        if self.cipher is None or not value:
+            raise CapabilityError("The connection credential key is unavailable")
         try:
-            return json.loads(self.cipher.decrypt(value.encode()))
-        except InvalidToken:
+            verifier = json.loads(self.cipher.decrypt(value.encode()))
+            if not isinstance(verifier, str) or not verifier:
+                raise CapabilityError("Authorization verifier unavailable")
+            return verifier
+        except (InvalidToken, ValueError):
             raise CapabilityError(
                 "The connection credential key is unavailable"
             ) from None
 
-    async def read_credentials(self, owner, asset, *, maintenance=False):
+    async def read_credentials(
+        self, owner: str, asset: dict[str, Any], *, maintenance: bool = False
+    ) -> tuple[dict[str, Any], int]:
         stored, version = await self.repo.account_credential(
             owner, asset, maintenance=maintenance
         )
@@ -73,7 +110,9 @@ class ConnectionOAuth:
             raise CapabilityError("Expected a verified provider credential")
         return value, version
 
-    async def maintenance_credentials(self, owner, asset):
+    async def maintenance_credentials(
+        self, owner: str, asset: dict[str, Any]
+    ) -> dict[str, Any] | None:
         # An unreadable grant must never prevent local withdrawal.
         try:
             creds, _ = await self.read_credentials(owner, asset, maintenance=True)
@@ -81,8 +120,8 @@ class ConnectionOAuth:
         except CapabilityError:
             return None
 
-    def terms(self, provider_id):
-        provider = self.providers.get(provider_id)
+    def terms(self, provider_id: str | None) -> dict[str, Any] | None:
+        provider = self.providers.get(provider_id) if provider_id else None
         if not provider or provider.protocol != "mcp" or self.cipher is None:
             return None
         required = {
@@ -95,7 +134,15 @@ class ConnectionOAuth:
             basis_digest=provider.binding(),
         )
 
-    async def _target(self, owner, p, spec, uid, revision, expected=None):
+    async def _target(
+        self,
+        owner: str,
+        p: OAuthProvider,
+        spec: McpService,
+        uid: str | UUID | None,
+        revision: int | None,
+        expected: str | None = None,
+    ) -> dict[str, Any] | None:
         if not uid:
             return None
         asset = await self.repo.capability_asset(owner, str(uid), lock=True)
@@ -117,14 +164,16 @@ class ConnectionOAuth:
             raise StaleStateVersion("Check the original account and revision")
         return asset
 
-    async def _close(self, owner, tx, status, *, previous="authorizing"):
-        await self.repo.move_setup(owner, tx["operation_id"], status, previous=previous)
+    async def _close(
+        self, owner: str, tx: SetupRef, status: str, *, previous: str = "authorizing"
+    ) -> None:
+        await self.repo.move_setup(owner, tx.operation_id, status, previous=previous)
         route = (
             "unknown" if status in ("unknown", "external_unconfirmed") else "cancelled"
         )
-        await self.repo.advance_handoff(owner, tx["handoff_id"], "authorizing", route)
+        await self.repo.advance_handoff(owner, tx.handoff_id, "authorizing", route)
 
-    async def cancel(self, owner, op):
+    async def cancel(self, owner: str, op: UUID) -> ConnectionResult:
         async with self.repo.transaction(independent=True):
             row = await self.repo.locked_authorization(owner, operation=op)
             if row.status == "authorizing":
@@ -132,7 +181,7 @@ class ConnectionOAuth:
                 await self._close(owner, row, "expired" if row.expired else "cancelled")
             return await self.repo.setup_result(owner, op)
 
-    async def start(self, owner, body):
+    async def start(self, owner: str, body: OAuthStart) -> dict[str, Any]:
         origin = urlsplit(self.origin)
         if origin.scheme != "https" and not (
             origin.scheme == "http"
@@ -203,7 +252,12 @@ class ConnectionOAuth:
             params["resource"] = p.service_url
         return {"authorization_url": p.authorization_url + "?" + urlencode(params)}
 
-    def tokens(self, response, scopes, old_refresh=None):
+    def tokens(
+        self,
+        response: dict[str, Any],
+        scopes: Sequence[str],
+        old_refresh: str | None = None,
+    ) -> tuple[dict[str, Any], list[str]]:
         access = response.get("access_token")
         refresh = response.get("refresh_token", old_refresh)
         ttl = response.get("expires_in")
@@ -234,10 +288,16 @@ class ConnectionOAuth:
             "expires": (self.now() + timedelta(seconds=ttl)).timestamp(),
         }, granted
 
-    async def identity(self, p, token):
+    async def identity(self, p: OAuthProvider, token: str) -> tuple[str, str]:
         return await self.account_identity(p, token, p.account_field, p.label_field)
 
-    async def account_identity(self, p, token, subject_field="sub", label_field="name"):
+    async def account_identity(
+        self,
+        p: OAuthProvider | McpService,
+        token: str,
+        subject_field: str = "sub",
+        label_field: str = "name",
+    ) -> tuple[str, str]:
         if not self.transport or not p.account_url:
             raise CapabilityError("The account cannot be verified")
         account = await self.transport.account(p, token)
@@ -258,7 +318,14 @@ class ConnectionOAuth:
             f"{display} ({subject})" if display and display != subject else subject,
         )
 
-    async def tools(self, p, access, scopes, *, record_page=None):
+    async def tools(
+        self,
+        p: OAuthProvider,
+        access: str,
+        scopes: Sequence[str],
+        *,
+        record_page: PageRecorder | None = None,
+    ) -> list[dict[str, Any]]:
         require_open_protocol(p.protocol)
 
         def allowed(batch):
@@ -280,7 +347,9 @@ class ConnectionOAuth:
             p.service_url, allowed(tools), protocol=p.protocol
         ).descriptors()
 
-    def _destination(self, tx, asset_id=None):
+    def _destination(
+        self, tx: Authorization, asset_id: str | UUID | None = None
+    ) -> str:
         query = {"kind": "mcp"}
         if tx.handoff_id:
             query["handoff"] = str(tx.handoff_id)
@@ -289,7 +358,9 @@ class ConnectionOAuth:
         query["operation"] = str(tx.operation_id)
         return f"{self.origin}/{tx.locale}/workbench/methods?" + urlencode(query)
 
-    async def _current(self, owner, p, tx):
+    async def _current(
+        self, owner: str, p: OAuthProvider, tx: Authorization
+    ) -> tuple[McpService, dict[str, Any] | None]:
         spec = await self.service.require_service(
             owner,
             dict(
@@ -307,8 +378,16 @@ class ConnectionOAuth:
         return spec, target
 
     async def finish(
-        self, owner, provider_id, state, issuer, code, denied, *, provider_failure=False
-    ):
+        self,
+        owner: str,
+        provider_id: str,
+        state: str,
+        issuer: str | None,
+        code: str | None,
+        denied: bool,
+        *,
+        provider_failure: bool = False,
+    ) -> str:
         if provider_id in self.providers:
             require_open_protocol(self.providers[provider_id].protocol)
         fingerprint = digest([issuer, code, denied])
@@ -365,6 +444,8 @@ class ConnectionOAuth:
 
         response = creds = saved = attempt = None
         try:
+            if self.transport is None:
+                raise CapabilityError("Authorization service unavailable")
             response = await self.transport.token(
                 p,
                 dict(
@@ -429,16 +510,28 @@ class ConnectionOAuth:
                 attempt,
                 bool(response and response.get("access_token")),
             )
-            if destination or not saved:
+            if destination is not None:
                 return destination
             # Only the callback that saved this exact request can reach its first listing.
 
+        if not saved or attempt is None:
+            return self._destination(tx)
         await discover_account(
             self.service, owner, saved, spec, attempt, resume=False, setup=op
         )
         return self._destination(tx, saved["id"])
 
-    async def _reconcile(self, owner, p, tx, creds, error, saved, attempt, issued):
+    async def _reconcile(
+        self,
+        owner: str,
+        p: OAuthProvider,
+        tx: Authorization,
+        creds: dict[str, Any] | None,
+        error: Exception,
+        saved: dict[str, Any] | None,
+        attempt: UUID | None,
+        issued: bool,
+    ) -> str | None:
         # Losing the commit acknowledgement must never withdraw a linked grant.
         op = tx.operation_id
         async with self.repo.transaction(independent=True):
@@ -474,7 +567,7 @@ class ConnectionOAuth:
                 await self.repo.record_revocation(owner, op, "confirmed")
         return self._destination(tx)
 
-    async def invalidate(self, owner, asset, reason):
+    async def invalidate(self, owner: str, asset: dict[str, Any], reason: str) -> None:
         detail = {**asset["detail"], "reauth_reason": reason}
         await self.repo.capability_update(
             owner,
@@ -484,7 +577,9 @@ class ConnectionOAuth:
             detail=detail,
         )
 
-    async def credential(self, owner, asset_id, revision, tool=None):
+    async def credential(
+        self, owner: str, asset_id: str, revision: int, tool: str | None = None
+    ) -> tuple[OAuthProvider, str, int]:
         # Claim a single rotation durably before network I/O. A later disconnect can win
         # immediately; a restarted worker cannot replay an uncertain rotating token.
         while True:
@@ -537,6 +632,8 @@ class ConnectionOAuth:
                 )
             await asyncio.sleep(0.1)
         try:
+            if self.transport is None:
+                raise CapabilityError("Authorization service unavailable")
             response = await self.transport.token(
                 p, {"grant_type": "refresh_token", "refresh_token": creds["refresh"]}
             )
@@ -579,7 +676,9 @@ class ConnectionOAuth:
             raise CapabilityReauthRequired("Connection changed during token renewal")
         return p, renewed["access"], version
 
-    async def reject(self, owner, asset_id, revision, expected, reason):
+    async def reject(
+        self, owner: str, asset_id: str, revision: int, expected: int, reason: str
+    ) -> None:
         async with self.repo.transaction():
             current = await self.repo.capability_asset(owner, asset_id, lock=True)
             if (
@@ -589,7 +688,9 @@ class ConnectionOAuth:
             ):
                 await self.invalidate(owner, current, reason)
 
-    async def revoke(self, p, creds):
+    async def revoke(self, p: OAuthProvider, creds: dict[str, Any]) -> bool:
+        if self.transport is None:
+            return False
         tokens = []
         if creds.get("refresh"):
             tokens.append(("refresh_token", creds["refresh"]))
@@ -604,7 +705,9 @@ class ConnectionOAuth:
             confirmed = confirmed and accepted
         return confirmed
 
-    async def resume_account(self, owner, asset):
+    async def resume_account(
+        self, owner: str, asset: dict[str, Any]
+    ) -> tuple[OAuthProvider, str]:
         info = asset["detail"]["oauth"]
         provider = self.provider(info["provider_id"])
         creds = await self.maintenance_credentials(owner, asset)
@@ -624,7 +727,9 @@ class ConnectionOAuth:
             raise CapabilityReauthRequired("Account changed while paused")
         return provider, creds["access"]
 
-    async def revoke_disconnected(self, asset, creds):
+    async def revoke_disconnected(
+        self, asset: dict[str, Any], creds: dict[str, Any] | None
+    ) -> bool:
         # The local fence has already committed. Only this invocation has the old secret.
         p = self.providers.get(asset["detail"]["oauth"]["provider_id"])
         if not p or not creds or not self.cipher:
@@ -638,7 +743,15 @@ class ConnectionOAuth:
         except CapabilityError:
             return False
 
-    async def call(self, owner, connection, intent, *, call=None, before_send=None):
+    async def call(
+        self,
+        owner: str,
+        connection: dict[str, Any],
+        intent: dict[str, Any],
+        *,
+        call: dict[str, Any] | None = None,
+        before_send: BeforeSend | None = None,
+    ) -> dict[str, Any]:
         name = intent["tool"]["name"]
         require_open_protocol(
             (connection["detail"].get("oauth") or {}).get("protocol", ""), name

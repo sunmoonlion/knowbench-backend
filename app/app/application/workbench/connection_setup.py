@@ -1,29 +1,41 @@
 """One owner-bound attempt. Repeat submissions never repeat identity or listing requests."""
 
+from __future__ import annotations
+
 from datetime import UTC, datetime
-from uuid import uuid4
+from typing import TYPE_CHECKING, Any
+from uuid import UUID, uuid4
 
 from app.application.workbench import resource_handoffs
 from app.application.workbench.mcp_refresh import discover_account
 from app.domain.workbench.capabilities import (
     CapabilityError,
     CapabilityReauthRequired,
+    ConnectionCreate,
+    ConnectionRenew,
     DifferentAccount,
     digest,
     public_asset,
 )
 from app.domain.workbench.connection_credentials import seal
+from app.domain.workbench.connection_setup import ConnectionResult
 from app.domain.workbench.errors import StaleStateVersion, WorkbenchError
+from app.domain.workbench.mcp_services import McpService
+
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
 
 
-async def _target(svc, owner, target, body):
+async def _target(
+    svc: Capabilities, owner: str, target: str, revision: int
+) -> tuple[McpService, dict[str, Any]]:
     asset = await svc.repo.capability_asset(owner, target, lock=True)
     detail = asset["detail"]
     if asset["status"] == "disconnected":
         raise CapabilityError("Use a new connection after disconnecting")
     if asset["status"] == "disabled":
         raise CapabilityError("Resume the account before changing credentials")
-    if asset["revision"] != body.revision:
+    if asset["revision"] != revision:
         raise CapabilityError("This connection has changed")
     if (
         asset["kind"] != "connection"
@@ -37,7 +49,9 @@ async def _target(svc, owner, target, body):
     return spec, asset
 
 
-async def _replay(svc, owner, result):
+async def _replay(
+    svc: Capabilities, owner: str, result: ConnectionResult
+) -> dict[str, Any]:
     if result.status == "different_account":
         raise DifferentAccount("Use a new connection for a different account")
     if result.status == "rejected":
@@ -49,10 +63,17 @@ async def _replay(svc, owner, result):
     raise StaleStateVersion("Check the original connection result")
 
 
-async def connect(svc, owner, body, *, target=None, handoff=None):
+async def connect(
+    svc: Capabilities,
+    owner: str,
+    body: ConnectionCreate | ConnectionRenew,
+    *,
+    target: str | None = None,
+    handoff: UUID | None = None,
+) -> dict[str, Any]:
     repo = svc.repo
     op = body.operation_id
-    selected = None if target else body.target
+    selected = body.target if isinstance(body, ConnectionCreate) else None
     paired = (
         selected.model_dump(mode="json")
         if selected and selected.location != "cloud_browser"
@@ -66,10 +87,18 @@ async def connect(svc, owner, body, *, target=None, handoff=None):
         if body.token and svc.cipher is None:
             raise CapabilityError("Credential storage is unavailable")
         await resource_handoffs.require_open(svc, owner, handoff, "mcp")
-        if target:
-            spec, asset = await _target(svc, owner, target, body)
+        if isinstance(body, ConnectionRenew):
+            if not target:
+                raise CapabilityError("Choose the original connection to renew")
+            spec, asset = await _target(svc, owner, target, body.revision)
             auth = "bearer"
+            name = asset["name"]
+            account_label = ""
         else:
+            if target is not None:
+                raise CapabilityError("Use renewal to change an existing connection")
+            name = body.name.strip()
+            account_label = (body.account_label or "").strip()
             directory = await repo.personal_mcp_services(owner, lock=True)
             spec = directory.get(body.service_id)
             asset = None
@@ -104,10 +133,10 @@ async def connect(svc, owner, body, *, target=None, handoff=None):
                 raise CapabilityError(
                     "An anonymous browser cannot select a user account"
                 )
-            if not body.name.strip() or (
+            if not name or (
                 not anonymous
                 and not (spec.account_url and body.token)
-                and not (body.account_label or "").strip()
+                and not account_label
             ):
                 raise CapabilityError(
                     "Supply a name and an account label for unverified connections"
@@ -120,7 +149,7 @@ async def connect(svc, owner, body, *, target=None, handoff=None):
             auth,
             handoff,
             asset,
-            asset["name"] if asset else body.name.strip(),
+            name,
         )
 
     try:
@@ -144,7 +173,7 @@ async def connect(svc, owner, body, *, target=None, handoff=None):
             if identity
             else "anonymous"
             if spec.locations and not paired
-            else (body.account_label or "").strip(),
+            else account_label,
             **({"paired": paired} if paired else {}),
             **identity,
             "tools": tools,
@@ -153,7 +182,9 @@ async def connect(svc, owner, body, *, target=None, handoff=None):
         async with repo.transaction(independent=True):
             await resource_handoffs.require_open(svc, owner, handoff, "mcp")
             if asset is not None:
-                current, fresh = await _target(svc, owner, target, body)
+                current, fresh = await _target(
+                    svc, owner, asset["id"], asset["revision"]
+                )
                 if fresh["credential_ref"] != asset["credential_ref"]:
                     raise StaleStateVersion("The account credential changed")
             else:
@@ -167,7 +198,7 @@ async def connect(svc, owner, body, *, target=None, handoff=None):
                 request,
                 spec,
                 asset,
-                asset["name"] if asset else body.name.strip(),
+                name,
                 detail,
                 body.token,
                 handoff,
@@ -193,8 +224,19 @@ async def connect(svc, owner, body, *, target=None, handoff=None):
 
 
 async def save_account(
-    svc, owner, op, request, spec, target, name, detail, secret, handoff, *, discover
-):
+    svc: Capabilities,
+    owner: str,
+    op: UUID,
+    request: str,
+    spec: McpService,
+    target: dict[str, Any] | None,
+    name: str,
+    detail: dict[str, Any],
+    secret: str | dict[str, Any] | None,
+    handoff: UUID | None,
+    *,
+    discover: bool,
+) -> tuple[dict[str, Any], UUID | None]:
     """Persist the checked identity, key reference, listing request and owner receipt together."""
     repo = svc.repo
     uid = target["id"] if target else str(uuid4())
