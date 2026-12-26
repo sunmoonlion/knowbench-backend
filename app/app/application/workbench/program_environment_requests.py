@@ -1,8 +1,17 @@
 """Submit or recheck a preparation request for a fixed program environment."""
 
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Any, TypedDict
+from uuid import UUID
+
+from app.application.ports.programs import EnvironmentEvidence
+from app.application.ports.workbench import WorkbenchStore
 from app.domain.workbench.capabilities import CapabilityError, digest
-from app.domain.workbench.environment_checks import verified_image
+from app.domain.workbench.environment_checks import EnvironmentAccess, verified_image
 from app.domain.workbench.errors import Forbidden, NotFound, StaleStateVersion
+from app.domain.workbench.program_controls import ProgramTarget
 from app.domain.workbench.registry_sources import (
     EnvironmentChoice,
     ProgramEnvironment,
@@ -10,9 +19,24 @@ from app.domain.workbench.registry_sources import (
     RegisteredSource,
     SelectEnvironment,
 )
+from app.domain.workbench.script_contract_generated import ProgramImage
+
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
 
 
-def environment_access(grants, actor, row, image):
+class EnvironmentStatus(TypedDict):
+    supported: bool
+    request: dict[str, Any] | None
+    choice: EnvironmentChoice | None
+
+
+def environment_access(
+    grants: Sequence[EnvironmentAccess],
+    actor: str | UUID,
+    row: EnvironmentEvidence,
+    image: ProgramImage,
+) -> EnvironmentAccess | None:
     if row.state != "ready" or row.revision != row.verified_revision:
         return None
     fingerprint = image.fingerprint()
@@ -25,15 +49,23 @@ def environment_access(grants, actor, row, image):
 
 
 async def selected_image(
-    repo, grants, actor, owner, source, environment, *, lock: bool
-):
+    repo: WorkbenchStore,
+    grants: Sequence[EnvironmentAccess],
+    actor: str | UUID,
+    owner: str | UUID,
+    source: RegisteredSource | ProgramTarget,
+    environment: ProgramEnvironment,
+    *,
+    lock: bool,
+) -> ProgramImage | None:
     """Look up the exact approved image for the original actor and source version."""
     row = await repo.accepted_environment(
         owner, source.source_id, source.version, selected=True, lock=lock
     )
     image = verified_image(row)
     if (
-        not image
+        row is None
+        or not image
         or row.original_digest != source.digest
         or row.environment != environment.model_dump(mode="json")
         or not environment_access(grants, actor, row, image)
@@ -42,7 +74,9 @@ async def selected_image(
     return image
 
 
-async def pinned_image(svc, actor, owner, source: RegisteredSource):
+async def pinned_image(
+    svc: Capabilities, actor: str | UUID, owner: str, source: RegisteredSource
+) -> ProgramImage | None:
     """Resolve a binding at dispatch time. Source and execution rights are separate."""
     contract = source.program_contract
     if source.kind != "script" or contract is None:
@@ -63,7 +97,9 @@ async def pinned_image(svc, actor, owner, source: RegisteredSource):
     return image
 
 
-async def submit(svc, owner, command: ProgramEnvironmentRequestCommand):
+async def submit(
+    svc: Capabilities, owner: str, command: ProgramEnvironmentRequestCommand
+) -> Mapping[str, Any]:
     async with svc.repo.transaction():
         required, _, _ = await svc.repo.program_environment(
             owner,
@@ -83,7 +119,9 @@ async def submit(svc, owner, command: ProgramEnvironmentRequestCommand):
         )
 
 
-async def get_for_revision(svc, owner, source_id, version, source_digest):
+async def get_for_revision(
+    svc: Capabilities, owner: str, source_id: UUID, version: int, source_digest: str
+) -> EnvironmentStatus:
     required, request, active = await svc.repo.program_environment(
         owner, source_id, version, source_digest
     )
@@ -123,7 +161,9 @@ async def get_for_revision(svc, owner, source_id, version, source_digest):
     return {"supported": supported, "request": request, "choice": choice}
 
 
-async def select(svc, owner, cmd: SelectEnvironment):
+async def select(
+    svc: Capabilities, owner: str, cmd: SelectEnvironment
+) -> Mapping[str, Any]:
     repo = svc.repo
     proof = digest(cmd.model_dump(mode="json"))
     # Check the provider outside the source lock. It cannot allocate a container.

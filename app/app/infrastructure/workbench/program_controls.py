@@ -231,7 +231,7 @@ class ProgramControls:
                 text("SELECT pg_advisory_xact_lock(hashtextextended(:key,140))"),
                 dict(key=f"program-change:{owner}:{operation}"),
             )
-        return (
+        row = (
             (
                 await self.session.execute(
                     text(_RECEIPT + " AND c.operation_id=:op"),
@@ -241,9 +241,10 @@ class ProgramControls:
             .mappings()
             .one_or_none()
         )
+        return dict(row) if row else None
 
     async def latest_program_receipt(self, owner, target, revision):
-        return (
+        row = (
             (
                 await self.session.execute(
                     text(
@@ -263,6 +264,7 @@ class ProgramControls:
             .mappings()
             .one()
         )
+        return dict(row)
 
     async def change_program(self, owner, command, proof, impact, fingerprint):
         updated = (
@@ -315,7 +317,7 @@ class ProgramControls:
 
     async def claim_program_deletions(self):
         # A failed transaction or dead worker leaves the same deletion due again.
-        return (
+        row = (
             (
                 await self.session.execute(
                     text("""
@@ -335,6 +337,7 @@ class ProgramControls:
             .mappings()
             .all()
         )
+        return [dict(item) for item in row]
 
     async def erase_program(self, owner, deletion):
         result = await self.session.execute(

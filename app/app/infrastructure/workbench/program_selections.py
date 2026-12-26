@@ -3,6 +3,7 @@
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.application.ports.programs import EnvironmentEvidence
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
 
 ACCEPTED_EVIDENCE = """
@@ -31,7 +32,7 @@ class ProgramSelections:
 
     async def accepted_environment(
         self, owner, source_id, version, *, selected=False, lock=False
-    ):
+    ) -> EnvironmentEvidence | None:
         clause = "x.version=:version" if selected else "r.source_version=:version"
         if lock and not selected:
             clause += " AND s.disabled_at IS NULL AND s.withdrawn_at IS NULL"
@@ -42,7 +43,7 @@ class ProgramSelections:
         )
         if lock:
             sql += " FOR SHARE OF r, s"
-        return (
+        row = (
             (
                 await self.session.execute(
                     text(sql), dict(owner=owner, source=source_id, version=version)
@@ -51,6 +52,8 @@ class ProgramSelections:
             .mappings()
             .one_or_none()
         )
+
+        return EnvironmentEvidence(**row) if row else None
 
     async def compare_program_versions(self, owner, source_id, version):
         row = (

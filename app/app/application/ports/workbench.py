@@ -15,6 +15,7 @@ from typing import Any, Protocol
 from uuid import UUID
 
 from app.application.ports.program_choices import ProgramChoices
+from app.application.ports.programs import ProgramStore
 from app.domain.workbench.collaboration_rules import CollaborationRules
 from app.domain.workbench.commission_budget import CommissionBudget
 from app.domain.workbench.connection_credentials import Credential
@@ -161,7 +162,7 @@ class AppServerConnector(Protocol):
         ...
 
 
-class WorkbenchStore(ProgramChoices, Protocol):
+class WorkbenchStore(ProgramChoices, ProgramStore, Protocol):
     async def scene_function_revisions(self, bindings: dict, *, scene: str) -> list: ...
 
     async def active_source_tasks(self, sandbox_ids: set[str]) -> list[str]: ...

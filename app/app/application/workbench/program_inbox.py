@@ -1,8 +1,13 @@
 """Owner-confirmed downloads from original workbench lookups. Never retry a claim."""
 
-from collections.abc import Sequence
-from datetime import UTC, datetime, timedelta
+from __future__ import annotations
 
+from collections.abc import Awaitable, Callable, Sequence
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any, Literal, Protocol
+from uuid import UUID
+
+from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench.agent_service import AgentRefused
 from app.application.workbench.link_dispatch import route
 from app.application.workbench.original_sources import PairedSource, original_source
@@ -16,19 +21,38 @@ from app.domain.workbench.errors import (
     StaleStateVersion,
     WorkbenchError,
 )
+from app.domain.workbench.formal_execution import FormalTaskSnapshot
+from app.domain.workbench.formal_method_execution_generated import (
+    FormalMethodExecutionRequest,
+    ProgramOriginalRef,
+)
 from app.domain.workbench.link_operations import PickOriginal
 from app.domain.workbench.program_execution import ProgramJob
 from app.domain.workbench.program_inbox import (
+    RETENTION_MINUTES,
     AvailableOriginals,
+    OriginalDecision,
     OriginalPin,
+    OriginalReceipt,
     OriginalRef,
     TrialOriginal,
     open_input,
     seal_input,
 )
 
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
 
-async def _visible(repo, owner, sid, action):
+
+class OriginalCollector(Protocol):
+    async def collect_original(
+        self, request: PickOriginal, authorize: Callable[[], Awaitable[None]]
+    ) -> bytes: ...
+
+
+async def _visible(
+    repo: WorkbenchStore, owner: str, sid: UUID, action: UUID
+) -> dict[str, Any]:
     await repo.get_session(str(sid), owner_actor_id=owner, visible_only=True)
     call = await repo.capability_call(owner, str(action))
     if call["session_id"] != str(sid):
@@ -36,9 +60,13 @@ async def _visible(repo, owner, sid, action):
     return call
 
 
-async def _invalid(svc, owner, receipt):
+async def _invalid(
+    svc: Capabilities, owner: str, receipt: OriginalReceipt
+) -> Literal["expired", "revoked", "unknown"] | None:
     if receipt.status not in ("requesting", "staged"):
         return None
+    if receipt.approved_at is None or receipt.expires_at is None:
+        return "unknown"
     now = datetime.now(UTC)
     if (
         receipt.status == "requesting"
@@ -59,7 +87,9 @@ async def _invalid(svc, owner, receipt):
     return "revoked"
 
 
-async def _has_directory(repo, owner, paired, *, lock=False):
+async def _has_directory(
+    repo: WorkbenchStore, owner: str, paired: dict[str, Any], *, lock: bool = False
+) -> bool:
     """A necessary condition only. Link enforces the live path policy locally."""
     environment = await repo.get_environment(
         paired["environment_id"], owner_actor_id=owner, for_update=lock
@@ -67,7 +97,9 @@ async def _has_directory(repo, owner, paired, *, lock=False):
     return bool(environment.get("roots"))
 
 
-async def inspect(svc, owner, sid, action):
+async def inspect(
+    svc: Capabilities, owner: str, sid: UUID, action: UUID
+) -> OriginalReceipt:
     async with svc.repo.transaction():
         call = await _visible(svc.repo, owner, sid, action)
         receipt = await svc.repo.original_receipt(owner, action)
@@ -84,22 +116,32 @@ async def inspect(svc, owner, sid, action):
         return receipt
 
 
-async def _finish(svc, owner, claim, status, *, sealed=None):
+async def _finish(
+    svc: Capabilities,
+    owner: str,
+    claim: OriginalReceipt,
+    status: Literal["failed", "staged", "unknown"],
+    *,
+    sealed: bytes | None = None,
+) -> OriginalReceipt:
     repo = svc.repo
     async with repo.transaction(independent=True):
         current = await repo.original_receipt(owner, claim.target.call_id, lock=True)
         if current.status != "requesting":
             return current
-        if reason := await _invalid(svc, owner, current):
-            status, sealed = reason, None
-        saved = await repo.update_original(owner, current, status, sealed=sealed)
+        reason = await _invalid(svc, owner, current)
+        saved = await repo.update_original(
+            owner, current, reason or status, sealed=None if reason else sealed
+        )
         if not saved:
             # Expiry at the UPDATE boundary also prevents retaining a late file.
             saved = await repo.update_original(owner, current, "expired")
         return saved
 
 
-async def decide(svc, owner, sid, action, decision):
+async def decide(
+    svc: Capabilities, owner: str, sid: UUID, action: UUID, decision: OriginalDecision
+) -> OriginalReceipt:
     repo = svc.repo
     async with repo.transaction(independent=True):
         call = await _visible(repo, owner, sid, action)
@@ -133,7 +175,10 @@ async def decide(svc, owner, sid, action, decision):
         if not claimed:
             return claim
 
-    async def authorize():
+    if claim.approved_at is None or claim.expires_at is None:
+        return await _finish(svc, owner, claim, "unknown")
+
+    async def authorize() -> None:
         async with repo.transaction(independent=True):
             current = await repo.original_receipt(owner, action, lock=True)
             if current != claim or await _invalid(svc, owner, current):
@@ -163,8 +208,15 @@ async def decide(svc, owner, sid, action, decision):
     return await _finish(svc, owner, claim, "staged", sealed=sealed)
 
 
-async def _paired_original(service, source, claim, authorize):
+async def _paired_original(
+    service: OriginalCollector,
+    source: PairedSource,
+    claim: OriginalReceipt,
+    authorize: Callable[[], Awaitable[None]],
+) -> bytes:
     target = claim.target
+    if claim.approved_at is None or target.retention_minutes != RETENTION_MINUTES:
+        raise CapabilityError("Invalid original approval terms")
     issued = int(claim.approved_at.timestamp())
     try:
         request = PickOriginal(
@@ -175,7 +227,7 @@ async def _paired_original(service, source, claim, authorize):
             workspace=str(target.workspace),
             workspace_revision=str(target.workspace_revision),
             purpose=target.purpose,
-            retention_minutes=target.retention_minutes,
+            retention_minutes=RETENTION_MINUTES,
             issued=issued,
             expires=issued + 45,
         )
@@ -187,11 +239,13 @@ async def _paired_original(service, source, claim, authorize):
         raise
     except AgentRefused:
         raise CapabilityError("No file released") from None
-    except (WorkbenchError, ValueError, OSError, TimeoutError):
+    except (WorkbenchError, ValueError, OSError):
         raise CapabilityOutcomeUnknown("Check the original file receipt") from None
 
 
-async def available(svc, owner, after):
+async def available(
+    svc: Capabilities, owner: str, after: UUID | None
+) -> AvailableOriginals:
     async with svc.repo.transaction():
         limit = 12
         rows = await svc.repo.available_originals(owner, after, limit + 1)
@@ -205,8 +259,15 @@ async def available(svc, owner, after):
 
 
 async def review(
-    svc, owner, refs: list[OriginalRef], sandbox, arguments, *, task_id=None, lock=True
-):
+    svc: Capabilities,
+    owner: str,
+    refs: list[OriginalRef],
+    sandbox: dict[str, Any],
+    arguments: dict[str, Any],
+    *,
+    task_id: UUID | str | None = None,
+    lock: bool = True,
+) -> list[OriginalPin]:
     """Lock in one order for competing reviews. No plaintext is needed here."""
     from app.domain.workbench.script_io import validate_manifest
 
@@ -231,7 +292,12 @@ async def review(
     return pins
 
 
-async def formal_selection(svc, owner, files, arguments):
+async def formal_selection(
+    svc: Capabilities,
+    owner: str,
+    files: Sequence[ProgramOriginalRef],
+    arguments: dict[str, Any],
+) -> tuple[OriginalPin, ...]:
     if not files:
         return ()
     from app.application.workbench.source_tasks import trial_sandbox
@@ -241,7 +307,13 @@ async def formal_selection(svc, owner, files, arguments):
     return tuple(await review(svc, owner, refs, sandbox, arguments))
 
 
-async def formal_receipts(repo, task, request, case_id, repetition):
+async def formal_receipts(
+    repo: WorkbenchStore,
+    task: dict[str, Any],
+    request: FormalMethodExecutionRequest,
+    case_id: str,
+    repetition: int,
+) -> list[dict[str, Any]]:
     from app.domain.workbench.formal_execution import snapshot_for_task
 
     snapshot = snapshot_for_task(task)
@@ -265,13 +337,24 @@ async def formal_receipts(repo, task, request, case_id, repetition):
     ]
 
 
-async def assign(repo, owner, task_id, pins):
+async def assign(
+    repo: WorkbenchStore, owner: str, task_id: str | UUID, pins: Sequence[OriginalPin]
+) -> None:
     for pin in pins:
         if not await repo.assign_original(owner, task_id, pin):
             raise StaleStateVersion("Original already assigned or unavailable")
 
 
-async def check_assignment(svc, owner, task_id, pins, sandbox, arguments, *, lock=True):
+async def check_assignment(
+    svc: Capabilities,
+    owner: str,
+    task_id: str | UUID,
+    pins: Sequence[OriginalPin],
+    sandbox: dict[str, Any],
+    arguments: dict[str, Any],
+    *,
+    lock: bool = True,
+) -> None:
     current = await review(
         svc,
         owner,
@@ -286,8 +369,14 @@ async def check_assignment(svc, owner, task_id, pins, sandbox, arguments, *, loc
 
 
 async def check_formal_assignment(
-    svc, owner, task_id, snapshot, arguments, *, preview=False
-):
+    svc: Capabilities,
+    owner: str,
+    task_id: str | UUID,
+    snapshot: FormalTaskSnapshot,
+    arguments: dict[str, Any],
+    *,
+    preview: bool = False,
+) -> None:
     from app.application.workbench.source_tasks import trial_sandbox
 
     if snapshot.originals:
@@ -303,7 +392,9 @@ async def check_formal_assignment(
         )
 
 
-async def inputs(svc, owner, task_id, pins: Sequence[OriginalPin]):
+async def inputs(
+    svc: Capabilities, owner: str, task_id: str | UUID, pins: Sequence[OriginalPin]
+) -> list[dict[str, str]]:
     result = []
     for pin in pins:
         blob = await svc.repo.sealed_input(owner, task_id, pin)
@@ -313,7 +404,9 @@ async def inputs(svc, owner, task_id, pins: Sequence[OriginalPin]):
     return result
 
 
-async def history(repo, owner, task_id, pins):
+async def history(
+    repo: WorkbenchStore, owner: str, task_id: str | UUID, pins: Sequence[OriginalPin]
+) -> list[TrialOriginal]:
     if not pins:
         return []
     records = await repo.trial_originals(owner, task_id)
@@ -337,7 +430,13 @@ async def history(repo, owner, task_id, pins):
     return result
 
 
-async def settle_originals(repo, owner, task_id, job: ProgramJob | None, result):
+async def settle_originals(
+    repo: WorkbenchStore,
+    owner: str,
+    task_id: str | UUID,
+    job: ProgramJob | None,
+    result: dict[str, Any] | None,
+) -> None:
     """Clear once. Only attest exact rows from the pinned job, even on partial delivery."""
     from app.domain.workbench.program_execution import validate_program_environment
     from app.domain.workbench.script_contract_generated import ScriptResult
@@ -356,7 +455,7 @@ async def settle_originals(repo, owner, task_id, job: ProgramJob | None, result)
     await repo.release_trial_originals(owner, task_id, received)
 
 
-async def cleanup(svc):
+async def cleanup(svc: Capabilities) -> None:
     repo = svc.repo
     async with repo.transaction(independent=True):
         pending = await repo.originals_to_check()

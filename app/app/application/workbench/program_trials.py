@@ -1,12 +1,15 @@
 """Version history, expected values and cancellation for the program editor."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import get_args
+from typing import TYPE_CHECKING, Any, get_args
 from uuid import UUID
 
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 
+from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench import program_inbox, script_preparation
 from app.application.workbench.execution_evidence import (
     ExecutionEvidence,
@@ -18,6 +21,7 @@ from app.application.workbench.script_usage import confirmed_charges
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import NotFound, StaleStateVersion, WorkbenchError
 from app.domain.workbench.method_capabilities import TrialState
+from app.domain.workbench.program_controls import ProgramTarget
 from app.domain.workbench.program_drafts import DraftTarget
 from app.domain.workbench.program_execution import (
     program_outputs,
@@ -30,12 +34,18 @@ from app.domain.workbench.source_tasks import (
     TrialEnvironment,
     TrialFailure,
     TrialReceipt,
+    TrialStop,
     trial_target,
 )
 from app.domain.workbench.states import TASK_TERMINAL, TaskState
 
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
 
-async def evidence(repo, owner, task, attempt):
+
+async def evidence(
+    repo: WorkbenchStore, owner: str, task: dict[str, Any], attempt: dict[str, Any]
+) -> tuple[ExecutionEvidence, dict[str, Any] | None]:
     result = ExecutionEvidence(
         session_id=str(task["session_id"]), source_id=str(attempt["id"])
     )
@@ -58,7 +68,14 @@ class _Result:
     capture: ScriptCapture | None = None
 
 
-async def _outcome(repo, task, snap, attempt, record, call):
+async def _outcome(
+    repo: WorkbenchStore,
+    task: dict[str, Any],
+    snap: SourceTask,
+    attempt: dict[str, Any] | None,
+    record: ExecutionEvidence | None,
+    call: dict[str, Any] | None,
+) -> _Result:
     unknown = _Result("unknown", "unconfirmed")
     if record is None:
         if task["state"] == TaskState.CANCELLED:
@@ -68,7 +85,7 @@ async def _outcome(repo, task, snap, attempt, record, call):
         return _Result("queued")
     # An automatic stop signal after a lost delivery reply proves neither
     # that the job stopped nor that the original action did not execute.
-    if not call or call["status"] == "unknown":
+    if not attempt or not call or call["status"] == "unknown":
         return unknown
     usage = record.script_usage
     if task["cancel_requested_at"] or (usage and usage.stop_requested):
@@ -124,7 +141,14 @@ async def _outcome(repo, task, snap, attempt, record, call):
     return _Result("succeeded", actual=actual, exit_code=code, capture=capture)
 
 
-async def _scope(repo, owner, pin, workdraft, *, exact_receipt=False):
+async def _scope(
+    repo: WorkbenchStore,
+    owner: str,
+    pin: DraftTarget | ProgramTarget,
+    workdraft: UUID | None,
+    *,
+    exact_receipt: bool = False,
+) -> bool:
     if not isinstance(pin, DraftTarget):
         return False
     stored = await repo.draft_scope(owner, pin.draft_id)
@@ -137,7 +161,15 @@ async def _scope(repo, owner, pin, workdraft, *, exact_receipt=False):
     raise NotFound("Trial not found")
 
 
-async def history(repo, owner, pin, *, trial_id=None, before=None, workdraft=None):
+async def history(
+    repo: WorkbenchStore,
+    owner: str,
+    pin: DraftTarget | ProgramTarget,
+    *,
+    trial_id: UUID | None = None,
+    before: UUID | None = None,
+    workdraft: UUID | None = None,
+) -> TrialReceipt | None:
     read_only = await _scope(
         repo,
         owner,
@@ -253,7 +285,15 @@ async def history(repo, owner, pin, *, trial_id=None, before=None, workdraft=Non
     )
 
 
-async def stop(svc, owner, pin, trial_id, body, *, workdraft=None):
+async def stop(
+    svc: Capabilities,
+    owner: str,
+    pin: DraftTarget | ProgramTarget,
+    trial_id: UUID,
+    body: TrialStop,
+    *,
+    workdraft: UUID | None = None,
+) -> TrialReceipt | None:
     repo = svc.repo
     async with repo.transaction(independent=True):
         await _scope(repo, owner, pin, workdraft)

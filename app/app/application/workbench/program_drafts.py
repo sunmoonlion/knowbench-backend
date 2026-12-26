@@ -1,31 +1,46 @@
 """Edits stay in the author's workspace. Registration and its receipt commit together."""
 
-import asyncio
-from uuid import uuid4
+from __future__ import annotations
 
+import asyncio
+from uuid import UUID, uuid4
+
+from app.application.ports.workbench import WorkbenchStore
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
 from app.domain.workbench.program_drafts import (
+    DraftDecision,
     DraftEdit,
     DraftSource,
     IncompleteProgram,
+    ProgramDraft,
     WorkshopAdoption,
 )
 from app.domain.workbench.program_inspection import InspectionRequest, inspect_candidate
+from app.domain.workbench.registry_sources import SourceDraft
 
 
-def _stamp(owner, draft, edit):
+def _stamp(owner: str, draft: UUID, edit: DraftEdit) -> str:
     return digest([str(owner), str(draft), edit.model_dump(mode="json")])
 
 
-async def read(repo, owner, draft, *, workdraft=None):
+async def read(
+    repo: WorkbenchStore, owner: str, draft: UUID, *, workdraft: UUID | None = None
+) -> ProgramDraft:
     row = await repo.program_draft(owner, draft, workdraft=workdraft)
     if not row:
         raise NotFound("Program draft not found")
     return row
 
 
-async def write(repo, owner, draft, edit, *, workdraft=None):
+async def write(
+    repo: WorkbenchStore,
+    owner: str,
+    draft: UUID,
+    edit: DraftEdit,
+    *,
+    workdraft: UUID | None = None,
+) -> ProgramDraft:
     if workdraft and edit.origin:
         raise StaleStateVersion("Use the center to revise an existing program")
     async with repo.transaction():
@@ -50,7 +65,7 @@ async def write(repo, owner, draft, edit, *, workdraft=None):
         return await read(repo, owner, draft, workdraft=workdraft)
 
 
-async def checked_program(owner, row):
+async def checked_program(owner: str, row: ProgramDraft) -> SourceDraft:
     draft = row.draft_id
     if row.operation_id or not row.fields:
         raise StaleStateVersion("This draft is closed")
@@ -78,7 +93,15 @@ async def checked_program(owner, row):
     return program
 
 
-async def candidate(repo, owner, draft, revision, stamp, *, workdraft=None):
+async def candidate(
+    repo: WorkbenchStore,
+    owner: str,
+    draft: UUID,
+    revision: int,
+    stamp: str,
+    *,
+    workdraft: UUID | None = None,
+) -> tuple[DraftSource, SourceDraft, int]:
     """Rebuild the exact saved candidate. There is no provisional registration."""
     await repo.lock_draft(owner, draft)
     row = await read(repo, owner, draft, workdraft=workdraft)
@@ -103,8 +126,13 @@ async def candidate(repo, owner, draft, revision, stamp, *, workdraft=None):
 
 
 async def _check_trial(
-    repo, owner, row, program, adoption: WorkshopAdoption, workdraft
-):
+    repo: WorkbenchStore,
+    owner: str,
+    row: ProgramDraft,
+    program: SourceDraft,
+    adoption: WorkshopAdoption,
+    workdraft: UUID | None,
+) -> None:
     from app.application.workbench.program_trials import history
     from app.domain.workbench.program_drafts import DraftTarget
 
@@ -134,14 +162,14 @@ async def _check_trial(
 
 
 async def decide(
-    repo,
-    owner,
-    draft,
-    command,
+    repo: WorkbenchStore,
+    owner: str,
+    draft: UUID,
+    command: DraftDecision,
     *,
-    workdraft=None,
+    workdraft: UUID | None = None,
     adoption: WorkshopAdoption | None = None,
-):
+) -> ProgramDraft:
     if bool(adoption) != (workdraft is not None and command.action == "register"):
         raise StaleStateVersion("Confirm adoption from the current tool")
     basis = digest(adoption.model_dump(mode="json")) if adoption else None

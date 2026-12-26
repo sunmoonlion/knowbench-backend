@@ -445,10 +445,9 @@ class FormalHostCalls:
             ),
             "operation_digest": policy.policy_digest,
         }
-        originals = (
-            snapshot.originals if isinstance(snapshot, FormalTaskSnapshot) else ()
-        )
-        if originals:
+        originals = ()
+        if isinstance(snapshot, FormalTaskSnapshot) and snapshot.originals:
+            originals = snapshot.originals
             from app.application.workbench.program_inbox import check_formal_assignment
 
             if str(source_owner) != str(owner) or source.kind != "registered_script":

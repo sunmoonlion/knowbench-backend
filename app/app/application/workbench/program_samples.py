@@ -1,5 +1,8 @@
 """Compare two private center trial receipts. No execution or permission changes."""
 
+from __future__ import annotations
+
+from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench.program_trials import history
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import NotFound
@@ -13,7 +16,7 @@ from app.domain.workbench.script_contract_generated import inputs_fingerprint
 from app.domain.workbench.source_tasks import TrialReceipt
 
 
-def _summary(row: TrialReceipt | None):
+def _summary(row: TrialReceipt | None) -> SampleEvidence | None:
     if row is None:
         return None
     return SampleEvidence(
@@ -26,7 +29,9 @@ def _summary(row: TrialReceipt | None):
     )
 
 
-def compare(query: SampleQuery, a: TrialReceipt | None, b: TrialReceipt | None):
+def compare(
+    query: SampleQuery, a: TrialReceipt | None, b: TrialReceipt | None
+) -> SampleComparison:
     inputs = environment = expectations = outputs = None
     if (
         a
@@ -59,7 +64,9 @@ def compare(query: SampleQuery, a: TrialReceipt | None, b: TrialReceipt | None):
     )
 
 
-async def review(repo, owner, query: SampleQuery) -> SampleComparison:
+async def review(
+    repo: WorkbenchStore, owner: str, query: SampleQuery
+) -> SampleComparison:
     baseline = ProgramTarget(
         source_id=query.source_id,
         version=query.baseline_version,

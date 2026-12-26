@@ -33,7 +33,7 @@ class ProgramRecommendations:
                 text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 71))"),
                 {"key": f"recommendation:{owner}:{operation}"},
             )
-        return (
+        row = (
             (
                 await self.session.execute(
                     text(f"""SELECT {_RECEIPT} FROM workbench_program_recommendations
@@ -44,9 +44,10 @@ class ProgramRecommendations:
             .mappings()
             .one_or_none()
         )
+        return dict(row) if row else None
 
     async def recommendation_head(self, owner, target):
-        return (
+        row = (
             (
                 await self.session.execute(
                     text(f"""
@@ -63,9 +64,10 @@ class ProgramRecommendations:
             .mappings()
             .one()
         )
+        return dict(row)
 
     async def append_recommendation(self, owner, command, generation):
-        return (
+        row = (
             (
                 await self.session.execute(
                     text(f"""
@@ -80,3 +82,4 @@ class ProgramRecommendations:
             .mappings()
             .one()
         )
+        return dict(row)

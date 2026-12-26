@@ -1,13 +1,16 @@
 """Reconstruct the approved source before every handoff, including trial admission."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from app.application.workbench import skill_use
 from app.application.workbench.call_policy import authorize_operation
 from app.application.workbench.lookup_receipts import paired_proof, web_proof
 from app.application.workbench.tool_registry import registered_call
-from app.domain.workbench.browser_operations import FileListing
+from app.domain.workbench.browser_operations import FileListing, ReadForm
 from app.domain.workbench.call_approval import action_digest
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.errors import NotFound
@@ -24,6 +27,9 @@ from app.domain.workbench.program_inbox import (
     PairedOriginalTarget,
 )
 
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
+
 
 @dataclass(frozen=True)
 class PairedSource:
@@ -31,7 +37,9 @@ class PairedSource:
     receipt_digest: str
 
 
-async def original_source(svc, owner, call):
+async def original_source(
+    svc: Capabilities, owner: str, call: dict[str, Any]
+) -> tuple[OriginalReceipt, PairedSource | ReadForm]:
     from app.application.workbench.source_tasks import trial_sandbox
 
     decision = call.get("business_decision") or {}

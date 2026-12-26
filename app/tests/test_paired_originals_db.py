@@ -219,3 +219,38 @@ async def test_empty_roots_are_reported_before_claim_even_after_a_valid_preview(
             )
         await roots(["/home/u/research"])
         assert (await inbox.inspect(svc, *args)) == offer
+
+
+@pytest.mark.parametrize("missing", ["approved_at", "expires_at"])
+async def test_incomplete_claim_recovered_by_id_never_contacts_link(
+    db, monkeypatch, missing
+):
+    from unittest.mock import AsyncMock
+
+    async with paired_call(db, monkeypatch, "manifest_web") as (
+        svc,
+        link,
+        remote,
+        call,
+    ):
+        args = OWNER, call["session_id"], call["id"]
+        await svc.decide(OWNER, call["id"], approval(call))
+        offer = await inbox.inspect(svc, *args)
+        choice = OriginalDecision(action="download", basis=offer.basis)
+        original = svc.repo.original_receipt
+
+        async def read(*args, **kwargs):
+            row = await original(*args, **kwargs)
+            if row and row.status == "requesting":
+                return row.model_copy(update={missing: None})
+            return row
+
+        monkeypatch.setattr(svc.repo, "original_receipt", read)
+        collect = AsyncMock()
+        svc.link_service = Mock(collect_original=collect)
+        receipt = await inbox.decide(svc, *args, choice)
+        assert receipt.status == "unknown"
+        assert await inbox.inspect(svc, *args) == receipt
+        assert await inbox.decide(svc, *args, choice) == receipt
+        collect.assert_not_awaited()
+        assert link.starts == 1 and not remote.calls

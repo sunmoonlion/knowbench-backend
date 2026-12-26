@@ -1,5 +1,10 @@
 """A maintainer's suggestion for future choices never grants access or runs code."""
 
+from __future__ import annotations
+
+from uuid import UUID
+
+from app.application.ports.workbench import WorkbenchStore
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
 from app.domain.workbench.program_controls import (
     ProgramTarget,
@@ -9,7 +14,9 @@ from app.domain.workbench.program_controls import (
 )
 
 
-async def receipt(repo, owner, operation):
+async def receipt(
+    repo: WorkbenchStore, owner: str, operation: UUID
+) -> RecommendationReceipt:
     async with repo.transaction():
         row = await repo.recommendation_receipt(owner, operation)
         if not row:
@@ -17,7 +24,9 @@ async def receipt(repo, owner, operation):
         return RecommendationReceipt.model_validate(row)
 
 
-async def change(repo, owner, command: Recommendation):
+async def change(
+    repo: WorkbenchStore, owner: str, command: Recommendation
+) -> RecommendationReceipt:
     async with repo.transaction():
         previous = await repo.recommendation_receipt(
             owner, command.operation_id, lock=True
@@ -41,16 +50,20 @@ async def change(repo, owner, command: Recommendation):
             row.state != "active"
             or not row.verified
             or not row.program_contract
-            or current.recommended == command.recommend
+            or current["recommended"] == command.recommend
             or command.basis
             != recommendation_basis(
-                owner, target, current.head, row.control_revision, current.generation
+                owner,
+                target,
+                current["head"],
+                row.control_revision,
+                current["generation"],
             )
         ):
             raise StaleStateVersion(
                 "Review the current recommendation and program status"
             )
         result = await repo.append_recommendation(
-            owner, command, current.generation + 1
+            owner, command, current["generation"] + 1
         )
         return RecommendationReceipt.model_validate(result)
