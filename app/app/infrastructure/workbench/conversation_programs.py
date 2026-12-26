@@ -1,33 +1,49 @@
 """Default receipts are append-only. Program visibility stays scoped to the owner."""
 
 import json
+from collections.abc import Sequence
+from uuid import UUID
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.domain.workbench.conversation_programs import ProgramDefaults
-from app.domain.workbench.program_catalog import index, summary
+from app.domain.workbench.conversation_programs import (
+    ConversationVersion,
+    ProgramDefaultReceipt,
+    ProgramDefaults,
+    SaveProgramDefaults,
+)
+from app.domain.workbench.program_catalog import CatalogEntry, index, summary
 from app.infrastructure.workbench.program_controls import PROGRAM_STATE
 from app.infrastructure.workbench.program_recommendations import VALID_CONTENT
 
 _SUMMARY = f"""
-    s.source_id,s.version,s.digest,s.name,s.control_revision,s.program_contract,
+    s.source_id,s.version,s.kind,s.digest,s.name,s.control_revision,s.program_contract,
     {PROGRAM_STATE} AS state, {VALID_CONTENT} AS verified
 """
 
 
-async def latest_defaults(session, owner):
+async def latest_defaults(
+    session: AsyncSession, owner: str
+) -> ProgramDefaultReceipt | None:
     result = await session.execute(
         text("""
-            SELECT revision, choices FROM workbench_program_defaults
+            SELECT operation_id, revision, choices, saved_at FROM workbench_program_defaults
             WHERE owner_actor_id=:owner ORDER BY revision DESC LIMIT 1
         """),
         {"owner": owner},
     )
-    return result.mappings().first()
+    row = result.mappings().first()
+    return ProgramDefaultReceipt.model_validate(row) if row is not None else None
 
 
-async def program_rows(session, owner, pins, *, lock=False):
+async def program_rows(
+    session: AsyncSession,
+    owner: str,
+    pins: Sequence[ConversationVersion],
+    *,
+    lock: bool = False,
+) -> list[CatalogEntry]:
     if not pins:
         return []
     # Do not replace a retired selection with a newer revision, even for display.
@@ -50,14 +66,18 @@ async def program_rows(session, owner, pins, *, lock=False):
             ),
         ),
     )
-    return result.mappings().all()
+    return [
+        CatalogEntry.model_validate(row)
+        for row in result.mappings()
+        if row.program_contract
+    ]
 
 
 async def initial_programs(session, owner, kind):
     record = await latest_defaults(session, owner)
     if record is None:
         return [], []
-    pins = getattr(ProgramDefaults.model_validate(record.choices), kind)
+    pins = getattr(record.choices, kind)
     rows = index(await program_rows(session, owner, pins, lock=True))
     choices = []
     issues = []
@@ -174,7 +194,9 @@ class ConversationPrograms:
             dict(sid=session_id, scope=scope, patch=json.dumps(patch)),
         )
 
-    async def search_programs(self, owner, term, page):
+    async def search_programs(
+        self, owner: str, term: str, page: int
+    ) -> list[CatalogEntry]:
         rows = await self.session.execute(
             text(f"""
                 SELECT {_SUMMARY} FROM workbench_registry_sources s
@@ -186,15 +208,19 @@ class ConversationPrograms:
             """),
             dict(owner=owner, term=term, offset=12 * (page - 1)),
         )
-        return rows.mappings().all()
+        return [CatalogEntry.model_validate(row) for row in rows.mappings()]
 
-    async def chosen_programs(self, owner, pins, *, lock=False):
+    async def chosen_programs(
+        self, owner: str, pins: Sequence[ConversationVersion], *, lock: bool = False
+    ) -> list[CatalogEntry]:
         return await program_rows(self.session, owner, pins, lock=lock)
 
-    async def program_defaults(self, owner):
+    async def program_defaults(self, owner: str) -> ProgramDefaultReceipt | None:
         return await latest_defaults(self.session, owner)
 
-    async def default_program_receipt(self, owner, operation, *, for_change=False):
+    async def default_program_receipt(
+        self, owner: str, operation: UUID, *, for_change: bool = False
+    ) -> ProgramDefaultReceipt | None:
         if for_change:
             await self.session.execute(
                 text("SELECT pg_advisory_xact_lock(hashtextextended(:key,163))"),
@@ -207,9 +233,12 @@ class ConversationPrograms:
         """),
             dict(owner=owner, op=operation),
         )
-        return result.mappings().first()
+        row = result.mappings().first()
+        return ProgramDefaultReceipt.model_validate(row) if row is not None else None
 
-    async def record_program_defaults(self, owner, command, choices):
+    async def record_program_defaults(
+        self, owner: str, command: SaveProgramDefaults, choices: ProgramDefaults
+    ) -> ProgramDefaultReceipt:
         result = await self.session.execute(
             text("""
             INSERT INTO workbench_program_defaults(owner_actor_id,revision,operation_id,choices)
@@ -223,4 +252,4 @@ class ConversationPrograms:
                 choices=choices.model_dump_json(),
             ),
         )
-        return result.mappings().one()
+        return ProgramDefaultReceipt.model_validate(result.mappings().one())

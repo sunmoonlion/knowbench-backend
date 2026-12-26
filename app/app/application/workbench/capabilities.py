@@ -633,9 +633,9 @@ class Capabilities:
             else []
         )
         issues.extend(
-            {"ref": item["pin"]["source_id"], "code": "program_changed"}
+            {"ref": str(item.pin.source_id), "code": "program_changed"}
             for item in picks
-            if item["status"] != "active"
+            if item.status != "active"
         )
         reviewed = SkillOperations(self.operations, assets)
         by_tool = reviewed.by_tool
@@ -760,7 +760,7 @@ class Capabilities:
                 key: bindings[key] for key in skill_ids if key in bindings
             },
             "formal_methods": formal_methods,
-            "programs": picks,
+            "programs": [item.model_dump(mode="json") for item in picks],
             "delegations": detail.get("delegations", {}) if scope else {},
             "skill_mode": "explicit" if method else skill_mode,
             "purpose": detail.get("purpose", ""),

@@ -2,40 +2,46 @@
 
 from typing import Literal
 
+from app.application.ports.program_choices import ProgramChoices
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import NotFound, StaleStateVersion
+from app.domain.workbench.method_capabilities import ProgramPin
+from app.domain.workbench.program_controls import ProgramControlRecord, ProgramTarget
 from app.domain.workbench.program_references import ProgramReference, ProgramReferences
 from app.domain.workbench.registry_sources import RegisteredSource
 
 
-def program_pin(row, target):
+def program_pin(row: ProgramControlRecord, target: ProgramTarget) -> ProgramPin:
     if not row.program_contract:
         raise NotFound("Program contract not found")
-    return RegisteredSource(
-        **target.model_dump(),
-        kind="script",
-        name=row.name,
-        program_contract=row.program_contract,
+    return RegisteredSource.model_validate(
+        {
+            **target.model_dump(),
+            "kind": "script",
+            "name": row.name,
+            "program_contract": row.program_contract,
+        }
     ).program_pin()
 
 
-async def check_owner(repo, owner, target):
+async def check_owner(repo: ProgramChoices, owner: str, target: ProgramTarget) -> None:
     async with repo.transaction():
         await repo.program_control(owner, target)
 
 
 async def references(
-    repo, owner, pin
+    repo: ProgramChoices, owner: str, pin: ProgramPin
 ) -> tuple[list[ProgramReference], tuple[Literal["chat", "work"], ...], str]:
     latest = await repo.program_defaults(owner)
     kinds: tuple[Literal["chat", "work"], ...] = ("chat", "work")
     expected = pin.model_dump(mode="json")
     selected: list[Literal["chat", "work"]] = []
     if latest:
+        choices = latest.choices.model_dump(mode="json")
         for kind in kinds:
             if any(
                 all(choice.get(key) == value for key, value in expected.items())
-                for choice in latest.choices[kind]
+                for choice in choices[kind]
             ):
                 selected.append(kind)
     presets = tuple(selected)
@@ -45,8 +51,8 @@ async def references(
     items = [
         ProgramReference.model_validate(
             {
-                **{k: v for k, v in r.items() if k != "current_skill"},
-                "defaults": defaults if r["current_skill"] else (),
+                **r.model_dump(exclude={"current_skill"}),
+                "defaults": defaults if r.current_skill else (),
             }
         )
         for r in rows
@@ -62,7 +68,13 @@ async def references(
     return items, presets, stamp
 
 
-async def related(repo, owner, target, page, revision):
+async def related(
+    repo: ProgramChoices,
+    owner: str,
+    target: ProgramTarget,
+    page: int,
+    revision: str | None,
+) -> ProgramReferences:
     async with repo.transaction():
         row = await repo.program_control(owner, target)
         items, presets, stamp = await references(repo, owner, program_pin(row, target))

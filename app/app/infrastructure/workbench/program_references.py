@@ -5,6 +5,8 @@ import json
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.domain.workbench.method_capabilities import ProgramPin
+from app.domain.workbench.program_references import StoredReference
 from app.infrastructure.workbench.owner_visibility import hidden_session
 
 # Traverse only the current owner's frozen graph. UNION closes a cycle and
@@ -136,7 +138,9 @@ class ProgramReferenceRepository:
         )
         return rows.mappings().all()
 
-    async def program_references(self, owner, target):
+    async def program_references(
+        self, owner: str, target: ProgramPin
+    ) -> list[StoredReference]:
         rows = await self.session.execute(
             text(_REFERENCES),
             {
@@ -152,4 +156,4 @@ class ProgramReferenceRepository:
                 "program": target.model_dump_json(),
             },
         )
-        return rows.mappings().all()
+        return [StoredReference.model_validate(row) for row in rows.mappings()]

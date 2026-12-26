@@ -61,6 +61,22 @@ class ProgramListing(RegisteredSource):
     recommendation_basis: str | None = Field(pattern=r"^[0-9a-f]{64}$")
 
 
+class ProgramControlRecord(Strict):
+    """Internal snapshot under the version lock. Never return its contract as a receipt."""
+
+    control_revision: int
+    withdrawn_at: AwareDatetime | None
+    disabled_at: AwareDatetime | None
+    suspended_at: AwareDatetime | None
+    deletion_id: UUID | None
+    state: State
+    owner_disabled_at: AwareDatetime | None
+    environment_suspended_at: AwareDatetime | None
+    program_contract: dict[str, object] | None
+    name: str
+    verified: bool | None
+
+
 class ProgramTarget(Strict):
     source_id: UUID
     version: int = Field(strict=True, ge=1, le=2147483647)

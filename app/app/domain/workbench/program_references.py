@@ -22,7 +22,7 @@ class DraftReport(DraftReferences):
     inventory: ProgramDraftInventory
 
 
-class ProgramReference(Strict):
+class _ReferenceFields(Strict):
     kind: Literal["tool", "expert", "skill", "session"]
     id: UUID
     title: str
@@ -34,6 +34,13 @@ class ProgramReference(Strict):
     session_kind: Literal["chat", "work"] | None
     program_scope: Literal["turn", "session"] | None
     project_id: UUID | None
+
+
+class StoredReference(_ReferenceFields):
+    current_skill: bool
+
+
+class ProgramReference(_ReferenceFields):
     defaults: tuple[Literal["chat", "work"], ...] = ()
 
 

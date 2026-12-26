@@ -1,11 +1,13 @@
 """Serialize owner decisions with the source checks used by both dispatchers."""
 
 import json
+from uuid import UUID
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.workbench.errors import NotFound, StaleStateVersion
+from app.domain.workbench.program_controls import ProgramControlRecord, ProgramTarget
 from app.domain.workbench.states import TASK_TERMINAL
 from app.infrastructure.workbench.script_holds import SCRIPT_METERS
 
@@ -160,7 +162,9 @@ class ProgramControls:
             dict(owner=owner, **target.model_dump()),
         )
 
-    async def program_control(self, owner, target, *, lock=False):
+    async def program_control(
+        self, owner: str | UUID, target: ProgramTarget, *, lock: bool = False
+    ) -> ProgramControlRecord:
         row = (
             (
                 await self.session.execute(
@@ -191,7 +195,7 @@ class ProgramControls:
         )
         if not row:
             raise NotFound("Program version not found")
-        return row
+        return ProgramControlRecord.model_validate(row)
 
     async def program_impact(self, owner, target):
         return await affected_records(
