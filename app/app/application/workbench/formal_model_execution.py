@@ -1,5 +1,7 @@
 """One real model turn proposing one approved direct candidate invocation."""
 
+from __future__ import annotations
+
 import json
 from decimal import Decimal
 
@@ -29,7 +31,7 @@ class FormalModelExecution:
     def __init__(self, stores, driver, capabilities):
         self.stores, self.driver, self.capabilities = stores, driver, capabilities
 
-    async def drive(self, task_id):
+    async def drive(self, task_id: str) -> str:
         from app.application.workbench.commission_control import (
             ScheduleChanged,
             dispatch_attempts,

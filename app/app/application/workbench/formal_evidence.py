@@ -4,8 +4,12 @@ This collector grants nothing and runs no operation. Expected business failures
 may be valid evidence; uncertain dispatch and unproved authority never qualify.
 """
 
-from decimal import InvalidOperation
+from __future__ import annotations
 
+from decimal import InvalidOperation
+from typing import Any
+
+from app.application.ports.workbench import WorkbenchStore
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import WorkbenchError
 from app.domain.workbench.formal_adapter import (
@@ -22,6 +26,8 @@ from app.domain.workbench.formal_execution import (
 )
 from app.domain.workbench.formal_host import host_call_key, host_intent_digest
 from app.domain.workbench.formal_method_execution_generated import (
+    FormalExecutionCase,
+    FormalMethodExecutionRequest,
     bounded_json,
     evaluate_assertions,
     fingerprint,
@@ -35,7 +41,13 @@ from app.domain.workbench.states import (
 )
 
 
-async def collect_case_evidence(repo, request, case, repetition, result) -> dict:
+async def collect_case_evidence(
+    repo: WorkbenchStore,
+    request: FormalMethodExecutionRequest,
+    case: FormalExecutionCase,
+    repetition: int,
+    result: dict[str, Any],
+) -> dict:
     """Return retained, secret-free facts and whether they prove this exact case.
 
     ``validated`` concerns provenance/governance, not whether assertions passed.
@@ -50,6 +62,13 @@ async def collect_case_evidence(repo, request, case, repetition, result) -> dict
         if result.get("task_id"):
             try:
                 owner = await repo.actor_for_subject(request.owner_subject)
+                if owner is None:
+                    return {
+                        "result": result,
+                        "governance": None,
+                        "validated": False,
+                        "errors": ["owner_missing"],
+                    }
                 task = await repo.get_task(result["task_id"], owner_actor_id=owner)
                 recursive = recursive_plan(snapshot_for_task(task))
             except (WorkbenchError, ValueError, TypeError, KeyError):
@@ -76,7 +95,9 @@ async def collect_case_evidence(repo, request, case, repetition, result) -> dict
 
     try:
         owner = await repo.actor_for_subject(request.owner_subject)
-        require(owner is not None, "owner_missing")
+        if owner is None:
+            errors.append("owner_missing")
+            return evidence
         if not result.get("task_id") or not result.get("attempt_id"):
             errors.append("task_or_attempt_missing")
             return evidence

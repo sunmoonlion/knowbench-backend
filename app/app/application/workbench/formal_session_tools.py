@@ -4,6 +4,10 @@ Selection and exposure confer no operation grant. The common call service checks
 this frozen spec again before requesting and consuming each owner's approval.
 """
 
+from __future__ import annotations
+
+from typing import Any
+
 from app.application.workbench.formal_method_catalog import FormalMethodCatalog
 from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.errors import Forbidden, WorkbenchError
@@ -85,7 +89,9 @@ class FormalSessionTools:
                 )
         return issues
 
-    async def available(self, owner, runtime):
+    async def available(
+        self, owner: str, runtime: dict[str, Any]
+    ) -> dict[str, dict[str, Any]]:
         """Current rights must still match the prepared snapshot at discovery."""
         tools = self.capabilities.runtime_tools(runtime)
         for key, spec in list(tools.items()):

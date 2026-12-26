@@ -5,9 +5,12 @@ dispatch. Both refer to the same exact approval and never imply permission to
 compose another method or to retry an uncertain external action.
 """
 
+from __future__ import annotations
+
 import logging
 import secrets
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from app.application.workbench.call_policy import authorize_operation
@@ -46,7 +49,7 @@ class FormalMethodCalls:
             self.repo, capabilities.formal_sources, capabilities.operations
         )
 
-    async def catalog(self, owner, session_id):
+    async def catalog(self, owner: str, session_id: str) -> dict[str, Any]:
         async with self.repo.transaction():
             await self._session(owner, session_id, active=True, lock=False)
             references = await self.repo.formal_method_references(owner)

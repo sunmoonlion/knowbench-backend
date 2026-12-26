@@ -5,9 +5,11 @@ is accepted. Cleanup may remove temporary tasks after their minimal evidence
 has been retained with the admission record.
 """
 
+from __future__ import annotations
+
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_DOWN, Decimal
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from app.application.workbench import program_inbox
 from app.application.workbench.business_approval import matches_business_request
@@ -46,17 +48,21 @@ from app.domain.workbench.formal_method_admission_generated import (
     CONTRACT,
     GOVERNANCE_CHECKS,
     Check,
+    FormalMethodSource,
     FormalMethodValidationReceipt,
     FormalMethodValidationResult,
 )
 from app.domain.workbench.formal_method_execution_generated import (
     BranchDelivery,
+    FormalExecutionCase,
     FormalExecutionCaseResult,
     FormalMethodExecutionRequest,
     FormalMethodExecutionResult,
     PartialReport,
     PrepareBranchReview,
     ReceiveBranch,
+    TrialModelPreview,
+    TrialModelReview,
     evaluate_assertions,
     fingerprint,
 )
@@ -64,7 +70,13 @@ from app.domain.workbench.formal_method_generated import Orchestration
 from app.domain.workbench.models import HandoverRequest
 from app.domain.workbench.native_approval import approval_options
 from app.domain.workbench.program_extraction import program_trace
+from app.domain.workbench.script_pricing import ScriptOperation
 from app.domain.workbench.states import TASK_TERMINAL, TaskState
+from app.domain.workbench.tool_operations import McpOperation
+
+if TYPE_CHECKING:
+    from app.application.workbench.test_runs import KnowbotTestConductor
+
 
 ACTIVE = ("accepted", "running", "waiting")
 
@@ -105,7 +117,13 @@ class FormalExecutions:
         self.formal = capabilities.formal_sources
         self.now = now or (lambda: datetime.now(UTC))
 
-    async def reviewed_policy(self, owner, request, *, source=None):
+    async def reviewed_policy(
+        self,
+        owner: str,
+        request: FormalMethodExecutionRequest,
+        *,
+        source: FormalMethodSource | None = None,
+    ) -> McpOperation | ScriptOperation:
         source = source or request.draft.source
         if source is None:
             raise CapabilityError(
@@ -148,7 +166,7 @@ class FormalExecutions:
             raise CapabilityError("Formal test request changed")
         return owner, run, request
 
-    async def author(self, request):
+    async def author(self, request: FormalMethodExecutionRequest) -> str:
         owner = await self.formal._owner(request.owner_subject)
         envs = await self.repo.list_environments(owner_actor_id=owner)
         if not any(
@@ -161,7 +179,9 @@ class FormalExecutions:
             )
         return owner
 
-    async def preview_models(self, body, *, caller):
+    async def preview_models(
+        self, body: TrialModelReview, *, caller: str
+    ) -> TrialModelPreview:
         from app.application.workbench.trial_models import review_models
 
         if caller != "knowlab":
@@ -201,7 +221,9 @@ class FormalExecutions:
             )
             return preview
 
-    async def accept(self, request, *, caller):
+    async def accept(
+        self, request: FormalMethodExecutionRequest, *, caller: str
+    ) -> dict[str, Any]:
         self.formal.require_supported_graph(request.draft)
         run_id = str(request.run_id)
         grants = {}
@@ -309,7 +331,7 @@ class FormalExecutions:
                 )
         return await self.status(request.owner_subject, run_id, caller=caller)
 
-    async def status(self, subject, run_id, *, caller):
+    async def status(self, subject: str, run_id: str, *, caller: str) -> dict[str, Any]:
         owner, run, request = await self.load(subject, run_id, caller)
         admission = await self.formal.validation(subject, run_id, caller=caller)
         rows = {r["case_id"]: r for r in await self.repo.list_test_cases(run_id)}
@@ -598,7 +620,14 @@ class FormalExecutions:
                 )
         return await self.status(subject, run_id, caller=caller)
 
-    async def record_case(self, run, request, case, n, row):
+    async def record_case(
+        self,
+        run: dict[str, Any],
+        request: FormalMethodExecutionRequest,
+        case: FormalExecutionCase,
+        n: int,
+        row: dict[str, Any],
+    ) -> None:
         task = await self.repo.get_task(str(row["task_id"]), for_update=True)
         snapshot = None
         if task["state"] in (TaskState.CANCELLED, TaskState.FAILED):
@@ -745,7 +774,15 @@ class FormalExecutions:
             ),
         )
 
-    async def finish(self, run, request, *, forced=None, detail="", grants=None):
+    async def finish(
+        self,
+        run: dict[str, Any],
+        request: FormalMethodExecutionRequest,
+        *,
+        forced: str | None = None,
+        detail: str = "",
+        grants: dict[str, Any] | None = None,
+    ) -> None:
         """Caller serializes this run. Retained evidence is sealed only once."""
         run_id, owner = (
             str(run["run_id"]),
@@ -1093,7 +1130,7 @@ class FormalExecutions:
         await self.repo.reconcile_test_run_spent(run_id)
 
 
-async def advance_formal(conductor, run_id):
+async def advance_formal(conductor: KnowbotTestConductor, run_id: str) -> None:
     """Called by the existing conductor, using its account and queue lifecycle."""
     factory = conductor.formal_capabilities
     if factory is None:
@@ -1225,6 +1262,8 @@ async def advance_formal(conductor, run_id):
                 waiting_since=now if waiting else None,
             )
             run = await repo.get_test_run(run_id)
+            if not run or run["status"] not in ACTIVE:
+                return
         waited = int(run["waited_seconds"] or 0)
         expired = (
             waited > request.execution.max_wait_seconds

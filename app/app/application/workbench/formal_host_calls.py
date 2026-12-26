@@ -4,10 +4,12 @@ Task/Attempt and the persisted test request establish host provenance. No model
 turn, MCP observation or conversation capability token is manufactured here.
 """
 
+from __future__ import annotations
+
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from app.application.workbench.call_policy import authorize_operation
 from app.application.workbench.ledger import Ledger
@@ -65,7 +67,7 @@ from app.domain.workbench.skill_execution import public_call
 from app.domain.workbench.states import AttemptState, TaskState, WaitingReason
 
 
-def _driver(snapshot):
+def _driver(snapshot: FormalTaskSnapshot | ConsumerPlan) -> Literal["host", "model"]:
     return (
         snapshot.driver if isinstance(snapshot, FormalTaskSnapshot) else snapshot.caller
     )
@@ -96,7 +98,7 @@ class HostContext:
     artifact_read: dict | None = None
 
     @property
-    def identity(self):
+    def identity(self) -> str:
         # The Attempt is evidence of who dispatched this logical action, not
         # an excuse to duplicate it after a worker restart or a new Attempt.
         return (
@@ -113,13 +115,13 @@ class FormalHostCalls:
 
     async def context(
         self,
-        owner,
-        task_id,
-        attempt_id,
+        owner: str,
+        task_id: str,
+        attempt_id: str,
         *,
-        caller="host",
-        grants=None,
-        extraction_event=None,
+        caller: Literal["host", "model"] = "host",
+        grants: dict[str, Any] | None = None,
+        extraction_event: dict[str, Any] | None = None,
     ) -> HostContext:
         current = await self._resolve(
             owner,
@@ -134,7 +136,9 @@ class FormalHostCalls:
             raise CapabilityError("A discovery cannot authorize execution")
         return current
 
-    async def probe_target(self, owner, task_id, attempt_id) -> ProbeTarget:
+    async def probe_target(
+        self, owner: str, task_id: str, attempt_id: str
+    ) -> ProbeTarget:
         current = await self._resolve(
             owner,
             task_id,
@@ -154,7 +158,15 @@ class FormalHostCalls:
         )
 
     async def _resolve(
-        self, owner, task_id, attempt_id, *, caller, grants, extraction_event, discovery
+        self,
+        owner: str,
+        task_id: str,
+        attempt_id: str,
+        *,
+        caller: Literal["host", "model"],
+        grants: dict[str, Any] | None,
+        extraction_event: dict[str, Any] | None,
+        discovery: bool,
     ) -> HostContext | ProbeTarget:
         """Caller owns a transaction; lock the authoritative Task before its work."""
         task = await self.repo.get_task(task_id, owner_actor_id=owner, for_update=True)
@@ -641,7 +653,9 @@ class FormalHostCalls:
             artifact_read,
         )
 
-    async def _test_authority(self, owner, task_id, session_id, snapshot):
+    async def _test_authority(
+        self, owner: str, task_id: str, session_id: str, snapshot: FormalTaskSnapshot
+    ) -> FormalMethodExecutionRequest:
         run = await self.repo.test_run_for_task(task_id)
         if (
             run is None
@@ -705,7 +719,14 @@ class FormalHostCalls:
             raise CapabilityError("Formal Task is not its persisted case repetition")
         return request
 
-    async def request(self, owner, task_id, attempt_id, *, model=None):
+    async def request(
+        self,
+        owner: str,
+        task_id: str,
+        attempt_id: str,
+        *,
+        model: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         grants = (
             {}
             if model is not None
@@ -1061,7 +1082,9 @@ class FormalHostCalls:
         return public_call(await self.repo.capability_call(owner, call["id"]))
 
     @staticmethod
-    def pending_invocation(task, call):
+    def pending_invocation(
+        task: dict[str, Any], call: dict[str, Any]
+    ) -> dict[str, Any]:
         intent = call["detail"]
         is_model = is_probe_call(intent)
         host = probe_context(intent)
@@ -1095,7 +1118,14 @@ class FormalHostCalls:
             raise CapabilityError("Formal approval no longer belongs to active work")
         return host
 
-    async def approval_context(self, owner, call, host, *, grants=None):
+    async def approval_context(
+        self,
+        owner: str,
+        call: dict[str, Any],
+        host: dict[str, Any],
+        *,
+        grants: dict[str, Any] | None = None,
+    ) -> HostContext:
         is_model = is_probe_call(call["detail"])
         context = await self.context(
             owner,
@@ -1217,8 +1247,14 @@ class FormalHostCalls:
         return public_call(await self.repo.capability_call(owner, call["id"]))
 
     async def authorize(
-        self, owner, call, context, resource=None, *, approval_ref=None
-    ):
+        self,
+        owner: str,
+        call: dict[str, Any],
+        context: HostContext,
+        resource: dict[str, Any] | None = None,
+        *,
+        approval_ref: str | None = None,
+    ) -> dict[str, Any]:
         """An authenticated owner approved this exact action in this transaction."""
         root = await root_call(self.repo, context.task)
         recipient = context.method_call["id"] if context.method_call else root["id"]

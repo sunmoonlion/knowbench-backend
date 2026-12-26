@@ -2,6 +2,8 @@
 
 import json
 from copy import deepcopy
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -10,6 +12,7 @@ from test_formal_execution_db import approve, setup, status
 from test_workbench_ledger_db import db as db  # noqa: F401
 
 from app.application.workbench.formal_evidence import collect_case_evidence
+from app.domain.workbench.formal_method_generated import Orchestration
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
 
@@ -217,3 +220,21 @@ async def test_invalid_input_is_recomputed_from_frozen_case_without_dispatch(db)
     evidence = await collect(db, request, result)
     assert evidence["validated"], evidence["errors"]
     assert evidence["governance"] is None
+
+
+@pytest.mark.parametrize("orchestration", [False, True])
+async def test_missing_trial_owner_never_reads_unscoped_task(orchestration):
+    procedure = Orchestration.model_construct() if orchestration else None
+    request = SimpleNamespace(
+        owner_subject="former-owner",
+        draft=SimpleNamespace(definition=SimpleNamespace(procedure=procedure)),
+    )
+    repo = SimpleNamespace(
+        actor_for_subject=AsyncMock(return_value=None),
+        get_task=AsyncMock(side_effect=AssertionError("Unscoped task lookup")),
+    )
+    result = {"task_id": str(uuid4()), "attempt_id": str(uuid4())}
+    evidence = await collect_case_evidence(repo, request, None, 1, result)
+    assert not evidence["validated"]
+    assert "owner_missing" in evidence["errors"]
+    repo.get_task.assert_not_awaited()

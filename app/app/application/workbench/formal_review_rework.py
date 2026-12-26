@@ -1,12 +1,23 @@
 """Continue a sealed comparison or ask its owner to adjudicate the exact versions."""
 
-from decimal import Decimal
+from __future__ import annotations
 
+from collections.abc import Callable
+from decimal import Decimal
+from typing import TYPE_CHECKING, Any
+
+from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench.instruction_models import resolve_models
+from app.application.workbench.ledger import Ledger
 from app.application.workbench.trial_models import approved_trial, check_route
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.errors import InteractionRejected, WorkbenchError
-from app.domain.workbench.formal_execution import host_snapshot, invocation_definition
+from app.domain.workbench.formal_execution import (
+    FormalTaskSnapshot,
+    host_snapshot,
+    invocation_definition,
+)
+from app.domain.workbench.formal_method_generated import Orchestration, ReviewPhaseStep
 from app.domain.workbench.formal_method_plan_generated import (
     export_outputs,
     review_stage_id,
@@ -14,6 +25,10 @@ from app.domain.workbench.formal_method_plan_generated import (
 from app.domain.workbench.models import Budget, InteractionPrompt
 from app.domain.workbench.ordinary_expert import ConsumerPlan
 from app.domain.workbench.states import TaskState, WaitingReason
+
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
+
 
 ADJUDICATE = "review_adjudication"
 CHANGE_ROUTE = "review_route_confirmation"
@@ -33,11 +48,30 @@ async def append_round(repo, task, decision):
 
 
 async def after_comparison(
-    repo, led, task, snapshot, step, outputs, capability_factory
-):
+    repo: WorkbenchStore,
+    led: Ledger,
+    task: dict[str, Any],
+    snapshot: FormalTaskSnapshot | ConsumerPlan,
+    step: ReviewPhaseStep,
+    outputs: dict[str, Any] | None,
+    capability_factory: Callable[[WorkbenchStore], Capabilities] | None,
+) -> str | None:
     """Called under the parent task lock, after charging and sealing the exact comparison."""
     procedure = snapshot.draft.definition.procedure
-    policy = procedure.collaboration[step.role].comparison
+    if (
+        not isinstance(procedure, Orchestration)
+        or not procedure.collaboration
+        or step.role not in procedure.collaboration
+    ):
+        raise CapabilityError("Missing review role in the original orchestration")
+    review = procedure.collaboration[step.role]
+    policy = review.comparison
+    if (
+        policy is None
+        or not review.review_requirements
+        or not isinstance(outputs, dict)
+    ):
+        raise CapabilityError("Missing the comparison rules or outputs")
     verdict = outputs.get("needs_rework")
     if verdict is False or (verdict is None and policy.max_reworks == 0):
         return None
@@ -50,8 +84,7 @@ async def after_comparison(
         repo, task, snapshot, int(task["current_step"]) + 1
     )
     iteration = step.iteration + 1
-    root = next(iter(procedure.collaboration[step.role].review_requirements))
-    requirement = procedure.collaboration[step.role].review_requirements[root]
+    root, requirement = next(iter(review.review_requirements.items()))
     max_allowed = min(
         policy.max_reworks,
         (procedure.max_expansions - 1) // 3 - 1,
@@ -211,7 +244,12 @@ async def after_comparison(
     return TaskState.WAITING
 
 
-async def resolve_decision(led, task, interaction, response):
+async def resolve_decision(
+    led: Ledger,
+    task: dict[str, Any],
+    interaction: dict[str, Any],
+    response: dict[str, Any],
+) -> dict[str, Any]:
     from app.application.workbench.formal_orchestration_execution import (
         accepted_outputs,
     )

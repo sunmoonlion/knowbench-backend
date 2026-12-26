@@ -4,6 +4,8 @@ Historical admission is checked from its retained evidence; current source and
 operation rights are checked separately. No incubation grant is returned for use.
 """
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
@@ -241,7 +243,13 @@ def instruction_receipt_cost(
     return amount
 
 
-def _verify_model_case(request, snapshot, item, result, identities):
+def _verify_model_case(
+    request: FormalMethodExecutionRequest,
+    snapshot: FormalTaskSnapshot,
+    item: dict[str, Any],
+    result: FormalExecutionCaseResult,
+    identities: set[tuple[str, str]],
+) -> Decimal:
     """Verify the sealed collector projection, including after Task cleanup.
 
     The authoritative receipt binds this whole projection by digest. Event
@@ -568,8 +576,14 @@ class FormalMethodCatalog:
                 ) from exc
 
     async def _admission(
-        self, owner, reference, row, *, orchestration=False, public=False
-    ):
+        self,
+        owner: str,
+        reference: MethodRef,
+        row: dict[str, Any],
+        *,
+        orchestration: bool = False,
+        public: bool = False,
+    ) -> tuple[FrozenFormalMethod, FormalMethodExecutionRequest, dict[str, Any]]:
         frozen = FrozenFormalMethod.model_validate(row["document"])
         _require(
             str(row["owner_actor_id"]) == str(owner)
@@ -739,8 +753,15 @@ class FormalMethodCatalog:
         return frozen, request, evidence
 
     async def _resolve(
-        self, owner, reference, row, caller, *, public=False, function_step=False
-    ):
+        self,
+        owner: str,
+        reference: MethodRef,
+        row: dict[str, Any],
+        caller: Literal["host", "model"],
+        *,
+        public: bool = False,
+        function_step: bool = False,
+    ) -> ResolvedOwnedMethod:
         frozen, request, evidence = await self._admission(
             owner, reference, row, public=public
         )
@@ -786,7 +807,14 @@ class FormalMethodCatalog:
         )
 
     @staticmethod
-    def _verify_cases(owner, frozen, request, evidence, registration, policy):
+    def _verify_cases(
+        owner: str,
+        frozen: FrozenFormalMethod,
+        request: FormalMethodExecutionRequest,
+        evidence: dict[str, Any],
+        registration: ToolRegistration | None,
+        policy: McpOperation | ScriptOperation | None,
+    ) -> None:
         cases = {
             (c.case_id, n): c
             for c in request.execution.suite.cases
@@ -884,6 +912,8 @@ class FormalMethodCatalog:
             if source.is_instruction:
                 model_cost += _instruction_case_cost(request, item, result, identities)
                 continue
+            if registration is None or policy is None:
+                raise CapabilityError("Missing registration for a validated operation")
             if case.uses_probe:
                 model_cost += _verify_model_case(
                     request, snapshot, item, result, identities

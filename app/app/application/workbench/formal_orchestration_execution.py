@@ -1,5 +1,7 @@
 """Deterministic formal steps on the existing Task/Attempt/Artifact ledger."""
 
+from __future__ import annotations
+
 import uuid
 from dataclasses import asdict
 from decimal import Decimal
@@ -288,7 +290,7 @@ class FormalOrchestrationExecution:
         self.instructions = instructions
         self.stores, self.capabilities = stores, capabilities
 
-    async def drive(self, task_id):
+    async def drive(self, task_id: str) -> str:
         from app.application.workbench.formal_recursive_runtime import settle_ancestors
 
         # Each pass advances at most the declared step count. I/O never runs

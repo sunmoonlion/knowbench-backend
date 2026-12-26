@@ -5,6 +5,8 @@ successful runtime evidence. Only persisted, complete runtime receipts admit a
 KnowLab frozen version; the service caller cannot supply its own pass result.
 """
 
+from __future__ import annotations
+
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -275,7 +277,9 @@ class FormalMethods:
         data = await self.repo.skill_file(owner, str(asset["id"]), "SKILL.md")
         return verified_instruction(asset["detail"]["files"], data)
 
-    async def instruction_source(self, owner, subject, source):
+    async def instruction_source(
+        self, owner: str, subject: str, source: FormalMethodSource
+    ) -> tuple[dict[str, Any], str]:
         if source.kind == "registered_instruction":
             revision = await self.registry.read_direct_source(owner, source)
             return self.registry.registered_asset(source, revision), revision.content

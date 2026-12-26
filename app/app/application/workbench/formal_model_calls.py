@@ -1,14 +1,21 @@
 """Candidate-only MCP scope for one authenticated model incubation turn."""
 
+from __future__ import annotations
+
 import secrets
 from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any
 
 from app.application.workbench.formal_host_calls import FormalHostCalls
 from app.application.workbench.gateway_helpers import gateway_scope
 from app.application.workbench.tool_invocation import verify_tool_invocation
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.errors import Forbidden
-from app.domain.workbench.formal_execution import probe_procedure, snapshot_for_task
+from app.domain.workbench.formal_execution import (
+    FormalTaskSnapshot,
+    probe_procedure,
+    snapshot_for_task,
+)
 from app.domain.workbench.formal_model import (
     PROBE_SERVER,
     PROBE_TOOL,
@@ -20,8 +27,11 @@ from app.domain.workbench.formal_slot_schema import slot_object_schema
 from app.domain.workbench.program_extraction import extraction_schema
 from app.domain.workbench.states import ATTEMPT_TERMINAL, TaskState
 
+if TYPE_CHECKING:
+    from app.application.workbench.formal_host_calls import HostContext
 
-def bind_model_intent(context, model):
+
+def bind_model_intent(context: HostContext, model: dict[str, Any]) -> None:
     intent = context.intent
     if intent["execution_kind"] == "formal_script":
         intent["extraction_event"] = model["extraction_event"]
@@ -40,7 +50,14 @@ class FormalModelCalls:
     def __init__(self, capabilities):
         self.capabilities, self.repo = capabilities, capabilities.repo
 
-    async def scope(self, owner, session, runtime, *, lock=False):
+    async def scope(
+        self,
+        owner: str,
+        session: dict[str, Any],
+        runtime: dict[str, Any],
+        *,
+        lock: bool = False,
+    ) -> tuple[dict[str, Any], dict[str, Any], FormalTaskSnapshot]:
         bound = runtime.get("formal_probe") or {}
         if (
             not bound
@@ -78,7 +95,7 @@ class FormalModelCalls:
                 raise CapabilityError("Probe is waiting outside its direct operation")
         return task, attempt, snapshot
 
-    async def prepare(self, owner, session_id):
+    async def prepare(self, owner: str, session_id: str) -> dict[str, Any]:
         if not self.capabilities.runtime_url:
             raise CapabilityError("Candidate MCP gateway is unavailable")
         async with self.repo.transaction():
@@ -162,7 +179,15 @@ class FormalModelCalls:
             },
         }
 
-    async def request(self, session_id, token, key, arguments, *, meta):
+    async def request(
+        self,
+        session_id: str,
+        token: str,
+        key: str,
+        arguments: dict[str, Any],
+        *,
+        meta: dict[str, Any] | None,
+    ) -> dict[str, Any]:
         if key != PROBE_TOOL:
             raise Forbidden(
                 "Only the pinned candidate is available to this model probe"
@@ -199,7 +224,7 @@ class FormalModelCalls:
             )
         return probe_reply(call)
 
-    async def existing_model(self, owner, call):
+    async def existing_model(self, owner: str, call: dict[str, Any]) -> dict[str, Any]:
         selected = await self.repo.capability_selection(owner, call["session_id"])
         runtime = selected["runtime"]
         session = await self.repo.get_session(call["session_id"], owner_actor_id=owner)

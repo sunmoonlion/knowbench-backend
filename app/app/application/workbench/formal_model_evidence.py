@@ -5,12 +5,24 @@ the historical event ledger without weakening that online authorization boundary
 Only safe projections and event digests are retained, never gateway credentials.
 """
 
+from __future__ import annotations
+
 import json
 from decimal import Decimal, InvalidOperation
+from typing import Any
 
+from app.application.ports.workbench import WorkbenchStore
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import WorkbenchError
-from app.domain.workbench.formal_execution import probe_procedure, snapshot_for_task
+from app.domain.workbench.formal_execution import (
+    FormalTaskSnapshot,
+    probe_procedure,
+    snapshot_for_task,
+)
+from app.domain.workbench.formal_method_execution_generated import (
+    FormalExecutionCase,
+    FormalMethodExecutionRequest,
+)
 from app.domain.workbench.formal_model import (
     PROBE_PASSIVE_ITEMS,
     PROBE_SERVER,
@@ -92,7 +104,13 @@ def _event_ref(event):
     }
 
 
-def _isolation(value, task, attempt, call, snapshot):
+def _isolation(
+    value: object,
+    task: dict[str, Any],
+    attempt: dict[str, Any],
+    call: dict[str, Any],
+    snapshot: FormalTaskSnapshot,
+) -> dict[str, Any]:
     procedure = probe_procedure(snapshot)
     schema = (
         extraction_schema(procedure)
@@ -161,8 +179,15 @@ def _isolation(value, task, attempt, call, snapshot):
 
 
 async def collect_model_provenance(
-    repo, request, case, task, attempt, call, parent, result
-):
+    repo: WorkbenchStore,
+    request: FormalMethodExecutionRequest,
+    case: FormalExecutionCase,
+    task: dict[str, Any],
+    attempt: dict[str, Any],
+    call: dict[str, Any],
+    parent: dict[str, Any],
+    result: dict[str, Any],
+) -> dict[str, Any]:
     """Return provenance/errors; the common collector separately checks governance."""
     evidence = {"validated": False, "errors": []}
     errors = evidence["errors"]
