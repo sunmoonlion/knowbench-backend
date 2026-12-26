@@ -7,7 +7,7 @@ from typing import Any
 from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench import collaboration_runtime
 from app.application.workbench.project_service import ProjectService
-from app.application.workbench.turn_models import TurnChoice, turn_models
+from app.application.workbench.turn_models import TurnChoice, TurnPreview, turn_models
 from app.domain.workbench.ai_roles import INTERACTOR
 from app.domain.workbench.billing_receipt import verified_receipt
 from app.domain.workbench.capabilities import digest
@@ -37,6 +37,7 @@ from app.domain.workbench.projects import (
     workspace_allowed,
 )
 from app.domain.workbench.states import Wheel
+from app.domain.workbench.turn_budget import TurnScene
 
 
 class SessionService:
@@ -386,8 +387,13 @@ class SessionService:
         return session
 
     async def preview_turn_models(
-        self, owner, *, session_id=None, kind=None, project_id=None
-    ):
+        self,
+        owner: str,
+        *,
+        session_id: str | None = None,
+        kind: TurnScene | None = None,
+        project_id: str | None = None,
+    ) -> TurnPreview:
         async with self.repo.transaction():
             session = None
             if session_id is not None:
@@ -399,6 +405,8 @@ class SessionService:
                 if session["archived_at"]:
                     raise NotFound("Conversation unavailable")
                 kind = session["kind"]
+                if kind not in ("chat", "work", "expert"):
+                    raise ConversationChangeRefused("Unknown conversation kind")
                 project_id = (
                     str(session["project_id"]) if session["project_id"] else None
                 )

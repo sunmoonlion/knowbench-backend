@@ -1567,6 +1567,9 @@ class WorkbenchStore(
 
     async def test_run_spent(self, run_id: str) -> Decimal: ...
 
+    async def formal_validation(
+        self, owner: str, run_id: str, *, lock: bool = False
+    ) -> dict[str, Any] | None: ...
     async def program_trial_usage(
         self, owner: str, run_id: str
     ) -> list[dict[str, Any]]:

@@ -305,7 +305,7 @@ class SandboxProvisioning:
                 "sandbox capacity is full, please try again later"
             )
 
-    async def _sandbox_credential(self, owner):
+    async def _sandbox_credential(self, owner: str) -> dict[str, Any] | None:
         # A sandbox carries one key. Do not replace an explicit choice just
         # because a different connection was registered more recently.
         pins = (await self.repo.get_prefs(owner))["role_bindings"]

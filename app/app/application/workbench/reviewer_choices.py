@@ -1,12 +1,15 @@
 """Resolve a reviewer's planned identity and price without loading a key or calling a model."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import ValidationError
 
+from app.application.ports.workbench import WorkbenchStore
 from app.domain.workbench.instruction_requests import InstructionRoute
-from app.domain.workbench.pricing import PriceSource, resolve_prices
+from app.domain.workbench.pricing import PriceList, PriceSource, resolve_prices
 from app.domain.workbench.provider_url import validate_provider_base_url
 from app.domain.workbench.review_routes import (
     ReviewGrant,
@@ -29,16 +32,16 @@ class ReviewerChoices:
 
     async def choices(
         self,
-        repo,
-        owner,
+        repo: WorkbenchStore,
+        owner: str,
         requirement: Literal[
             "isolated_reviewer", "different_model_family"
         ] = "isolated_reviewer",
         *,
-        sandbox=None,
-        producer_route=None,
-        prices=None,
-    ):
+        sandbox: str | None = None,
+        producer_route: RouteKey | None = None,
+        prices: PriceList | None = None,
+    ) -> dict[str, Any]:
         try:
             default = RouteKey(provider=self.default_provider, model=self.default_model)
             producer = default

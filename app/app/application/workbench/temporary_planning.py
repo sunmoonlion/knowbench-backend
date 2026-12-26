@@ -1,11 +1,14 @@
 """Bounded planning in the owner's project. Accepting a sketch never dispatches its methods."""
 
+from __future__ import annotations
+
 import json
-from typing import Literal
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
 from pydantic import Field
 
+from app.application.ports.expert_materials import ExpertMaterials, MaterialToken
 from app.application.workbench.formal_expert_intake import (
     ENDED,
     REVISION,
@@ -39,6 +42,10 @@ from app.domain.workbench.temporary_plan import (
     read_choice,
     root_for,
 )
+
+if TYPE_CHECKING:
+    from app.application.workbench.find_expert import FindExpertService
+
 
 ROUND = "task/temporary_planning_round"
 PLAN = "task/temporary_plan_adopted"
@@ -235,7 +242,15 @@ async def catalog(
     }
 
 
-async def start(service, owner, task_id, command, *, library=None, token=None):
+async def start(
+    service: FindExpertService,
+    owner: str,
+    task_id: str,
+    command: PlanningRequest,
+    *,
+    library: ExpertMaterials | None = None,
+    token: MaterialToken | None = None,
+) -> dict[str, Any]:
     repo = service.repo
     subject = await repo.subject_of_actor(owner)
     if command.catalog_mode != "auto" and (

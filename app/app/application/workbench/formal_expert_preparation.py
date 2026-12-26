@@ -1,11 +1,14 @@
 """Editable bindings on a selected ordinary expert match. No grants or calls are issued."""
 
+from __future__ import annotations
+
 from decimal import Decimal
-from typing import Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
 
+from app.application.ports.expert_materials import ExpertMaterials, MaterialToken
 from app.application.workbench.formal_expert_intake import (
     ENDED,
     REVISION,
@@ -18,6 +21,10 @@ from app.application.workbench.turn_models import ChangedChoice, Selection
 from app.domain.workbench.errors import NotFound, StaleStateVersion
 from app.domain.workbench.match_requirements import digest
 from app.domain.workbench.ordinary_expert import CONFIRMED, ExecutionScope, MaterialPin
+
+if TYPE_CHECKING:
+    from app.application.workbench.find_expert import FindExpertService
+
 
 PREPARATION = "task/formal_expert_preparation"
 Digest = Annotated[str, Field(pattern=r"^sha256:[a-f0-9]{64}$")]
@@ -86,7 +93,7 @@ class Preparation(AccountProbe):
     # Explicit null carries the user's existing uncapped-budget choice.
     budget_limit: Annotated[Decimal, Field(gt=0, le=100000, decimal_places=2)] | None
 
-    def bindings(self):
+    def bindings(self) -> dict[str, Any]:
         return {
             "values": self.values,
             "model_choices": {
@@ -126,18 +133,18 @@ async def check_materials(library, token, materials):
 
 
 async def prepare(
-    service,
-    owner,
-    task_id,
-    library,
-    token,
+    service: FindExpertService,
+    owner: str,
+    task_id: str,
+    library: ExpertMaterials,
+    token: MaterialToken,
     *,
-    browse=False,
-    probe=None,
-    body=None,
-    preview_revision=None,
-    submission=None,
-):
+    browse: bool = False,
+    probe: AccountProbe | None = None,
+    body: Preparation | None = None,
+    preview_revision: int | None = None,
+    submission: ExecutionConfirmation | None = None,
+) -> dict[str, Any]:
     from app.application.workbench.ordinary_expert_execution import (
         confirm_execution,
         execution_sources,
@@ -173,6 +180,8 @@ async def prepare(
         review = await read_verified(repo, task, artifact)
         saved = await repo.latest_task_payload(task_id, PREPARATION)
     registry = service.formal_registry
+    if registry is None:
+        raise StaleStateVersion("The expert directory is unavailable")
     if temporary:
         from app.domain.workbench.planning_capabilities import (
             capabilities,
@@ -266,7 +275,9 @@ async def prepare(
         }
     materials = bindings["materials"]
     user_token = await token() if materials or browse else None
-    shelf = await library.preparation_shelf(user_token) if browse else []
+    if (materials or browse) and not user_token:
+        raise StaleStateVersion("Verify the account before selecting materials")
+    shelf = await library.preparation_shelf(user_token) if browse and user_token else []
     followup = task["original_input"]["input"].get("followup") or {}
     if (
         followup.get("kind") == "duty"
@@ -281,8 +292,12 @@ async def prepare(
             subject = await repo.subject_of_actor(owner)
         await check_released_output(library, subject, followup["released"])
         selected_pin = materials.get(slot)
-        if not selected_pin or not await library.is_converted_output(
-            user_token, selected_pin, followup["released"]["material"]
+        if (
+            not selected_pin
+            or not user_token
+            or not await library.is_converted_output(
+                user_token, selected_pin, followup["released"]["material"]
+            )
         ):
             raise StaleStateVersion(
                 "Choose the first data version converted from the released output"

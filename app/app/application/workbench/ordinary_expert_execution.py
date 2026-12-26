@@ -1,13 +1,35 @@
 """Ordinary fixed expert delegations share the host driver and its per-action approvals."""
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench.ledger import Ledger
 from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.errors import IdempotencyConflict
 from app.domain.workbench.formal_execution import plan_slot, same_implementation
-from app.domain.workbench.formal_method_admission_generated import FormalMethodDraft
-from app.domain.workbench.formal_method_generated import MethodRef
+from app.domain.workbench.formal_method_admission_generated import (
+    FormalMethodDraft,
+    FormalMethodSource,
+)
+from app.domain.workbench.formal_method_generated import (
+    FormalMethodDefinition,
+    MethodRef,
+)
+from app.domain.workbench.formal_method_plan_generated import ExpandedPlan
 from app.domain.workbench.models import HandoverRequest
-from app.domain.workbench.ordinary_expert import CONFIRMED, ConsumerMethod, ConsumerPlan
+from app.domain.workbench.ordinary_expert import (
+    CONFIRMED,
+    ConsumerMethod,
+    ConsumerPlan,
+    ExecutionScope,
+)
+
+if TYPE_CHECKING:
+    from app.application.workbench.formal_expert_preparation import (
+        ExecutionConfirmation,
+    )
 
 
 def execution_sources(graph, preview, subject, assets, methods, local_sources):
@@ -42,19 +64,19 @@ def execution_sources(graph, preview, subject, assets, methods, local_sources):
 
 
 async def confirm_execution(
-    repo,
-    owner,
-    task,
-    selected,
-    definition,
-    graph,
-    preview,
-    sources,
+    repo: WorkbenchStore,
+    owner: str,
+    task: dict[str, Any],
+    selected: dict[str, Any],
+    definition: FormalMethodDefinition,
+    graph: ExpandedPlan,
+    preview: dict[str, Any],
+    sources: dict[tuple[str, ...], FormalMethodSource],
     *,
-    temporary=False,
-    resources,
-    approved_actions,
-):
+    temporary: bool = False,
+    resources: tuple[ExecutionScope, ...],
+    approved_actions: tuple[str, ...],
+) -> dict[str, Any]:
     methods = {}
     slot_sources = {}
     nested = graph.depth > 2
@@ -169,7 +191,7 @@ async def confirm_execution(
     return receipt
 
 
-def approval_receipt(plan):
+def approval_receipt(plan: ConsumerPlan) -> dict[str, Any]:
     return {
         **(
             {"approved_increase": plan.approved_increase}
@@ -186,7 +208,9 @@ def approval_receipt(plan):
     }
 
 
-def replay(receipt, submission):
+def replay(
+    receipt: dict[str, Any], submission: ExecutionConfirmation
+) -> dict[str, Any]:
     if (
         receipt["revision"] != submission.revision
         or receipt["preview_digest"] != submission.preview_digest

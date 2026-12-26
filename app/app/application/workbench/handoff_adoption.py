@@ -1,6 +1,9 @@
 """Review an acquired, frozen revision from the original KnowLab handoff."""
 
+from __future__ import annotations
+
 from decimal import Decimal
+from typing import TYPE_CHECKING, Any
 
 from app.application.workbench.formal_expert_intake import DIRECTORY
 from app.application.workbench.formal_handoff import INTENT, RECEIPT
@@ -11,6 +14,10 @@ from app.domain.workbench.formal_method_generated import Digest, MethodRef, Stri
 from app.domain.workbench.match_budget import MatchBudget
 from app.domain.workbench.match_requirements import digest
 from app.domain.workbench.ordinary_expert import CONFIRMED, ConsumerPlan
+
+if TYPE_CHECKING:
+    from app.application.workbench.find_expert import FindExpertService
+
 
 ADOPTED = "task/handoff_version_adopted"
 
@@ -88,7 +95,9 @@ async def available(service, owner, origin):
     return {"previous": previous, "options": options, "adopted": existing}
 
 
-async def adopt(service, owner, origin, body):
+async def adopt(
+    service: FindExpertService, owner: str, origin: str, body: AdoptVersion
+) -> dict[str, Any] | None:
     repo = service.repo
     key = body.model_dump(mode="json")
 

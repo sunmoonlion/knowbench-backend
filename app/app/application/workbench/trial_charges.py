@@ -1,14 +1,21 @@
 """Program trial estimates from original usage, never from the test verdict."""
 
+from __future__ import annotations
+
+from collections.abc import Sequence
 from decimal import Decimal
+from typing import Any
+from uuid import UUID
 
 from pydantic import TypeAdapter
 
+from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench.script_usage import confirmed_charges
 from app.domain.billing_usage import Amount
 from app.domain.workbench.billing_receipt import verified_receipt
 from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.formal_method_execution_generated import (
+    FormalMethodExecutionRequest,
     ProgramCharges,
     fingerprint,
 )
@@ -16,7 +23,9 @@ from app.domain.workbench.formal_method_execution_generated import (
 _amount = TypeAdapter(Amount)
 
 
-def _metered(rows, *, extraction, charges):
+def _metered(
+    rows: Sequence[dict[str, Any]], *, extraction: bool, charges: dict[UUID, Decimal]
+) -> tuple[Decimal, Decimal, bool]:
     program = model = Decimal(0)
     pending = False
     seen = set()
@@ -58,7 +67,15 @@ def _metered(rows, *, extraction, charges):
     return program, model, pending
 
 
-async def trial_charges(repo, owner, request, state, admission, cases, spent):
+async def trial_charges(
+    repo: WorkbenchStore,
+    owner: str,
+    request: FormalMethodExecutionRequest,
+    state: str | None,
+    admission: dict[str, Any],
+    cases: Sequence[dict[str, Any]],
+    spent: Decimal,
+) -> ProgramCharges | None:
     source = request.draft.source
     if (
         state not in {"passed", "failed", "cancelled"}

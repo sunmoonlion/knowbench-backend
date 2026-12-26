@@ -1,13 +1,18 @@
 """Each period opens an ordinary request on one explicitly released prior output."""
 
+from __future__ import annotations
+
 import hashlib
 import json
-from datetime import timedelta
+from collections.abc import Mapping
+from datetime import datetime, timedelta
 from decimal import Decimal
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from pydantic import Field
 
+from app.application.ports.expert_materials import DutyOutputs
 from app.application.workbench.external_claim import ExternalClaim
 from app.application.workbench.find_expert import QUESTION_CHARS
 from app.application.workbench.outputs import _basis_echoed, task_ref
@@ -16,6 +21,9 @@ from app.domain.workbench.formal_execution import host_snapshot
 from app.domain.workbench.formal_method_generated import MethodRef, Strict
 from app.domain.workbench.match_budget import MatchBudget
 from app.domain.workbench.ordinary_expert import CONFIRMED, ConsumerPlan, MaterialPin
+
+if TYPE_CHECKING:
+    from app.application.workbench.find_expert import FindExpertService
 
 
 class DutyConfig(Strict):
@@ -35,7 +43,7 @@ class ConfirmDutyBudget(Strict):
     revision: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
-def budget_revision(row):
+def budget_revision(row: Mapping[str, Any]) -> str:
     return hashlib.sha256(
         f"{row['origin']}/{row['state_revision']}".encode()
     ).hexdigest()
@@ -54,7 +62,7 @@ def next_period(start, hours):
         ) from exc
 
 
-def view(row):
+def view(row: Mapping[str, Any] | None) -> dict[str, Any] | None:
     if not row:
         return None
     return {
@@ -243,7 +251,9 @@ async def withdraw(service, owner, origin, execution_id):
         return view(await repo.duty(origin))
 
 
-async def confirm_budget(service, owner, origin, body: ConfirmDutyBudget):
+async def confirm_budget(
+    service: FindExpertService, owner: str, origin: str, body: ConfirmDutyBudget
+) -> dict[str, Any] | None:
     repo = service.repo
     async with repo.transaction():
         task = await repo.get_task(origin, owner_actor_id=owner)
@@ -263,7 +273,9 @@ async def confirm_budget(service, owner, origin, body: ConfirmDutyBudget):
         return view(await repo.duty(origin))
 
 
-async def set_paused(service, owner, origin, paused):
+async def set_paused(
+    service: FindExpertService, owner: str, origin: str, paused: bool
+) -> dict[str, Any] | None:
     repo = service.repo
     async with repo.transaction():
         await repo.get_task(origin, owner_actor_id=owner)
@@ -288,7 +300,13 @@ async def check_released_output(library, subject, prior):
         raise StaleStateVersion("The released material version is unavailable")
 
 
-async def wake(service, owner, origin, period, library):
+async def wake(
+    service: FindExpertService,
+    owner: str,
+    origin: str,
+    period: datetime,
+    library: DutyOutputs,
+) -> dict[str, Any] | None:
     repo = service.repo
     async with repo.transaction():
         task = await repo.get_task(origin, owner_actor_id=owner)
@@ -311,6 +329,8 @@ async def wake(service, owner, origin, period, library):
         ref = MethodRef.model_validate(config["reference"])
         subject = await repo.subject_of_actor(owner)
     await check_released_output(library, subject, prior)
+    if service.formal_registry is None:
+        raise StaleStateVersion("The expert directory is unavailable")
     definitions = await service.formal_registry.planning_definitions(
         owner, [ref], experts_only=True
     )

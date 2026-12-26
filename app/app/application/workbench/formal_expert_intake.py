@@ -1,15 +1,19 @@
 """Scoped directory evidence, verified proposals and user selection on the match task."""
 
+from __future__ import annotations
+
 import json
+from typing import Any
 from uuid import uuid4
 
+from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench import collaboration_runtime
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
 from app.domain.workbench.formal_expert_match import frozen_scope, verify_options
 from app.domain.workbench.formal_method_generated import MethodRef
 from app.domain.workbench.match_requirements import digest
 from app.domain.workbench.method_search import PlanningQuery
-from app.domain.workbench.models import Budget
+from app.domain.workbench.models import Budget, HandoverRequest
 
 DIRECTORY = "task/formal_expert_directory"
 SELECTION = "task/formal_expert_selected"
@@ -137,7 +141,14 @@ async def verified_result(repo, task, artifact):
     }
 
 
-async def record_empty(repo, owner, session, request, *, revision_of):
+async def record_empty(
+    repo: WorkbenchStore,
+    owner: str,
+    session: dict[str, Any],
+    request: HandoverRequest,
+    *,
+    revision_of: str | None,
+) -> dict[str, str]:
     """Persist a host directory observation without a model turn or dispatch budget."""
     task_id = str(uuid4())
     # Reserve the work identity without spending a turn or inventing a role.

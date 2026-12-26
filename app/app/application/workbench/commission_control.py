@@ -1,14 +1,21 @@
 """Owner controls are serialized on the task. A stop request is not a stop receipt."""
 
+from __future__ import annotations
+
 from contextvars import ContextVar
 from decimal import Decimal
-from typing import Literal
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.application.ports.workbench import WorkbenchStore
 from app.domain.workbench.errors import IdempotencyConflict, StaleStateVersion
 from app.domain.workbench.match_requirements import digest
+
+if TYPE_CHECKING:
+    from app.application.workbench.default_agent import Assignment
+
 
 DECISION = "task/control_decided"
 driver_revision: ContextVar[tuple[str, int] | None] = ContextVar(
@@ -48,8 +55,13 @@ def dispatch_attempts(attempts):
 
 
 async def admit_turn(
-    repo, expected: tuple[str, str], thread: str, *, assignment, linked
-):
+    repo: WorkbenchStore,
+    expected: tuple[str, str],
+    thread: str,
+    *,
+    assignment: Assignment | None,
+    linked: dict[str, Any] | None,
+) -> bool:
     """Last durable decision before turn/start. Never retry an admitted attempt."""
     from app.application.workbench.ledger import Ledger
     from app.domain.workbench.formal_execution import is_formal_model
@@ -162,7 +174,9 @@ def bind_request(task, history, body: ControlRequest):
     return request, None
 
 
-async def close_unsent_call(repo, owner, call):
+async def close_unsent_call(
+    repo: WorkbenchStore, owner: str, call: dict[str, Any]
+) -> None:
     """Task and call are locked and no adapter has an outstanding claim."""
     from app.application.workbench.approved_dispatch import record_dispatch
     from app.application.workbench.script_budget import settle
@@ -184,7 +198,7 @@ async def close_unsent_call(repo, owner, call):
     )
 
 
-async def close_unsent(repo, task):
+async def close_unsent(repo: WorkbenchStore, task: dict[str, Any]) -> int:
     """Task is locked. Only close work for which the adapter has no send claim."""
     owner, task_id = str(task["owner_actor_id"]), str(task["id"])
     count = await repo.cancel_task_commands(str(task["session_id"]), task_id)

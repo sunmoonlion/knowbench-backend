@@ -1,22 +1,31 @@
 """Read-only consumer preview of the fixed invocation graph and its input provenance."""
 
+from __future__ import annotations
+
 from decimal import Decimal
+from typing import TYPE_CHECKING, Any
 
 from app.application.workbench.method_access import check_requirement
 from app.application.workbench.preparation_accounts import exact_policy, slot_of
 from app.domain.workbench.capabilities import CapabilityError, require_open_protocol
+from app.domain.workbench.commission_budget import CommissionBudget
+from app.domain.workbench.formal_method_admission_generated import FormalMethodSource
 from app.domain.workbench.formal_method_compiler_generated import FrozenMethod
 from app.domain.workbench.formal_method_generated import (
     CallerValue,
+    FormalMethodDefinition,
     LiteralValue,
     MethodRef,
     Orchestration,
     ReviewPhaseStep,
     StepValue,
+    ToolProcedure,
+    ValueSlot,
 )
 from app.domain.workbench.formal_method_plan_generated import (
     BatchItem,
     BatchRows,
+    ExpandedPlan,
     InvalidObjectList,
     SlotSourcePolicyError,
     UnmatchedCandidate,
@@ -29,6 +38,9 @@ from app.domain.workbench.formal_method_plan_generated import (
 from app.domain.workbench.method_authorization import (
     METHOD_SCOPE_HOURS,
 )
+
+if TYPE_CHECKING:
+    from app.application.workbench.find_expert import FindExpertService
 
 
 async def fixed_graph(
@@ -157,25 +169,27 @@ def mcp_quote(leaf, root, accounts, assets, operations, values, pending):
 
 
 async def execution_preview(
-    task,
-    revision,
-    selected,
-    review_digest,
-    definition,
-    slots,
-    bindings,
-    graph,
-    graph_issue,
-    invalid_materials,
-    invalid_accounts,
-    assets,
-    service,
-    owner,
-    subject,
+    task: dict[str, Any],
+    revision: int,
+    selected: dict[str, Any],
+    review_digest: str,
+    definition: FormalMethodDefinition,
+    slots: dict[str, ValueSlot],
+    bindings: dict[str, Any],
+    graph: ExpandedPlan | None,
+    graph_issue: str | None,
+    invalid_materials: list[str],
+    invalid_accounts: list[str],
+    assets: list[dict[str, Any]],
+    service: FindExpertService,
+    owner: str,
+    subject: str | None,
     *,
-    scope,
+    scope: CommissionBudget,
     temporary: bool = False,
-):
+) -> tuple[
+    dict[str, Any], dict[tuple[str, ...], FormalMethodSource], dict[str, dict[str, Any]]
+]:
     from app.application.workbench.ordinary_material import (
         material_inputs,
         read_source_and_quote,
@@ -183,6 +197,8 @@ async def execution_preview(
 
     values, pins, issues = material_inputs(graph, bindings)
     bindings = {**bindings, "values": values}
+    if service.formal_registry is None:
+        raise CapabilityError("The expert directory is unavailable")
     methods = service.formal_registry.methods
     operations = methods.operations
     local_sources = {}
@@ -214,7 +230,9 @@ async def execution_preview(
     priced = graph is not None
     steps, experts = [], []
     assets_by_id = {a["id"]: a for a in assets}
-    contexts = {(): (bindings["values"], {})}
+    contexts: dict[tuple[str, ...], tuple[dict[str, Any], dict[str, Any]]] = {
+        (): (bindings["values"], {})
+    }
     review_edge = (
         review_group(definition.procedure)
         if isinstance(definition.procedure, Orchestration)
@@ -249,6 +267,8 @@ async def execution_preview(
             contexts[node.path] = values, pending
             continue
         proc = node.definition.procedure
+        if not isinstance(proc, ToolProcedure):
+            raise CapabilityError("Expected a registered tool method")
         role = (
             node.step.role if isinstance(node.step, ReviewPhaseStep) else node.step.id
         )
@@ -409,10 +429,11 @@ async def execution_preview(
         else None
     )
     work_budget = scope.offer(limit, needed)
-    if work_budget["blocked"]:
+    available = work_budget["available"]
+    if work_budget["blocked"] or (limit is not None and available is None):
         issue("budget_unverified")
     elif work_budget["exceeds"] or (
-        not priced and limit is not None and total > Decimal(work_budget["available"])
+        not priced and isinstance(available, str) and total > Decimal(available)
     ):
         issue("budget_exceeded")
     return (
