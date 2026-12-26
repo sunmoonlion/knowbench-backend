@@ -1,14 +1,21 @@
 """Review a reported version or its cloud environment under a time-limited, action-specific grant."""
 
+from __future__ import annotations
+
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Any
+from uuid import UUID
 
-from app.application.dto.runtime_issue import InterventionPreview
+from app.application.dto.runtime_issue import InterventionCommand, InterventionPreview
 from app.application.errors.exceptions import ConcurrencyConflictError, ForbiddenError
+from app.application.ports.program_observations import AssignedIssue, ProgramObservation
+from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench.program_controls import program_impact, review_version
 from app.application.workbench.program_environment_requests import selected_image
 from app.domain.workbench.capabilities import digest
-from app.domain.workbench.environment_checks import verified_image
+from app.domain.workbench.environment_checks import EnvironmentAccess, verified_image
 from app.domain.workbench.program_controls import (
     EnvironmentGrant,
     InterventionGrant,
@@ -16,17 +23,26 @@ from app.domain.workbench.program_controls import (
 )
 from app.domain.workbench.program_execution import program_environment
 from app.domain.workbench.registry_sources import ProgramContract
-from app.domain.workbench.script_contract_generated import program_baseline
+from app.domain.workbench.script_contract_generated import (
+    ProgramImage,
+    ScriptEnvironment,
+    program_baseline,
+)
 
 
 @dataclass(frozen=True)
 class Review:
     preview: InterventionPreview
     grant: InterventionGrant | EnvironmentGrant
-    verified_contract: dict | None
+    verified_contract: dict[str, Any] | None
 
 
-def permits(grant, actor, issue, reported):
+def permits(
+    grant: InterventionGrant | EnvironmentGrant,
+    actor: UUID,
+    issue: AssignedIssue,
+    reported: ProgramObservation,
+) -> bool:
     return (
         actor == grant.actor_id
         and actor != issue.owner_id
@@ -45,7 +61,16 @@ def permits(grant, actor, issue, reported):
     )
 
 
-async def review(repo, grants, actor, issue, reported, *, environment, lock=False):
+async def review(
+    repo: WorkbenchStore,
+    grants: Sequence[InterventionGrant | EnvironmentGrant],
+    actor: UUID,
+    issue: AssignedIssue,
+    reported: ProgramObservation,
+    *,
+    environment: bool,
+    lock: bool = False,
+) -> Review | None:
     matches = [
         g
         for g in grants
@@ -67,12 +92,14 @@ async def review(repo, grants, actor, issue, reported, *, environment, lock=Fals
         impact = program_impact(facts)
         action = "reopen_environment" if revision % 2 else "suspend_environment"
         evidence = digest([fingerprint, revision, facts])
-        row = await repo.program_control(reported.owner, reported.target)
+        row = await repo.program_control(str(reported.owner), reported.target)
     else:
         if lock:
-            await repo.lock_direct_source(reported.owner, reported.target.source_id)
+            await repo.lock_direct_source(
+                str(reported.owner), reported.target.source_id
+            )
         view, row = await review_version(
-            repo, reported.owner, reported.target, lock=lock
+            repo, str(reported.owner), reported.target, lock=lock
         )
         if row.withdrawn_at is not None:
             return None
@@ -115,7 +142,12 @@ async def review(repo, grants, actor, issue, reported, *, environment, lock=Fals
     )
 
 
-def confirm(current: Review | None, issue, reported, cmd) -> Review:
+def confirm(
+    current: Review | None,
+    issue: AssignedIssue,
+    reported: ProgramObservation,
+    cmd: InterventionCommand,
+) -> Review:
     if current is None:
         raise ForbiddenError(code="program_authority_required")
     data = current.preview
@@ -132,7 +164,11 @@ def confirm(current: Review | None, issue, reported, cmd) -> Review:
     return current
 
 
-async def _check_bindings(repo, reported, preview):
+async def _check_bindings(
+    repo: WorkbenchStore, reported: ProgramObservation, preview: InterventionPreview
+) -> ProgramImage | ScriptEnvironment:
+    if not preview.fingerprint:
+        raise ConcurrencyConflictError(code="program_recheck_required")
     bindings = await repo.environment_bindings(preview.fingerprint)
     count = 0
     for binding in bindings:
@@ -140,13 +176,15 @@ async def _check_bindings(repo, reported, preview):
             raise ConcurrencyConflictError(code="program_recheck_required")
         contract = ProgramContract.model_validate(binding.program_contract)
         program_environment(contract.environment, reported.image)
+        evidence = binding.evidence
         if reported.image and (
-            verified_image(binding) != reported.image
-            or binding.original_digest != binding.target_digest
-            or binding.environment != contract.environment.model_dump(mode="json")
-            or binding.state != "ready"
-            or binding.revision != binding.verified_revision
-            or binding.fingerprint != preview.fingerprint
+            not evidence
+            or verified_image(evidence) != reported.image
+            or evidence.original_digest != binding.target_digest
+            or evidence.environment != contract.environment.model_dump(mode="json")
+            or evidence.state != "ready"
+            or evidence.revision != evidence.verified_revision
+            or evidence.fingerprint != preview.fingerprint
         ):
             raise ConcurrencyConflictError(code="program_recheck_required")
         count += 1
@@ -155,7 +193,12 @@ async def _check_bindings(repo, reported, preview):
     return reported.image or program_baseline()
 
 
-async def verified_environment(repo, grants, reported, current):
+async def verified_environment(
+    repo: WorkbenchStore,
+    grants: Sequence[EnvironmentAccess],
+    reported: ProgramObservation,
+    current: Review,
+) -> ProgramImage | ScriptEnvironment | None:
     """A lift never runs a probe or the original program as the maintainer."""
     if current.preview.action not in ("reopen", "reopen_environment"):
         return None

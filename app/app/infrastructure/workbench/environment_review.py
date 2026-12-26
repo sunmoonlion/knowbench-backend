@@ -4,6 +4,7 @@ import json
 
 from sqlalchemy import text
 
+from app.application.ports.environments import ReviewRequest
 from app.domain.security.staff_policy import VERSION
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.environment_review import BASELINE, CLOUD_SCOPE
@@ -96,7 +97,8 @@ class EnvironmentReviews:
             ),
             params,
         )
-        return rows.mappings().all()
+        row = rows.mappings().all()
+        return [ReviewRequest.model_validate(item) for item in row]
 
     async def current_rows(self, who, ids):
         rows = await self.db.execute(
@@ -106,17 +108,19 @@ class EnvironmentReviews:
             ),
             dict(who=who, ids=ids),
         )
-        return rows.mappings().all()
+        row = rows.mappings().all()
+        return [ReviewRequest.model_validate(item) for item in row]
 
     async def get(self, who, request, *, lock=False):
         sql = _SELECT + " AND r.id=:rid"
         if lock:
             sql += " FOR UPDATE OF r FOR SHARE OF s,u"
-        return (
+        row = (
             (await self.db.execute(text(sql), dict(who=who, rid=request)))
             .mappings()
             .one_or_none()
         )
+        return ReviewRequest.model_validate(row) if row else None
 
     async def receipt(self, who, operation, *, lock=False):
         if lock:
@@ -124,7 +128,7 @@ class EnvironmentReviews:
                 text("SELECT pg_advisory_xact_lock(hashtextextended(:key,136))"),
                 dict(key=f"environment-review:{who}:{operation}"),
             )
-        return (
+        row = (
             (
                 await self.db.execute(
                     text("""
@@ -138,6 +142,7 @@ class EnvironmentReviews:
             .mappings()
             .one_or_none()
         )
+        return dict(row) if row else None
 
     async def prepare(self, requirements):
         params = dict(
@@ -209,7 +214,7 @@ class EnvironmentReviews:
             check=check,
             recipient=recipient,
         )
-        return (
+        row = (
             (
                 await self.db.execute(
                     text("""
@@ -234,3 +239,4 @@ class EnvironmentReviews:
             .mappings()
             .one_or_none()
         )
+        return dict(row) if row else None

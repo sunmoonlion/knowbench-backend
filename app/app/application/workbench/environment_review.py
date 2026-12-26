@@ -1,5 +1,9 @@
 """Review one requested cloud environment. A decision cannot publish or run code."""
 
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from datetime import datetime
 from uuid import UUID
 
 from app.application.dto import environment_review as dto
@@ -8,6 +12,14 @@ from app.application.errors.exceptions import (
     ForbiddenError,
     NotFoundError,
 )
+from app.application.ports.environments import (
+    CurrentStaff,
+    Independent,
+    ReviewRequest,
+    ReviewSessions,
+    ReviewStore,
+)
+from app.domain.security import Principal
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.environment_checks import verified_image
 from app.domain.workbench.environment_review import (
@@ -20,9 +32,9 @@ from app.domain.workbench.environment_review import (
 from app.domain.workbench.registry_sources import ProgramEnvironment
 
 
-def result(row):
+def result(row: ReviewRequest) -> dto.PassedCheck | None:
     image = verified_image(row)
-    if not image:
+    if not image or row.check_id is None or row.completed_at is None:
         return None
     return dto.PassedCheck(
         check_id=row.check_id, image=image, completed_at=row.completed_at
@@ -30,7 +42,9 @@ def result(row):
 
 
 class EnvironmentDesk:
-    def __init__(self, repo, staff, independent):
+    def __init__(
+        self, repo: ReviewStore, staff: Principal, independent: Independent
+    ) -> None:
         self.repo = repo
         self.staff = staff
         self.independent = independent
@@ -40,15 +54,22 @@ class EnvironmentDesk:
         self.who = who
         self.role = staff.roles[0]
 
-    def allowed(self, row):
+    def allowed(self, row: ReviewRequest) -> list[str]:
         available = actions(row.state, row.reviewer, self.who, self.role)
         if "verify" in available and not result(row):
             available.remove("verify")
         return available
 
     async def page(
-        self, *, queue, search="", cursor=None, since=None, until=None, limit=12
-    ):
+        self,
+        *,
+        queue: dto.Queue,
+        search: str = "",
+        cursor: dto.Cursor | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
+        limit: int = 12,
+    ) -> dto.Page:
         if since and until and since >= until:
             raise AppException("invalid_period")
         if self.role == MANAGER and queue == "closed":
@@ -108,7 +129,9 @@ class EnvironmentDesk:
             baseline=ProgramEnvironment.model_validate(BASELINE.model_dump()),
         )
 
-    async def candidates(self, request: UUID, sessions):
+    async def candidates(
+        self, request: UUID, sessions: ReviewSessions
+    ) -> list[dto.Candidate]:
         row = await self.repo.get(self.who, request)
         if not row or "transfer" not in self.allowed(row):
             raise NotFoundError()
@@ -119,23 +142,30 @@ class EnvironmentDesk:
             raise AppException("request_changed", 409)
         return [dto.Candidate.model_validate(item) for item in people]
 
-    async def receipt(self, operation: UUID, *, proof=None):
+    async def receipt(
+        self, operation: UUID, *, proof: str | None = None
+    ) -> dto.Receipt | None:
         saved = await self.repo.receipt(self.who, operation, lock=proof is not None)
         if not saved:
             if proof is None:
                 raise NotFoundError()
             return None
-        if saved.role != self.role:
+        if saved["role"] != self.role:
             raise NotFoundError()
-        if proof is not None and proof != saved.request_digest:
+        if proof is not None and proof != saved["request_digest"]:
             raise AppException("operation_mismatch", 409)
         return dto.Receipt.model_validate(
             {k: saved[k] for k in dto.Receipt.model_fields}
         )
 
     async def decide(
-        self, request: UUID, body: dto.Review | dto.Transfer, *, peer, current
-    ):
+        self,
+        request: UUID,
+        body: dto.Review | dto.Transfer,
+        *,
+        peer: Callable[[UUID], Awaitable[Principal]],
+        current: CurrentStaff,
+    ) -> dto.Receipt:
         proof = digest([self.role, str(request), body.model_dump(mode="json")])
         async with self.repo.transaction():
             saved = await self.receipt(body.operation_id, proof=proof)

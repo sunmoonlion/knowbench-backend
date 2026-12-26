@@ -143,8 +143,13 @@ class SkillExecutor:
     async def status(self, owner: str, run: str):
         return await self._read(owner, run, "")
 
-    async def container_meter(self, owner: str, run: str):
-        return await self._read(owner, run, "/container-meter")
+    async def container_meter(
+        self, owner: str, run: str
+    ) -> ScriptContainerMeter | ScriptNotStarted:
+        meter = await self._read(owner, run, "/container-meter")
+        if not isinstance(meter, (ScriptContainerMeter, ScriptNotStarted)):
+            raise CapabilityError("Container receipt unavailable")
+        return meter
 
     async def stop_metered(self, owner: str, run: str):
         try:

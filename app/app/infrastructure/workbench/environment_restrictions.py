@@ -5,6 +5,7 @@ import json
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.application.ports.programs import EnvironmentBinding, EnvironmentEvidence
 from app.domain.workbench.errors import StaleStateVersion
 from app.domain.workbench.script_contract_generated import program_baseline
 from app.infrastructure.workbench.program_controls import affected_records
@@ -92,7 +93,17 @@ class EnvironmentRestrictions:
             ),
             _scope(fingerprint),
         )
-        return rows.mappings()
+        result = []
+        for row in rows.mappings():
+            record = dict(row)
+            target_digest = record.pop("target_digest")
+            contract = record.pop("program_contract")
+            verified, held = record.pop("verified"), record.pop("held")
+            evidence = EnvironmentEvidence(**record) if record["request_id"] else None
+            result.append(
+                EnvironmentBinding(target_digest, contract, verified, held, evidence)
+            )
+        return result
 
     async def restrict_environment(self, restriction, command, proof, preview):
         values = dict(

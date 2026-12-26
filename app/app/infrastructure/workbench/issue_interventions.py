@@ -11,6 +11,7 @@ from app.application.errors.exceptions import (
     ForbiddenError,
     NotFoundError,
 )
+from app.application.ports.program_observations import AssignedIssue
 from app.application.workbench import program_interventions as policy
 from app.domain.security.staff_policy import VERSION
 from app.domain.workbench.capabilities import digest
@@ -113,16 +114,17 @@ async def _review(db, repo, staff, issue, cmd, *, lock):
         raise NotFoundError()
     settings = get_settings()
     try:
+        assigned = AssignedIssue.model_validate(issue)
         current = await policy.review(
             repo,
             settings.workbench_program_interventions,
             _assigned(issue, staff),
-            issue,
+            assigned,
             reported,
             environment=cmd.action in ("suspend_environment", "reopen_environment"),
             lock=lock,
         )
-        current = policy.confirm(current, issue, reported, cmd)
+        current = policy.confirm(current, assigned, reported, cmd)
         image = await policy.verified_environment(
             repo, settings.workbench_program_access, reported, current
         )
@@ -210,7 +212,10 @@ async def decide(db, staff, key, cmd: InterventionCommand, *, recheck):
         if (
             current.grant not in get_settings().workbench_program_interventions
             or not policy.permits(
-                current.grant, _assigned(issue, staff), issue, reported
+                current.grant,
+                _assigned(issue, staff),
+                AssignedIssue.model_validate(issue),
+                reported,
             )
         ):
             raise ForbiddenError(code="program_authority_required")

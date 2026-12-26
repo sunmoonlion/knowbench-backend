@@ -376,3 +376,21 @@ async def test_definite_failure_requires_new_decision_and_no_result_leaks(
             0
         ].result is None
         assert not (await read(db, staff, "page", queue="verification")).items
+
+
+@pytest.mark.parametrize("phase", ["prepare", "start"])
+async def test_check_defect_preserves_original_operation_for_lookup(
+    empty_db, monkeypatch, phase
+):
+    _, ops, request, grant, cmd, executor = await arrange(empty_db, monkeypatch)
+    getattr(executor, phase).side_effect = RuntimeError("adapter defect")
+    with pytest.raises(RuntimeError, match="adapter defect"):
+        await run(empty_db, ops, grant, executor, request, cmd)
+    async with empty_db() as session:
+        saved = await BuildDesk(
+            EnvironmentChecks(session), ops, [grant], executor
+        ).receipt(cmd.operation_id)
+    assert saved.state == "checking" and saved.preparation_id == request.preparation_id
+    assert str(saved.check_id) == executor.prepare.await_args.args[1]
+    executor.prepare.assert_awaited_once()
+    assert executor.start.await_count == int(phase == "start")

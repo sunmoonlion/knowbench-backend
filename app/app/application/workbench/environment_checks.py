@@ -1,7 +1,11 @@
 """Only the creator can reserve and send. Recovery reads the original result."""
 
+from __future__ import annotations
+
 import logging
 import secrets
+from collections.abc import Sequence
+from uuid import UUID
 
 from app.application.dto import environment_review as dto
 from app.application.errors.exceptions import (
@@ -9,9 +13,26 @@ from app.application.errors.exceptions import (
     ForbiddenError,
     NotFoundError,
 )
-from app.domain.workbench.capabilities import ScriptNotProvisioned, digest
-from app.domain.workbench.environment_checks import OPERATIONS, failure, probe
+from app.application.ports.environments import (
+    BuildCheck,
+    BuildStore,
+    CheckExecutor,
+    CurrentStaff,
+)
+from app.domain.security import Principal
+from app.domain.workbench.capabilities import (
+    CapabilityError,
+    ScriptNotProvisioned,
+    digest,
+)
+from app.domain.workbench.environment_checks import (
+    OPERATIONS,
+    BuildGrant,
+    failure,
+    probe,
+)
 from app.domain.workbench.environment_review import staff_id
+from app.domain.workbench.registry_sources import ProgramEnvironment
 from app.domain.workbench.script_contract_generated import (
     ProgramImage,
     ScriptContainerMeter,
@@ -22,16 +43,18 @@ from app.domain.workbench.script_contract_generated import (
 logger = logging.getLogger(__name__)
 
 
-def executor_key(executor):
+def executor_key(executor: CheckExecutor) -> str:
     return digest(executor.url.rstrip("/"))
 
 
-def fields(model, row):
-    return model.model_validate({k: row[k] for k in model.model_fields})
-
-
 class BuildDesk:
-    def __init__(self, repo, staff, grants, executor):
+    def __init__(
+        self,
+        repo: BuildStore,
+        staff: Principal,
+        grants: Sequence[BuildGrant],
+        executor: CheckExecutor | None,
+    ) -> None:
         who = staff_id(staff, OPERATIONS)
         if not who:
             raise ForbiddenError()
@@ -41,7 +64,7 @@ class BuildDesk:
         self.executor = executor
         self.grants = {g.key(): g for g in grants if g.active(who)}
 
-    async def page(self):
+    async def page(self) -> list[dto.Build]:
         if not self.grants:
             return []
         jobs = await self.repo.jobs(
@@ -50,24 +73,26 @@ class BuildDesk:
         return [
             dto.Build(
                 preparation_id=job.id,
-                environment=job.requirements,
+                environment=ProgramEnvironment.model_validate(job.requirements),
                 grant_digest=key,
                 image=grant.image,
                 expires_at=grant.expires_at,
-                latest=fields(dto.CheckStatus, job) if job.check_id else None,
+                latest=dto.CheckStatus.model_validate(job, from_attributes=True)
+                if job.check_id
+                else None,
             )
             for job in jobs
             for key, grant in self.grants.items()
             if grant.active(self.who) and grant.matches(job)
         ]
 
-    async def receipt(self, operation):
+    async def receipt(self, operation: UUID) -> dto.CheckReceipt:
         row = await self.repo.receipt(self.who, operation)
         if not row:
             raise NotFoundError()
-        return fields(dto.CheckReceipt, row)
+        return dto.CheckReceipt.model_validate(row, from_attributes=True)
 
-    async def authorize(self, current, grant):
+    async def authorize(self, current: CurrentStaff, grant: BuildGrant) -> None:
         if (
             await current() != self.staff
             or staff_id(self.staff, OPERATIONS) != self.who
@@ -75,7 +100,9 @@ class BuildDesk:
         ):
             raise ForbiddenError(code="assignment_changed")
 
-    async def check(self, preparation, body, current):
+    async def check(
+        self, preparation: UUID, body: dto.Check, current: CurrentStaff
+    ) -> dto.CheckReceipt:
         async with self.repo.transaction():
             prior = await self.repo.receipt(self.who, body.operation_id, lock=True)
             if prior:
@@ -87,7 +114,7 @@ class BuildDesk:
                     raise AppException("operation_mismatch", 409)
                 if await current() != self.staff:
                     raise ForbiddenError(code="assignment_changed")
-                return fields(dto.CheckReceipt, prior)
+                return dto.CheckReceipt.model_validate(prior, from_attributes=True)
             grant = self.grants.get(body.grant_digest)
             if not grant:
                 raise ForbiddenError()
@@ -116,7 +143,7 @@ class BuildDesk:
             response = await self.executor.prepare(str(job.id), str(check.id), package)
         except ScriptNotProvisioned as exc:
             await self.repo.finish(check, not_created=exc.stage)
-        except Exception:
+        except (OSError, CapabilityError, ValueError):
             # A transport failure does not prove there was no allocation.
             await self.repo.defer(check.id, 5)
         else:
@@ -126,14 +153,16 @@ class BuildDesk:
                     await self.executor.start(str(job.id), str(check.id), package)
             except ForbiddenError:
                 raise
-            except Exception:
+            except (OSError, CapabilityError, ValueError):
                 logger.warning("Environment input unconfirmed check=%s", check.id)
             finally:
                 await self.repo.defer(check.id, 1)
         return await self.receipt(body.operation_id)
 
 
-async def reconcile(repo, executor, check):
+async def reconcile(
+    repo: BuildStore, executor: CheckExecutor | None, check: BuildCheck
+) -> None:
     """An absent Job before a terminal receipt does not prove failure."""
     if not executor or check.executor_digest != executor_key(executor):
         return
@@ -167,9 +196,10 @@ async def reconcile(repo, executor, check):
                 evidence["environment"] = status.result.environment.model_dump(
                     mode="json"
                 )
-        check = await repo.measured(check.id, evidence, reason)
-        if not check:
+        measured = await repo.measured(check.id, evidence, reason)
+        if measured is None:
             return
+        check = measured
     if check.state == "cleaning":
         # The evidence is durable before the first attempt to release the slot.
         if (await executor.status(*key))["state"] != "absent":

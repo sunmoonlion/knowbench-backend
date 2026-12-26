@@ -40,6 +40,15 @@ class EnvironmentEvidence:
     environment: dict[str, Any]
 
 
+@dataclass(frozen=True)
+class EnvironmentBinding:
+    target_digest: str
+    program_contract: dict[str, Any]
+    verified: bool
+    held: bool
+    evidence: EnvironmentEvidence | None
+
+
 class RegisteredDraft(Protocol):
     """A saved draft needs just the immutable source and version keys."""
 
@@ -47,6 +56,16 @@ class RegisteredDraft(Protocol):
 
 
 class ProgramStore(Protocol):
+    async def environment_revision(
+        self, fingerprint: str, *, lock: bool = False, exclusive: bool = False
+    ) -> int: ...
+    async def environment_impact(
+        self, fingerprint: str, *, lock: bool
+    ) -> dict[str, tuple[int, str | None]]: ...
+    async def environment_bindings(
+        self, fingerprint: str
+    ) -> list[EnvironmentBinding]: ...
+
     async def accepted_environment(
         self,
         owner: str | UUID,

@@ -1,12 +1,16 @@
 """Program evidence is scoped to the single original attempt approved for sharing."""
 
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID
 
 from sqlalchemy import text
 
 from app.application.dto.runtime_issue import ProgramCheck, ReportedProgram
+from app.application.ports.program_observations import (
+    AssignedIssue,
+    MethodUse,
+    ProgramObservation,
+)
 from app.application.workbench import program_interventions
 from app.application.workbench.formal_methods import FormalMethods
 from app.application.workbench.program_environment_requests import selected_image
@@ -14,7 +18,6 @@ from app.application.workbench.script_usage import script_reading
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import WorkbenchError
 from app.domain.workbench.formal_execution import host_snapshot
-from app.domain.workbench.formal_method_admission_generated import FormalMethodSource
 from app.domain.workbench.formal_method_generated import MethodRef
 from app.domain.workbench.operation_evidence import operation_evidence
 from app.domain.workbench.ordinary_expert import ConsumerPlan
@@ -29,25 +32,6 @@ from app.domain.workbench.script_contract_generated import (
 from app.infrastructure.workbench.owner_visibility import program_trial_scope
 from app.infrastructure.workbench.repository import WorkbenchRepository
 from core.config import get_settings
-
-
-@dataclass(frozen=True)
-class MethodUse:
-    root: MethodRef
-    leaf: MethodRef
-    temporary: bool
-
-
-@dataclass(frozen=True)
-class ProgramObservation:
-    actor: UUID
-    owner: UUID
-    target: ProgramTarget
-    image: ProgramImage | None
-    scope: dict[str, str]
-    receipt: ReportedProgram
-    source: RegisteredSource | FormalMethodSource
-    method: MethodUse | None
 
 
 def _outcome(status, result, fingerprint):
@@ -292,12 +276,13 @@ async def check_reported_program(db, issue, actor=None):
     try:
         access = await _eligibility(repo, observed)
         if actor:
+            assigned = AssignedIssue.model_validate(issue)
             for environment in (False, True):
                 plan = await program_interventions.review(
                     repo,
                     get_settings().workbench_program_interventions,
                     actor,
-                    issue,
+                    assigned,
                     observed,
                     environment=environment,
                 )

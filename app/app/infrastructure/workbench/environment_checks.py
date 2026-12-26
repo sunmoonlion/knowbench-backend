@@ -4,6 +4,7 @@ import json
 
 from sqlalchemy import text
 
+from app.application.ports.environments import BuildCheck, BuildJob
 from app.domain.security.staff_policy import VERSION
 from app.domain.workbench.environment_review import BASELINE, CLOUD_SCOPE
 
@@ -32,7 +33,7 @@ class EnvironmentChecks:
         return self.db.begin()
 
     async def jobs(self, digests):
-        return (
+        row = (
             (
                 await self.db.execute(
                     text(_JOBS),
@@ -44,6 +45,7 @@ class EnvironmentChecks:
             .mappings()
             .all()
         )
+        return [BuildJob.model_validate(item) for item in row]
 
     async def lock_job(self, job, requirements_digest):
         # Acquire in a separate statement so the latest check is read *after*
@@ -66,7 +68,7 @@ class EnvironmentChecks:
                 text("SELECT pg_advisory_xact_lock(hashtextextended(:key,138))"),
                 dict(key=f"environment-check:{actor}:{operation}"),
             )
-        return (
+        row = (
             (
                 await self.db.execute(
                     text("""
@@ -79,9 +81,10 @@ class EnvironmentChecks:
             .mappings()
             .one_or_none()
         )
+        return BuildCheck.model_validate(row) if row else None
 
     async def reserve(self, actor, body, job, image, executor, challenge):
-        return (
+        row = (
             (
                 await self.db.execute(
                     text("""
@@ -107,10 +110,11 @@ class EnvironmentChecks:
             .mappings()
             .one()
         )
+        return BuildCheck.model_validate(row)
 
     async def due(self, executor):
         async with self.transaction():
-            return (
+            row = (
                 (
                     await self.db.execute(
                         text("""
@@ -129,6 +133,7 @@ class EnvironmentChecks:
                 .mappings()
                 .one_or_none()
             )
+            return BuildCheck.model_validate(row) if row else None
 
     async def defer(self, run, seconds):
         async with self.transaction():
@@ -143,7 +148,7 @@ class EnvironmentChecks:
 
     async def measured(self, run, evidence, reason):
         async with self.transaction():
-            return (
+            row = (
                 (
                     await self.db.execute(
                         text("""
@@ -158,6 +163,7 @@ class EnvironmentChecks:
                 .mappings()
                 .one_or_none()
             )
+            return BuildCheck.model_validate(row) if row else None
 
     async def finish(self, check, *, not_created=None):
         async with self.transaction():
