@@ -3,7 +3,7 @@
 import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from connection_change_fixture import confirm
@@ -194,6 +194,39 @@ async def test_two_operators_transfer_and_lost_receipts(empty_db, monkeypatch):
         )
 
 
+async def reviewed_request(db, user, reviewer, ops, spec, directory):
+    initial = await run(db, intake.submit, user, request())
+    for revision, kw in enumerate(
+        [
+            dict(action="claim"),
+            dict(action="accept", internal_note="ok", public_reason="reviewed"),
+            dict(
+                action="link",
+                service_id=spec.service_id,
+                internal_note="verified",
+                service_revision=spec.revision,
+                service_basis=spec.fingerprint,
+            ),
+        ],
+        start=1,
+    ):
+        staff = reviewer if revision < 3 else ops
+        cmd = dto.Review.model_validate(
+            dict(revision=revision, operation_id=uuid4(), **kw)
+        )
+        await run(
+            db,
+            intake.review,
+            staff,
+            initial.request_id,
+            cmd,
+            service_by_id=directory.get,
+            peer=AsyncMock(),
+            check_staff=AsyncMock(return_value=staff),
+        )
+    return initial.request_id
+
+
 async def test_shared_check_cannot_reactivate_a_stopped_service(empty_db, monkeypatch):
     db = empty_db
     user, a, _, ops, _ = await actors(db, monkeypatch)
@@ -202,36 +235,7 @@ async def test_shared_check_cannot_reactivate_a_stopped_service(empty_db, monkey
     directory = deployments.registry(settings)
 
     async def application():
-        initial = await run(db, intake.submit, user, request())
-        for revision, kw in enumerate(
-            [
-                dict(action="claim"),
-                dict(action="accept", internal_note="ok", public_reason="reviewed"),
-                dict(
-                    action="link",
-                    service_id=spec.service_id,
-                    internal_note="verified",
-                    service_revision=spec.revision,
-                    service_basis=spec.fingerprint,
-                ),
-            ],
-            start=1,
-        ):
-            staff = a if revision < 3 else ops
-            cmd = dto.Review.model_validate(
-                dict(revision=revision, operation_id=uuid4(), **kw)
-            )
-            await run(
-                db,
-                intake.review,
-                staff,
-                initial.request_id,
-                cmd,
-                service_by_id=directory.get,
-                peer=AsyncMock(),
-                check_staff=AsyncMock(return_value=staff),
-            )
-        return initial.request_id
+        return await reviewed_request(db, user, a, ops, spec, directory)
 
     one, two = await application(), await application()
 
@@ -379,3 +383,162 @@ async def test_directory_and_dispatch_stop_with_same_service(db):
         assert disconnected.status == "disconnected"
     remote.discover.assert_not_awaited()
     assert not remote.calls
+
+
+async def test_changed_service_cannot_borrow_public_inventory_or_check(db, monkeypatch):
+    from mcp_services_fixture import MAIL, directory, service
+
+    original = service(MAIL)
+    changed = original.model_copy(update={"purpose": "Revised scope"})
+    owner = str(uuid4())
+
+    async def snapshot(spec):
+        directory(monkeypatch, spec)
+        settings = SimpleNamespace(
+            workbench_mcp_services=(spec,),
+            workbench_capability_operations=(),
+            env="test",
+        )
+        async with db() as session:
+            [option] = await deployments.choices(session, settings)
+            available = await deployments.personal_services(session, owner)
+            return option, available
+
+    active, services = await snapshot(original)
+    assert active.status == "ready" and active.attempt and services
+    blocked, services = await snapshot(changed)
+    assert blocked.status == "unknown" and not services
+    assert blocked.fault == "registration_changed"
+    assert blocked.attempt is None and blocked.public_status is None
+    assert blocked.public_count is None and blocked.checked_at is None
+
+    pending, services = await snapshot(changed.model_copy(update={"revision": 2}))
+    assert pending.status == "pending" and pending.fault is None and not services
+    assert pending.attempt is None
+    restored, _ = await snapshot(original)
+    assert restored == active
+
+
+async def test_moving_a_manifest_to_browser_requires_new_review_and_connection(
+    empty_db, monkeypatch
+):
+    from mcp_services_fixture import directory
+    from test_capabilities_db import service
+    from test_link_dispatch_db import APP, SITE, WEB, Link, operation
+    from test_workbench_ledger_db import OWNER, seed
+
+    from app.domain.workbench.capabilities import ConnectionCreate, PairedTarget
+    from app.domain.workbench.mcp_services import lookup_digest, verify_registry
+    from app.domain.workbench.operation_needs import MissingOperation, choices
+    from app.domain.workbench.tool_operations import OperationCatalog
+    from app.infrastructure.workbench.repository import WorkbenchRepository
+
+    db = empty_db
+    user, reviewer, _, ops, _ = await actors(db, monkeypatch)
+    device = uuid4()
+    env, _, _ = await seed(db, device_id=str(device))
+    async with db.begin() as session:
+        await WorkbenchRepository(session).put_relay_identity(
+            OWNER,
+            relay_user="relay-owner",
+            agent_token_ciphertext="a",
+            sandbox_token_ciphertext="b",
+        )
+    link = Link("manifest_web")
+    assert APP.local and WEB.local
+
+    def register(revision, target):
+        operations = (WEB, APP, operation("inventory", target, listing=True))
+        spec = SITE.model_copy(
+            update=dict(
+                revision=revision,
+                locations=(WEB.location, APP.location),
+                lookup_digest=lookup_digest(operations),
+            )
+        )
+        verify_registry([spec], "test", [], operations)
+        directory(monkeypatch, spec)
+        return SimpleNamespace(
+            workbench_mcp_services=(spec,),
+            workbench_capability_operations=operations,
+            env="test",
+        )
+
+    async def review(settings):
+        [spec] = settings.workbench_mcp_services
+        request_id = await reviewed_request(
+            db, user, reviewer, ops, spec, deployments.registry(settings)
+        )
+        ack = await run(
+            db,
+            deployments.change,
+            ops,
+            request_id,
+            dto.Deployment(
+                operation_id=uuid4(),
+                service_id=spec.service_id,
+                revision=spec.revision,
+                basis=spec.fingerprint,
+                action="check",
+                request_revision=4,
+            ),
+            settings=settings,
+            check_staff=AsyncMock(return_value=ops),
+        )
+        await run(db, deployments.verify, settings, ack)
+        [item] = await run(db, deployments.choices, settings)
+        assert item.status == "ready" and item.public_count == 3
+
+    async def connect(settings):
+        [spec] = settings.workbench_mcp_services
+        async with db() as session:
+            svc = service(
+                WorkbenchRepository(session),
+                operations=settings.workbench_capability_operations,
+            )
+            svc.link_service = link
+            return await svc.create_connection(
+                OWNER,
+                ConnectionCreate(
+                    operation_id=uuid4(),
+                    name=f"Browser {spec.revision}",
+                    service_id=spec.service_id,
+                    service_revision=spec.revision,
+                    auth="none",
+                    account_label=link.account,
+                    target=PairedTarget(
+                        location="local_browser",
+                        environment_id=UUID(str(env)),
+                        device_id=device,
+                    ),
+                ),
+            )
+
+    async def candidates(settings, *assets):
+        available = await run(db, deployments.personal_services, OWNER)
+        return choices(
+            OperationCatalog(settings.workbench_capability_operations),
+            assets,
+            available,
+            MissingOperation(operation="inventory", reason="Check the stock file"),
+            None,
+            dict(tools=[]),
+        )
+
+    first = register(1, APP.local.target)
+    await review(first)
+    old = await connect(first)
+    assert await candidates(first, old) == ([], "operation")
+    changed = register(1, WEB.local.target)
+    [conflict] = await run(db, deployments.choices, changed)
+    assert conflict.fault == "registration_changed" and conflict.public_count is None
+    assert await candidates(changed, old) == ([], "account")
+    second = register(2, WEB.local.target)
+    assert await candidates(second, old) == ([], "account")
+    await review(second)
+    assert await candidates(second, old) == ([], "account")
+    fresh = await connect(second)
+    [option], reason = await candidates(second, old, fresh)
+    assert reason is None and str(option.connection_id) == str(fresh["id"])
+    assert option.operation == "inventory" and not option.selected
+    assert link.starts == 0 and link.probes == 2

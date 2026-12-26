@@ -59,12 +59,24 @@ async def _invalid(svc, owner, receipt):
     return "revoked"
 
 
+async def _has_directory(repo, owner, paired, *, lock=False):
+    """A necessary condition only. Link enforces the live path policy locally."""
+    environment = await repo.get_environment(
+        paired["environment_id"], owner_actor_id=owner, for_update=lock
+    )
+    return bool(environment.get("roots"))
+
+
 async def inspect(svc, owner, sid, action):
     async with svc.repo.transaction():
         call = await _visible(svc.repo, owner, sid, action)
         receipt = await svc.repo.original_receipt(owner, action)
         if not receipt:
-            offer, _ = await original_source(svc, owner, call)
+            offer, source = await original_source(svc, owner, call)
+            if isinstance(source, PairedSource) and not await _has_directory(
+                svc.repo, owner, call["detail"]["operation"]["paired"]
+            ):
+                return offer.model_copy(update={"status": "needs_directory"})
             return offer
         if status := await _invalid(svc, owner, receipt):
             # GET does not write. Cleanup is confirmed only by cleared_at.
@@ -110,7 +122,10 @@ async def decide(svc, owner, sid, action, decision):
         if isinstance(source, PairedSource):
             if not svc.link_service:
                 raise CapabilityError("Link unavailable")
-            await route(repo, owner, call["detail"]["operation"]["paired"])
+            paired = call["detail"]["operation"]["paired"]
+            await route(repo, owner, paired)
+            if not await _has_directory(repo, owner, paired, lock=True):
+                return offer.model_copy(update={"status": "needs_directory"})
         claimed = await repo.claim_original(owner, offer)
         claim = await repo.original_receipt(owner, action)
         if not claim or claim.basis != offer.basis:
@@ -125,7 +140,12 @@ async def decide(svc, owner, sid, action, decision):
                 raise CapabilityError("Download is no longer authorized")
             if isinstance(source, PairedSource):
                 try:
-                    await route(repo, owner, call["detail"]["operation"]["paired"])
+                    paired = call["detail"]["operation"]["paired"]
+                    await route(repo, owner, paired)
+                    if not await _has_directory(repo, owner, paired):
+                        raise CapabilityError(
+                            "No directory allowed on the paired device"
+                        )
                 except WorkbenchError as exc:
                     raise CapabilityError("Link unavailable") from exc
 

@@ -183,3 +183,39 @@ async def test_binding_and_handoff(db, monkeypatch, mode, expected):
                 )
             await inbox.cleanup(svc)
             assert (await inbox.inspect(svc, *args)).cleared_at
+
+
+async def test_empty_roots_are_reported_before_claim_even_after_a_valid_preview(
+    db, monkeypatch
+):
+    async with paired_call(db, monkeypatch, "manifest_web") as (svc, link, _, call):
+        args = (OWNER, call["session_id"], call["id"])
+        await svc.decide(OWNER, call["id"], approval(call))
+        offer = await inbox.inspect(svc, *args)
+        assert offer.status == "available"
+
+        async def roots(value):
+            async with db.begin() as s:
+                await s.execute(
+                    text(
+                        "UPDATE workbench_environments SET roots=cast(:roots as jsonb) "
+                        "WHERE device_id=:device"
+                    ),
+                    dict(roots=json.dumps(value), device=link.request.device_id),
+                )
+
+        await roots([])
+        choice = OriginalDecision(action="download", basis=offer.basis)
+        for result in (
+            await inbox.inspect(svc, *args),
+            await inbox.decide(svc, *args, choice),
+        ):
+            assert result.status == "needs_directory" and result.approved_at is None
+            assert result.basis == offer.basis
+        async with db() as session:
+            assert not await session.scalar(
+                text("SELECT count(*) FROM workbench_program_inbox WHERE call_id=:cid"),
+                dict(cid=call["id"]),
+            )
+        await roots(["/home/u/research"])
+        assert (await inbox.inspect(svc, *args)) == offer

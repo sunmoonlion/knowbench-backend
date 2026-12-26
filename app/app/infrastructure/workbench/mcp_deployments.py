@@ -26,10 +26,18 @@ def registry(settings):
     }
 
 
+def _matches(spec, record):
+    return (
+        record is not None
+        and record.revision == spec.revision
+        and record.config_digest == spec.fingerprint
+    )
+
+
 def state(spec, record):
     if not record or record.revision < spec.revision:
         return "pending"
-    if record.revision != spec.revision or record.config_digest != spec.fingerprint:
+    if not _matches(spec, record):
         return "unknown"
     return record.status
 
@@ -81,7 +89,10 @@ async def choices(db, settings):
     ):
         row = indexed.get(spec.service_id)
         status = state(spec, row)
-        current = row if row and row.revision == spec.revision else None
+        # A changed registration cannot inherit the prior attempt or public
+        # discovery, even when its author reused the revision number.
+        current = row if _matches(spec, row) else None
+        conflict = status == "unknown" and current is None
         items.append(
             dto.ServiceChoice(
                 lookup_operations=[
@@ -108,7 +119,11 @@ async def choices(db, settings):
                 basis=spec.fingerprint,
                 status=status,
                 attempt=current.attempt if current else None,
-                fault=current.fault if current else None,
+                fault="registration_changed"
+                if conflict
+                else current.fault
+                if current
+                else None,
                 checked_at=current.checked_at if current else None,
                 public_status=current.public_status if current else None,
                 public_count=current.public_count

@@ -87,6 +87,7 @@ class OriginalReceipt(Strict):
     basis: Proof
     status: Literal[
         "available",
+        "needs_directory",
         "requesting",
         "staged",
         "failed",

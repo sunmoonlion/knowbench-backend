@@ -1743,6 +1743,7 @@
       "status": {
         "enum": [
           "available",
+          "needs_directory",
           "requesting",
           "staged",
           "failed",

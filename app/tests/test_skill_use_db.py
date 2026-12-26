@@ -13,7 +13,7 @@ from tool_invocation_support import read_skill, request_call
 
 from app.application.workbench import skill_changes
 from app.application.workbench.resource_history import detail, history
-from app.application.workbench.skill_use import FIELD, input_schema
+from app.application.workbench.skill_use import FIELD, input_schema, separate
 from app.domain.workbench.capabilities import CapabilityError, SelectionPut, tool_key
 from app.domain.workbench.errors import Forbidden
 from app.domain.workbench.resource_history import UsageFilters
@@ -241,3 +241,26 @@ def test_broker_never_repurposes_fields_or_open_provider_schemas():
         },
     ]:
         assert input_schema({"tool": {"inputSchema": schema}}, {"a": {}}) is schema
+
+        args = {FIELD: None}
+        assert separate(
+            {"tool": {"inputSchema": schema}}, {"packages": {"a": {}}}, args
+        ) == (args, None)
+
+
+def test_broker_rejects_null_without_turning_it_into_an_unattributed_call():
+    spec = {
+        "tool": {
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {},
+            }
+        }
+    }
+    runtime = {"packages": {"a": {}}}
+    args = {"order": "ABC", FIELD: None}
+    with pytest.raises(Forbidden, match="Do not pass a null"):
+        separate(spec, runtime, args)
+    assert args[FIELD] is None
+    assert separate(spec, runtime, {"order": "ABC"}) == ({"order": "ABC"}, None)

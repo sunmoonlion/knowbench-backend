@@ -44,6 +44,12 @@ def separate(spec, runtime, arguments):
         return arguments, None
     native = arguments.copy()
     skill = native.pop(FIELD)
+    if skill is None:
+        raise Forbidden(
+            "Do not pass a null sunmoon_skill_id. When following a Skill, "
+            "read its full SKILL.md in this turn and use the listed ID. "
+            "Only omit the field for an unrelated operation."
+        )
     if not isinstance(skill, str) or skill not in runtime["packages"]:
         raise Forbidden("Skill is outside this turn")
     return native, skill
