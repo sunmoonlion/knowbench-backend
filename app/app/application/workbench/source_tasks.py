@@ -1,10 +1,15 @@
 """Admit isolated samples and execute the exact approved program revision."""
 
+from __future__ import annotations
+
+from dataclasses import dataclass
 from decimal import Decimal
-from uuid import uuid4
+from typing import TYPE_CHECKING, Any
+from uuid import UUID, uuid4
 
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 
+from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench import program_inbox, script_preparation
 from app.application.workbench.formal_orchestration_execution import save_step_output
 from app.application.workbench.ledger import Ledger
@@ -21,22 +26,33 @@ from app.domain.workbench.errors import (
     StaleStateVersion,
     WorkbenchError,
 )
+from app.domain.workbench.method_capabilities import ProgramPin
 from app.domain.workbench.models import HandoverRequest
-from app.domain.workbench.program_drafts import DraftSource, DraftTarget
+from app.domain.workbench.program_controls import ProgramTarget
+from app.domain.workbench.program_drafts import DraftSource, DraftTarget, ProgramSource
 from app.domain.workbench.program_execution import (
     admit_program_input,
     program_input,
     program_outputs,
 )
-from app.domain.workbench.registry_sources import SourceRevision
+from app.domain.workbench.program_inbox import OriginalRef
+from app.domain.workbench.registry_sources import (
+    RegisteredSource,
+    SourceDraft,
+    SourceRevision,
+)
+from app.domain.workbench.script_contract_generated import ProgramImage
+from app.domain.workbench.script_pricing import ScriptQuote
 from app.domain.workbench.source_tasks import (
     PROGRAM_TRIAL,
     DraftApproval,
+    DraftSample,
     InvalidExpectation,
     InvalidTrialInput,
     SourceTask,
     TrialApproval,
     TrialOffer,
+    TrialSample,
     TrialScope,
     TrialUnavailable,
     trial_target,
@@ -48,12 +64,43 @@ from app.domain.workbench.states import (
     TaskState,
 )
 
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
+    from app.application.workbench.collaboration_runtime import AgentDefinition
 
-async def resolve(repo, owner, ref):
+
+@dataclass(frozen=True)
+class _TrialProgram:
+    source: ProgramSource
+    epoch: int
+    image: ProgramImage | None = None
+    draft: SourceDraft | None = None
+    license_basis: str | None = None
+
+
+@dataclass(frozen=True)
+class _TrialPlan:
+    offer: TrialOffer
+    sandbox: dict[str, Any]
+    program: _TrialProgram
+    quote: ScriptQuote
+    definition: AgentDefinition
+
+
+async def resolve(
+    repo: WorkbenchStore, owner: str, ref: ProgramPin | ProgramTarget | RegisteredSource
+) -> RegisteredSource:
     return await repo.source_metadata(owner, ref.source_id, ref.version, ref.digest)
 
 
-async def _trial_program(svc, owner, ref, *, entry_key, workdraft=None):
+async def _trial_program(
+    svc: Capabilities,
+    owner: str,
+    ref: ProgramTarget | RegisteredSource | DraftTarget,
+    *,
+    entry_key: str | None,
+    workdraft: UUID | None = None,
+) -> _TrialProgram:
     repo = svc.repo
     if isinstance(ref, DraftTarget):
         source, program, epoch = await candidate(
@@ -65,7 +112,7 @@ async def _trial_program(svc, owner, ref, *, entry_key, workdraft=None):
             raise TrialUnavailable(
                 "A draft cannot use a registered version's environment grant"
             )
-        return source, epoch, None, program, None
+        return _TrialProgram(source, epoch, draft=program)
     from app.application.workbench import platform_programs
 
     edition = await platform_programs.resolve(
@@ -89,15 +136,15 @@ async def _trial_program(svc, owner, ref, *, entry_key, workdraft=None):
             or not source.program_contract.environment.is_baseline()
         ):
             raise TrialUnavailable("The licensed execution environment is unavailable")
-        return source, edition.epoch, None, None, edition.license.basis
+        return _TrialProgram(source, edition.epoch, license_basis=edition.license.basis)
     source = await resolve(repo, owner, ref)
     if source.kind != "script" or not source.program_contract:
         raise CapabilityError("Only an active program can start a trial")
     image = await pinned_image(svc, owner, owner, source)
-    return source, await repo.program_epoch(owner, source), image, None, None
+    return _TrialProgram(source, await repo.program_epoch(owner, source), image=image)
 
 
-def script_quote(svc):
+def script_quote(svc: Capabilities) -> ScriptQuote:
     tariff = svc.operations.script_tariff
     if (
         svc.script_executor is None
@@ -108,7 +155,9 @@ def script_quote(svc):
     return tariff.quote()
 
 
-async def trial_sandbox(repo, owner, *, lock=False):
+async def trial_sandbox(
+    repo: WorkbenchStore, owner: str, *, lock: bool = False
+) -> dict[str, Any]:
     sandbox = await repo.current_sandbox(owner, for_update=lock)
     if not sandbox or sandbox["status"] not in ("ready", "registered"):
         raise TrialUnavailable("Check the original sandbox before approving a trial")
@@ -119,20 +168,29 @@ async def trial_sandbox(repo, owner, *, lock=False):
     return sandbox
 
 
-def _original_refs(body):
+def _original_refs(body: TrialSample | DraftSample) -> list[OriginalRef]:
     if isinstance(body, DraftTarget):
         return []
     return sorted(body.originals, key=lambda r: r.call_id)
 
 
-async def _plan(svc, owner, body, *, workdraft=None):
+async def _plan(
+    svc: Capabilities,
+    owner: str,
+    body: TrialSample | DraftSample,
+    *,
+    workdraft: UUID | None = None,
+) -> _TrialPlan:
     from app.application.workbench.collaboration_runtime import runtime
     from app.domain.workbench.tool_schema import schema_validator
 
     repo = svc.repo
-    source, epoch, image, _, license_basis = await _trial_program(
+    program = await _trial_program(
         svc, owner, body, entry_key=body.entry_key, workdraft=workdraft
     )
+    source, image = program.source, program.image
+    if not source.program_contract:
+        raise TrialUnavailable("Program contract is unavailable")
     if body.entry_key is not None and not source.program_contract.alternatives:
         raise InvalidTrialInput("A single-entry trial is pinned by its version")
     quote = script_quote(svc)
@@ -167,8 +225,8 @@ async def _plan(svc, owner, body, *, workdraft=None):
             definition.version,
             source.model_dump(mode="json"),
             *([{"entry_key": body.entry_key}] if body.entry_key else []),
-            *([license_basis] if license_basis else []),
-            epoch,
+            *([program.license_basis] if program.license_basis else []),
+            program.epoch,
             image.model_dump(mode="json") if image else None,
             body.arguments,
             body.expected,
@@ -181,30 +239,36 @@ async def _plan(svc, owner, body, *, workdraft=None):
         originals=originals,
         trial_id=body.trial_id,
         basis=basis,
-        program_epoch=epoch,
-        **{
-            k: quote[k]
-            for k in (
-                "maximum",
-                "maximum_seconds",
-                "per_container_second",
-                "currency",
-                "payment",
-                "environment",
-                "revision",
-            )
-        },
+        program_epoch=program.epoch,
+        maximum=quote["maximum"],
+        maximum_seconds=quote["maximum_seconds"],
+        per_container_second=quote["per_container_second"],
+        currency=quote["currency"],
+        payment=quote["payment"],
+        environment=quote["environment"],
+        revision=quote["revision"],
     )
-    return offer, sandbox, source, image, quote, definition, license_basis
+    return _TrialPlan(offer, sandbox, program, quote, definition)
 
 
-async def preview(svc, owner, body, *, workdraft=None):
+async def preview(
+    svc: Capabilities,
+    owner: str,
+    body: TrialSample | DraftSample,
+    *,
+    workdraft: UUID | None = None,
+) -> TrialOffer:
     async with svc.repo.transaction():
-        offer, *_ = await _plan(svc, owner, body, workdraft=workdraft)
-        return offer
+        return (await _plan(svc, owner, body, workdraft=workdraft)).offer
 
 
-async def submit(svc, owner, body: TrialApproval | DraftApproval, *, workdraft=None):
+async def submit(
+    svc: Capabilities,
+    owner: str,
+    body: TrialApproval | DraftApproval,
+    *,
+    workdraft: UUID | None = None,
+) -> str:
     repo = svc.repo
     operation = str(body.trial_id)
     async with repo.transaction(independent=True):
@@ -235,15 +299,8 @@ async def submit(svc, owner, body: TrialApproval | DraftApproval, *, workdraft=N
                 raise IdempotencyConflict("Check the original program trial")
             return str(prior["id"])
         try:
-            (
-                offer,
-                sandbox,
-                source,
-                image,
-                quote,
-                definition,
-                license_basis,
-            ) = await _plan(svc, owner, body, workdraft=workdraft)
+            plan = await _plan(svc, owner, body, workdraft=workdraft)
+            offer, sandbox = plan.offer, plan.sandbox
         except CapabilityError as exc:
             # No task exists yet. The browser can safely retain the sample and
             # request a fresh review instead of searching for a lost receipt.
@@ -255,21 +312,21 @@ async def submit(svc, owner, body: TrialApproval | DraftApproval, *, workdraft=N
             environment_id=None,
             sandbox_id=str(sandbox["id"]),
             project_root=None,
-            agent_target=definition.definition_id,
+            agent_target=plan.definition.definition_id,
             kind="chat",
             origin=PROGRAM_TRIAL,
         )
         snap = SourceTask(
-            owner=owner,
-            session_id=sid,
-            source=source,
+            owner=UUID(owner),
+            session_id=UUID(sid),
+            source=plan.program.source,
             program_epoch=offer.program_epoch,
-            program_image=image,
+            program_image=plan.program.image,
             arguments=body.arguments,
             budget_limit=Decimal(offer.maximum),
-            quote=quote,
+            quote=dict(plan.quote),
             trial=TrialScope(
-                platform_basis=license_basis,
+                platform_basis=plan.program.license_basis,
                 entry_key=body.entry_key,
                 originals=offer.originals,
                 trial_id=body.trial_id,
@@ -303,7 +360,9 @@ async def submit(svc, owner, body: TrialApproval | DraftApproval, *, workdraft=N
         return made["task_id"]
 
 
-async def _active_program(svc, owner, task, *, collecting=False):
+async def _active_program(
+    svc: Capabilities, owner: str, task: dict[str, Any], *, collecting: bool = False
+) -> tuple[SourceTask, TrialScope | None, SourceDraft | None]:
     repo = svc.repo
     snap = SourceTask.load(task)
     if snap.turn:
@@ -358,23 +417,25 @@ async def _active_program(svc, owner, task, *, collecting=False):
         if isinstance(snap.source, DraftSource)
         else None
     )
-    source, epoch, image, program, license_basis = await _trial_program(
+    program = await _trial_program(
         svc, owner, snap.source, entry_key=snap.entry_key, workdraft=scope
     )
-    if license_basis != snap.trial.platform_basis:
+    if program.license_basis != snap.trial.platform_basis:
         raise CapabilityError("Program license changed after approval")
-    if epoch != snap.program_epoch:
+    if program.epoch != snap.program_epoch:
         raise CapabilityError("The confirmed program was suspended")
-    if image != snap.program_image:
+    if program.image != snap.program_image:
         raise CapabilityError("Approved program environment changed")
-    if digest(source.model_dump(mode="json")) != digest(
+    if digest(program.source.model_dump(mode="json")) != digest(
         snap.source.model_dump(mode="json")
     ):
         raise CapabilityError("Registered source metadata changed")
-    return snap, snap.trial, program
+    return snap, snap.trial, program.draft
 
 
-async def check_script_call(svc, owner, call, *, collecting=False):
+async def check_script_call(
+    svc: Capabilities, owner: str, call: dict[str, Any], *, collecting: bool = False
+) -> tuple[SourceTask, SourceDraft | None]:
     repo = svc.repo
     task = await repo.get_task(
         str(call["task_id"]), owner_actor_id=owner, for_update=True
@@ -400,7 +461,12 @@ async def check_script_call(svc, owner, call, *, collecting=False):
     return snap, program
 
 
-async def finish_script(repo, task, attempt, call):
+async def finish_script(
+    repo: WorkbenchStore,
+    task: dict[str, Any],
+    attempt: dict[str, Any],
+    call: dict[str, Any],
+) -> None:
     result = call["detail"].get("result") or {}
     outputs = None
     if call["status"] == "succeeded":
@@ -436,7 +502,7 @@ async def finish_script(repo, task, attempt, call):
     )
 
 
-async def drive_script(svc, task_id):
+async def drive_script(svc: Capabilities, task_id: str) -> None:
     repo = svc.repo
     ledger = Ledger(repo)
     async with repo.transaction():
@@ -533,7 +599,7 @@ async def drive_script(svc, task_id):
     await dispatch_script(svc, owner, call)
 
 
-async def dispatch_script(svc, owner, peek):
+async def dispatch_script(svc: Capabilities, owner: str, peek: dict[str, Any]) -> None:
     from app.application.workbench.approved_dispatch import record_dispatch
     from app.application.workbench.commission_control import held
 
@@ -562,10 +628,12 @@ async def dispatch_script(svc, owner, peek):
             return
         await record_dispatch(repo, owner, call, "dispatching")
         call["status"] = "dispatching"
+
     # Only this committed claim may prepare the container.
-    try:
+    async def build() -> dict[str, Any]:
         async with repo.transaction():
-            snap, revision = await check_script_call(svc, owner, call)
+            snap, draft = await check_script_call(svc, owner, call)
+            revision: SourceRevision | SourceDraft | None = draft
             source = snap.source
             if snap.trial and snap.trial.platform_basis:
                 if isinstance(source, DraftSource):
@@ -590,24 +658,24 @@ async def dispatch_script(svc, owner, peek):
                 if snap.trial
                 else []
             )
-            payload = program_input(
+            return program_input(
                 revision,
                 snap.arguments,
                 snap.program_image,
                 originals=originals,
                 entry_key=snap.entry_key,
             )
-    except Exception:
-        await script_preparation.unstarted(svc, owner, call)
-        return
-    try:
-        if not await script_preparation.prepare(svc, owner, call, payload):
-            return
+
+    async def recheck() -> None:
         async with repo.transaction():
             current = await repo.capability_call(owner, cid)
             await check_script_call(svc, owner, current)
-        await svc.script_executor.start(owner, cid, payload)
-    except Exception:
+
+    async def uncertain() -> None:
         from app.application.workbench.script_stops import request_stop
 
         await request_stop(svc, owner, call)
+
+    await script_preparation.launch(
+        svc, owner, call, build=build, recheck=recheck, uncertain=uncertain
+    )

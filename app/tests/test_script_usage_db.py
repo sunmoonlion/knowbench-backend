@@ -199,3 +199,58 @@ async def test_real_container_control_during_direct_execution(db):
         print(
             f"disable while running: {seconds} container seconds, {record.ledger_amount} on the root budget"
         )
+
+
+@pytest.mark.parametrize("boundary", ["build", "timeout", "internal", "input"])
+async def test_formal_script_preparation_distinguishes_unstarted_from_uncertain(
+    db, monkeypatch, caplog, boundary
+):
+    from app.application.workbench import formal_script_execution
+
+    req, factory, conductor, executor = await script_setup(db)
+    await conductor.advance(str(req.run_id))
+    action = await status(db, req, factory)
+    cid = action["actions"][0]["call_id"]
+    executor.prepare = AsyncMock()
+    executor.stop_metered = AsyncMock()
+    if boundary == "build":
+
+        def invalid(*args, **kw):
+            raise ValueError("fixture-private-input")
+
+        monkeypatch.setattr(formal_script_execution, "method_script_input", invalid)
+    elif boundary == "input":
+        # Only a prepare reply can prove a Job was never created.
+        executor.start = AsyncMock(
+            side_effect=ScriptNotProvisioned(
+                "slot_occupied_before_creation", "fixture-private-input"
+            )
+        )
+    else:
+        failure = TimeoutError if boundary == "timeout" else RuntimeError
+        executor.prepare.side_effect = failure("fixture-private-input")
+
+    await approve(db, req, factory, action)
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        call = await repo.capability_call(OWNER, cid)
+        rows = await repo.script_budget_entries(cid)
+        if boundary == "build":
+            executor.prepare.assert_not_awaited()
+            executor.stop_metered.assert_not_awaited()
+            assert call["status"] == "failed"
+            assert rows["consume"]["amount"] == 0
+            assert rows["release"]["amount"] == rows["reserve"]["amount"]
+        else:
+            assert call["status"] == (
+                "dispatching" if boundary == "input" else "unknown"
+            )
+            assert call["detail"]["result"]["stop_requested"] is True
+            assert set(rows) == {"reserve"}
+            executor.stop_metered.assert_awaited_once_with(OWNER, cid)
+            if boundary == "input":
+                executor.start.assert_awaited_once()
+            executor.prepare.assert_awaited_once()
+    assert not executor.calls
+    assert "fixture-private-input" not in str(call["detail"])
+    assert "fixture-private-input" not in caplog.text

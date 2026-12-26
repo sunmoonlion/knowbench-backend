@@ -1,12 +1,32 @@
 """Only a verified original hold can release a waiting dispatch to its normal checks."""
 
+from __future__ import annotations
+
+import logging
 from decimal import Decimal
+from typing import Any, Protocol
 
+from app.application.errors.exceptions import ServiceUnavailableError
 from app.application.workbench.script_usage import meter_matches
-from app.domain.script_holds import HoldAction, ScriptHold
+from app.domain.script_holds import HoldAction, HoldReceipt, ScriptHold
 
 
-async def reconcile(queue, client):
+class HoldQueue(Protocol):
+    async def claim(self) -> dict[str, Any] | None: ...
+    async def finish(
+        self,
+        row: dict[str, Any],
+        state: str,
+        issue: str | None,
+        reply: HoldReceipt | None,
+    ) -> None: ...
+
+
+class HoldClient(Protocol):
+    async def send(self, cmd: HoldAction) -> HoldReceipt: ...
+
+
+async def reconcile(queue: HoldQueue, client: HoldClient) -> bool:
     row = await queue.claim()
     if not row:
         return False
@@ -27,7 +47,7 @@ async def reconcile(queue, client):
                 raise ValueError("Settlement has no matching script meter")
             proof = meter["ack"]["evidence"]
 
-        async def ask(action):
+        async def ask(action: str) -> HoldReceipt:
             command = HoldAction.model_validate(
                 dict(
                     request=request,
@@ -62,13 +82,20 @@ async def reconcile(queue, client):
         if reply.state == "blocked":
             issue = reply.issue
         elif reply.state == expected:
-            if stage == "settle" and Decimal(reply.amount) != row["meter"]["amount"]:
+            if stage == "settle" and (
+                reply.amount is None or Decimal(reply.amount) != row["meter"]["amount"]
+            ):
                 raise ValueError("Settlement differs from the measured cost")
             state, issue, ack = reply.state, None, reply
         elif stage == "settle" and reply.state == "unknown":
             state, issue, ack = "unknown", None, reply
-    except Exception:
+    except (ServiceUnavailableError, OSError, ValueError, ArithmeticError):
         # A timeout, including during lookup, never permits a new execution.
+        issue = "check_original"
+    except Exception as exc:
+        logging.getLogger(__name__).error(
+            "Script hold reconciliation fault (%s)", type(exc).__name__
+        )
         issue = "check_original"
     await queue.finish(row, state, issue, ack)
     return True

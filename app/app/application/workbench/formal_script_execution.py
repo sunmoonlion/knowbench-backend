@@ -1,11 +1,17 @@
 """Metered host dispatch. Collector reads one Job and never resubmits input."""
 
+from __future__ import annotations
+
+from collections.abc import Awaitable
 from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any
 
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 
+from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench import script_preparation, script_stops
 from app.application.workbench.script_budget import settle
+from app.application.workbench.script_poll import poll
 from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.errors import WorkbenchError
 from app.domain.workbench.formal_adapter import check_program_caller
@@ -30,8 +36,11 @@ from app.domain.workbench.script_pricing import rated_usage
 from app.domain.workbench.skill_execution import method_script_input
 from app.domain.workbench.source_tasks import SourceTask
 
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
 
-def _image(intent):
+
+def _image(intent: dict[str, Any]) -> ProgramImage | None:
     return (
         ProgramImage.model_validate(intent["program_image"])
         if "program_image" in intent
@@ -39,12 +48,17 @@ def _image(intent):
     )
 
 
-async def dispatch(svc, owner, call, intent, asset):
+async def dispatch(
+    svc: Capabilities,
+    owner: str,
+    call: dict[str, Any],
+    intent: dict[str, Any],
+    asset: dict[str, Any] | None,
+) -> None:
     repo = svc.repo
     host = intent["formal_host"]
-    from app.application.workbench.approved_dispatch import DeferredBeforeSend
 
-    try:
+    async def build() -> dict[str, Any]:
         await svc._initial_send(owner, call, intent)
         async with repo.transaction():
             task = await repo.get_task(host["task_id"], owner_actor_id=owner)
@@ -93,7 +107,7 @@ async def dispatch(svc, owner, call, intent, asset):
 
                     program_trace(snapshot, intent)
                     files = await inputs(svc, owner, task["id"], snapshot.originals)
-                payload = program_input(
+                return program_input(
                     revision,
                     intent["arguments"],
                     _image(intent),
@@ -101,50 +115,35 @@ async def dispatch(svc, owner, call, intent, asset):
                     entry_key=source.entry,
                 )
             else:
+                if asset is None:
+                    raise CapabilityError("Script package is unavailable")
                 resources = await repo.skill_package_files(source_owner, asset["id"])
-                payload = method_script_input(
+                return method_script_input(
                     asset,
                     draft,
                     intent["arguments"],
                     resources,
                     bound_source=bound_source,
                 )
-    except DeferredBeforeSend:
-        raise
-    except Exception:
-        await script_preparation.unstarted(svc, owner, call)
-        return
-    try:
-        if not await script_preparation.prepare(svc, owner, call, payload):
-            return
+
+    async def recheck() -> None:
         await svc._check_before_send(owner, call, intent)
-        await svc.script_executor.start(owner, call["id"], payload)
-    except Exception as exc:
-        # The reservation itself may start a billable container. Do not
-        # release its budget or lose the stop request if delivery is unclear.
-        if isinstance(exc, WorkbenchError):
-            await script_stops.request_stop(svc, owner, call)
-        elif await _missing_receipt(svc, call, stopping=True):
+
+    async def uncertain() -> None:
+        if await _missing_receipt(svc, call, stopping=True):
             await script_stops.signal_stop(svc, owner, call["id"])
 
+    await script_preparation.launch(
+        svc, owner, call, build=build, recheck=recheck, uncertain=uncertain
+    )
 
-async def reconcile(svc):
+
+async def reconcile(svc: Capabilities) -> None:
     for call in await svc.repo.pending_metered_scripts():
-        try:
-            await _collect(svc, call)
-        except (WorkbenchError, ValueError) as exc:
-            await svc.repo.record_call_poll(
-                call, "receipt_conflict:" + type(exc).__name__[:80], 3600
-            )
-        except Exception as exc:
-            await svc.repo.record_call_poll(
-                call, "collector_unavailable:" + type(exc).__name__[:80], 15
-            )
-        else:
-            await svc.repo.record_call_poll(call)
+        await poll(svc.repo, call, _collect(svc, call), metered=True)
 
 
-async def _program_job(repo, call):
+async def _program_job(repo: WorkbenchStore, call: dict[str, Any]) -> ProgramJob | None:
     intent = call["detail"]
     originals = ()
     if intent["execution_kind"] == "registry_script":
@@ -202,9 +201,9 @@ async def _program_job(repo, call):
     )
 
 
-def _failed_delivery(reason: ProgramFailure, result: dict):
+def _failed_delivery(reason: ProgramFailure, result: dict) -> dict[str, Any]:
     # Never return logs, partial outputs or exception text as failure evidence.
-    failure = {
+    failure: dict[str, Any] = {
         "isError": True,
         "failure_kind": reason,
         "message": "Program result did not satisfy its pinned return contract",
@@ -224,19 +223,26 @@ def _failed_delivery(reason: ProgramFailure, result: dict):
     return failure
 
 
-async def _collect(svc, call):
+async def _observe[T](
+    svc: Capabilities, call: dict[str, Any], delayed: bool, reading: Awaitable[T]
+) -> T:
+    """Past the deadline, mark a lost observation before propagating it to the poller."""
+    try:
+        return await reading
+    except Exception:
+        if delayed:
+            await _missing_receipt(svc, call)
+        raise
+
+
+async def _collect(svc: Capabilities, call: dict[str, Any]) -> None:
     owner, cid, intent = call["owner_actor_id"], call["id"], call["detail"]
     executor = svc.script_executor
     if intent.get("script_cleanup_pending"):
         await _release_job(svc, owner, cid)
         return
     delayed = datetime.now(UTC) - call["updated_at"] > timedelta(minutes=2)
-    try:
-        receipt = await executor.status(owner, cid)
-    except Exception:
-        if delayed:
-            await _missing_receipt(svc, call)
-        raise
+    receipt = await _observe(svc, call, delayed, executor.status(owner, cid))
     authorized = call["status"] == "dispatching"
     if authorized:
         try:
@@ -249,12 +255,7 @@ async def _collect(svc, call):
         if receipt["state"] == "running" and (not authorized or delayed):
             await script_stops.request_stop(svc, owner, call, observed=True)
         return
-    try:
-        meter = await executor.container_meter(owner, cid)
-    except Exception:
-        if delayed:
-            await _missing_receipt(svc, call)
-        raise
+    meter = await _observe(svc, call, delayed, executor.container_meter(owner, cid))
     amount, evidence = rated_usage(intent["script_quote"], cid, meter)
     grants = {}
     if authorized:
@@ -358,7 +359,9 @@ async def _collect(svc, call):
     await _release_job(svc, owner, cid)
 
 
-async def _missing_receipt(svc, call, *, stopping=False) -> bool:
+async def _missing_receipt(
+    svc: Capabilities, call: dict[str, Any], *, stopping: bool = False
+) -> bool:
     """True only if this transaction newly requested a stop."""
     owner, cid = call["owner_actor_id"], call["id"]
     async with svc.repo.transaction():
@@ -395,7 +398,7 @@ async def _missing_receipt(svc, call, *, stopping=False) -> bool:
         return stopping and not script_stops.stop_marker(current["detail"])
 
 
-async def _release_job(svc, owner, cid):
+async def _release_job(svc: Capabilities, owner: str, cid: str) -> None:
     await svc.script_executor.cancel(owner, cid)
     async with svc.repo.transaction():
         current = await svc.repo.capability_call(owner, cid, lock=True)

@@ -1,13 +1,20 @@
 """Collect one unmetered Skill Job. Only terminal evidence permits destructive cleanup."""
 
+from __future__ import annotations
+
 from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any
 
 from app.application.workbench.method_capabilities import check_runtime_method
+from app.application.workbench.script_poll import poll
 from app.application.workbench.script_stops import request_stop, stop_marker
 from app.domain.workbench.capabilities import CapabilityError, digest
 
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
 
-async def _authorized(svc, call):
+
+async def _authorized(svc: Capabilities, call: dict[str, Any]) -> bool:
     owner, intent = call["owner_actor_id"], call["detail"]
     async with svc.repo.transaction():
         selected = await svc.repo.capability_selection(owner, call["session_id"])
@@ -41,7 +48,7 @@ async def _authorized(svc, call):
     return valid
 
 
-async def _collect(svc, call):
+async def _collect(svc: Capabilities, call: dict[str, Any]) -> None:
     owner, cid, intent = call["owner_actor_id"], call["id"], call["detail"]
     elapsed = datetime.now(UTC) - call["updated_at"]
     stopping = bool(stop_marker(intent)) or elapsed > timedelta(minutes=2)
@@ -81,11 +88,6 @@ async def _collect(svc, call):
         await svc.script_executor.cancel(owner, cid)
 
 
-async def reconcile(svc):
+async def reconcile(svc: Capabilities) -> None:
     for call in await svc.repo.capability_pending_scripts():
-        try:
-            await _collect(svc, call)
-        except Exception as exc:
-            await svc.repo.record_call_poll(
-                call, "collector_unavailable:" + type(exc).__name__[:80], 15
-            )
+        await poll(svc.repo, call, _collect(svc, call), metered=False)

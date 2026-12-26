@@ -232,3 +232,33 @@ def test_unfinished_receipt_must_not_carry_output(state):
                 },
             }
         )
+
+
+@pytest.mark.parametrize(
+    "method", ["prepare", "status", "container_meter", "stop_metered"]
+)
+async def test_missing_executor_reply_is_not_no_usage_or_permission_to_retry(method):
+    calls = []
+
+    def broken(request):
+        calls.append(request.method)
+        raise httpx.ReadTimeout("fixture-private-reply", request=request)
+
+    executor = SkillExecutor(
+        "http://test", "test-only", transport=httpx.MockTransport(broken)
+    )
+    body = {
+        "path": "run.py",
+        "files": [
+            {"path": name, "sha256": hashlib.sha256(b"").hexdigest(), "data_base64": ""}
+            for name in ("run.py", "SKILL.md")
+        ],
+    }
+    args = [str(uuid4()), str(uuid4())]
+    with pytest.raises(ConnectionError) as error:
+        if method == "prepare":
+            await executor.prepare(*args, body)
+        else:
+            await getattr(executor, method)(*args)
+    assert "fixture-private-reply" not in str(error.value)
+    assert calls == ["POST" if method in ("prepare", "stop_metered") else "GET"]

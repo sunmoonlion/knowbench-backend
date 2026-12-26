@@ -1,11 +1,15 @@
 """Read the original container meter independently of the program's business outcome."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Literal
+from typing import Any, Literal, Self
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench.script_budget import cost_proof, verify_proof
 from app.domain.workbench.billing_receipt import verified_receipt
 from app.domain.workbench.capabilities import digest
@@ -14,8 +18,10 @@ from app.domain.workbench.source_tasks import PROGRAM_TASKS, SourceTask
 
 
 def meter_matches(
-    row, *, purpose: Literal["confirmed", "settle", "lookup"] = "confirmed"
-):
+    row: dict[str, Any],
+    *,
+    purpose: Literal["confirmed", "settle", "lookup"] = "confirmed",
+) -> bool:
     """A read-only lookup can use the original debit before Billing acknowledges it."""
     try:
         proof = {key: row[key] for key in ("quote", "usage", "amount")}
@@ -80,7 +86,9 @@ def meter_matches(
         return False
 
 
-async def confirmed_charges(repo, owner, calls):
+async def confirmed_charges(
+    repo: WorkbenchStore, owner: str, calls: list[UUID]
+) -> dict[UUID, Decimal]:
     """One lookup per visible page, with separate evidence for every call."""
     if not calls:
         return {}
@@ -97,7 +105,7 @@ class ScriptUsage(BaseModel):
     seconds: str | None = Field(pattern=r"^(?:0|[1-9][0-9]?)(?:\.[0-9]{1,6})?$")
 
     @model_validator(mode="after")
-    def validate_seconds(self):
+    def validate_seconds(self) -> Self:
         if (self.container == "pending") != (self.seconds is None) or (
             self.container == "not_started" and self.seconds != "0"
         ):
@@ -111,7 +119,12 @@ class MeterReading:
     debit: Decimal | None
 
 
-async def _subject(repo, task, attempt, call):
+async def _subject(
+    repo: WorkbenchStore,
+    task: dict[str, Any],
+    attempt: dict[str, Any],
+    call: dict[str, Any],
+) -> dict[str, Any]:
     if task["pack_source"] in PROGRAM_TASKS:
         return {"script_quote": SourceTask.load(task).quote}
     if (
@@ -133,7 +146,12 @@ async def _subject(repo, task, attempt, call):
     return interaction["prompt"]["subject"]
 
 
-async def script_reading(repo, task, attempt, call) -> MeterReading | None:
+async def script_reading(
+    repo: WorkbenchStore,
+    task: dict[str, Any],
+    attempt: dict[str, Any],
+    call: dict[str, Any] | None,
+) -> MeterReading | None:
     """Requires a call checked by operation_evidence for this exact attempt."""
     if (
         not call

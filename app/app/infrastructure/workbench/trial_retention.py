@@ -111,7 +111,7 @@ async def seal_trial(session: AsyncSession, run_id: str, session_id: str) -> Non
         ),
         params,
     )
-    if any(not meter_matches(row) for row in meters.mappings()):
+    if any(not meter_matches(dict(row)) for row in meters.mappings()):
         raise TestCleanupPending("Outstanding program usage or settlement")
     case = await session.scalar(text(_SEAL), params)
     if case is None or not await session.scalar(

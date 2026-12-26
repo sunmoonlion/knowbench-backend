@@ -1,17 +1,27 @@
 """Resolve exact, approved inputs outside the script container."""
 
+from __future__ import annotations
+
 import base64
 import hashlib
 import json
+from collections.abc import Awaitable, Callable
+from typing import Any
 
+from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench.data_function import DataFunction
 from app.application.workbench.records import ProjectRecords
-from app.application.workbench.scoped_data_functions import forward_arguments
+from app.application.workbench.scoped_data_functions import (
+    KnowbaseDataClient,
+    forward_arguments,
+)
+from app.application.workbench.tokens import TokenIssuer
 from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.script_contract_generated import (
     MAX_INPUT_BYTES,
     MaterialInput,
     ScriptArguments,
+    StepInput,
 )
 from app.domain.workbench.states import AttemptState, TaskState
 
@@ -22,7 +32,12 @@ FILE_LIMIT = 512 * 1024
 MAX_MATERIAL_PAGES = FILE_LIMIT // 1024
 
 
-async def material_text(read_page, ref, *, recheck=False):
+async def material_text(
+    read_page: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]],
+    ref: MaterialInput,
+    *,
+    recheck: bool = False,
+) -> bytes:
     data = bytearray()
     offset = 0
     for _ in range(MAX_MATERIAL_PAGES):
@@ -60,7 +75,9 @@ async def material_text(read_page, ref, *, recheck=False):
     )
 
 
-async def step_field(repo, owner, call, ref):
+async def step_field(
+    repo: WorkbenchStore, owner: str, call: dict[str, Any], ref: StepInput
+) -> bytes:
     task_id = str(ref.task_id)
     task = await repo.get_task(task_id, owner_actor_id=owner)
     if (
@@ -104,7 +121,14 @@ async def step_field(repo, owner, call, ref):
     ).encode()
 
 
-async def resolve_inputs(repo, owner, call, source, *, recheck=False):
+async def resolve_inputs(
+    repo: WorkbenchStore,
+    owner: str,
+    call: dict[str, Any],
+    source: tuple[KnowbaseDataClient, TokenIssuer] | None,
+    *,
+    recheck: bool = False,
+) -> list[dict[str, str]]:
     if call["detail"].get("method") is not None:
         raise CapabilityError("A method cannot inherit the package script input scope")
     refs = ScriptArguments.model_validate(call["detail"]["arguments"]).inputs

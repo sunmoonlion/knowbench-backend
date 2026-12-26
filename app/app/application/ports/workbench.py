@@ -25,6 +25,7 @@ from app.domain.workbench.model_connections import (
     State,
 )
 from app.domain.workbench.operation_labels import Label
+from app.domain.workbench.registry_sources import RegisteredSource
 from app.domain.workbench.scheduling import ProjectLane
 from app.domain.workbench.wording_turn import MaintenanceGrant
 
@@ -1135,7 +1136,17 @@ class WorkbenchStore(ProgramChoices, Protocol):
         script_evidence: dict | None = None,
     ) -> None: ...
 
-    async def record_call_poll(self, call, problem=None, delay=0): ...
+    async def record_call_poll(
+        self, call: dict[str, Any], problem: str | None = None, delay: int = 0
+    ) -> None: ...
+
+    async def pending_metered_scripts(self) -> list[dict[str, Any]]: ...
+
+    async def capability_pending_scripts(self) -> list[dict[str, Any]]: ...
+
+    async def source_metadata(
+        self, owner: str, source_id: str | UUID, version: int, source_digest: str
+    ) -> RegisteredSource: ...
 
     async def funding_ready(self, reference: str) -> bool: ...
 

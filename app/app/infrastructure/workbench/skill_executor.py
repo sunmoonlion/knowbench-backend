@@ -118,6 +118,9 @@ class SkillExecutor:
                 "prepare_connection_not_established",
                 "Could not connect to reserve the script container",
             ) from exc
+        except httpx.HTTPError as exc:
+            # A lost prepare reply does not establish that the worker was never created.
+            raise ConnectionError("Script reservation outcome unavailable") from exc
 
     async def start(self, owner: str, run: str, body: dict):
         payload = ScriptExecution.model_validate(body).model_dump()
@@ -131,14 +134,23 @@ class SkillExecutor:
             # The durable call remains dispatching while the runner queries this exact Job.
             return {"state": "running"}
 
+    async def _read(self, owner: str, run: str, suffix: str):
+        try:
+            return await self.request("GET", owner, run, suffix=suffix)
+        except httpx.HTTPError as exc:
+            raise ConnectionError("Script observation unavailable") from exc
+
     async def status(self, owner: str, run: str):
-        return await self.request("GET", owner, run)
+        return await self._read(owner, run, "")
 
     async def container_meter(self, owner: str, run: str):
-        return await self.request("GET", owner, run, suffix="/container-meter")
+        return await self._read(owner, run, "/container-meter")
 
-    async def stop_metered(self, owner, run):
-        return await self.request("POST", owner, run, suffix="/stop-metered")
+    async def stop_metered(self, owner: str, run: str):
+        try:
+            return await self.request("POST", owner, run, suffix="/stop-metered")
+        except httpx.HTTPError as exc:
+            raise ConnectionError("Script stop acknowledgement unavailable") from exc
 
     async def cancel(self, owner: str, run: str):
         try:

@@ -184,7 +184,8 @@ class HoldQueue:
                     text(SCRIPT_METERS + " WHERE c.id=:ref"),
                     dict(ref=claimed["reference"]),
                 )
-                claimed["meter"] = meter.mappings().one_or_none()
+                row = meter.mappings().one_or_none()
+                claimed["meter"] = dict(row) if row else None
             return claimed
 
     async def finish(self, row, state, issue, reply):

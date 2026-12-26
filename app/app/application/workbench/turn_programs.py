@@ -1,8 +1,13 @@
 """One authenticated model event, one owner decision, one isolated program call."""
 
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
-from uuid import uuid4
+from typing import TYPE_CHECKING, Any, Literal, TypedDict
+from uuid import UUID, uuid4
 
 from app.application.workbench.business_approval import (
     business_response,
@@ -11,17 +16,46 @@ from app.application.workbench.business_approval import (
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.program_environment_requests import pinned_image
 from app.application.workbench.source_tasks import resolve, script_quote, trial_sandbox
-from app.domain.workbench.capabilities import CapabilityError, digest
+from app.domain.workbench.capabilities import ActionDecision, CapabilityError, digest
 from app.domain.workbench.conversation_programs import ProgramPick
 from app.domain.workbench.errors import Forbidden, IdempotencyConflict, WorkbenchError
 from app.domain.workbench.models import HandoverRequest, InteractionPrompt
 from app.domain.workbench.program_execution import admit_program_input, program_outputs
+from app.domain.workbench.registry_sources import RegisteredSource
+from app.domain.workbench.script_contract_generated import ProgramImage
+from app.domain.workbench.script_pricing import ScriptQuote
 from app.domain.workbench.skill_execution import observed_status, public_call
 from app.domain.workbench.source_tasks import PROGRAM_TURN, ProgramTurn, SourceTask
 from app.domain.workbench.tool_registry import program_tool_key
 
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
 
-async def _terms(svc, owner, pin):
+
+class ToolDescription(TypedDict):
+    name: str
+    description: str
+    inputSchema: dict[str, object]
+
+
+class ProgramTool(TypedDict):
+    execution_kind: Literal["conversation_program"]
+    program: dict[str, object]
+    tool: ToolDescription
+    terms: str
+
+
+@dataclass(frozen=True)
+class TurnTerms:
+    tool: ProgramTool
+    choice: ProgramPick
+    source: RegisteredSource
+    image: ProgramImage | None
+    quote: ScriptQuote
+    destination: str
+
+
+async def _terms(svc: Capabilities, owner: str, pin: dict[str, object]) -> TurnTerms:
     choice = ProgramPick.model_validate(pin)
     source = await resolve(svc.repo, owner, choice)
     contract = source.program_contract
@@ -40,9 +74,10 @@ async def _terms(svc, owner, pin):
         raise CapabilityError("The selected program entry is unavailable") from exc
     image = await pinned_image(svc, owner, owner, source)
     quote = script_quote(svc)
-    if Decimal(quote["maximum"]) <= 0:
+    tariff = svc.operations.script_tariff
+    if tariff is None or Decimal(quote["maximum"]) <= 0:
         raise CapabilityError("A confirmed execution limit is required")
-    spec = {
+    spec: ProgramTool = {
         "execution_kind": "conversation_program",
         "program": pin,
         "tool": {
@@ -53,15 +88,22 @@ async def _terms(svc, owner, pin):
         },
         "terms": digest([quote, image.model_dump(mode="json") if image else None]),
     }
-    return spec, source, image, quote
+    return TurnTerms(spec, choice, source, image, quote, tariff.destination)
 
 
-async def descriptor(svc, owner, pin):
-    spec, *_ = await _terms(svc, owner, pin)
-    return spec
+async def descriptor(
+    svc: Capabilities, owner: str, pin: dict[str, object]
+) -> ProgramTool:
+    return (await _terms(svc, owner, pin)).tool
 
 
-async def prepare(svc, owner, choices, tools, inputs):
+async def prepare(
+    svc: Capabilities,
+    owner: str,
+    choices: Sequence[dict[str, Any]],
+    tools: dict[str, dict],
+    inputs: list[dict],
+) -> list[dict[str, object]]:
     active = []
     for item in choices:
         if item["status"] != "active":
@@ -81,15 +123,26 @@ async def prepare(svc, owner, choices, tools, inputs):
         name = spec["tool"]["name"]
         if name in tools:
             raise CapabilityError("The selected program conflicts with another tool")
-        tools[name] = spec
+        tools[name] = dict(spec)
         active.append(pin)
     return active
 
 
 async def _snapshot(
-    svc, owner, session, selected, pin, invocation, arguments, cid, *, lock=True
-):
-    runtime = (selected or {}).get("runtime") or {}
+    svc: Capabilities,
+    owner: str,
+    session: dict[str, Any],
+    selected: dict[str, Any] | None,
+    pin: dict[str, object],
+    invocation: dict[str, str],
+    arguments: dict[str, object],
+    cid: str,
+    *,
+    lock: bool = True,
+) -> SourceTask:
+    if not selected:
+        raise Forbidden("The program no longer belongs to this conversation turn")
+    runtime = selected.get("runtime") or {}
     key = program_tool_key(pin)
     if (
         session["wheel"] != "user"
@@ -113,35 +166,40 @@ async def _snapshot(
     sandbox = await trial_sandbox(svc.repo, owner, lock=lock)
     if str(sandbox["id"]) != str(session["sandbox_id"]):
         raise Forbidden("The approved sandbox changed")
-    spec, source, image, quote = await _terms(svc, owner, pin)
-    if digest(spec) != digest(runtime.get("tools", {}).get(key)):
+    terms = await _terms(svc, owner, pin)
+    if digest(terms.tool) != digest(runtime.get("tools", {}).get(key)):
         raise Forbidden("The selected program or its execution terms changed")
-    admit_program_input(source, arguments, image, entry_key=pin.get("entry_key"))
+    admit_program_input(
+        terms.source, arguments, terms.image, entry_key=terms.choice.entry_key
+    )
     return SourceTask(
-        owner=owner,
+        owner=UUID(owner),
         session_id=session["id"],
-        source=source,
-        program_epoch=pin["control_revision"],
-        program_image=image,
+        source=terms.source,
+        program_epoch=terms.choice.control_revision,
+        program_image=terms.image,
         arguments=arguments,
-        quote=quote,
-        budget_limit=Decimal(quote["maximum"]),
+        quote=dict(terms.quote),
+        budget_limit=Decimal(terms.quote["maximum"]),
         turn=ProgramTurn(
-            call_id=cid,
-            selection=ProgramPick.model_validate(pin),
+            call_id=UUID(cid),
+            selection=terms.choice,
             invocation=invocation,
             selection_revision=selected["revision"],
             runtime=runtime["token_hash"],
             sandbox=sandbox["id"],
             revision=sandbox["provision_revision"],
             scene=session["kind"],
-            destination=svc.operations.script_tariff.destination,
+            destination=terms.destination,
         ),
     )
 
 
-def _subject(snap):
+def _subject(snap: SourceTask) -> dict[str, object]:
     turn = snap.turn
+    contract = snap.source.program_contract
+    if turn is None or contract is None:
+        raise Forbidden("This approval requires an exact conversation program")
     return {
         "approval_kind": "business",
         "capability_call_id": str(turn.call_id),
@@ -150,14 +208,21 @@ def _subject(snap):
         "tool": program_tool_key(turn.selection.model_dump(mode="json")),
         "program": turn.selection.model_dump(mode="json"),
         "name": snap.source.name,
-        "purpose": snap.source.program_contract.purpose,
+        "purpose": contract.purpose,
         "destination": turn.destination,
         "arguments": snap.arguments,
         "script_quote": snap.quote,
     }
 
 
-async def request(svc, sid, token, key, args, meta):
+async def request(
+    svc: Capabilities,
+    sid: str,
+    token: str,
+    key: str,
+    args: dict[str, object],
+    meta: object,
+) -> dict[str, str]:
     invocation = await svc.verify_invocation(sid, token, key, args, meta)
     repo = svc.repo
     async with repo.transaction():
@@ -225,7 +290,15 @@ async def request(svc, sid, token, key, args, meta):
         return {"call_id": cid, "status": "awaiting_approval"}
 
 
-async def _current(svc, owner, call, session, selected, *, lock):
+async def _current(
+    svc: Capabilities,
+    owner: str,
+    call: dict[str, Any],
+    session: dict[str, Any],
+    selected: dict[str, Any] | None,
+    *,
+    lock: bool,
+) -> tuple[SourceTask, dict[str, Any]]:
     detail = call["detail"]
     turn = detail["program_turn"]
     snap = await _snapshot(
@@ -251,7 +324,13 @@ async def _current(svc, owner, call, session, selected, *, lock):
     return snap, question
 
 
-async def approvable(svc, owner, call, session, selected):
+async def approvable(
+    svc: Capabilities,
+    owner: str,
+    call: dict[str, Any],
+    session: dict[str, Any],
+    selected: dict[str, Any] | None,
+) -> bool:
     """Project the current choices. A read never creates a replacement selection."""
     try:
         _, question = await _current(svc, owner, call, session, selected, lock=False)
@@ -260,7 +339,9 @@ async def approvable(svc, owner, call, session, selected):
     return question["status"] == "pending"
 
 
-async def check(svc, owner, call, *, accepted):
+async def check(
+    svc: Capabilities, owner: str, call: dict[str, Any], *, accepted: bool
+) -> SourceTask:
     sid = call["session_id"]
     session = await svc.repo.get_session(sid, owner_actor_id=owner, for_update=True)
     selected = await svc.repo.capability_selection(owner, sid, lock=True)
@@ -274,7 +355,9 @@ async def check(svc, owner, call, *, accepted):
     return snap
 
 
-async def decide(svc, owner, peek, body):
+async def decide(
+    svc: Capabilities, owner: str, peek: dict[str, Any], body: ActionDecision
+) -> dict[str, object]:
     repo = svc.repo
     async with repo.transaction():
         await repo.get_session(
@@ -325,7 +408,9 @@ async def decide(svc, owner, peek, body):
         return public_call(await repo.capability_call(owner, call["id"]))
 
 
-async def result(svc, selected, call):
+async def result(
+    svc: Capabilities, selected: dict[str, Any], call: dict[str, Any]
+) -> dict[str, object]:
     runtime = selected["runtime"]
     detail = call["detail"]
     if (

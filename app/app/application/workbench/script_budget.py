@@ -1,12 +1,19 @@
 """Reserve and settle one script invocation in the existing root Task budget."""
 
-from decimal import Decimal
+from __future__ import annotations
 
+from decimal import Decimal
+from typing import Any, Literal
+from uuid import UUID
+
+from app.application.ports.workbench import WorkbenchStore
 from app.domain.workbench.errors import BudgetExhausted, IdempotencyConflict
 from app.domain.workbench.models import Budget
 
 
-async def _locked(repo, owner, call_id):
+async def _locked(
+    repo: WorkbenchStore, owner: str, call_id: str
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, dict[str, Any]]]:
     call = await repo.capability_call(owner, call_id)
     if not call.get("task_id") or not call.get("attempt_id"):
         raise BudgetExhausted("A metered script requires a root task budget")
@@ -20,7 +27,14 @@ async def _locked(repo, owner, call_id):
     return task, call, await repo.script_budget_entries(call_id)
 
 
-async def _entry(repo, task, call, kind, amount, evidence):
+async def _entry(
+    repo: WorkbenchStore,
+    task: dict[str, Any],
+    call: dict[str, Any],
+    kind: Literal["reserve", "consume", "release"],
+    amount: Decimal,
+    evidence: dict[str, Any],
+) -> None:
     await repo.ledger_append(
         task_id=str(task["id"]),
         attempt_id=str(call["attempt_id"]),
@@ -32,7 +46,13 @@ async def _entry(repo, task, call, kind, amount, evidence):
     )
 
 
-async def check_reservation(repo, task, call, *, collecting):
+async def check_reservation(
+    repo: WorkbenchStore,
+    task: dict[str, Any],
+    call: dict[str, Any],
+    *,
+    collecting: bool,
+) -> None:
     """The caller holds the original task lock. Never reserve the maximum twice."""
     entries = await repo.script_budget_entries(call["id"])
     hold = entries.get("reserve")
@@ -55,7 +75,9 @@ async def check_reservation(repo, task, call, *, collecting):
         (await repo.commission_budget(str(task["id"]))).authorize(budget, Decimal(0))
 
 
-async def reserve(repo, owner, call_id, quote):
+async def reserve(
+    repo: WorkbenchStore, owner: str, call_id: str, quote: dict[str, Any]
+) -> None:
     """The approved quote and reservation commit before the first billable action."""
     async with repo.transaction():
         task, call, entries = await _locked(repo, owner, call_id)
@@ -91,7 +113,14 @@ async def reserve(repo, owner, call_id, quote):
         )
 
 
-async def settle(repo, owner, call_id, *, amount, evidence):
+async def settle(
+    repo: WorkbenchStore,
+    owner: str,
+    call_id: str,
+    *,
+    amount: Decimal,
+    evidence: dict[str, Any],
+) -> None:
     """A missing receipt keeps its reservation. Duplicate receipts debit once."""
     async with repo.transaction():
         task, call, entries = await _locked(repo, owner, call_id)
@@ -124,7 +153,13 @@ async def settle(repo, owner, call_id, *, amount, evidence):
         )
 
 
-def verify_proof(proof, call_id, quote, *, allow_unstarted=False):
+def verify_proof(
+    proof: dict[str, Any] | None,
+    call_id: str | UUID,
+    quote: dict[str, Any],
+    *,
+    allow_unstarted: bool = False,
+) -> Decimal:
     from app.domain.workbench.script_contract_generated import (
         ScriptContainerMeter,
         ScriptNotStarted,
@@ -165,7 +200,13 @@ def verify_proof(proof, call_id, quote, *, allow_unstarted=False):
     return amount
 
 
-async def cost_proof(repo, call, subject, *, allow_unstarted=False):
+async def cost_proof(
+    repo: WorkbenchStore,
+    call: dict[str, Any],
+    subject: dict[str, Any],
+    *,
+    allow_unstarted: bool = False,
+) -> dict[str, Any]:
     quote = call["detail"]["script_quote"]
     if call["detail"].get("execution_kind") == "formal_script":
         from app.domain.workbench.script_pricing import script_preview_matches
@@ -204,7 +245,7 @@ async def cost_proof(repo, call, subject, *, allow_unstarted=False):
     return proof
 
 
-def case_script_cost(case):
+def case_script_cost(case: dict[str, Any]) -> Decimal:
     # The recursive presenter also lists leaves in steps; count each call once.
     records = [case.get("governance")] + [
         step.get("governance") for step in case.get("steps", [])
@@ -219,7 +260,7 @@ def case_script_cost(case):
     )
 
 
-async def task_script_cost(repo, task_id):
+async def task_script_cost(repo: WorkbenchStore, task_id: str | UUID) -> Decimal:
     return sum(
         (
             r["amount"]

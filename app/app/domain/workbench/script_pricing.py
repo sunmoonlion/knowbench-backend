@@ -1,7 +1,7 @@
 """Operator-owned container-second prices for a single isolated execution environment."""
 
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Annotated, Literal
+from typing import Annotated, Literal, TypedDict
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -23,6 +23,19 @@ Money = Annotated[
 ]
 
 
+class ScriptQuote(TypedDict):
+    payment: Literal["budget", "simulation"]
+    environment: str
+    revision: int
+    currency: Literal["CNY"]
+    per_container_second: str
+    maximum: str
+    maximum_seconds: int
+    tariff_digest: str
+    evidence_reference: str
+    evidence_digest: str
+
+
 class ScriptTariff(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     payment: Literal["budget", "simulation"] = "budget"
@@ -40,7 +53,7 @@ class ScriptTariff(BaseModel):
         McpRequirement(url=self.destination, name="script")
         return self
 
-    def quote(self):
+    def quote(self) -> ScriptQuote:
         # 90 s Job deadline plus 1 s termination grace. In excess, settlement needs reconciliation.
         return {
             "payment": self.payment,
