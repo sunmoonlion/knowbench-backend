@@ -390,14 +390,18 @@ private deployment configuration after approving the amount and period.
 
 ## 契约与验证
 
-提供方模型在 `app/domain/workbench/capability_contract.py`，请求在 `capabilities.py`，实际路由使用响应模型。导出与同步消费者锁：
+从后端的 `app` 目录先运行只读审阅命令，比较当前源码和已提交的提供方文件。审阅通过后再同步网页端。
 
 ```sh
-cd app
+.venv/bin/python scripts/export_capability_contract.py --review
 .venv/bin/python scripts/export_capability_contract.py --consumer ../../knowbench-web-frontend/app
 ```
 
-消费者提交 Schema、样例和 SHA-256 锁；两端测试分别核提供方漂移、实际 HTTP 响应和严格解析，拒绝意外返回凭据。
+`scripts/capability_models.py` 登记提供方模型。`capabilities-v1.json` 的 `models` 按名称引用共享的 `$defs`，同名且字段不同的定义按完整引用区分。`operations` 从实际路由取得本文件覆盖的请求体和响应模型。只列入至少一侧有登记模型的接口。另一侧列表为空只表示未覆盖，路径、查询参数和认证仍须核对路由。
+
+审阅时先看字段增减、必填项和默认值，再按下方的请求或响应去核对调用方。嵌套字段会列出变更前后的相关接口，删除接口时仍能查到原引用。此文件用于开发核对，HTTP 请求、响应仍按各自的业务模型传输。
+
+提供方和消费者一起提交契约、样例和网页 SHA-256 锁。测试逐个还原独立模型，核对实际 HTTP 响应、严格解析和凭据隔离。
 
 核心回归为 `test_capabilities_db.py`、`test_capability_routes_db.py`、`test_capability_mcp.py`；网页为 `capabilities.test.tsx` 与 `capability-contract.test.ts`。数据库必须显式指向以 `_tests` 结尾的隔离库。测试覆盖 owner 隔离、版本变化、默认项、凭据更新、重复批准、101 条后的去重、撤权、超时、失联恢复、迟到事件、专家边界及迁移降级再升级。真实服务业务验收与线上部署不包含在这些合成测试中。
 

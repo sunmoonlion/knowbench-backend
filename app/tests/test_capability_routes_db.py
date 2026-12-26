@@ -284,8 +284,40 @@ def test_regenerate_capabilities_and_consumer_samples(tmp_path):
 
 def test_provider_schema_export_is_current():
     artifact = json.loads((ROOT / "contracts/capabilities-v1.json").read_text())
-    assert {"LinkControl", "Correction", "PublicCorrection", "Label"} <= set(artifact)
-    assert artifact == {m.__name__: m.model_json_schema() for m in MODELS}
+    assert {"LinkControl", "Correction", "PublicCorrection", "Label"} <= set(
+        artifact["models"]
+    )
+    assert set(artifact["models"]) == {m.__name__ for m in MODELS}
+    for model in MODELS:
+        assert _standalone(artifact, model.__name__) == model.model_json_schema()
+
+
+def _standalone(document: dict, model: str) -> dict:
+    # Each model must round-trip exactly, including discriminator mappings.
+    # Pydantic qualifies same-named definitions only in the shared document.
+    local = {}
+    sources = {}
+
+    def restore(value):
+        if isinstance(value, dict):
+            return {k: restore(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [restore(item) for item in value]
+        if isinstance(value, str) and value.startswith("#/$defs/"):
+            name = value.removeprefix("#/$defs/")
+            short = name.rsplit("__", 1)[-1]
+            assert sources.setdefault(short, name) == name
+            if short not in local:
+                local[short] = None
+                local[short] = restore(document["$defs"][name])
+            return "#/$defs/" + short
+        return value
+
+    root = document["models"][model]["$ref"].removeprefix("#/$defs/")
+    result = restore(document["$defs"][root])
+    if local:
+        result["$defs"] = local
+    return result
 
 
 @pytest.mark.parametrize(

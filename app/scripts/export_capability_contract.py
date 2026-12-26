@@ -7,7 +7,13 @@ from pathlib import Path
 parser = argparse.ArgumentParser(
     description="Export provider-owned schemas/examples; optionally update the web consumer lock."
 )
-parser.add_argument("--consumer", type=Path)
+mode = parser.add_mutually_exclusive_group()
+mode.add_argument("--consumer", type=Path)
+mode.add_argument(
+    "--review",
+    action="store_true",
+    help="Compare current sources with the checked-in provider bundle without writing files.",
+)
 args = parser.parse_args()
 b = Path(__file__).resolve().parents[1]
 f = args.consumer
@@ -53,11 +59,20 @@ from app.domain.workbench.tool_operations import (  # noqa: E402
     OperationCatalog,
     ResourceBinding,
 )
-from scripts.capability_models import MODELS  # noqa: E402
+from scripts.capability_bundle import bundle, review  # noqa: E402
+
+document = bundle()
+if args.review:
+    locked = json.loads((b / "contracts/capabilities-v1.json").read_text())
+    print(
+        "\n".join(review(locked, document))
+        or "No capability schema or operation changes."
+    )
+    sys.exit(0)
 
 (b / "contracts/capabilities-v1.json").write_text(
     json.dumps(
-        {m.__name__: m.model_json_schema() for m in MODELS},
+        document,
         ensure_ascii=False,
         indent=2,
     )
