@@ -238,6 +238,8 @@ async def _observe[T](
 async def _collect(svc: Capabilities, call: dict[str, Any]) -> None:
     owner, cid, intent = call["owner_actor_id"], call["id"], call["detail"]
     executor = svc.script_executor
+    if executor is None:
+        raise CapabilityError("Cannot observe the original script execution")
     if intent.get("script_cleanup_pending"):
         await _release_job(svc, owner, cid)
         return
@@ -399,6 +401,8 @@ async def _missing_receipt(
 
 
 async def _release_job(svc: Capabilities, owner: str, cid: str) -> None:
+    if svc.script_executor is None:
+        raise CapabilityError("Cannot release the original script execution")
     await svc.script_executor.cancel(owner, cid)
     async with svc.repo.transaction():
         current = await svc.repo.capability_call(owner, cid, lock=True)

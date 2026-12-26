@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
 from app.application.ports.workbench import WorkbenchStore
-from app.application.workbench.agent_service import AgentRefused
+from app.application.workbench.agent_service import AgentRefused, OriginalCollector
 from app.application.workbench.link_dispatch import route
 from app.application.workbench.original_sources import PairedSource, original_source
 from app.domain.workbench.capabilities import (
@@ -42,12 +42,6 @@ from app.domain.workbench.program_inbox import (
 
 if TYPE_CHECKING:
     from app.application.workbench.capabilities import Capabilities
-
-
-class OriginalCollector(Protocol):
-    async def collect_original(
-        self, request: PickOriginal, authorize: Callable[[], Awaitable[None]]
-    ) -> bytes: ...
 
 
 async def _visible(
@@ -127,6 +121,8 @@ async def _finish(
     repo = svc.repo
     async with repo.transaction(independent=True):
         current = await repo.original_receipt(owner, claim.target.call_id, lock=True)
+        if not current:
+            raise CapabilityOutcomeUnknown("Check the original file receipt")
         if current.status != "requesting":
             return current
         reason = await _invalid(svc, owner, current)
@@ -136,6 +132,8 @@ async def _finish(
         if not saved:
             # Expiry at the UPDATE boundary also prevents retaining a late file.
             saved = await repo.update_original(owner, current, "expired")
+        if not saved:
+            raise CapabilityOutcomeUnknown("Check the original file receipt")
         return saved
 
 
@@ -154,7 +152,10 @@ async def decide(
                 if decision.action == "discard":
                     status = status or "discarded"
                 if status:
-                    return await repo.update_original(owner, previous, status)
+                    saved = await repo.update_original(owner, previous, status)
+                    if not saved:
+                        raise StaleStateVersion("Check the original file receipt")
+                    return saved
             return previous
         if decision.action != "download":
             raise NotFound("File receipt not found")
@@ -181,7 +182,7 @@ async def decide(
     async def authorize() -> None:
         async with repo.transaction(independent=True):
             current = await repo.original_receipt(owner, action, lock=True)
-            if current != claim or await _invalid(svc, owner, current):
+            if not current or current != claim or await _invalid(svc, owner, current):
                 raise CapabilityError("Download is no longer authorized")
             if isinstance(source, PairedSource):
                 try:
@@ -196,8 +197,12 @@ async def decide(
 
     try:
         if isinstance(source, PairedSource):
+            if svc.link_service is None:
+                raise CapabilityError("Link unavailable")
             raw = await _paired_original(svc.link_service, source, claim, authorize)
         else:
+            if svc.browser_executor is None:
+                raise CapabilityError("Browser unavailable")
             reader = svc.browser_executor.documents(source, claim.target.key)
             raw = await reader.original(claim.target.file, authorize)
         sealed = seal_input(svc.cipher, claim.basis, claim.target.file, raw)
@@ -463,6 +468,8 @@ async def cleanup(svc: Capabilities) -> None:
         owner = str(actor)
         async with repo.transaction(independent=True):
             receipt = await repo.original_receipt(owner, action, lock=True)
+            if not receipt:
+                continue
             status = await _invalid(svc, owner, receipt)
             if not status and receipt.status == "staged" and receipt.trial_task_id:
                 from app.domain.workbench.states import TASK_TERMINAL

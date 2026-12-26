@@ -161,6 +161,9 @@ async def dispatch(
         or call.get("read_scope_key")
     ):
         raise CapabilityError("The paired Link binding changed")
+    service = svc.link_service
+    if service is None:
+        raise CapabilityError("Link unavailable")
     await discover(svc, owner, [policy], paired)
     await before_send()
     async with repo.transaction(independent=True):
@@ -197,7 +200,7 @@ async def dispatch(
         return command
 
     try:
-        receipt = await svc.link_service.run_local(request, decide)
+        receipt = await service.run_local(request, decide)
         if review.previous != receipt:
             raise CapabilityOutcomeUnknown("Missing Link receipt")
     except (WorkbenchError, ValueError, OSError, EOFError) as exc:

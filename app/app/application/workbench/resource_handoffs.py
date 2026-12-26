@@ -47,7 +47,7 @@ async def _origin(
         location = await task_location(repo, owner, task_id)
         if sid and str(sid) != str(location["session_id"]):
             raise NotFound("Task moved")
-        sid = location["session_id"]
+        sid = str(location["session_id"])
         project = location["project_id"]
         commission = location["commission_id"]
         task = await repo.get_task(task_id, owner_actor_id=owner)
@@ -74,9 +74,10 @@ async def _origin(
             if group and not group.fixed:
                 group_revision = group.revision
     else:
-        session = await repo.get_session(
-            str(sid), owner_actor_id=owner, visible_only=True
-        )
+        if not sid:
+            raise NotFound("Conversation unavailable")
+        sid = str(sid)
+        session = await repo.get_session(sid, owner_actor_id=owner, visible_only=True)
         if session["kind"] not in ("chat", "work") or session["archived_at"]:
             raise NotFound("Conversation unavailable")
         project = session.get("project_id")

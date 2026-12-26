@@ -11,7 +11,7 @@ from app.domain.workbench.capabilities import (
     CapabilityReauthRequired,
     external_account,
 )
-from app.domain.workbench.errors import StaleStateVersion
+from app.domain.workbench.errors import NotFound, StaleStateVersion
 from app.domain.workbench.mcp_refresh import (
     RefreshReceipt,
     RefreshRequest,
@@ -45,11 +45,13 @@ async def refresh(
             raise StaleStateVersion("Read the current connection before checking")
         spec = await svc.require_service(owner, asset["detail"], lock=True)
         attempt = await repo.open_refresh(owner, asset, spec, body.operation_id)
-        if not attempt:
-            return await repo.refresh_receipt(owner, asset_id, body.operation_id)
 
-    await discover_account(svc, owner, asset, spec, attempt, resume=False)
-    return await repo.refresh_receipt(owner, asset_id, body.operation_id)
+    if attempt:
+        await discover_account(svc, owner, asset, spec, attempt, resume=False)
+    receipt = await repo.refresh_receipt(owner, asset_id, body.operation_id)
+    if not receipt:
+        raise NotFound("Refresh receipt not found")
+    return receipt
 
 
 async def discover_account(

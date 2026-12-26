@@ -44,7 +44,7 @@ def _source(row: Mapping[str, Any]) -> str:
 
 def _release(
     row: Mapping[str, Any] | None, request: SuggestionRequest
-) -> dict[int, str]:
+) -> tuple[str, dict[int, str]]:
     if not row or row["expired"] or not row["preview"]:
         raise StaleStateVersion("Review an active Skill preview")
     data = row["preview"]
@@ -56,7 +56,7 @@ def _release(
         or data["source"]["kind"] == "platform"
     ):
         raise StaleStateVersion("Review an editable Skill candidate")
-    return request.excerpt(item["instructions"])
+    return _source(row), request.excerpt(item["instructions"])
 
 
 async def _receipt(
@@ -76,7 +76,7 @@ async def _receipt(
     suggestions = []
     proof = None
     if current and record["state"] == "ready":
-        material = _release(row, snap.request)
+        _, material = _release(row, snap.request)
         result = refs["formal_result"]
         output = snap.validate_output(result["outputs"])
         if (
@@ -156,8 +156,7 @@ async def review(
                     raise IdempotencyConflict("Check the original Skill request")
                 return await _receipt(repo, owner, preview_id, prior, row)
         request = body.request() if isinstance(body, SuggestionApproval) else body
-        material = _release(row, request)
-        source = _source(row)
+        source, material = _release(row, request)
         offer, route, sandbox = await release_offer(
             svc, owner, SKILL_SUGGESTIONS, source, request, material, SuggestionOffer
         )
@@ -191,13 +190,13 @@ async def approved_job(
     repo = engine.repo
     row = await repo.skill_import(owner, snap.preview_id, lock=True)
     try:
-        material = _release(row, snap.request)
+        source, material = _release(row, snap.request)
     except StaleStateVersion:
         raise CapabilityError("The Skill preview is no longer active") from None
     sandbox = await repo.current_sandbox(owner, for_update=True)
     if (
         not sandbox
-        or _source(row) != snap.source
+        or source != snap.source
         or snap.request.basis
         != release_basis(
             SKILL_SUGGESTIONS,

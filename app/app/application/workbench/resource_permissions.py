@@ -28,6 +28,7 @@ from app.domain.workbench.method_capabilities import (
     matches_tool,
 )
 from app.domain.workbench.packs import StepContract
+from app.domain.workbench.resource_delegation import DelegationOption
 from app.domain.workbench.resource_permissions import (
     ResourceChoice,
     ResourceDecision,
@@ -356,9 +357,10 @@ async def inspect_resources(
                 expires_at=historical.get("expires_at") if historical else None,
                 selected=task_choice(entry) if historical else None,
                 actions=actions,
-                delegation_options=await service.delegation_options(
-                    owner, scope, by_tool
-                ),
+                delegation_options=[
+                    DelegationOption.model_validate(item)
+                    for item in await service.delegation_options(owner, scope, by_tool)
+                ],
                 calls=dict(usage),
             )
         )

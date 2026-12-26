@@ -213,6 +213,8 @@ async def review(
                 raise IdempotencyConflict("Withdraw the existing permission first")
         await start(repo, owner, draft, body, offer, route, sandbox)
         task = await repo.program_request(owner, draft, operation=body.operation_id)
+        if task is None:
+            raise StaleStateVersion("Check the original program request")
         return await receipt_for(repo, owner, row, task)
 
 
@@ -319,4 +321,6 @@ async def choose(
         await repo.record_program_choice(
             owner, draft, task["id"], body.decision_id, proof, revision
         )
+        if task is None:
+            raise StaleStateVersion("Check the original program request")
         return await receipt_for(repo, owner, row, task)

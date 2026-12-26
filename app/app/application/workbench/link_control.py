@@ -101,12 +101,14 @@ async def control(
             raise CapabilityOutcomeUnknown("The original Link request changed")
         cached = _saved_outcome(action["receipt"])
         target = (request.task.relay_user, request.device_id)
-        if not cached and (
-            not svc.link_service or await route(repo, owner, op["paired"]) != target
-        ):
+        if not cached and await route(repo, owner, op["paired"]) != target:
             raise CapabilityOutcomeUnknown("Check the original paired device")
 
-    receipt = cached or await recover(svc.link_service, request)
+    receipt = cached
+    if receipt is None:
+        if svc.link_service is None:
+            raise CapabilityOutcomeUnknown("Check the original paired device")
+        receipt = await recover(svc.link_service, request)
     if receipt.status not in ("stopped", "completed"):
         raise CapabilityOutcomeUnknown("The original Link outcome remains unknown")
     async with repo.transaction(independent=True):

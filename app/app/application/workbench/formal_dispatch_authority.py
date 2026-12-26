@@ -28,7 +28,7 @@ async def check_formal_dispatch(
     *,
     grants: dict[str, Any] | None = None,
     collecting: bool = False,
-) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
     repo = svc.repo
     from app.domain.workbench.formal_model import is_probe_call
 
@@ -105,7 +105,10 @@ async def check_formal_dispatch(
     if asset["status"] != "active" or asset["revision"] != intent["revision"]:
         raise CapabilityError("The approved connection changed")
     auth = intent.get("authorization") or {}
-    raw = await repo.method_authorization(owner, auth.get("call_id"))
+    call_id = auth.get("call_id")
+    if not call_id:
+        raise CapabilityError("Formal action authorization is unavailable")
+    raw = await repo.method_authorization(owner, call_id)
     if raw is None:
         raise CapabilityError("Formal action authorization is unavailable")
     current = MethodAuthorization.model_validate(raw)

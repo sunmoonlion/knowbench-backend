@@ -20,6 +20,7 @@ from app.domain.workbench.connection_changes import (
     Impact,
 )
 from app.domain.workbench.errors import NotFound, StaleStateVersion
+from app.domain.workbench.mcp_refresh import AffectedSession
 
 if TYPE_CHECKING:
     from app.application.workbench.capabilities import Capabilities
@@ -73,7 +74,7 @@ async def preview(
         revision=asset["revision"],
         action=action,
         impact=impact,
-        affected=sessions,
+        affected=[AffectedSession.model_validate(item) for item in sessions],
         basis="",
     )
     result.basis = digest(
@@ -111,6 +112,8 @@ async def change(
         if body.action == "resume":
             spec = await svc.require_service(owner, detail, lock=True)
             attempt = await repo.open_refresh(owner, asset, spec, None)
+            if attempt is None:
+                raise StaleStateVersion("Check the current discovery before resuming")
             await repo.record_connection_change(
                 owner, checked, body.operation_id, proof, "checking", discovery=attempt
             )
@@ -169,4 +172,7 @@ async def change(
             await repo.confirm_connection_revocation(
                 owner, body.operation_id, updated["revision"]
             )
-    return await repo.mcp_connection_receipt(owner, connection, body.operation_id)
+    receipt = await repo.mcp_connection_receipt(owner, connection, body.operation_id)
+    if not receipt:
+        raise NotFound("Change receipt not found")
+    return receipt

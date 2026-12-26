@@ -50,10 +50,13 @@ async def _authorized(svc: Capabilities, call: dict[str, Any]) -> bool:
 
 async def _collect(svc: Capabilities, call: dict[str, Any]) -> None:
     owner, cid, intent = call["owner_actor_id"], call["id"], call["detail"]
+    executor = svc.script_executor
+    if executor is None:
+        raise CapabilityError("Cannot observe the original script execution")
     elapsed = datetime.now(UTC) - call["updated_at"]
     stopping = bool(stop_marker(intent)) or elapsed > timedelta(minutes=2)
     try:
-        receipt = await svc.script_executor.status(owner, cid)
+        receipt = await executor.status(owner, cid)
     except Exception:
         # Lost observation must not prevent revocation from reaching the worker.
         if stopping or not await _authorized(svc, call):
@@ -85,7 +88,7 @@ async def _collect(svc: Capabilities, call: dict[str, Any]) -> None:
     )
     if state in ("finished", "failed") and saved["status"] in ("succeeded", "failed"):
         # A terminal receipt is durable. Job TTL handles an unavailable cleanup service.
-        await svc.script_executor.cancel(owner, cid)
+        await executor.cancel(owner, cid)
 
 
 async def reconcile(svc: Capabilities) -> None:

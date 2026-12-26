@@ -170,7 +170,7 @@ class ProgramRepositoryMixin(
         )
         if row is None:
             raise NotFound("Registered source revision not found")
-        return row
+        return dict(row)
 
     async def lock_direct_source(self, owner, source_id):
         await self.session.execute(
@@ -305,7 +305,7 @@ class ProgramRepositoryMixin(
         )
         if not row:
             raise NotFound("Platform program unavailable")
-        return row
+        return dict(row)
 
     async def program_environment(
         self, owner, source_id, version, source_digest, *, for_submission=False
@@ -430,4 +430,4 @@ class ProgramRepositoryMixin(
                 "request_digest": request_digest,
             },
         )
-        return request
+        return dict(request)

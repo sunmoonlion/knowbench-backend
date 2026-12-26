@@ -149,9 +149,8 @@ class ProgramInbox:
         )
 
     async def originals_to_check(self):
-        return (
-            await self.session.execute(
-                text("""
+        rows = await self.session.execute(
+            text("""
             WITH pending AS (
               SELECT call_id FROM workbench_program_inbox
                WHERE status IN ('requesting','staged') AND checked_at<=now()-interval '5 seconds'
@@ -160,5 +159,5 @@ class ProgramInbox:
             UPDATE workbench_program_inbox i SET checked_at=clock_timestamp()
             FROM pending p WHERE i.call_id=p.call_id RETURNING i.owner_actor_id,i.call_id
         """)
-            )
-        ).all()
+        )
+        return [(row.owner_actor_id, row.call_id) for row in rows]

@@ -247,7 +247,11 @@ async def _view(
     elif row.state == "queued":
         from app.application.workbench.session_service import SessionService
 
-        child = await repo.accepted_request(owner, row.continuation_id)
+        child = (
+            await repo.accepted_request(owner, row.continuation_id)
+            if row.continuation_id
+            else None
+        )
         if not child or str(child["session_id"]) != sid:
             status, reason = "checking", "unconfirmed"
         else:

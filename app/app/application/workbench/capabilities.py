@@ -6,17 +6,34 @@ import asyncio
 import json
 import secrets
 import uuid
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Mapping,
+    Sequence,
+)
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
+from uuid import UUID
 
+from app.application.ports.capability_services import (
+    MethodMarket,
+    ScriptExecutor,
+    SkillSource,
+)
+from app.application.ports.oauth import AccountTransport, PageRecorder
+from app.application.ports.workbench import Cipher, WorkbenchStore
 from app.application.workbench import script_stops, skill_script_receipts, skill_use
+from app.application.workbench.browser_lookup import CloudBrowser
 from app.application.workbench.call_policy import (
     authorize_operation,
     send_mcp,
     verify_managed_operation,
 )
 from app.application.workbench.calls import call_context
+from app.application.workbench.data_function import DataFunction
 from app.application.workbench.gateway_helpers import (
     check_output,
     gateway_scope,
@@ -43,9 +60,15 @@ from app.application.workbench.resource_permissions import (
     resource_request_id,
 )
 from app.application.workbench.resource_waits import hold_permission
+from app.application.workbench.reviewer_choices import ReviewerChoices
+from app.application.workbench.scoped_data_functions import KnowbaseDataClient
 from app.application.workbench.skill_programs import programs_for
 from app.application.workbench.task_output_reader import TOOL as TASK_OUTPUT_TOOL
-from app.application.workbench.tool_invocation import verify_tool_invocation
+from app.application.workbench.tokens import TokenIssuer
+from app.application.workbench.tool_invocation import (
+    ToolInvocation,
+    verify_tool_invocation,
+)
 from app.application.workbench.tool_registry import (
     mcp_catalog,
     operation_accounts,
@@ -56,8 +79,12 @@ from app.application.workbench.turn_operations import turn_operations
 from app.domain.workbench.call_approval import read_offer, scoped_result
 from app.domain.workbench.capabilities import (
     SESSION_TOOL_LIMIT,
+    ActionDecision,
     CapabilityError,
     CapabilityOutcomeUnknown,
+    ConnectionCreate,
+    ConnectionRenew,
+    SelectionPut,
     digest,
     disabled_mcp_config,
     external_account,
@@ -67,8 +94,12 @@ from app.domain.workbench.capabilities import (
     tool_key,
 )
 from app.domain.workbench.connection_credentials import unseal
+from app.domain.workbench.connection_oauth import OAuthProvider
+from app.domain.workbench.environment_checks import EnvironmentAccess
 from app.domain.workbench.errors import Forbidden, WorkbenchError
+from app.domain.workbench.formal_method_generated import MethodRef
 from app.domain.workbench.mcp_refresh import selection_current, summary
+from app.domain.workbench.mcp_services import McpService
 from app.domain.workbench.method_capabilities import (
     AccessRequirement,
     matches_skill,
@@ -81,8 +112,12 @@ from app.domain.workbench.operation_defaults import (
     selection_proof,
 )
 from app.domain.workbench.operation_needs import HELPER
+from app.domain.workbench.platform_skills import PublishedSkill
 from app.domain.workbench.platform_tools import DATA_PLANNING_TOOLS
 from app.domain.workbench.projects import ExecutionScene
+from app.domain.workbench.resource_delegation import ResourceDelegation
+from app.domain.workbench.script_pricing import ScriptTariff
+from app.domain.workbench.service_functions import FunctionRevision
 from app.domain.workbench.skill_dependencies import SkillOperations
 from app.domain.workbench.skill_execution import (
     public_call,
@@ -93,6 +128,7 @@ from app.domain.workbench.skill_package import (
     resource_metadata,
     resource_result,
 )
+from app.domain.workbench.source_licenses import BusinessCoverageReview, SourceLicense
 from app.domain.workbench.states import (
     ATTEMPT_TERMINAL,
     TaskState,
@@ -110,10 +146,15 @@ from app.domain.workbench.tool_registry import (
 )
 from app.domain.workbench.tool_schema import schema_validator
 
+if TYPE_CHECKING:
+    from app.application.workbench.agent_service import LocalActions
+    from app.application.workbench.formal_methods import FormalMethods
+    from app.application.workbench.instruction_requests import InstructionRequests
+
 
 class McpPort(Protocol):
     async def discover(
-        self, url: str, token: str | None, *, record_page=None
+        self, url: str, token: str | None, *, record_page: PageRecorder | None = None
     ) -> list[dict]: ...
     async def call(
         self, url: str, token: str | None, name: str, arguments: dict
@@ -123,32 +164,35 @@ class McpPort(Protocol):
 class Capabilities:
     def __init__(
         self,
-        repo: Any,
+        repo: WorkbenchStore,
         remote: McpPort,
-        cipher: Any = None,
+        cipher: Cipher | None = None,
         *,
-        formal_market=None,
-        oauth_providers=(),
-        oauth_transport=None,
-        web_origin="",
+        formal_market: MethodMarket | None = None,
+        oauth_providers: Sequence[OAuthProvider] = (),
+        oauth_transport: AccountTransport | None = None,
+        web_origin: str = "",
         runtime_url: str = "",
-        skill_source: Any = None,
-        platform_skills=None,
-        script_executor: Any = None,
-        program_access=(),
-        browser_executor: Any = None,
-        link_service: Any = None,
-        script_material_source=None,
-        instruction_service=None,
+        skill_source: SkillSource | None = None,
+        platform_skills: Mapping[str, PublishedSkill] | None = None,
+        script_executor: ScriptExecutor | None = None,
+        program_access: tuple[EnvironmentAccess, ...] = (),
+        browser_executor: CloudBrowser | None = None,
+        link_service: LocalActions | None = None,
+        script_material_source: tuple[KnowbaseDataClient, TokenIssuer] | None = None,
+        instruction_service: Callable[
+            [FormalMethods, str], Awaitable[InstructionRequests]
+        ]
+        | None = None,
         operations: tuple[McpOperation, ...] = (),
-        script_tariff=None,
-        source_licenses=(),
-        business_reviews=(),
-        resource_delegations=(),
-        data_function=None,
-        task_outputs_url="",
-        review_policy=None,
-    ):
+        script_tariff: ScriptTariff | None = None,
+        source_licenses: tuple[SourceLicense, ...] = (),
+        business_reviews: tuple[BusinessCoverageReview, ...] = (),
+        resource_delegations: tuple[ResourceDelegation, ...] = (),
+        data_function: DataFunction | None = None,
+        task_outputs_url: str = "",
+        review_policy: ReviewerChoices | None = None,
+    ) -> None:
         self.repo, self.remote, self.cipher, self.runtime_url = (
             repo,
             remote,
@@ -195,10 +239,10 @@ class Capabilities:
             review_policy=review_policy,
         )
 
-    def operation(self, asset, tool):
+    def operation(self, asset: dict[str, Any], tool: dict[str, Any]) -> McpOperation:
         return reviewed_operation(self.operations, asset, tool)
 
-    def runtime_tools(self, runtime):
+    def runtime_tools(self, runtime: dict[str, Any]) -> dict[str, dict[str, Any]]:
         """Do not rediscover revoked policies through an already-prepared scope."""
         available = {}
         for key, spec in runtime.get("tools", {}).items():
@@ -241,7 +285,9 @@ class Capabilities:
             available[key] = spec
         return available
 
-    async def bearer(self, owner, asset, *, resume=False):
+    async def bearer(
+        self, owner: str, asset: dict[str, Any], *, resume: bool = False
+    ) -> str | None:
         if asset["detail"].get("auth") == "none":
             return None
         if asset["detail"].get("auth") != "bearer":
@@ -253,8 +299,16 @@ class Capabilities:
         return value
 
     async def installation(
-        self, owner, kind, asset_id, revision, *, q="", after=None, service_id=None
-    ):
+        self,
+        owner: str,
+        kind: Literal["skill", "connection"],
+        asset_id: UUID | None,
+        revision: int | None,
+        *,
+        q: str = "",
+        after: UUID | None = None,
+        service_id: UUID | None = None,
+    ) -> dict[str, Any]:
         from app.domain.workbench.errors import NotFound, StaleStateVersion
 
         if (asset_id is None) != (revision is None):
@@ -436,12 +490,20 @@ class Capabilities:
             "script_execution_enabled": self.script_executor is not None,
         }
 
-    async def installed_instructions(self, owner, asset_id):
+    async def installed_instructions(self, owner: str, asset_id: str) -> str:
         # The installer may inspect their own stored version, including a disabled one.
         data = await self.repo.skill_file(owner, asset_id, "SKILL.md")
         return data.decode("utf-8")
 
-    async def _discover(self, owner, url, token, *, record_page=None, paired=None):
+    async def _discover(
+        self,
+        owner: str,
+        url: str,
+        token: str | None,
+        *,
+        record_page: PageRecorder | None = None,
+        paired: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
         if url in self.oauth.urls:
             raise CapabilityError("This connection requires provider authorization")
         if ops := self.operations.lookup_operations(url):
@@ -478,7 +540,9 @@ class Capabilities:
             tools = await self.remote.discover(url, token, record_page=record_page)
         return mcp_catalog(url, tools).descriptors()
 
-    async def require_service(self, owner, detail, *, lock=False):
+    async def require_service(
+        self, owner: str, detail: dict[str, Any], *, lock: bool = False
+    ) -> McpService:
         from app.domain.workbench.mcp_services import current_service
 
         service = current_service(
@@ -488,7 +552,9 @@ class Capabilities:
             raise CapabilityError("This service is unavailable or has changed")
         return service
 
-    async def bearer_identity(self, service, token, *, expected=None):
+    async def bearer_identity(
+        self, service: McpService, token: str | None, *, expected: str | None = None
+    ) -> dict[str, str]:
         from app.domain.workbench.capabilities import CapabilityReauthRequired
 
         if not service.account_url or not token:
@@ -503,17 +569,26 @@ class Capabilities:
             raise DifferentAccount("Use a new connection for a different account")
         return {"bearer_subject": key, "account_label": label}
 
-    async def create_connection(self, owner, body, *, handoff=None):
+    async def create_connection(
+        self, owner: str, body: ConnectionCreate, *, handoff: UUID | None = None
+    ) -> dict[str, Any]:
         from app.application.workbench.connection_setup import connect
 
         return await connect(self, owner, body, handoff=handoff)
 
-    async def renew(self, owner, asset_id, body, *, handoff=None):
+    async def renew(
+        self,
+        owner: str,
+        asset_id: str,
+        body: ConnectionRenew,
+        *,
+        handoff: UUID | None = None,
+    ) -> dict[str, Any]:
         from app.application.workbench.connection_setup import connect
 
         return await connect(self, owner, body, target=asset_id, handoff=handoff)
 
-    async def selection(self, owner, session_id):
+    async def selection(self, owner: str, session_id: str) -> dict[str, Any]:
         async with self.repo.transaction():
             await self._locked_session(owner, session_id)
             selected = await self.repo.capability_selection(
@@ -529,7 +604,9 @@ class Capabilities:
                 )
         return await self.view(owner, session_id, selected)
 
-    async def _conversation_session(self, owner, session_id):
+    async def _conversation_session(
+        self, owner: str, session_id: str
+    ) -> dict[str, Any]:
         """Ordinary mutation order: session, then selection, then assets/calls.
 
         Task-owned paths retain their existing Task locking discipline. A wheel
@@ -544,7 +621,9 @@ class Capabilities:
             )
         return session
 
-    async def eligible_formal_refs(self, owner, references):
+    async def eligible_formal_refs(
+        self, owner: str, references: list[dict[str, Any]]
+    ) -> set[MethodRef]:
         if not references:
             return set()
         subject = await self.repo.subject_of_actor(owner)
@@ -552,11 +631,11 @@ class Capabilities:
             raise CapabilityError("Formal method market qualification is unavailable")
         return await self.formal_market.eligible_formal_refs(subject, references)
 
-    async def require_formal_use(self, owner, reference):
+    async def require_formal_use(self, owner: str, reference: dict[str, Any]) -> None:
         if not await self.eligible_formal_refs(owner, [reference]):
             raise Forbidden("This method version is not listed for the owner")
 
-    async def _locked_session(self, owner, session_id):
+    async def _locked_session(self, owner: str, session_id: str) -> dict[str, Any]:
         """Task (when present) precedes Session, then capability rows.
 
         Recheck the wheel after waiting: a stale session read cannot cause a
@@ -580,7 +659,9 @@ class Capabilities:
             )
         return session
 
-    async def _locked_call_session(self, owner, call):
+    async def _locked_call_session(
+        self, owner: str, call: dict[str, Any]
+    ) -> dict[str, Any]:
         if call["detail"].get("program_turn") and call.get("task_id"):
             await self.repo.lock_program_task(owner, call)
         elif call.get("task_id"):
@@ -591,7 +672,14 @@ class Capabilities:
             call["session_id"], owner_actor_id=owner, for_update=True
         )
 
-    async def view(self, owner, session_id, selected, *, eligible=None):
+    async def view(
+        self,
+        owner: str,
+        session_id: str,
+        selected: dict[str, Any],
+        *,
+        eligible: set[MethodRef] | None = None,
+    ) -> dict[str, Any]:
         session = await self.repo.get_session(session_id, owner_actor_id=owner)
         assets = await self.repo.capability_assets(owner)
         detail = selected["detail"]
@@ -793,7 +881,9 @@ class Capabilities:
             ],
         }
 
-    async def delegation_options(self, owner, scope, by_tool):
+    async def delegation_options(
+        self, owner: str, scope: dict[str, Any], by_tool: dict[str, Any]
+    ) -> list[dict[str, Any]]:
         from app.application.workbench.method_authorizations import delegation_binding
 
         try:
@@ -835,7 +925,9 @@ class Capabilities:
             )
         return options
 
-    async def save_selection(self, owner, session_id, body):
+    async def save_selection(
+        self, owner: str, session_id: str, body: SelectionPut
+    ) -> dict[str, Any]:
         from app.domain.workbench.errors import StaleStateVersion
 
         eligible = await self.eligible_formal_refs(
@@ -930,7 +1022,16 @@ class Capabilities:
             )
         return await self.view(owner, session_id, selected)
 
-    async def withdraw_path(self, owner, session_id, scope, selected, paths, *, reason):
+    async def withdraw_path(
+        self,
+        owner: str,
+        session_id: str,
+        scope: dict[str, Any],
+        selected: dict[str, Any],
+        paths: dict[str, dict[str, Any]],
+        *,
+        reason: str,
+    ) -> dict[str, Any]:
         """The task and session are locked. Stop only this authorized invocation."""
         from app.application.workbench.method_calls import root_call
         from app.domain.workbench.method_authorization import MethodAuthorization
@@ -1044,7 +1145,7 @@ class Capabilities:
                 await self.repo.recover_calls(owner, session_id)
         return selected
 
-    async def refresh_method_authority(self, expected):
+    async def refresh_method_authority(self, expected: tuple[str, str]) -> None:
         """Persist a resource withdrawal before the runner's ordinary stop guard.
 
         This transaction must not be nested in a failing MCP request: raising
@@ -1099,7 +1200,7 @@ class Capabilities:
                     reason="method_permission_unavailable",
                 )
 
-    async def hold_method(self, owner, session_id):
+    async def hold_method(self, owner: str, session_id: str) -> bool:
         """Pause before opening an attempt or reserving model budget for missing bindings."""
         async with self.repo.transaction():
             session = await self._locked_session(owner, session_id)
@@ -1127,14 +1228,14 @@ class Capabilities:
 
     async def prepare(
         self,
-        owner,
-        session_id,
+        owner: str,
+        session_id: str,
         *,
         scene: ExecutionScene = ExecutionScene.CONVERSATION,
         previous_gateway: str | None = None,
         result_recipient: str | None = None,
         continuation: str | None = None,
-    ):
+    ) -> dict[str, Any]:
         scene = ExecutionScene(scene)
         if scene == ExecutionScene.METHOD:
             from app.application.workbench.formal_model_calls import FormalModelCalls
@@ -1199,6 +1300,7 @@ class Capabilities:
                     or need.state != "queued"
                     or need.blocked_reason
                     or need.selected_revision != selected["revision"]
+                    or not need.choice
                     or need.choice["key"] not in fresh["tools"]
                     or any(
                         issue["ref"] in ("runtime", need.choice["key"])
@@ -1538,7 +1640,7 @@ class Capabilities:
             "scope_id": runtime["scope_id"],
         }
 
-    async def runtime(self, session_id, token):
+    async def runtime(self, session_id: str, token: str) -> dict[str, Any]:
         selected = await self.repo.capability_runtime_by_session(session_id)
         runtime = selected["runtime"] if selected else {}
         if (
@@ -1581,7 +1683,14 @@ class Capabilities:
         return selected
 
     @asynccontextmanager
-    async def verified_helper(self, session_id, token, name, arguments, meta):
+    async def verified_helper(
+        self,
+        session_id: str,
+        token: str,
+        name: str,
+        arguments: dict[str, Any],
+        meta: dict[str, Any] | None,
+    ) -> AsyncIterator[tuple[dict[str, Any], FunctionRevision, ToolInvocation]]:
         # Wait for the runner ACK outside locks. Recheck after serializing with
         # turn completion, selection changes and revocation before returning data.
         await self.verify_invocation(session_id, token, name, arguments, meta)
@@ -1624,8 +1733,14 @@ class Capabilities:
             )
 
     async def skill_resource(
-        self, session_id, token, arguments, *, meta=None, listing=False
-    ):
+        self,
+        session_id: str,
+        token: str,
+        arguments: dict[str, Any],
+        *,
+        meta: dict[str, Any] | None = None,
+        listing: bool = False,
+    ) -> dict[str, Any]:
         name = "skill_files" if listing else "skill_read"
         async with self.verified_helper(session_id, token, name, arguments, meta) as (
             selected,
@@ -1735,8 +1850,15 @@ class Capabilities:
             return result
 
     async def verify_invocation(
-        self, session_id, token, name, arguments, meta, *, observe_seconds=2
-    ):
+        self,
+        session_id: str,
+        token: str,
+        name: str,
+        arguments: dict[str, Any],
+        meta: object,
+        *,
+        observe_seconds: float = 2,
+    ) -> ToolInvocation:
         selected = await self.runtime(session_id, token)
         owner = selected["owner_actor_id"]
         session = await self.repo.get_session(session_id, owner_actor_id=owner)
@@ -1802,12 +1924,22 @@ class Capabilities:
             await asyncio.sleep(0.05)
         return invocation
 
-    async def request_host_call(self, owner, task_id, attempt_id):
+    async def request_host_call(
+        self, owner: str, task_id: str, attempt_id: str
+    ) -> dict[str, Any]:
         from app.application.workbench.formal_host_calls import FormalHostCalls
 
         return await FormalHostCalls(self).request(owner, task_id, attempt_id)
 
-    async def request_call(self, session_id, token, key, arguments, *, meta=None):
+    async def request_call(
+        self,
+        session_id: str,
+        token: str,
+        key: str,
+        arguments: dict[str, Any],
+        *,
+        meta: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         selected = await self.runtime(session_id, token)
         runtime = selected["runtime"]
         spec = runtime.get("tools", {}).get(key)
@@ -2042,8 +2174,13 @@ class Capabilities:
         }
 
     async def _open_action_approval(
-        self, session_id, call_id, binding, intent, identity
-    ):
+        self,
+        session_id: str,
+        call_id: str,
+        binding: dict[str, Any] | None,
+        intent: dict[str, Any],
+        identity: str,
+    ) -> tuple[str, str]:
         operation = intent.get("operation", {})
         prompt = InteractionPrompt(
             title="确认运行技能脚本"
@@ -2117,7 +2254,13 @@ class Capabilities:
         )
         return await self.record_approval(session_id, binding, prompt, identity)
 
-    async def record_approval(self, session_id, binding, prompt, identity):
+    async def record_approval(
+        self,
+        session_id: str,
+        binding: dict[str, Any] | None,
+        prompt: InteractionPrompt,
+        identity: str,
+    ) -> tuple[str, str]:
         approval_token = secrets.token_urlsafe(32)
         if binding:
             opened = await Ledger(self.repo).open_interaction(
@@ -2158,14 +2301,18 @@ class Capabilities:
             )
         return iid, approval_token
 
-    async def calls(self, owner, session_id, call_id=None):
+    async def calls(
+        self, owner: str, session_id: str, call_id: str | None = None
+    ) -> list[dict[str, Any]]:
         from app.application.workbench.business_approval import calls_for_review
 
         session = await self.repo.get_session(session_id, owner_actor_id=owner)
         calls = await self.repo.capability_calls(owner, session_id, call_id)
         return await calls_for_review(self, owner, session, calls)
 
-    async def method_call_result(self, session_id, token, call_id):
+    async def method_call_result(
+        self, session_id: str, token: str, call_id: str
+    ) -> dict[str, Any]:
         """Short polling transaction; no connection is held while the HTTP stream sleeps."""
         selected = await self.runtime(session_id, token)
         call = await self.repo.capability_call(selected["owner_actor_id"], call_id)
@@ -2211,7 +2358,9 @@ class Capabilities:
                 raise Forbidden("Operation belongs to another method execution")
             return await managed_result(self, selected, call)
 
-    async def decide(self, owner, call_id, body):
+    async def decide(
+        self, owner: str, call_id: str, body: ActionDecision
+    ) -> dict[str, Any]:
         # The caller supplies only the common approval decision. Dispatch identity
         # comes from the persisted call, never a browser-selected execution mode.
         peek = await self.repo.capability_call(owner, call_id)
@@ -2285,12 +2434,12 @@ class Capabilities:
             return await self.dispatch_approved(owner, call_id)
         return public_call(await self.repo.capability_call(owner, call_id))
 
-    async def dispatch_approved(self, owner, call_id):
+    async def dispatch_approved(self, owner: str, call_id: str) -> dict[str, Any]:
         from app.application.workbench.approved_dispatch import dispatch
 
         return await dispatch(self, owner, call_id)
 
-    async def recover_approved(self):
+    async def recover_approved(self) -> None:
         for row in await self.repo.pending_dispatches():
             try:
                 await self.dispatch_approved(str(row["owner_actor_id"]), str(row["id"]))
@@ -2301,10 +2450,19 @@ class Capabilities:
                     row, "dispatch_check:" + type(exc).__name__[:80], 15
                 )
 
-    async def _check_managed_action(self, owner, call, connection, selected, intent):
+    async def _check_managed_action(
+        self,
+        owner: str,
+        call: dict[str, Any],
+        connection: dict[str, Any],
+        selected: dict[str, Any] | None,
+        intent: dict[str, Any],
+    ) -> None:
         from app.application.workbench.business_approval import require_action_context
 
         session = await self.repo.get_session(call["session_id"], owner_actor_id=owner)
+        if not selected:
+            raise CapabilityError("The approved selection is unavailable")
         key = require_action_context(session, selected, connection, call, intent)
         if not intent.get("method") and (
             session["wheel"] != Wheel.user
@@ -2356,7 +2514,9 @@ class Capabilities:
                 )
         verify_managed_operation(self.operations, registered, connection, spec, intent)
 
-    async def _dispatch_grants(self, owner, intent):
+    async def _dispatch_grants(
+        self, owner: str, intent: dict[str, Any]
+    ) -> dict[str, Any]:
         # Remote eligibility probes never run while holding a session lock.
         if intent.get("execution_kind") == "formal_method_model":
             reference = intent["formal_method"]["reference"]
@@ -2369,7 +2529,9 @@ class Capabilities:
             host["task_id"], owner=owner
         )
 
-    async def _initial_send(self, owner, call, intent):
+    async def _initial_send(
+        self, owner: str, call: dict[str, Any], intent: dict[str, Any]
+    ) -> None:
         from app.application.workbench.approved_dispatch import (
             DeferredBeforeSend,
             DispatchHeld,
@@ -2384,8 +2546,14 @@ class Capabilities:
             raise
 
     async def _check_before_send(
-        self, owner, call, intent, *, grants=None, collecting=False
-    ):
+        self,
+        owner: str,
+        call: dict[str, Any],
+        intent: dict[str, Any],
+        *,
+        grants: dict[str, Any] | None = None,
+        collecting: bool = False,
+    ) -> None:
         if grants is None:
             grants = await self._dispatch_grants(owner, intent)
         async with self.repo.transaction():
@@ -2408,8 +2576,14 @@ class Capabilities:
             )
 
     async def _verified_adapter(
-        self, owner, current, intent, *, grants, collecting=False
-    ):
+        self,
+        owner: str,
+        current: dict[str, Any],
+        intent: dict[str, Any],
+        *,
+        grants: dict[str, Any] | None,
+        collecting: bool = False,
+    ) -> tuple[dict[str, Any], dict[str, Any] | None]:
         selected = await self.repo.capability_selection(
             owner, current["session_id"], lock=True
         )
@@ -2463,10 +2637,19 @@ class Capabilities:
 
         return asset, None
 
-    async def _start_script(self, owner, call, intent, script_input):
+    async def _start_script(
+        self,
+        owner: str,
+        call: dict[str, Any],
+        intent: dict[str, Any],
+        script_input: dict[str, Any],
+    ) -> None:
         from app.application.workbench.script_inputs import resolve_inputs
         from app.domain.workbench.script_io import input_manifest
 
+        executor = self.script_executor
+        if executor is None:
+            raise CapabilityError("Script execution is unavailable")
         call_id = call["id"]
         await self._initial_send(owner, call, intent)
         try:
@@ -2479,7 +2662,7 @@ class Capabilities:
             raise CapabilityError("Authorized script inputs could not be read") from exc
         script_input["inputs"] = inputs
         try:
-            await self.script_executor.prepare(owner, call_id, script_input)
+            await executor.prepare(owner, call_id, script_input)
             await self._check_before_send(owner, call, intent)
             if inputs:
                 # A slow image pull must not extend a revoked material grant.
@@ -2507,7 +2690,7 @@ class Capabilities:
         except Exception as exc:
             # Prepare sends only a digest. A failed or cancelled reservation has no script bytes.
             try:
-                await self.script_executor.cancel(owner, call_id)
+                await executor.cancel(owner, call_id)
             except Exception:
                 pass  # The empty receiver also has a Job deadline and TTL.
             if isinstance(exc, WorkbenchError):
@@ -2518,11 +2701,11 @@ class Capabilities:
         from app.domain.workbench.capabilities import ScriptInputNotSent
 
         try:
-            await self.script_executor.start(owner, call_id, script_input)
+            await executor.start(owner, call_id, script_input)
         except ScriptInputNotSent:
             # Preparation created an empty receiver. Its input connection never opened.
             try:
-                await self.script_executor.cancel(owner, call_id)
+                await executor.cancel(owner, call_id)
             except Exception:
                 pass  # The Job's deadline still closes the empty receiver.
             raise
@@ -2533,8 +2716,15 @@ class Capabilities:
             )
 
     async def _dispatch_call(
-        self, owner, call, connection, intent, knowbase_read=None, *, script_input=None
-    ):
+        self,
+        owner: str,
+        call: dict[str, Any],
+        connection: dict[str, Any],
+        intent: dict[str, Any],
+        knowbase_read: dict[str, Any] | None = None,
+        *,
+        script_input: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         """One adapter path; callers must have committed exact approved dispatch."""
         require_open_protocol(
             intent.get("execution_kind", ""), intent.get("tool", {}).get("name", "")
@@ -2552,7 +2742,7 @@ class Capabilities:
         try:
             checked = False
 
-            async def before_send():
+            async def before_send() -> None:
                 nonlocal checked
                 if checked:
                     raise CapabilityOutcomeUnknown(
@@ -2567,7 +2757,7 @@ class Capabilities:
                 await dispatch(self, owner, call, intent, connection)
                 return public_call(await self.repo.capability_call(owner, call_id))
             if intent.get("execution_kind") == "skill_script":
-                if self.script_executor is None or script_input is None:
+                if script_input is None:
                     raise CapabilityError("Script execution is unavailable")
                 await self._start_script(owner, call, intent, script_input)
                 # The runner reconciles the asynchronous Job into this same call.
@@ -2686,8 +2876,15 @@ class Capabilities:
         return await self.finish_dispatch(owner, call, original_intent, intent, status)
 
     async def finish_dispatch(
-        self, owner, call, original_intent, intent, status, *, recovered=False
-    ):
+        self,
+        owner: str,
+        call: dict[str, Any],
+        original_intent: str,
+        intent: dict[str, Any],
+        status: str,
+        *,
+        recovered: bool = False,
+    ) -> dict[str, Any]:
         call_id = call["id"]
         async with self.repo.transaction():
             await self._locked_call_session(owner, call)
@@ -2759,7 +2956,7 @@ class Capabilities:
             )
         return public_call(await self.repo.capability_call(owner, call_id))
 
-    async def cancel_script(self, owner, call_id):
+    async def cancel_script(self, owner: str, call_id: str) -> dict[str, Any]:
         call = await self.repo.capability_call(owner, call_id)
         if call["detail"].get("execution_kind") not in (
             "formal_script",
@@ -2770,7 +2967,7 @@ class Capabilities:
         await script_stops.request_stop(self, owner, call)
         return public_call(await self.repo.capability_call(owner, call_id))
 
-    async def reconcile_scripts(self):
+    async def reconcile_scripts(self) -> None:
         """Runner-owned receipt collection, cancellation and recovery; never retry execution."""
         if self.script_executor is None:
             return

@@ -1,11 +1,13 @@
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import AsyncGenerator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 from uuid import UUID
 
 from app.domain.workbench.program_controls import (
+    ProgramChange,
+    ProgramImpact,
     ProgramReceipt,
     ProgramTarget,
     Recommendation,
@@ -18,7 +20,13 @@ from app.domain.workbench.program_drafts import (
     ProgramDraft,
 )
 from app.domain.workbench.program_inbox import OriginalPin, OriginalReceipt
-from app.domain.workbench.registry_sources import RegisteredSource, SourceDraft
+from app.domain.workbench.registry_sources import (
+    ProgramEnvironment,
+    ProgramEnvironmentRequestCommand,
+    RegisteredSource,
+    SelectEnvironment,
+    SourceDraft,
+)
 
 
 @dataclass(frozen=True)
@@ -55,7 +63,83 @@ class RegisteredDraft(Protocol):
     def __getitem__(self, name: str, /) -> object: ...
 
 
+type Record = dict[str, Any]
+
+
 class ProgramStore(Protocol):
+    async def lock_program_environment_request(
+        self, owner: str, target: ProgramTarget
+    ) -> None: ...
+    async def change_program(
+        self,
+        owner: str,
+        command: ProgramChange,
+        proof: str,
+        impact: ProgramImpact,
+        fingerprint: str | None,
+    ) -> None: ...
+    async def original_receipt(
+        self, owner: str, action: UUID, *, lock: bool = False
+    ) -> OriginalReceipt | None: ...
+    async def claim_original(self, owner: str, offer: OriginalReceipt) -> bool: ...
+    async def update_original(
+        self,
+        owner: str,
+        receipt: OriginalReceipt,
+        status: str,
+        *,
+        sealed: bytes | None = None,
+    ) -> OriginalReceipt | None: ...
+    async def available_originals(
+        self, owner: str, after: UUID | None, limit: int
+    ) -> list[OriginalReceipt]: ...
+    async def sealed_input(
+        self, owner: str, task_id: str | UUID, pin: OriginalPin
+    ) -> bytes | None: ...
+    async def originals_to_check(self) -> Sequence[tuple[UUID, UUID]]: ...
+    async def direct_revision(
+        self,
+        owner: str,
+        source_id: str | UUID,
+        version: int,
+        digest: str,
+        *,
+        management: bool = False,
+    ) -> Mapping[str, Any]: ...
+    async def platform_revision(
+        self, source: RegisteredSource, release: str
+    ) -> Mapping[str, Any]: ...
+    async def program_environment(
+        self,
+        owner: str,
+        source_id: UUID,
+        version: int,
+        source_digest: str,
+        *,
+        for_submission: bool = False,
+    ) -> tuple[ProgramEnvironment, Record | None, bool]: ...
+    async def submit_program_environment_request(
+        self,
+        owner: str,
+        command: ProgramEnvironmentRequestCommand,
+        required: ProgramEnvironment,
+    ) -> Mapping[str, Any]: ...
+    async def lock_program_task(self, owner: str, call: Record) -> None: ...
+    async def reject_unstarted_program(self, owner: str, task: Record) -> None: ...
+    async def bind_program_attempt(
+        self, owner: str, task: Record, attempt_id: str, call_id: str
+    ) -> None: ...
+    async def compare_program_versions(
+        self, owner: str, source_id: UUID, version: int
+    ) -> Mapping[str, Any]: ...
+    async def selection_receipt(
+        self, owner: str, operation: UUID, proof: str
+    ) -> Mapping[str, Any] | None: ...
+    async def lock_selection(self, owner: str, operation: UUID) -> None: ...
+    async def save_selection(
+        self, owner: str, cmd: SelectEnvironment, proof: str, access: str
+    ) -> Mapping[str, Any]: ...
+
     async def environment_revision(
         self, fingerprint: str, *, lock: bool = False, exclusive: bool = False
     ) -> int: ...

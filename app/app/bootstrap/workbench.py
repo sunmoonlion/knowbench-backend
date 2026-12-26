@@ -380,7 +380,7 @@ def build_machine_sync(
 
 
 if TYPE_CHECKING:
-    from app.application.workbench.agent_service import AgentService
+    from app.application.workbench.agent_service import LocalActions
     from app.application.workbench.deliverable_check import (
         AgentDeliverableCheck,
         DeliverableCheck,
@@ -389,7 +389,7 @@ if TYPE_CHECKING:
     from app.application.workbench.tokens import TokenIssuer
 
 
-def build_agent_service(relay_url: str, issuer: TokenIssuer) -> AgentService:
+def build_agent_service(relay_url: str, issuer: TokenIssuer) -> LocalActions:
     """0022：工作台到代理的服务流客户端（经会合点 /service）。"""
     from app.infrastructure.workbench.agent_service_ws import WsAgentService
 

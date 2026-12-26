@@ -8,10 +8,17 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
 
 from app.application.ports.workbench import WorkbenchStore
 from app.domain.workbench.errors import MachineNotConnected, WorkbenchError
+from app.domain.workbench.link_operations import (
+    Begin,
+    Decision,
+    LocalReceipt,
+    PickOriginal,
+)
 
 SERVICE_PROTOCOL = 1
 SERVICE_SOFTWARE = "workbench"
@@ -146,6 +153,20 @@ class AgentService(Protocol):
         *,
         wait_seconds: float | None = None,
     ) -> dict[str, Any]: ...
+
+
+class OriginalCollector(Protocol):
+    async def collect_original(
+        self, request: PickOriginal, authorize: Callable[[], Awaitable[None]]
+    ) -> bytes: ...
+
+
+class LocalActions(AgentService, OriginalCollector, Protocol):
+    async def run_local(
+        self,
+        request: Begin,
+        review: Callable[[LocalReceipt], Awaitable[Decision | None]],
+    ) -> LocalReceipt: ...
 
 
 async def relay_target(

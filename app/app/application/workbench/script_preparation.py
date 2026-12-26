@@ -49,6 +49,10 @@ async def launch(
     """A committed claim may cross the billable boundary just once."""
     from app.application.workbench.approved_dispatch import DeferredBeforeSend
 
+    executor = svc.script_executor
+    if executor is None:
+        await _unstarted(svc, owner, call)
+        return
     try:
         payload = await build()
     except DeferredBeforeSend:
@@ -64,13 +68,13 @@ async def launch(
 
     try:
         try:
-            await svc.script_executor.prepare(owner, call["id"], payload)
+            await executor.prepare(owner, call["id"], payload)
         except ScriptNotProvisioned as exc:
             # Only the prepare exchange itself can prove that no Job exists.
             await _unstarted(svc, owner, call, exc.stage)
             return
         await recheck()
-        await svc.script_executor.start(owner, call["id"], payload)
+        await executor.start(owner, call["id"], payload)
     except WorkbenchError:
         await script_stops.request_stop(svc, owner, call)
     except (OSError, ValueError):

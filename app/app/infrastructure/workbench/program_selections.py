@@ -83,7 +83,7 @@ class ProgramSelections:
         )
         if row is None:
             raise NotFound("Program revision is unavailable")
-        return row
+        return dict(row)
 
     async def selection_receipt(self, owner, operation, proof):
         # A withdrawn version is still the result of this exact operation.
@@ -163,4 +163,4 @@ class ProgramSelections:
         )
         if row is None:
             raise StaleStateVersion("Program changed before selection")
-        return row
+        return dict(row)

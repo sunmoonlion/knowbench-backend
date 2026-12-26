@@ -14,6 +14,7 @@ from decimal import Decimal
 from typing import Any, Protocol
 from uuid import UUID
 
+from app.application.ports.connection_store import ConnectionStore
 from app.application.ports.operation_requests import OperationRequests
 from app.application.ports.program_assistance import ProgramAssistanceStore
 from app.application.ports.program_choices import ProgramChoices
@@ -32,6 +33,8 @@ from app.domain.workbench.model_connections import (
 from app.domain.workbench.operation_labels import Label
 from app.domain.workbench.registry_sources import RegisteredSource
 from app.domain.workbench.scheduling import ProjectLane
+from app.domain.workbench.service_functions import FunctionRevision
+from app.domain.workbench.source_licenses import SourceIdentity
 from app.domain.workbench.wording_turn import MaintenanceGrant
 
 NotificationHandler = Callable[[str, dict[str, Any]], Awaitable[None]]
@@ -99,9 +102,9 @@ class EventPublisher(Protocol):
 
 
 class Cipher(Protocol):
-    def encrypt(self, data: bytes) -> bytes: ...
+    def encrypt(self, data: bytes, /) -> bytes: ...
 
-    def decrypt(self, token: bytes) -> bytes: ...
+    def decrypt(self, token: bytes, /) -> bytes: ...
 
 
 class RelayAdmin(Protocol):
@@ -168,12 +171,16 @@ class AppServerConnector(Protocol):
 
 class WorkbenchStore(
     OperationRequests,
+    ConnectionStore,
     ProgramChoices,
     ResourceCenterStore,
     ProgramAssistanceStore,
     ProgramStore,
     Protocol,
 ):
+    async def incubation_function_revisions(
+        self, identities: list[SourceIdentity]
+    ) -> list[FunctionRevision]: ...
     async def scene_function_revisions(self, bindings: dict, *, scene: str) -> list: ...
 
     async def active_source_tasks(self, sandbox_ids: set[str]) -> list[str]: ...

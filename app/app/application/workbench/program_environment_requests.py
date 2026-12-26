@@ -150,9 +150,9 @@ async def get_for_revision(
                     image.model_dump(exclude={"image_digest"})
                 ),
                 fingerprint=image.fingerprint(),
-                latest_version=latest.version,
-                latest_digest=latest.digest,
-                changed=latest.changed,
+                latest_version=latest["version"],
+                latest_digest=latest["digest"],
+                changed=latest["changed"],
                 selected_version=row.selected_version,
                 available=available,
                 suspended=suspended,
@@ -202,8 +202,8 @@ async def select(
             or current.revision != cmd.request_revision
             or verified_image(current) != image
             or image.fingerprint() != cmd.fingerprint
-            or latest.version != cmd.latest_version
-            or latest.digest != cmd.latest_digest
+            or latest["version"] != cmd.latest_version
+            or latest["digest"] != cmd.latest_digest
         ):
             raise StaleStateVersion(
                 "Compare the latest program and environment before selecting"

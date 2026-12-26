@@ -83,7 +83,7 @@ async def check_control(repo, owner, call, *, revision=None):
 
 async def _verify(
     svc: Capabilities, owner: str, call: dict[str, Any], grants: dict[str, Any]
-) -> tuple[dict[str, Any] | None, dict[str, Any] | None, dict[str, Any] | None]:
+) -> tuple[dict[str, Any], dict[str, Any] | None, dict[str, Any] | None]:
     intent = call["detail"]
     approval = call.get("business_decision") or {}
     kind = intent.get("execution_kind", "")
@@ -107,16 +107,14 @@ async def _verify(
     require_open_protocol(kind, intent.get("tool", {}).get("name", ""))
     await check_control(svc.repo, owner, call)
     asset, read = await svc._verified_adapter(owner, call, intent, grants=grants)
-    if asset and external_account(asset):
+    if external_account(asset):
         require_open_protocol("a2a")
-    if asset and asset["detail"].get("auth") == "bearer":
+    if asset["detail"].get("auth") == "bearer":
         # Verify local credential availability before committing the send claim.
         # Do not keep a decrypted credential in the queue or projection.
         await svc.bearer(owner, asset)
     script_input = None
     if kind == "skill_script":
-        if not asset:
-            raise CapabilityError("The approved skill package is unavailable")
         resources = await svc.repo.skill_package_files(owner, asset["id"])
         script_input = execution_input(asset, intent["arguments"], resources)
     return asset, read, script_input

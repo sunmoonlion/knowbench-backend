@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlencode, urlsplit
 from uuid import UUID
 
-from cryptography.fernet import Fernet, InvalidToken
+from cryptography.fernet import InvalidToken
 
 from app.application.ports.oauth import (
     AccountTransport,
@@ -22,6 +22,7 @@ from app.application.ports.oauth import (
     PageRecorder,
     SetupRef,
 )
+from app.application.ports.workbench import Cipher
 from app.application.workbench.call_policy import send_mcp
 from app.application.workbench.connection_setup import save_account
 from app.application.workbench.mcp_refresh import discover_account
@@ -52,7 +53,7 @@ class ConnectionOAuth:
         providers: Sequence[OAuthProvider],
         transport: AccountTransport | None,
         remote: McpPort,
-        cipher: Fernet | None,
+        cipher: Cipher | None,
         web_origin: str,
         *,
         now: Callable[[], datetime] | None = None,

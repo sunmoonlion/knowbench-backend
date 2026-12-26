@@ -1,10 +1,20 @@
 """Read the original question, operation choice and continuation as separate records."""
 
 from datetime import datetime
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict
+
+from app.domain.workbench.operation_needs import (
+    MissingOperation,
+    OperationDecision,
+    OperationOption,
+)
+from app.domain.workbench.service_functions import FunctionRevision
+
+if TYPE_CHECKING:
+    from app.application.workbench.tool_invocation import ToolInvocation
 
 
 class OriginalQuestion(BaseModel):
@@ -44,6 +54,31 @@ class NeedEntry(PendingNeed):
 
 
 class OperationRequests(Protocol):
+    async def register_need(
+        self,
+        owner: str,
+        session: dict[str, Any],
+        question: OriginalQuestion,
+        scope: str,
+        invocation: "ToolInvocation",
+        revision: FunctionRevision,
+        demand: MissingOperation,
+        targets: list[str] | None,
+        fingerprint: str,
+    ) -> UUID | None: ...
+    async def decided_need(
+        self, owner: str, request_id: str
+    ) -> dict[str, Any] | None: ...
+    async def choose_need(
+        self,
+        row: NeedEntry,
+        body: OperationDecision,
+        fingerprint: str,
+        *,
+        choice: OperationOption | None = None,
+        revision: int | None = None,
+    ) -> NeedEntry: ...
+
     async def need_question(
         self, owner: str, sid: str, request_id: str | None = None
     ) -> OriginalQuestion | None: ...
