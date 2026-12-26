@@ -195,7 +195,9 @@ class AgentOnboarding:
                     raise AgentPairingBusy("pairing request was already decided")
 
             try:
-                relay = await self._issue(self.provisioning, owner_actor_id)
+                relay = await self.provisioning.issue_agent_identity_for_pairing_in_operation(
+                    owner_actor_id
+                )
                 async with self.repo.transaction():
                     current = await self.repo.get_agent_pairing(
                         pairing_id, for_update=True
@@ -244,11 +246,6 @@ class AgentOnboarding:
                     )
                 raise
         return {"status": "approved", "machine_name": row["machine_name"]}
-
-    async def _issue(
-        self, provisioning: SandboxProvisioning, owner: str
-    ) -> dict[str, Any]:
-        return await provisioning.issue_agent_identity_for_pairing_in_operation(owner)
 
     async def deny(self, *, owner_actor_id: str, pairing_id: str) -> None:
         async with self.repo.transaction():

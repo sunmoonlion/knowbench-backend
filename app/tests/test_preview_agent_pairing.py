@@ -83,10 +83,9 @@ class Store:
     async def get_agent_pairing(self, pairing_id, *, for_update=False):
         return self.row if pairing_id == PAIRING_ID else None
 
-    async def get_relay_identity(self, owner):
-        return {"relay_user": "u-fixture"}
-
     async def update_agent_pairing(self, pairing_id, *, expected_status, **fields):
+        if pairing_id != self.row["id"] or expected_status != self.row["status"]:
+            return False
         self.row.update(fields)
         return True
 
@@ -108,19 +107,15 @@ class Provision:
 
     relay_public_url = "wss://relay.example"
 
-    def identity_metadata(self, identity):
+    async def issue_agent_identity_for_pairing_in_operation(self, owner: str) -> dict:
+        assert owner == self.repo.row["owner_actor_id"] == A
+        assert self.repo.row["status"] == "issuing"
         return {
+            "url": self.relay_public_url,
+            "user": "u-fixture",
+            "agent_token": TOKEN,
             "identity_revision": "a" * 64,
             "agent_token_expires_at": "2026-11-08T00:00:00+00:00",
-        }
-
-    async def rotate_relay_identity_in_operation(self, owner, revision):
-        return {
-            "relay": {
-                "agent_token": TOKEN,
-                "agent_token_expires_at": "2026-11-08T00:00:00+00:00",
-                "user": "u-fixture",
-            }
         }
 
 
