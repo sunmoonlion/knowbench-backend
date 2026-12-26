@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from uuid import UUID
 
+from app.application.workbench import skill_use
 from app.application.workbench.call_policy import authorize_operation
 from app.application.workbench.lookup_receipts import paired_proof, web_proof
 from app.application.workbench.tool_registry import registered_call
@@ -52,7 +53,6 @@ async def original_source(svc, owner, call):
         or intent.get("method")
         or intent.get("execution_kind")
         or not (operation.get("browser") or operation.get("local"))
-        or intent.get("skill_basis")
         or (intent.get("invocation") or {}).get("session_id") != sid
         or call["digest"] != action_digest(intent)
         or result.get("isError") is not False
@@ -90,6 +90,10 @@ async def original_source(svc, owner, call):
         or registered.descriptor_digest != call["registration_digest"]
     ):
         raise CapabilityError("File operation is no longer approved")
+    if "skill_basis" in intent:
+        await skill_use.verify_original_read(
+            svc.repo, owner, selected["detail"], intent, registered
+        )
     key = binding.key(intent["arguments"])
     data = result.get("structuredContent")
     if (

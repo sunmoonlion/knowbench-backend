@@ -292,6 +292,9 @@ class WorkbenchStore(Protocol):
         confirmation: str,
         asset_id: str,
     ) -> None: ...
+    async def instruction_read_scope(
+        self, owner: str, session_id: str, read_id: UUID
+    ) -> str | None: ...
     async def instruction_read(
         self,
         owner: str,

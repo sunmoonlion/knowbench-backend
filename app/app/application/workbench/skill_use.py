@@ -1,6 +1,8 @@
 """Evidence of applying a selected Skill belongs to the broker, never to the provider."""
 
-from app.domain.workbench.capabilities import CapabilityError
+from uuid import UUID
+
+from app.domain.workbench.capabilities import CapabilityError, skill_snapshot
 from app.domain.workbench.errors import Forbidden
 from app.domain.workbench.tool_registry import ToolRegistration
 
@@ -94,6 +96,46 @@ async def basis(repo, owner, runtime, intent, skill_id, registered: ToolRegistra
         or invocation["turn_id"] != runtime["turn_id"]
     ):
         raise Forbidden("Skill is outside this turn")
+    return await _verified_read(
+        repo, owner, intent, skill_id, registered, pin, runtime["scope_id"]
+    )
+
+
+async def verify_original_read(repo, owner, selection, intent, registered):
+    """A file can be claimed after another turn has replaced the live runtime."""
+    evidence = intent["skill_basis"]
+    try:
+        skill_id = str(UUID(evidence["skill_id"]))
+        read_id = UUID(evidence["read_id"])
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise CapabilityError("Invalid Skill read evidence") from None
+    snapshot = selection.get("skill_snapshot")
+    pin = snapshot.get(skill_id) if isinstance(snapshot, dict) else None
+    if (
+        not isinstance(pin, dict)
+        or not {"version", "revision", "digest"} <= pin.keys()
+        or skill_id not in selection.get("skills", [])
+        or selection.get("bindings", {}).get(skill_id) != pin.get("revision")
+    ):
+        raise CapabilityError("Original Skill selection changed")
+    scope = await repo.instruction_read_scope(
+        owner, intent["invocation"]["session_id"], read_id
+    )
+    if not scope:
+        raise CapabilityError("Missing original Skill read")
+    try:
+        verified = await _verified_read(
+            repo, owner, intent, skill_id, registered, pin, scope
+        )
+    except Forbidden:
+        # Reading instructions in a later turn cannot repair an earlier receipt.
+        raise CapabilityError("Original Skill read no longer applies") from None
+    if evidence != verified:
+        raise CapabilityError("Skill read evidence changed")
+
+
+async def _verified_read(repo, owner, intent, skill_id, registered, pin, scope):
+    invocation = intent["invocation"]
     asset = await repo.capability_asset(owner, skill_id, lock=True)
     detail = asset["detail"]
     if (
@@ -101,6 +143,7 @@ async def basis(repo, owner, runtime, intent, skill_id, registered: ToolRegistra
         or asset["status"] != "active"
         or asset["revision"] != pin["revision"]
         or detail["digest"] != pin["digest"]
+        or ("version" in pin and pin != skill_snapshot(asset))
     ):
         raise CapabilityError("Selected Skill changed or was disabled")
     _check_dependency(detail, intent, registered)
@@ -120,7 +163,7 @@ async def basis(repo, owner, runtime, intent, skill_id, registered: ToolRegistra
     read_id = await repo.instruction_read(
         owner,
         invocation["session_id"],
-        runtime["scope_id"],
+        scope,
         invocation["turn_id"],
         skill_id,
         pin["revision"],

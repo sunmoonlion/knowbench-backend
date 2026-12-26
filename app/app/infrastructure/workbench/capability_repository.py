@@ -305,6 +305,18 @@ class CapabilityRepositoryMixin(
             raise NotFound("capability not found")
         return (await self._visible(owner, [row(r)], lock=lock))[0]
 
+    async def instruction_read_scope(self, owner, session_id, read_id):
+        return await self.session.scalar(
+            text("""
+                SELECT e.payload->>'scope_id'
+                FROM workbench_session_events e
+                JOIN workbench_sessions s ON s.id=e.session_id
+                WHERE s.owner_actor_id=:owner AND e.session_id=:session_id
+                  AND e.id=:read_id AND e.event_type='capability/skill_read'
+            """),
+            dict(owner=owner, session_id=session_id, read_id=read_id),
+        )
+
     async def instruction_read(
         self, owner, session_id, scope, turn, skill, revision, digest
     ):

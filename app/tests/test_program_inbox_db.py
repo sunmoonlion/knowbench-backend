@@ -5,20 +5,23 @@ from contextlib import asynccontextmanager
 from hashlib import sha256
 from pathlib import Path
 from unittest.mock import MagicMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from selection_fixture import selected_proofs
+from skill_import_fixture import decide_example
 from sqlalchemy import text
 from test_browser_operations_db import LISTING, SHIPMENTS, SPEC, browser_connection
 from test_capabilities_db import approval, service
-from test_link_dispatch_db import APP, Link, operation
+from test_link_dispatch_db import APP, WEB, Link, operation
+from test_platform_skills_db import confirm
 from test_workbench_ledger_db import OWNER
 from test_workbench_ledger_db import db as db
-from tool_invocation_support import request_call
+from tool_invocation_support import read_skill, request_call
 
 from app.application.workbench import program_inbox as inbox
 from app.application.workbench.runner import Runner
+from app.application.workbench.skill_use import FIELD
 from app.domain.workbench.capabilities import (
     CapabilityError,
     CapabilityOutcomeUnknown,
@@ -31,6 +34,7 @@ from app.domain.workbench.capabilities import (
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
 from app.domain.workbench.program_inbox import OriginalDecision
 from app.domain.workbench.tool_operations import McpOperation
+from app.infrastructure.workbench.platform_skills import platform_catalog
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
 RAW = (Path(__file__).parent / "examples/fulfillment/shipments.csv").read_bytes()
@@ -104,9 +108,10 @@ def stock_export(packs):
 def file_operations(desktop=None):
     if not desktop:
         return (SHIPMENTS,)
-    if desktop == "shipments":
-        assert APP.local
-        return SHIPMENTS, operation("local_manifest", APP.local.target, listing=True)
+    if desktop in ("shipments", "browser"):
+        policy = WEB if desktop == "browser" else APP
+        assert policy.local
+        return SHIPMENTS, operation("local_manifest", policy.local.target, listing=True)
     assert desktop in ("each-v1", "packs-v2")
     return SHIPMENTS, stock_export(desktop == "packs-v2")
 
@@ -155,14 +160,16 @@ async def attach_desktop(svc, source, sid, name, raw, profile):
             auth="none",
             account_label=Transfer.account,
             target=PairedTarget(
-                location="local_desktop", environment_id=env, device_id=device
+                location="local_browser" if profile == "browser" else "local_desktop",
+                environment_id=env,
+                device_id=device,
             ),
         ),
     )
 
 
 @asynccontextmanager
-async def listings(db, monkeypatch, files, *, desktop=None):
+async def listings(db, monkeypatch, files, *, desktop=None, skill=None):
     operations = file_operations(desktop)
     async with browser_connection(
         db, monkeypatch, SHIPMENTS, additional=operations[1:]
@@ -180,7 +187,11 @@ async def listings(db, monkeypatch, files, *, desktop=None):
         local_name = None
         local_args = {}
         if desktop:
-            local_name = "shipments.csv" if desktop == "shipments" else "inventory.csv"
+            local_name = (
+                "shipments.csv"
+                if desktop in ("shipments", "browser")
+                else "inventory.csv"
+            )
             local = await attach_desktop(
                 svc, source, sid, local_name, dict(files)[local_name], desktop
             )
@@ -190,6 +201,9 @@ async def listings(db, monkeypatch, files, *, desktop=None):
             local_args = {policy.local.argument_field: "DEMO-12"}
             local_key = tool_key(local["id"], policy.tool_name)
             chosen.append(local_key)
+        if skill:
+            svc.platform_skills = platform_catalog()
+            package = await confirm(svc, svc.platform_skills[skill].offer)
         selected = await svc.selection(OWNER, sid)
         await svc.save_selection(
             OWNER,
@@ -197,6 +211,9 @@ async def listings(db, monkeypatch, files, *, desktop=None):
             SelectionPut(
                 revision=selected["revision"],
                 tool_proofs=selected_proofs(selected, *chosen),
+                skill_revisions={UUID(package["id"]): package["revision"]}
+                if skill
+                else {},
                 purpose="Check file listing",
             ),
         )
@@ -212,12 +229,14 @@ async def listings(db, monkeypatch, files, *, desktop=None):
             worker.value = listing
             svc.browser_executor = worker
             local_order = local_key if name == local_name else None
+            arguments = local_args if local_order else dict(order=order)
+            if skill:
+                await read_skill(
+                    svc, sid, token, {"skill_id": package["id"], "path": "SKILL.md"}
+                )
+                arguments = {**arguments, FIELD: package["id"]}
             requested = await request_call(
-                svc,
-                sid,
-                token,
-                local_order or key,
-                local_args if local_order else dict(order=order),
+                svc, sid, token, local_order or key, arguments
             )
             call = await repo.capability_call(OWNER, requested["call_id"])
             args = (OWNER, sid, call["id"])
@@ -238,6 +257,55 @@ async def listings(db, monkeypatch, files, *, desktop=None):
             )
         assert source.sent == 0
         yield svc, source, claims
+
+
+@pytest.mark.parametrize("desktop", [None, "browser", "shipments"])
+async def test_skill_listing_rechecks_original_read_after_turn(
+    db, monkeypatch, desktop
+):
+    skill = "desktop-interaction" if desktop == "shipments" else "web-interaction"
+    async with listings(
+        db, monkeypatch, [("shipments.csv", RAW)], desktop=desktop, skill=skill
+    ) as (svc, source, claims):
+        [(args, decision)] = claims
+        owner, sid, action = args
+        call = await svc.repo.capability_call(owner, action)
+        evidence = call["detail"]["skill_basis"]
+        current = await svc.repo.capability_runtime_by_session(sid)
+        runtime = current["runtime"]
+        async with svc.repo.transaction():
+            await svc.repo.capability_runtime_event(
+                sid, runtime["scope_id"], runtime["turn_id"], started=False
+            )
+        await svc.prepare(owner, sid)
+        assert (await inbox.inspect(svc, *args)).basis == decision.basis
+        assert source.sent == 0
+        receipt = await inbox.decide(svc, *args, decision)
+        assert receipt.status == "staged"
+        assert await inbox.decide(svc, *args, decision) == receipt
+        assert source.sent == 1
+        await decide_example(svc, owner, evidence["skill_id"], "disable")
+        assert (await inbox.inspect(svc, *args)).status == "revoked"
+        assert (await inbox.decide(svc, *args, decision)).status == "revoked"
+        assert source.sent == 1
+
+
+async def test_skill_listing_rejects_lost_read_before_transfer(db, monkeypatch):
+    async with listings(
+        db, monkeypatch, [("shipments.csv", RAW)], skill="web-interaction"
+    ) as (svc, source, claims):
+        [(args, decision)] = claims
+        call = await svc.repo.capability_call(OWNER, args[2])
+        async with db.begin() as session:
+            await session.execute(
+                text(
+                    "UPDATE workbench_session_events SET payload=payload-'text_end' WHERE id=:id"
+                ),
+                {"id": call["detail"]["skill_basis"]["read_id"]},
+            )
+        with pytest.raises(CapabilityError):
+            await inbox.decide(svc, *args, decision)
+        assert not source.sent and not await svc.repo.original_receipt(OWNER, args[2])
 
 
 @asynccontextmanager
