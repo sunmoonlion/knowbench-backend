@@ -5,6 +5,7 @@ import pytest
 from test_workbench_ledger_db import db as db
 from test_workbench_runner_db import FakeAppServer, _close, _started
 
+from app.application.workbench import native_requests
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
 
@@ -70,7 +71,7 @@ async def test_mixed_native_target_never_closes_or_charges_an_active_turn(
             reject = AsyncMock()
             prompt = AsyncMock()
             monkeypatch.setattr(link.client, "respond_error", reject)
-            monkeypatch.setattr(link, "_request_permissions", prompt)
+            monkeypatch.setattr(native_requests, "permissions", prompt)
             await link.on_server_request("mixed", method, data)
             prompt.assert_not_awaited()
             reject.assert_awaited_once()

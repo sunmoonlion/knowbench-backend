@@ -31,6 +31,23 @@ def _consistent(values: list[Any]) -> bool:
     return True
 
 
+def thread_id_of(params: dict[str, Any]) -> str | None:
+    for path in (
+        ("threadId",),
+        ("thread", "id"),
+        ("turn", "threadId"),
+        ("item", "threadId"),
+    ):
+        cur: Any = params
+        for key in path:
+            cur = cur.get(key) if isinstance(cur, dict) else None
+            if cur is None:
+                break
+        if isinstance(cur, str):
+            return cur
+    return None
+
+
 def target_agrees(
     data: object, *, thread_id: str | None = None, turn_id: str | None = None
 ) -> bool:

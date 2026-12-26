@@ -18,10 +18,11 @@ from usage_support import MODEL, UsageMeter
 from websockets.asyncio.server import serve
 
 from app.application.workbench.ledger import Ledger
-from app.application.workbench.runner import event_kind, thread_id_of
+from app.application.workbench.runner import event_kind
 from app.application.workbench.session_service import SessionService
 from app.bootstrap.workbench import build_runner
 from app.domain.workbench.ai_roles import EXECUTOR
+from app.domain.workbench.native_target import thread_id_of
 from app.infrastructure.workbench.publisher import RedisPublisher
 from app.infrastructure.workbench.repository import WorkbenchRepository
 

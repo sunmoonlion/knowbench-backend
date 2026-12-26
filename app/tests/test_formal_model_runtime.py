@@ -119,8 +119,9 @@ async def test_probe_never_turns_native_questions_into_operation_approval(method
             1, {"answers": {"q": {"answers": []}}}
         )
     elif method == "elicitation":
-        await link._on_elicitation(
+        await link.on_server_request(
             1,
+            "mcpServer/elicitation/request",
             {
                 "threadId": "thread",
                 "mode": "form",

@@ -100,7 +100,9 @@ async def test_old_revocation_cannot_interrupt_a_replacement_attempt():
             get_attempt=attempt,
         )
 
-    link = fixture_link(SimpleNamespace(stores=stores), {"id": "sandbox"})
+    link = fixture_link(
+        SimpleNamespace(stores=stores, capabilities=None), {"id": "sandbox"}
+    )
     assert await link.method_capability_state(("task", "revoked-attempt")) == (
         False,
         False,

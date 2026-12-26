@@ -10,11 +10,12 @@ import asyncio
 import hashlib
 import logging
 import secrets
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from app.application.ports.workbench import (
@@ -28,7 +29,8 @@ from app.application.ports.workbench import (
 from app.application.workbench import (
     cleanup_observation,
     collaboration_runtime,
-    native_mcp,
+    native_replies,
+    native_requests,
     operation_needs,
     runner_observation,
     turn_recovery,
@@ -37,12 +39,6 @@ from app.application.workbench.catalog import retirement_code
 from app.application.workbench.default_agent import Assignment, DefaultAgent
 from app.application.workbench.deliverable_check import DeliverableCheck
 from app.application.workbench.execution_evidence import tool_snapshot, with_family
-from app.application.workbench.execution_plan import (
-    active_method_step,
-    display_for_task,
-    execution_for_task,
-    is_dynamic,
-)
 from app.application.workbench.expert_data import data_session_note
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.method_tools import bind_turn, capture_attempt
@@ -74,8 +70,6 @@ from app.domain.workbench.data_planning import (
 )
 from app.domain.workbench.deliverables import changed_paths
 from app.domain.workbench.errors import (
-    MethodPlanInvalid,
-    NotFound,
     StaleStateVersion,
     WheelHeldByOther,
 )
@@ -83,10 +77,8 @@ from app.domain.workbench.expert_lookup import LOOKUP_SECONDS, LookupGuard
 from app.domain.workbench.memory import memory_note
 from app.domain.workbench.method_plan import PLAN_STEP
 from app.domain.workbench.models import InteractionPrompt
-from app.domain.workbench.native_permissions import inside, permission_profile
 from app.domain.workbench.native_registry import (
     MCP_ELICITATION,
-    MCP_TOOL_CALL,
     NATIVE_REQUESTS,
     native_event_payload,
 )
@@ -94,6 +86,7 @@ from app.domain.workbench.native_target import (
     pinned_runtime,
     target_agrees,
     thread_agrees,
+    thread_id_of,
     thread_route_agrees,
 )
 from app.domain.workbench.packs import SEALED_INPUT
@@ -128,12 +121,12 @@ from app.domain.workbench.states import (
 from app.domain.workbench.step_progress import StepProgressGuard
 from app.domain.workbench.tool_policy import (
     DECISION_CANCEL,
-    DECISION_DECLINE,
-    classify,
-    decide,
-    dependents,
-    requires_file_review,
 )
+
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
+    from app.application.workbench.instruction_runner import InstructionRunner
+    from app.application.workbench.run_reader import RunReader
 
 log = logging.getLogger(__name__)
 _CONNECTION_LOST = object()
@@ -171,23 +164,6 @@ _THREAD_GONE = ("thread not found", "no rollout found")
 def thread_gone(exc: AppServerError) -> bool:
     msg = str(exc).lower()
     return any(k in msg for k in _THREAD_GONE)
-
-
-def thread_id_of(params: dict[str, Any]) -> str | None:
-    for path in (
-        ("threadId",),
-        ("thread", "id"),
-        ("turn", "threadId"),
-        ("item", "threadId"),
-    ):
-        cur: Any = params
-        for key in path:
-            cur = cur.get(key) if isinstance(cur, dict) else None
-            if cur is None:
-                break
-        if isinstance(cur, str):
-            return cur
-    return None
 
 
 def _start_receipt(result: object, thread_id: str) -> dict[str, Any] | None:
@@ -236,7 +212,13 @@ class TurnPlan:
     duty: str | None = None
 
     async def assigned(
-        self, assignment: Assignment, stores, session, *, probe_task=None, linked=None
+        self,
+        assignment: Assignment,
+        stores: WorkbenchStores,
+        session: dict[str, Any],
+        *,
+        probe_task: dict[str, Any] | None = None,
+        linked: dict[str, Any] | None = None,
     ) -> TurnPlan:
         role = assignment.require_role()
         route = assignment.planned_model
@@ -266,7 +248,7 @@ class TurnPlan:
 class SandboxLink:
     """一个沙箱一条连接。"""
 
-    def __init__(self, runner: Runner, sandbox: dict[str, Any]):
+    def __init__(self, runner: Runner, sandbox: dict[str, Any]) -> None:
         self.runner = runner
         self.sandbox = sandbox
         self.provider = DEFAULT_MODEL.provider
@@ -955,7 +937,8 @@ class SandboxLink:
     async def on_notification(self, method: str, params: dict[str, Any]) -> None:
         if method == "serverRequest/resolved":
             if target_agrees(params) and set(params) <= {"threadId", "requestId"}:
-                await self._native_receipt(
+                await native_replies.record_receipt(
+                    self,
                     self.channel_id,
                     thread_id_of(params),
                     params.get("requestId"),
@@ -1269,7 +1252,11 @@ class SandboxLink:
         assignment = None
         try:
             if task:
-                if not active or not (active.get("refs") or {}).get("agent_dispatch"):
+                if (
+                    not session
+                    or not active
+                    or not (active.get("refs") or {}).get("agent_dispatch")
+                ):
                     raise RoleUnavailable()
                 assignment = Assignment.model_validate(active["refs"]["agent_dispatch"])
                 if assignment.human_role != "not_required":
@@ -1813,315 +1800,6 @@ class SandboxLink:
         return turn_id
 
     # ---- MCP 询问（elicitation）：Codex 在调 MCP 工具前向客户端要一次确认（user verification）----
-    async def _on_elicitation(self, rid: Any, params: dict[str, Any]) -> None:
-        """Bound forms require an explicit response to each business choice."""
-        client = self.client
-        assert client is not None
-        mode = params.get("mode")
-        from app.domain.workbench.formal_execution import is_formal_model
-
-        async with self.runner.stores() as repo:
-            thread_id = thread_id_of(params)
-            session = await repo.get_session_by_thread(thread_id) if thread_id else None
-            if (
-                session
-                and session.get("active_task_id")
-                and is_formal_model(await repo.get_task(str(session["active_task_id"])))
-            ):
-                for waiter in self.turn_waiters.values():
-                    if waiter["thread_id"] == session.get("thread_id") and waiter.get(
-                        "probe_guard"
-                    ):
-                        waiter["probe_guard"].failure = "unexpected_elicitation"
-                await client.respond(rid, {"action": "decline"})
-                return
-            meta = params.get("_meta")
-            if isinstance(meta, dict) and "codex_approval_kind" in meta:
-                if (
-                    not session
-                    or not thread_id
-                    or await self.session_for_thread(thread_id, repo)
-                    != str(session["id"])
-                    or self.active_turns.get(thread_id) != params.get("turnId")
-                ):
-                    await client.respond(rid, {"action": "decline"})
-                    return
-                proposal = await self._mcp_proposal(repo, session, params)
-                if not proposal:
-                    await client.respond(rid, {"action": "decline"})
-                    return
-                where = await self._where(repo, session)
-                summary = native_mcp.subject(proposal, params)
-                await self._reply_context(
-                    repo, client, session, where, summary, lock=False
-                )
-            else:
-                summary = None
-        if summary and session:
-            await self._ask_human(
-                rid,
-                request_id=f"{self.sandbox_id}:{rid}",
-                method=MCP_ELICITATION,
-                params=params,
-                summary=summary,
-                session=session,
-                where=where,
-                category=MCP_TOOL_CALL,
-                options=list(native_mcp.OPTIONS),
-                after_decline=False,
-            )
-            return
-        log.info("MCP elicitation received sandbox=%s", self.sandbox_id)
-        from app.domain.workbench.elicitation import form_questions, form_reply
-
-        schema = params.get("requestedSchema")
-        questions = form_questions(schema) if mode == "form" and session else []
-        if not questions:
-            await client.respond(rid, {"action": "decline"})
-            return
-        answers = await self._user_answers(rid, {**params, "questions": questions})
-        if answers is not None:
-            await client.respond(rid, form_reply(schema, answers))
-
-    async def _mcp_proposal(self, repo, session, params, *, lock=False):
-        factory = self.runner.capabilities
-        return await native_mcp.proposal(
-            repo,
-            session,
-            params,
-            lock=lock,
-            delegations=factory(repo).resource_delegations if factory else None,
-        )
-
-    async def _native_receipt(self, channel_id, thread, rid, *, resolved=False):
-        if not thread or type(rid) not in (str, int) or channel_id != self.channel_id:
-            return
-        async with self.runner.stores() as repo, repo.transaction():
-            if (
-                resolved
-                and self.generation is not None
-                and not await self._still_held(repo, lock=True)
-            ):
-                return
-            reply = await repo.native_reply_receipt(
-                channel_id, rid, thread=thread, resolved=resolved
-            )
-            if not reply:
-                return
-            sid = str(reply["session_id"])
-            event = await repo.append_event(
-                session_id=sid,
-                task_id=_opt_str(reply["task_id"]),
-                kind="approval",
-                event_type="approval/resolved" if resolved else "approval/sent",
-                payload={
-                    "approval_id": str(reply["id"]),
-                    "interaction_id": _opt_str(reply["interaction_id"]),
-                    "threadId": thread,
-                    "turnId": reply["turn_id"],
-                    "decision": reply["decision"],
-                },
-            )
-        await self.runner.publisher.publish(
-            self.runner.publisher.session_channel(sid), event
-        )
-
-    async def _native_reply(
-        self,
-        client,
-        rid,
-        params,
-        result,
-        *,
-        session,
-        where=None,
-        summary=None,
-        permission_binding=None,
-    ):
-        if client is not self.client:
-            raise ConnectionError("Native request channel changed")
-        channel = self.channel_id
-        thread = thread_id_of(params)
-
-        async def dispatch():
-            # This commit is the dispatch boundary. After it even an uncertain
-            # send must not be replayed. No DB lock spans a socket write.
-            async with self.runner.stores() as repo, self._channel_transaction(repo):
-                if (
-                    not thread
-                    or client is not self.client
-                    or channel != self.channel_id
-                    or self.active_turns.get(thread) != params.get("turnId")
-                ):
-                    raise RuntimeError("Original native turn ended")
-                if result.get("decision") == "accept":
-                    if summary is None or where is None:
-                        raise RuntimeError("Approval basis unavailable")
-                    fresh = await self._reply_context(
-                        repo, client, session, where, summary, lock=True
-                    )
-                    if summary["method"] == MCP_ELICITATION and (
-                        await self._mcp_proposal(repo, session, params, lock=True)
-                        != {"itemId": summary["itemId"], "mcp": summary["mcp"]}
-                    ):
-                        raise RuntimeError(
-                            "MCP tool permission changed before dispatch"
-                        )
-                    if summary["method"] == native_approval.FILE and summary[
-                        "changes"
-                    ] != await self._file_proposal(
-                        repo, session, summary["method"], params
-                    ):
-                        raise RuntimeError("Native proposal changed before dispatch")
-                    if summary.get("grant_id") and (
-                        not fresh
-                        or await self._declined(
-                            repo, fresh["task_id"], fresh["step_id"]
-                        )
-                        or await repo.matching_native_grant(
-                            str(session["owner_actor_id"]), fresh
-                        )
-                        != summary["grant_id"]
-                    ):
-                        raise RuntimeError("Native permission revoked before dispatch")
-                if result.get("permissions"):
-                    talk = await repo.get_session(str(session["id"]), for_update=True)
-                    if (
-                        not permission_binding
-                        or permission_binding
-                        != await self._current_permissions(repo, talk, params)
-                    ):
-                        raise RuntimeError("Turn permission changed before dispatch")
-                if not await repo.native_dispatch(
-                    channel, rid, thread, params["turnId"]
-                ):
-                    raise RuntimeError("Reply already dispatched or request closed")
-
-        wire = result
-        if summary and summary["method"] == MCP_ELICITATION:
-            wire = (
-                {"action": "accept", "content": {}}
-                if result.get("decision") == "accept"
-                else {"action": "decline"}
-            )
-        await client.respond(rid, wire, before_reply=dispatch)
-        try:
-            await self._native_receipt(channel, thread, rid)
-        except Exception:  # noqa: BLE001
-            # A failure to persist or publish the receipt is not a failed RPC.
-            log.exception("Native write receipt unavailable")
-
-    async def _reply_context(self, repo, client, session, where, summary, *, lock):
-        """Re-read the original execution and the resources before committing an approval."""
-        task = where["task"]
-        attempt = None
-        if task:
-            current = await repo.get_task(str(task["id"]), for_update=lock)
-            if (
-                current["active_attempt_id"] != task["active_attempt_id"]
-                or not current["active_attempt_id"]
-                or current.get("cancel_requested_at")
-                or (lock and current.get("paused_at"))
-                or current["state"] not in ("RUNNING", "QUEUED", "WAITING")
-                or current.get("waiting_reason") not in (None, "INPUT", "APPROVAL")
-                or any(
-                    current.get(k) != task.get(k)
-                    for k in (
-                        "current_step",
-                        "workflow_version",
-                        "execution_policy",
-                        "accepted_plan_version",
-                        "pack_digest",
-                        "owner_actor_id",
-                    )
-                )
-            ):
-                raise RuntimeError("Native task no longer active")
-            task = current
-            attempt = await repo.get_attempt(
-                str(task["active_attempt_id"]), for_update=lock
-            )
-            if (
-                attempt["task_id"] != task["id"]
-                or attempt["status"] != "RUNNING"
-                or (attempt.get("refs") or {}).get("permission_revocation")
-                or (attempt.get("refs") or {}).get("runtime_turn_id")
-                != summary["turnId"]
-            ):
-                raise RuntimeError("Native attempt no longer active")
-        talk = await repo.get_session(str(session["id"]), for_update=lock)
-        thread = summary["threadId"]
-        if (
-            not thread
-            or not summary["turnId"]
-            or client is not self.client
-            or talk.get("archived_at")
-            or talk["thread_id"] != thread
-            or self.active_turns.get(thread) != summary["turnId"]
-            or str(talk["sandbox_id"]) != self.sandbox_id
-            or any(
-                talk.get(k) != session.get(k)
-                for k in (
-                    "active_task_id",
-                    "wheel",
-                    "agent_target",
-                    "owner_actor_id",
-                    "environment_id",
-                    "project_id",
-                    "project_root",
-                )
-            )
-        ):
-            raise RuntimeError("Native session no longer active")
-        if not talk.get("environment_id"):
-            return None
-        env = await repo.get_environment(
-            str(talk["environment_id"]),
-            owner_actor_id=str(talk["owner_actor_id"]),
-            for_update=lock,
-        )
-        target = native_approval.digest(
-            {
-                k: env.get(k)
-                for k in (
-                    "name",
-                    "device_id",
-                    "host",
-                    "roots",
-                    "ceiling",
-                    "agent_version",
-                    "codex_version",
-                )
-            }
-        )
-        if lock and target != summary.get("environment_digest"):
-            raise RuntimeError("Native environment changed")
-        summary["environment_digest"] = target
-        summary["environment_name"] = env["name"]
-        return native_approval.task_scope(
-            talk, task, attempt, env, summary, where["step"]
-        )
-
-    @staticmethod
-    async def _declined(repo, task_id, step_id):
-        return bool(
-            task_id
-            and step_id
-            and any(
-                a["source"] == "user" and a["decision"] in ("decline", "cancel")
-                for a in await repo.list_approvals(task_id=task_id, step_id=step_id)
-            )
-        )
-
-    # ---- 服务端请求：审批与提问，按方向盘和策略路由（approval.md 工具级）----
-    @staticmethod
-    async def _reject_native(client, rid, method, params):
-        options = native_approval.choices(method, params, root=None, environment="")
-        if any(o["id"] == "decline" for o in options):
-            await client.respond(rid, {"decision": "decline"})
-        else:
-            await client.respond_error(rid, -32600, "Native action not allowed")
-
     async def on_server_request(
         self, rid: Any, method: str, params: dict[str, Any]
     ) -> None:
@@ -2162,7 +1840,7 @@ class SandboxLink:
                 return
         action = NATIVE_REQUESTS.get(method)
         if action and action.interaction == "elicitation":
-            await self._on_elicitation(rid, params)
+            await native_requests.elicitation(self, rid, params)
             return
         if action and action.interaction == "question":
             await self._on_user_input(rid, params)
@@ -2173,413 +1851,11 @@ class SandboxLink:
             )
             return
         if action.name == "permissions":
-            await self._request_permissions(rid, method, params)
+            await native_requests.permissions(self, rid, method, params)
             return
-        request_id = f"{self.sandbox_id}:{rid}"
-        category, tokens = classify(method, params)
-        summary = {
-            "method": method,
-            "registry_action": action.name,
-            "threadId": thread_id,
-            "turnId": turn_id,
-            "category": category,
-            "command": params.get("command"),
-            "tokens": list(tokens),
-            "cwd": params.get("cwd"),
-            "reason": params.get("reason"),
-            "itemId": params.get("itemId"),
-            "environmentId": params.get("environmentId"),
-            "grantRoot": params.get("grantRoot"),
-        }
-        async with self.runner.stores() as repo:
-            session_id = await self.session_for_thread(thread_id_of(params), repo)
-            if session_id is None:
-                await self._reject_native(client, rid, method, params)
-                return
-            session = await repo.get_session(session_id)
-            from app.domain.workbench.formal_execution import is_formal_model
-
-            if session.get("active_task_id") and is_formal_model(
-                await repo.get_task(str(session["active_task_id"]))
-            ):
-                for waiter in self.turn_waiters.values():
-                    if waiter["thread_id"] == session.get("thread_id") and waiter.get(
-                        "probe_guard"
-                    ):
-                        waiter["probe_guard"].failure = "unexpected_native_approval"
-                await self._reject_native(client, rid, method, params)
-                return
-            where = await self._where(repo, session)
-            wheel, task, pack, step = (
-                where["wheel"],
-                where["task"],
-                where["pack"],
-                where["step"],
-            )
-            task_id = str(task["id"]) if task else None
-            step_id = step.step_id if step else None
-            after_decline = await self._declined(repo, task_id, step_id)
-            changes = await self._file_proposal(repo, session, method, params)
-            options = native_approval.choices(
-                method,
-                params,
-                root=session.get("project_root"),
-                environment=self.runner.environment_key,
-                changes=changes,
-            )
-            summary["approval_kind"] = "codex"
-            if method == native_approval.FILE:
-                summary["changes"] = changes
-            # 策略只对「任务运行时驾驶且找得到步骤」有；没有 Task、找不到专家包或步骤：问人
-            tier = "ask"
-            if wheel == Wheel.runtime and pack is not None and step is not None:
-                tier = decide(
-                    pack.policy_for(step), category, tokens, after_decline=after_decline
-                )
-            source = None
-            dynamic = task is not None and is_dynamic(task)
-            if (
-                task is not None
-                and dynamic
-                and (
-                    step is None
-                    or (
-                        pack is not None
-                        and pack.policy_for(step).tier_of(category) == "deny"
-                    )
-                    or not await self._matches_method_turn(repo, task, params)
-                )
-            ):
-                tier = "deny"
-            if requires_file_review(method, params):
-                tier = "deny"
-                summary["block_code"] = "file_retry_requires_review"
-                # Never transfer an earlier turn's rejection to its successor.
-                context = (waiter or {}).get("stall_context") or {}
-                if (
-                    waiter
-                    and thread_id
-                    and waiter["thread_id"] == thread_id
-                    and self.active_turns.get(thread_id) == turn_id
-                    and task
-                    and task.get("active_attempt_id")
-                    and context.get("attempt_id") == str(task["active_attempt_id"])
-                ):
-                    waiter["file_retry_blocked"] = True
-            if tier == "allow" and not any(o["id"] == "accept" for o in options):
-                tier = "ask"
-            scope = None
-            owner = str(session["owner_actor_id"])
-            if any(o["id"] == "accept" for o in options) and tier != "deny":
-                scope = await self._reply_context(
-                    repo, client, session, where, summary, lock=False
-                )
-                if after_decline:
-                    scope = None
-            if scope and tier == "ask":
-                async with self._channel_transaction(repo):
-                    fresh = await self._reply_context(
-                        repo, client, session, where, summary, lock=True
-                    )
-                    if fresh != scope:
-                        raise RuntimeError("Native permission scope changed")
-                    grant = await repo.matching_native_grant(owner, scope)
-                    if grant and not await self._declined(repo, task_id, step_id):
-                        tier = "allow"
-                        source = "task_grant"
-                        summary["grant_id"] = grant
-                    else:
-                        summary["task_permission"] = scope
-            log.info(
-                "approval request sandbox=%s wheel=%s step=%s category=%s tier=%s after_decline=%s",
-                self.sandbox_id,
-                wheel,
-                step_id,
-                category,
-                tier,
-                after_decline,
-            )
-            if tier in ("allow", "deny"):
-                decision = "accept" if tier == "allow" else "decline"
-                async with self._channel_transaction(repo):
-                    if decision == "accept":
-                        fresh = await self._reply_context(
-                            repo, client, session, where, summary, lock=True
-                        )
-                        if await self._declined(repo, task_id, step_id):
-                            raise RuntimeError(
-                                "Native permission requires new approval"
-                            )
-                        if source == "task_grant" and (
-                            not fresh
-                            or fresh != scope
-                            or await repo.matching_native_grant(owner, fresh)
-                            != summary["grant_id"]
-                        ):
-                            raise RuntimeError("Native permission revoked")
-                        if (
-                            method == native_approval.FILE
-                            and changes
-                            != await self._file_proposal(repo, session, method, params)
-                        ):
-                            raise RuntimeError(
-                                "File change no longer matches the proposal"
-                            )
-                    await repo.log_approval(
-                        channel_id=self.channel_id,
-                        rpc_id=rid,
-                        session_id=session_id,
-                        task_id=task_id,
-                        request_id=request_id,
-                        method=method,
-                        summary=summary,
-                        decision=decision,
-                        source=source or "policy",
-                        wheel=wheel,
-                        step_id=step_id,
-                    )
-                    ev = await repo.append_event(
-                        session_id=session_id,
-                        kind="approval",
-                        event_type="approval/policy",
-                        payload={
-                            "decision": decision,
-                            "source": source or "policy",
-                            "subject": summary,
-                            "step_id": step_id,
-                        },
-                        task_id=task_id,
-                        attempt_id=_opt_str((task or {}).get("active_attempt_id")),
-                    )
-                await self.runner.publisher.publish(
-                    self.runner.publisher.session_channel(session_id), ev
-                )
-                if not any(o["id"] == decision for o in options):
-                    await client.respond_error(
-                        rid, -32600, "Native decision unavailable"
-                    )
-                    return
-                await self._native_reply(
-                    client,
-                    rid,
-                    params,
-                    {"decision": decision},
-                    session=session,
-                    where=where,
-                    summary=summary,
-                )
-                return
-        await self._ask_human(
-            rid,
-            request_id=request_id,
-            method=method,
-            params=params,
-            summary=summary,
-            session=session,
-            where=where,
-            category=category,
-            options=options,
-            after_decline=after_decline,
+        await native_requests.approval(
+            self, client, rid, method, params, action, waiter
         )
-
-    @staticmethod
-    async def _file_proposal(repo, session, method, params):
-        if method != native_approval.FILE or not all(
-            isinstance(params.get(k), str) and params.get(k)
-            for k in ("itemId", "turnId", "threadId")
-        ):
-            return None
-        rows = await repo.native_change_events(
-            str(session["id"]), params["threadId"], params["turnId"], params["itemId"]
-        )
-        return native_approval.proposals(rows, params, session.get("project_root"))
-
-    async def _current_permissions(self, repo, session, params):
-        thread = session.get("thread_id")
-        env_id = session.get("environment_id")
-        if (
-            session.get("kind") != "work"
-            or session.get("wheel") != "user"
-            or session.get("active_task_id")
-            or session.get("archived_at")
-            or not thread
-            or not params.get("turnId")
-            or not params.get("itemId")
-            or thread != params.get("threadId")
-            or self.active_turns.get(thread) != params["turnId"]
-            or not env_id
-            or not inside(params.get("cwd"), session.get("project_root"))
-            or params.get("environmentId") != self.runner.environment_key
-        ):
-            return None
-        try:
-            env = await repo.get_environment(
-                str(env_id), owner_actor_id=str(session["owner_actor_id"])
-            )
-        except NotFound:
-            return None
-        profile = permission_profile(
-            params.get("permissions"), session.get("project_root"), env
-        )
-        if profile:
-            return profile, str(env.get("device_id") or ""), str(env.get("host") or "")
-        return None
-
-    async def _request_permissions(self, rid, method, params):
-        client = self.client
-        assert client is not None
-        denied = {"permissions": {}, "scope": "turn"}
-        async with self.runner.stores() as repo:
-            sid = await self.session_for_thread(thread_id_of(params), repo)
-            if not sid:
-                await client.respond(rid, denied)
-                return
-            session = await repo.get_session(sid)
-            binding = await self._current_permissions(repo, session, params)
-            if not binding:
-                waiter = self._turn_waiter(thread_id_of(params), params.get("turnId"))
-                if waiter and waiter.get("probe_guard"):
-                    waiter["probe_guard"].failure = "unexpected_native_approval"
-                async with self._channel_transaction(repo):
-                    await repo.log_approval(
-                        session_id=sid,
-                        task_id=None,
-                        request_id=f"{self.sandbox_id}:{rid}",
-                        method=method,
-                        summary={
-                            "registry_action": "permissions",
-                            "reason": "outside_current_scope",
-                            "itemId": params.get("itemId"),
-                            "turnId": params.get("turnId"),
-                        },
-                        decision="decline",
-                        source="policy",
-                        interaction_id=None,
-                        wheel=session["wheel"],
-                        step_id=None,
-                    )
-                await client.respond(rid, denied)
-                return
-        profile = binding[0]
-        request_id = f"{self.sandbox_id}:{rid}"
-        subject = {
-            "request_id": request_id,
-            "method": method,
-            "registry_action": "permissions",
-            "category": "permissions",
-            "threadId": params["threadId"],
-            "turnId": params["turnId"],
-            "itemId": params["itemId"],
-            "cwd": params["cwd"],
-            "environmentId": params["environmentId"],
-            "permissions": profile,
-            "approval_kind": "codex",
-            "reason": params.get("reason"),
-        }
-        prompt = InteractionPrompt(
-            title="Codex 执行许可｜本轮额外权限",
-            question=params.get("reason") or "本次请求未提供理由",
-            options=[
-                {"id": "accept", "label": "仅允许本轮"},
-                {"id": "decline", "label": "拒绝"},
-            ],
-            subject=subject,
-        )
-        where = {"task": None, "wheel": session["wheel"], "pack": None, "step": None}
-        opened, (answer, source) = await self._ask_and_wait(
-            request_id,
-            params["threadId"],
-            params.get("turnId"),
-            session=session,
-            where=where,
-            kind="tool_approval",
-            prompt=prompt,
-            waiting_reason=WaitingReason.APPROVAL,
-        )
-        if source == "timeout":
-            await self._settle_timeout(session=session, where=where, opened=opened)
-        allowed = False
-        async with self.runner.stores() as repo:
-            async with self._channel_transaction(repo):
-                current = await repo.get_session(
-                    sid, owner_actor_id=str(session["owner_actor_id"]), for_update=True
-                )
-                interaction = await repo.get_interaction(opened["interaction_id"])
-                if (
-                    source == "user"
-                    and answer
-                    and answer.get("decision") == "accept"
-                    and interaction["status"] == "consumed"
-                    and str(interaction["responded_by"])
-                    == str(session["owner_actor_id"])
-                    and (interaction.get("response") or {}).get("decision") == "accept"
-                    and interaction["prompt"]["subject"] == prompt.subject
-                    and client is self.client
-                    and current.get("environment_id") == session.get("environment_id")
-                    and current.get("project_root") == session.get("project_root")
-                ):
-                    allowed = binding == await self._current_permissions(
-                        repo, current, params
-                    )
-                await repo.log_approval(
-                    session_id=sid,
-                    task_id=None,
-                    request_id=request_id,
-                    method=method,
-                    summary=subject,
-                    channel_id=self.channel_id,
-                    rpc_id=rid,
-                    decision="accept" if allowed else "decline",
-                    source=source,
-                    interaction_id=opened["interaction_id"],
-                    wheel=session["wheel"],
-                    step_id=None,
-                )
-        if source != "connection_lost" and client is self.client:
-            await self._native_reply(
-                client,
-                rid,
-                params,
-                {"permissions": profile, "scope": "turn"} if allowed else denied,
-                session=session,
-                permission_binding=binding,
-            )
-
-    async def _where(
-        self, repo: WorkbenchStore, session: dict[str, Any]
-    ) -> dict[str, Any]:
-        """这条线现在谁在开、在哪个 Task 的哪一步。"""
-        wheel = str(session["wheel"])
-        task = pack = step = None
-        if wheel == Wheel.runtime and session.get("active_task_id"):
-            task = await repo.get_task(str(session["active_task_id"]))
-            pack = await display_for_task(repo, task)
-            step = pack.step(int(task["current_step"])) if pack else None
-            if is_dynamic(task):
-                active = task.get("active_attempt_id")
-                attempt = await repo.get_attempt(str(active)) if active else None
-                if (
-                    not attempt
-                    or (attempt.get("refs") or {}).get("kind") != "method_step"
-                ):
-                    step = None  # Planning/data turns are not the next method.
-                else:
-                    try:
-                        view = await execution_for_task(repo, task)
-                        assert view is not None
-                        step = await active_method_step(repo, task, view)
-                    except MethodPlanInvalid:
-                        step = None
-        return {"wheel": wheel, "task": task, "pack": pack, "step": step}
-
-    async def _matches_method_turn(
-        self, repo: WorkbenchStore, task: dict[str, Any], params: dict[str, Any]
-    ) -> bool:
-        active = task.get("active_attempt_id")
-        if not active or not params.get("turnId"):
-            return False
-        attempt = await repo.get_attempt(str(active))
-        return (attempt.get("refs") or {}).get("runtime_turn_id") == params["turnId"]
 
     async def _ask_and_wait(self, request_id, thread_id, turn_id, **question):
         if request_id in self.pending_approvals:
@@ -2644,7 +1920,9 @@ class SandboxLink:
                     prompt=prompt,
                     subject_digest=digest,
                     waiting_reason=waiting_reason,
-                    attempt_id=_opt_str(task.get("active_attempt_id")),
+                    attempt_id=native_replies.optional_id(
+                        task.get("active_attempt_id")
+                    ),
                 )
                 ev = opened["event"]
             else:
@@ -2711,7 +1989,7 @@ class SandboxLink:
         self, expected: tuple[str, str]
     ) -> tuple[bool, bool]:
         """Read approval wait and durable revocation for this exact active attempt."""
-        if getattr(self.runner, "capabilities", None) is not None:
+        if self.runner.capabilities is not None:
             async with self.runner.stores() as repo:
                 await self.runner.capabilities(repo).refresh_method_authority(expected)
         async with self.runner.stores() as repo:
@@ -2818,164 +2096,6 @@ class SandboxLink:
                     "timeout settle failed interaction=%s", opened["interaction_id"]
                 )
 
-    async def _ask_human(
-        self,
-        rid: Any,
-        *,
-        request_id: str,
-        method: str,
-        params: dict[str, Any],
-        summary: dict[str, Any],
-        session: dict[str, Any],
-        where: dict[str, Any],
-        category: str,
-        options: list[dict[str, Any]],
-        after_decline: bool,
-    ) -> None:
-        client = self.client
-        assert client is not None
-        session_id = str(session["id"])
-        wheel, task, pack, step = (
-            where["wheel"],
-            where["task"],
-            where["pack"],
-            where["step"],
-        )
-        task_id = str(task["id"]) if task else None
-        step_id = step.step_id if step else None
-        is_file = category.startswith("file_change")
-        subject: dict[str, Any] = {
-            "request_id": request_id,
-            **summary,
-            "wheel": wheel,
-            "after_decline": after_decline,
-            "step": None
-            if step is None
-            else {
-                "step_id": step.step_id,
-                "title": step.title,
-                "index": int(task["current_step"]) + 1,
-            },
-            "dependents": dependents(list(pack.workflow), step.step_id)
-            if pack and step
-            else [],
-        }
-        prompt = InteractionPrompt(
-            title=native_mcp.TITLE
-            if method == MCP_ELICITATION
-            else "Codex 执行许可｜修改文件"
-            if is_file
-            else "Codex 执行许可｜执行命令",
-            question=summary.get("reason") or "本次请求未提供理由",
-            options=options,
-            subject=subject,
-        )
-        opened, (response, source) = await self._ask_and_wait(
-            request_id,
-            thread_id_of(params),
-            params.get("turnId"),
-            session=session,
-            where=where,
-            kind="tool_approval",
-            prompt=prompt,
-            waiting_reason=WaitingReason.APPROVAL,
-        )
-        if source == "turn_over":
-            if client is self.client:
-                await client.respond_error(rid, -32600, "Original native turn ended")
-            return
-        if response is None:
-            if source != "cancelled":
-                await self._settle_timeout(session=session, where=where, opened=opened)
-            response = {
-                "decision": DECISION_DECLINE
-                if method == MCP_ELICITATION
-                else DECISION_CANCEL
-            }
-        decision = str(response.get("decision") or DECISION_DECLINE)
-        if not any(o["id"] == decision for o in options):
-            if source != "connection_lost":
-                await client.respond_error(rid, -32600, "Native decision unavailable")
-            return
-        codex = decision
-        note = _note_of(response)
-        async with self.runner.stores() as repo:
-            async with self._channel_transaction(repo):
-                if source == "user":
-                    interaction = await repo.get_interaction(opened["interaction_id"])
-                    if (
-                        interaction["status"] != "consumed"
-                        or interaction["response"] != response
-                        or interaction["responded_by"] != session["owner_actor_id"]
-                        or interaction["subject_digest"] != opened["subject_digest"]
-                        or native_approval.digest(interaction["prompt"])
-                        != opened["subject_digest"]
-                    ):
-                        raise RuntimeError("Original answer could not be verified")
-                if decision == "accept":
-                    fresh = await self._reply_context(
-                        repo, client, session, where, summary, lock=True
-                    )
-                    if response.get("task_permission_digest"):
-                        if (
-                            not fresh
-                            or fresh != summary.get("task_permission")
-                            or fresh["digest"] != response["task_permission_digest"]
-                            or await self._declined(repo, task_id, step_id)
-                        ):
-                            raise RuntimeError("Native permission scope changed")
-                        await repo.reserve_native_grant(
-                            opened["interaction_id"],
-                            str(session["owner_actor_id"]),
-                            fresh,
-                        )
-                if (
-                    decision == "accept"
-                    and is_file
-                    and (
-                        not summary.get("changes")
-                        or summary["changes"]
-                        != await self._file_proposal(repo, session, method, params)
-                    )
-                ):
-                    raise RuntimeError("File change no longer matches the proposal")
-                await repo.log_approval(
-                    session_id=session_id,
-                    task_id=task_id,
-                    request_id=request_id,
-                    method=method,
-                    summary={**summary, "note": note} if note else summary,
-                    channel_id=self.channel_id,
-                    rpc_id=rid,
-                    decision=codex,
-                    source=source,
-                    interaction_id=opened["interaction_id"],
-                    wheel=wheel,
-                    step_id=step_id,
-                )
-        thread_id = thread_id_of(params)
-        if codex == "cancel" and thread_id:
-            # 停下：整轮中断。任务运行时驾驶时这一步按「用户停下」收尾（task_runtime._step_once），不是出错
-            self.user_stops[thread_id] = {
-                "note": note,
-                "source": source,
-                "step_id": step_id,
-            }
-        if source == "connection_lost":
-            return
-        await self._native_reply(
-            client,
-            rid,
-            params,
-            {"decision": codex},
-            session=session,
-            where=where,
-            summary=summary,
-        )
-        if codex == "decline" and note and thread_id:
-            # 「拒绝，并告诉它怎么改」= decline + turn/steer（approval.md「改得不对」）
-            await self._steer(client, thread_id, note)
-
     async def _steer(
         self, client: AppServerConnection, thread_id: str, text: str
     ) -> None:
@@ -3035,7 +2155,7 @@ class SandboxLink:
                     ):
                         waiter["probe_guard"].failure = "unexpected_question"
                 return empty
-            where = await self._where(repo, session)
+            where = await native_replies.context(self, repo, session)
             wheel, task, pack, step = (
                 where["wheel"],
                 where["task"],
@@ -3189,21 +2309,6 @@ class SandboxLink:
         return True
 
 
-def _opt_str(value: Any) -> str | None:
-    return None if value is None else str(value)
-
-
-def _note_of(response: dict[str, Any]) -> str | None:
-    """用户附在答复上的话（「拒绝，并告诉它怎么改」「停下」可附）。"""
-    answer = response.get("answer")
-    if isinstance(answer, dict):
-        text = answer.get("text") or answer.get("note")
-        return str(text).strip() or None if text else None
-    if isinstance(answer, str) and answer.strip():
-        return answer.strip()
-    return None
-
-
 @dataclass(frozen=True)
 class PreparedStart:
     agent: DefaultAgent
@@ -3231,11 +2336,11 @@ class Runner:
         prices: PriceSource | None = None,
         model_families: dict[tuple[str, str], str] | None = None,
         deliverables: DeliverableCheck | None = None,
-        reader: Any = None,
+        reader: RunReader | None = None,
         fixed_as_plan_owners: frozenset[str] = frozenset(),
-        capabilities: Any = None,
-        instructions: Any = None,
-    ):
+        capabilities: Callable[[WorkbenchStore], Capabilities] | None = None,
+        instructions: InstructionRunner | None = None,
+    ) -> None:
         self.model_families = model_families or {}
         self.records = records
         self.capabilities = capabilities
@@ -3646,7 +2751,9 @@ class Runner:
         finally:
             self.driving.pop(task_id, None)
 
-    async def _cleanup_instructions(self, sandbox_ids):
+    async def _cleanup_instructions(self, sandbox_ids: list[str]) -> None:
+        if self.instructions is None:
+            return
         try:
             await self.instructions.reconcile(sandbox_ids)
         except Exception:
@@ -3674,6 +2781,8 @@ class Runner:
                 log.exception("Could not check temporary program inputs")
 
     async def _approved_actions(self) -> None:
+        if self.capabilities is None:
+            return
         try:
             async with self.stores() as repo:
                 await self.capabilities(repo).recover_approved()
@@ -3681,6 +2790,8 @@ class Runner:
             log.exception("could not recover unclaimed business decisions")
 
     async def _script_receipts(self) -> None:
+        if self.capabilities is None:
+            return
         try:
             async with self.stores() as repo:
                 await self.capabilities(repo).reconcile_scripts()
