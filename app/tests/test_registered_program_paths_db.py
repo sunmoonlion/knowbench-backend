@@ -13,7 +13,12 @@ from test_capabilities_db import OWNER, service
 from test_formal_execution_db import approve, settle, status
 from test_formal_method_admission_db import setup as admission_setup
 from test_formal_method_admission_db import validation_request
-from test_formal_script_execution_db import TARIFF, collect_script, script_setup
+from test_formal_script_execution_db import (
+    TARIFF,
+    check_script_charge,
+    collect_script,
+    script_setup,
+)
 from test_fulfillment_example import document, expectation, multiple_entries, program
 from test_program_contracts import DATE_DIFFERENCE_PROGRAM, date_difference_contract
 from test_program_inbox_db import file_operations, listings
@@ -389,7 +394,6 @@ async def exercise(db, req, conductor, factory, values, runner=None):
             for row in case["program_files"]
         ] == subject["program_files"]
     charges = report["program_charges"]
-    assert Decimal(charges["program"]) > 0
     assert (Decimal(charges["model"]) > 0) == bool(runner)
     async with db() as session:
         repo = WorkbenchRepository(session)
@@ -398,6 +402,22 @@ async def exercise(db, req, conductor, factory, values, runner=None):
         assert (
             str(call["id"]) == str(action["call_id"]) and call["status"] == "succeeded"
         )
+        # Kubelet can report the same second at both ends of a short run.
+        # Require a real meter for this call, even when the charged amount is zero.
+        entries = await repo.script_budget_entries(str(call["id"]))
+        charge = entries["consume"]
+        check_script_charge(charge)
+        meter = charge["script_evidence"]["meter"]
+        assert meter["run_id"] == str(call["id"])
+        assert charge["amount"] == Decimal(charges["program"])
+        assert (
+            entries["reserve"]["amount"]
+            == charge["amount"] + entries["release"]["amount"]
+        )
+        if meter["started_at"] == meter["finished_at"]:
+            assert Decimal(charges["program"]) == 0
+        else:
+            assert Decimal(charges["program"]) > 0
         outputs = await repo.get_test_case_outputs(str(req.run_id), row["case_id"])
         assert outputs == req.execution.suite.cases[0].expected.assertions[0].value
         return case["program_trace"], outputs

@@ -79,7 +79,13 @@ def check_script_charge(entry):
 
 @pytest.mark.parametrize(
     ("micros", "expected"),
-    [(1147698, "0.011477"), (1000049, "0.010000"), (1000050, "0.010001")],
+    [
+        (0, "0.000000"),
+        (1_000_000, "0.010000"),
+        (1147698, "0.011477"),
+        (1000049, "0.010000"),
+        (1000050, "0.010001"),
+    ],
 )
 def test_script_cost_rounds_once_at_six_places(micros, expected):
     begin = datetime(2026, 1, 1, tzinfo=UTC)
