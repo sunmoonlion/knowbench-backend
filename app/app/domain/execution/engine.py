@@ -1,0 +1,335 @@
+"""Pure command transitions. The host owns authentication, CAS and the outbox.
+
+One transition consumes one trusted application decision. Only dispatch returns a
+new outbox intent. Commit the new journal and intent atomically with the expected
+revision. A compare-and-swap loser must discard both and reload before proceeding.
+"""
+
+from app.domain.method_contract.model import Definition
+from app.domain.method_contract.review import review
+from app.domain.method_contract.values import verify_value
+from app.domain.method_contract.wire import decode
+
+from .extraction import InvalidExtraction, verify_candidate
+from .records import (
+    Access,
+    Approval,
+    Candidate,
+    Commission,
+    Control,
+    Correction,
+    Dispatch,
+    Input,
+    Journal,
+    Product,
+    Receipt,
+    Retry,
+    Signoff,
+    Submission,
+    Verdict,
+)
+from .runtime import Frontier, Run, visible
+
+
+class Refused(ValueError):
+    """Domain refusal with no state change."""
+
+
+def _duplicate[T](stored: tuple[T, ...], new: T, key: str = "receipt") -> bool:
+    for existing in stored:
+        if getattr(existing, key) == getattr(new, key):
+            if existing != new:
+                raise Refused("conflicting_receipt")
+            return True
+    return False
+
+
+class Engine:
+    def __init__(self, wire: bytes, *, registered_digest: str):
+        # The caller reads this pin from the authorized registry, not the envelope.
+        definition = decode(Definition, wire)
+        if definition.fingerprint() != registered_digest:
+            raise Refused("registration_mismatch")
+        review(definition)
+        self.methods = {m.version: m for m in definition.methods}
+        self.root = self.methods[definition.root]
+        self.pin = registered_digest
+
+    def start(self, c: Commission) -> Journal:
+        if (
+            c.definition != self.pin
+            or c.version != self.root.version
+            or c.purpose != self.root.purpose
+        ):
+            raise Refused("commission_mismatch")
+        return Journal(commission=c)
+
+    def restore(
+        self, data: bytes, *, expected_digest: str, commission: Commission
+    ) -> Journal:
+        """Restore a server-owned journal at the last committed revision."""
+        self.start(commission)
+        j = decode(Journal, data, maximum=32_000_000)
+        if j.commission != commission or j.fingerprint() != expected_digest:
+            raise Refused("stale_snapshot")
+        return j
+
+    def _check(self, j: Journal, expected: int) -> None:
+        if j.revision != expected:
+            raise Refused("stale_revision")
+        self.start(j.commission)
+
+    def inspect(self, j: Journal, a: Access, now: int) -> Frontier:
+        self._check(j, j.revision)
+        if (
+            now < 0
+            or j.commission.owner != a.owner
+            or j.commission.identity != a.commission
+        ):
+            raise Refused("wrong_commission")
+        return Run(self.methods, j, a, now).evaluate()
+
+    def supply(
+        self, j: Journal, value: Input, a: Access, now: int, *, expected: int
+    ) -> Journal:
+        self._check(j, expected)
+        if _duplicate(j.inputs, value):
+            return j
+        port = next((p for p in self.root.inputs if p.key == value.value.key), None)
+        if (
+            not port
+            or not j.active
+            or now >= a.expires
+            or now < 0
+            or j.commission.owner != a.owner
+            or j.commission.identity != a.commission
+            or not visible(value.value, a)
+            or port.key not in a.allowed_inputs
+            or any(item.value.key == port.key for item in j.inputs)
+        ):
+            raise Refused("unavailable_input")
+        verify_value(port, value.value, origin=True)
+        return j.model_copy(
+            update={"revision": expected + 1, "inputs": (*j.inputs, value)}
+        )
+
+    def approve(
+        self, j: Journal, item: Approval, a: Access, now: int, *, expected: int
+    ) -> Journal:
+        self._check(j, expected)
+        if _duplicate(j.approvals, item):
+            return j
+        action = self.inspect(j, a, now).approval.get(item.action)
+        if (
+            not action
+            or item.rule not in action.approvals
+            or item.authorization != a.authorization
+            or item.expires <= now
+        ):
+            raise Refused("wrong_approval")
+        return j.model_copy(
+            update={"revision": expected + 1, "approvals": (*j.approvals, item)}
+        )
+
+    def dispatch(
+        self, j: Journal, action: str, a: Access, now: int, *, expected: int
+    ) -> tuple[Journal, Dispatch | None]:
+        self._check(j, expected)
+        if any(d.invocation.fingerprint() == action for d in j.dispatches):
+            return j, None
+        inv = self.inspect(j, a, now).ready.get(action)
+        if not inv:
+            raise Refused("not_ready")
+        ids = tuple(
+            p.receipt
+            for p in j.approvals
+            if p.action == action
+            and p.authorization == a.authorization
+            and p.expires > now
+        )
+        intent = Dispatch(
+            invocation=inv, authorization=a.authorization, approvals=ids, at=now
+        )
+        return j.model_copy(
+            update={"revision": expected + 1, "dispatches": (*j.dispatches, intent)}
+        ), intent
+
+    def record(self, j: Journal, r: Receipt, *, expected: int) -> Journal:
+        """Record verified effects even after pause, stop, expiry or revocation."""
+        self._check(j, expected)
+        if _duplicate(j.receipts, r):
+            return j
+        inv = next(
+            (
+                d.invocation
+                for d in j.dispatches
+                if d.invocation.fingerprint() == r.action
+            ),
+            None,
+        )
+        if inv is None or (r.path, r.attempt, r.implementation) != (
+            inv.path,
+            inv.attempt,
+            inv.implementation,
+        ):
+            raise Refused("foreign_result")
+        old = next(
+            (item for item in reversed(j.receipts) if item.action == r.action), None
+        )
+        if old and old.outcome != "unknown":
+            if (
+                old.outcome != r.outcome
+                or old.artifact != r.artifact
+                or old.inventory != r.inventory
+                or (old.charge is not None and old.charge != r.charge)
+            ):
+                raise Refused("conflicting_effect")
+            if old.charge == r.charge:
+                return j
+        return j.model_copy(
+            update={"revision": expected + 1, "receipts": (*j.receipts, r)}
+        )
+
+    def submit(
+        self,
+        j: Journal,
+        action: str,
+        receipt: str,
+        artifact: str,
+        payload: bytes,
+        *,
+        expected: int,
+        correction: Correction | None = None,
+        access: Access | None = None,
+        now: int | None = None,
+    ) -> Journal:
+        """Store a candidate from an authenticated extraction tied to this artifact."""
+        self._check(j, expected)
+        value = decode(Candidate, payload)
+        item = Submission(
+            action=action,
+            receipt=receipt,
+            artifact=artifact,
+            candidate=value,
+            correction=correction,
+        )
+        if _duplicate(j.submissions, item):
+            return j
+        fact = next(
+            (
+                r
+                for r in j.receipts
+                if r.action == action
+                and r.artifact == artifact
+                and r.outcome == "successful"
+            ),
+            None,
+        )
+        if not j.active or not fact:
+            raise Refused("missing_receipt")
+        inv = next(
+            d.invocation for d in j.dispatches if d.invocation.fingerprint() == action
+        )
+        prior = [s for s in j.submissions if s.action == action]
+        if prior or correction:
+            if (
+                not correction
+                or len(prior) != 1
+                or prior[0].fingerprint() != correction.previous
+                or not self.methods[inv.method].correct_once
+                or access is None
+                or now is None
+                or access.authorization != correction.authorization
+                or any(
+                    s.correction and s.correction.receipt == correction.receipt
+                    for s in j.submissions
+                )
+                or any(
+                    p.verdict.permitted and correction.previous in p.examination.origins
+                    for p in j.products
+                )
+            ):
+                raise Refused("correction_forbidden")
+            view = self.inspect(j, access, now)
+            if not any(
+                view.waiting.get(f"{inv.path}:{port.key}")
+                in ("missing_result", "unusable_verdict")
+                for port in self.methods[inv.method].outputs
+            ):
+                raise Refused("correction_not_needed")
+        try:
+            verify_candidate(self.methods[inv.method], fact, value)
+        except InvalidExtraction as exc:
+            raise Refused(str(exc)) from exc
+        return j.model_copy(
+            update={"revision": expected + 1, "submissions": (*j.submissions, item)}
+        )
+
+    def assess(
+        self, j: Journal, item: Verdict, a: Access, now: int, *, expected: int
+    ) -> Journal:
+        """Apply the rule authority's result, never a model-supplied status flag."""
+        self._check(j, expected)
+        if _duplicate(tuple(p.verdict for p in j.products), item):
+            return j
+        target = self.inspect(j, a, now).checks.get(item.examination)
+        if not target or target.rule != item.rule or item.expires <= now:
+            raise Refused("wrong_examination")
+        product = Product(examination=target, verdict=item)
+        return j.model_copy(
+            update={"revision": expected + 1, "products": (*j.products, product)}
+        )
+
+    def retry(self, j: Journal, r: Retry, *, expected: int) -> Journal:
+        """Only a new explicit instruction after a confirmed no-effect failure."""
+        self._check(j, expected)
+        if _duplicate(j.retries, r) or _duplicate(j.retries, r, "action"):
+            return j
+        last = next((t for t in reversed(j.receipts) if t.action == r.action), None)
+        previous = next(
+            (
+                d.invocation
+                for d in j.dispatches
+                if d.invocation.fingerprint() == r.action
+            ),
+            None,
+        )
+        if (
+            not j.active
+            or not previous
+            or not last
+            or last.outcome != "no_effect"
+            or last.charge != 0
+            or last.attempt >= self.methods[previous.method].max_attempts
+        ):
+            raise Refused("retry_forbidden")
+        return j.model_copy(
+            update={"revision": expected + 1, "retries": (*j.retries, r)}
+        )
+
+    def control(self, j: Journal, item: Control, *, expected: int) -> Journal:
+        self._check(j, expected)
+        if _duplicate(j.controls, item):
+            return j
+        if (j.controls and j.controls[-1].action == "stop") or (
+            item.action != "stop" and (item.action == "resume") == j.active
+        ):
+            raise Refused("invalid_control")
+        return j.model_copy(
+            update={"revision": expected + 1, "controls": (*j.controls, item)}
+        )
+
+    def sign(
+        self, j: Journal, item: Signoff, a: Access, now: int, *, expected: int
+    ) -> Journal:
+        self._check(j, expected)
+        if _duplicate(j.signoffs, item) or _duplicate(j.signoffs, item, "product"):
+            return j
+        if not any(
+            p.fingerprint() == item.product
+            for p in self.inspect(j, a, now).deliverable.values()
+        ):
+            raise Refused("not_deliverable")
+        return j.model_copy(
+            update={"revision": expected + 1, "signoffs": (*j.signoffs, item)}
+        )

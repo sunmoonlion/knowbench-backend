@@ -1,0 +1,108 @@
+"""Value flow from accepted products only. No inference or provider requests."""
+
+from dataclasses import dataclass
+
+from app.domain.method_contract.model import Binding, Guard, Port, Source
+from app.domain.method_contract.values import Cell, Row, Value, project, verify_value
+
+from .records import Argument, Use
+
+
+@dataclass(frozen=True)
+class Wait(Exception):
+    why: str
+
+
+type Values = dict[tuple[str | None, str], Argument]
+
+
+def take(available: Values, s: Source, use: Use, target: str) -> Argument:
+    arg = available.get((s.step, s.port))
+    if not arg:
+        raise Wait("missing_source")
+    if use not in arg.uses:
+        raise Wait("use_denied")
+    try:
+        value = project(arg.value, target, s.field)
+    except ValueError as exc:
+        raise Wait("source_shape") from exc
+    return Argument(value=value, origins=arg.origins, uses=arg.uses)
+
+
+def test_guard(available: Values, g: Guard) -> tuple[bool, tuple[str, ...]]:
+    arg = take(available, g.fact, "branch", g.fact.port)
+    rows = arg.value.rows
+    if (
+        len(rows) != 1
+        or len(rows[0].cells) != 1
+        or not isinstance(rows[0].cells[0].value, str)
+    ):
+        raise Wait("invalid_decision")
+    return rows[0].cells[0].value == g.equals, arg.origins
+
+
+def bind(
+    available: Values, b: Binding, p: Port, use: Use, *, each: bool = False
+) -> Argument:
+    selected: list[tuple[str | None, Argument]] = []
+    origins: list[str] = []
+    for r in b.routes:
+        if r.when:
+            triggered, refs = test_guard(available, r.when)
+            origins.extend(refs)
+            if not triggered:
+                continue
+        selected.append((r.column, take(available, r.source, use, b.target)))
+    if not selected:
+        raise Wait("no_route")
+    for _, arg in selected:
+        origins.extend(arg.origins)
+    if selected[0][0] is None:
+        if len(selected) != 1:
+            raise Wait("ambiguous_route")
+        value = selected[0][1].value
+    else:
+        cells = []
+        for key, arg in selected:
+            row = arg.value.rows[0]
+            cells.append(
+                Cell(
+                    column=key,
+                    value=row.cells[0].value,
+                    tags=row.tags,
+                    evidence=row.evidence,
+                )
+            )
+        value = Value(key=b.target, rows=(Row(cells=tuple(cells)),))
+    if not each:
+        try:
+            verify_value(p, value)
+        except ValueError as exc:
+            raise Wait("invalid_binding") from exc
+    permitted: tuple[Use, ...] = tuple(
+        u for u in selected[0][1].uses if all(u in a.uses for _, a in selected)
+    )
+    return Argument(value=value, origins=tuple(dict.fromkeys(origins)), uses=permitted)
+
+
+def one(arg: Argument, row: Row, port: Port) -> Argument:
+    value = Value(key=arg.value.key, rows=(row.model_copy(update={"identity": None}),))
+    try:
+        verify_value(port, value)
+    except ValueError as exc:
+        raise Wait("invalid_item") from exc
+    return Argument(value=value, origins=arg.origins, uses=arg.uses)
+
+
+def collect(
+    output: str, collection: Argument, items: list[tuple[str, Argument]]
+) -> Argument:
+    rows = []
+    refs = list(collection.origins)
+    allowed: set[Use] = {"bind", "branch", "return", "deliver"}
+    for identity, child in items:
+        rows.append(child.value.rows[0].model_copy(update={"identity": identity}))
+        refs.extend(child.origins)
+        allowed.intersection_update(child.uses)
+    value = Value(key=output, rows=tuple(rows), coverage=collection.value.coverage)
+    return Argument(value=value, origins=tuple(refs), uses=tuple(sorted(allowed)))

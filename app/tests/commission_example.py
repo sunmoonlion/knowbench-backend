@@ -1,0 +1,159 @@
+"""Offline trusted-host fixture. No task runner, registry, model or network."""
+
+from app.domain.execution.engine import Engine
+from app.domain.execution.records import (
+    Access,
+    Candidate,
+    Commission,
+    Input,
+    Invocation,
+    Journal,
+    Receipt,
+    Verdict,
+)
+from app.domain.method_contract.model import (
+    Check,
+    Definition,
+    Limits,
+    Meaning,
+    Method,
+    Port,
+    Right,
+    Scalar,
+    Term,
+    Version,
+    Vocabulary,
+)
+from app.domain.method_contract.values import Cell, Row, Value
+
+
+def value(key: str, raw: str | int | bool) -> Value:
+    return Value(key=key, rows=(Row(cells=(Cell(value=raw),)),))
+
+
+def version(name: str) -> Version:
+    return Version(method=name, revision="1")
+
+
+def admitted(*, multiple: bool = False) -> Definition:
+    def numbered(name: str) -> Port:
+        return Port(
+            key=name,
+            meaning=Meaning(terms=(Term(scope="demo", term_id=name, revision="1"),)),
+            scalar=Scalar(kind="integer", floor=0),
+        )
+
+    source = numbered("order")
+    outputs = (
+        (numbered("count"), numbered("balance")) if multiple else (numbered("count"),)
+    )
+    rights = (
+        Right(
+            resource=version("ledger"),
+            account="demo",
+            operation="read",
+            purpose="audit",
+            destination="customer",
+            scope="demo",
+            fields=("order",),
+        ),
+    )
+    m = Method(
+        version=version("count"),
+        inputs=(source,),
+        outputs=outputs,
+        tool=version("ledger.reader"),
+        limits=Limits(cost=10),
+        checks=tuple(
+            Check(
+                output=p.key,
+                rule=version("audit." + p.key),
+                independent=p.key == "count",
+            )
+            for p in outputs
+        ),
+        rights=rights,
+        purpose="audit",
+        approvals=("owner",),
+        max_attempts=2,
+        correct_once=True,
+    )
+    vocab = Vocabulary(
+        revision="demo", terms=tuple(p.meaning.terms[0] for p in (source, *outputs))
+    )
+    return Definition(
+        schema_version="sunmoon.expert.1",
+        root=m.version,
+        methods=(m,),
+        vocabulary=vocab,
+    )
+
+
+def start(
+    d: Definition, identity: str = "case1", limit: int = 100
+) -> tuple[Engine, Journal, Access]:
+    e = Engine(d.model_dump_json().encode(), registered_digest=d.fingerprint())
+    c = Commission(
+        identity=identity,
+        owner="buyer",
+        purpose=e.root.purpose,
+        version=e.root.version,
+        definition=d.fingerprint(),
+        currency="CNY",
+        limit=limit,
+    )
+    access = Access(
+        commission=identity,
+        owner="buyer",
+        authorization="epoch",
+        versions=tuple(e.methods),
+        rights=e.root.rights,
+        allowed_inputs=tuple(p.key for p in e.root.inputs),
+        allowed_outputs=tuple(p.key for p in e.root.outputs),
+        expires=500,
+    )
+    return e, e.start(c), access
+
+
+def supply(e: Engine, j: Journal, a: Access, v: Value) -> Journal:
+    return e.supply(
+        j, Input(receipt="input." + v.key, value=v), a, 1, expected=j.revision
+    )
+
+
+def success(inv: Invocation, *, charge: int | None = 3) -> Receipt:
+    return Receipt(
+        receipt=inv.fingerprint(),
+        action=inv.fingerprint(),
+        path=inv.path,
+        implementation=inv.implementation,
+        attempt=inv.attempt,
+        outcome="successful",
+        charge=charge,
+        artifact="c" * 64,
+    )
+
+
+def candidate(e: Engine, j: Journal, r: Receipt, *outputs: Value) -> Journal:
+    assert r.artifact
+    return e.submit(
+        j,
+        r.action,
+        "extract." + r.receipt,
+        r.artifact,
+        Candidate(values=outputs).model_dump_json().encode(),
+        expected=j.revision,
+    )
+
+
+def verify(e: Engine, j: Journal, a: Access, key: str) -> Journal:
+    check = e.inspect(j, a, 1).checks[key]
+    decision = Verdict(
+        receipt=key,
+        examination=key,
+        rule=check.rule,
+        evidence="e" * 64,
+        permitted=("bind", "branch", "return", "deliver"),
+        expires=100,
+    )
+    return e.assess(j, decision, a, 1, expected=j.revision)
