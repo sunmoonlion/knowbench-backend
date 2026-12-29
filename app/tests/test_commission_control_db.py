@@ -253,7 +253,7 @@ async def test_cancel_managed_call_before_dispatch(db, monkeypatch, stage):
     from test_ordinary_expert_execution_db import selected_match
     from test_workbench_task_runtime_db import drive
 
-    from app.application.workbench.capabilities import Capabilities
+    from app.application.workbench.action_delivery import ActionDelivery
 
     _, expert, leaves, factory, _ = await mixed_expert(db, "success", early=True)
     refs = {expert.reference, *(v.reference for v in leaves)}
@@ -314,7 +314,7 @@ async def test_cancel_managed_call_before_dispatch(db, monkeypatch, stage):
                     return public_call(await self.repo.capability_call(owner, call_id))
 
                 with monkeypatch.context() as mp:
-                    mp.setattr(Capabilities, "dispatch_approved", deferred)
+                    mp.setattr(ActionDelivery, "dispatch_approved", deferred)
                     accepted = await client.post(
                         f"/api/workbench/capability-calls/{first['id']}/decision",
                         json=approval(first).model_dump(mode="json"),

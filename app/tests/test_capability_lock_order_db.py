@@ -18,7 +18,7 @@ async def test_method_scope_waits_on_task_before_bulk_recovery_needs_selection(
     sid, task_id, _, _, _, _, _, _, remote = await setup_method(db)
     async with db() as session:
         repo = WorkbenchRepository(session)
-        current = await service(repo, remote).selection(OWNER, sid)
+        current = await service(repo, remote).choices.selection(OWNER, sid)
         sandbox = str((await repo.get_session(sid))["sandbox_id"])
     waiting = asyncio.Event()
 
@@ -40,7 +40,7 @@ async def test_method_scope_waits_on_task_before_bulk_recovery_needs_selection(
                     current,
                     "withdraw",
                 )
-            return await svc.prepare(OWNER, sid, scene="method")
+            return await svc.turns.prepare(OWNER, sid, scene="method")
 
     worker = None
     try:

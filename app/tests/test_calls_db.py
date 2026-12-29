@@ -46,7 +46,7 @@ async def test_method_parent_is_stable_across_calls_and_tracks_task_state(db):
         assert stored["task_id"] == task_id and stored["attempt_id"] == attempt_id
         assert stored["registration_id"] and stored["registration_digest"]
         assert stored["source_asset_id"] == stored["connection_id"]
-        await svc.decide(OWNER, stored["id"], approval(stored))
+        await svc.actions.decide(OWNER, stored["id"], approval(stored))
         running = await repo.call_by_key(OWNER, sid, "task:" + task_id)
         assert running and running["status"] == "running"
         second = await request_call(
@@ -60,8 +60,10 @@ async def test_method_parent_is_stable_across_calls_and_tracks_task_state(db):
             await repo.capability_call(OWNER, root["id"])
         with pytest.raises(NotFound):
             await repo.capability_call(OTHER, first["call_id"])
-        assert len(await svc.calls(OWNER, sid)) == 2
-        assert all("parent_call_id" not in c for c in await svc.calls(OWNER, sid))
+        assert len(await svc.actions.calls(OWNER, sid)) == 2
+        assert all(
+            "parent_call_id" not in c for c in await svc.actions.calls(OWNER, sid)
+        )
         assert (
             await s.scalar(
                 text("SELECT count(*) FROM workbench_calls WHERE kind='method'")
@@ -277,7 +279,9 @@ async def test_populated_migration_preserves_evidence_and_revokes_old_execution(
         # Historical rows have no current business interaction. Reject the
         # stale approval and leave the original receipt unchanged.
         with pytest.raises(Forbidden, match="Approval does not match"):
-            await svc.decide(OWNER, external["call_id"], approval(external_after))
+            await svc.actions.decide(
+                OWNER, external["call_id"], approval(external_after)
+            )
         assert (await repo.capability_call(OWNER, external["call_id"]))[
             "status"
         ] == "expired"
@@ -294,7 +298,9 @@ async def test_method_identity_survives_new_attempt(db):
         svc = service(repo, remote)
         staged = await request_call(svc, sid, token, key, {"to": "test@example.test"})
         stored = await repo.capability_call(OWNER, staged["call_id"])
-        await svc.decide(OWNER, stored["id"], approval(stored, decision="decline"))
+        await svc.actions.decide(
+            OWNER, stored["id"], approval(stored, decision="decline")
+        )
         led = Ledger(repo)
         attempt = await repo.get_attempt(attempt_id)
         await led.attempt_transition(attempt_id, AttemptState.FAILED)

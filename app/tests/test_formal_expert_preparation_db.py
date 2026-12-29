@@ -38,9 +38,9 @@ async def test_prepare_from_browser_rechecks_version_connection_budget_and_revis
         await setup_test_computer(db, fake)
         project = await _project(db)
         async with db() as session:
-            asset = await capabilities(WorkbenchRepository(session)).create_connection(
-                OWNER, connection_body()
-            )
+            asset = await capabilities(
+                WorkbenchRepository(session)
+            ).library.create_connection(OWNER, connection_body())
         app = web_app(db, registry, monkeypatch)
         pin = {"material_id": str(uuid4()), "version_no": 2, "sha256": "a" * 64}
         calls = []

@@ -37,8 +37,8 @@ def package(encoded=None):
 
 
 async def select_skill(svc, sid, skill):
-    view = await svc.selection(OWNER, sid)
-    return await svc.save_selection(
+    view = await svc.choices.selection(OWNER, sid)
+    return await svc.choices.save_selection(
         OWNER,
         sid,
         SelectionPut(
@@ -60,7 +60,7 @@ async def test_auto_discovery_late_install_lazy_reads_and_owner_isolation(
     async with db() as s:
         repo = WorkbenchRepository(s)
         svc = service(repo)
-        assert (await svc.selection(OWNER, sid))["skill_mode"] == "auto"
+        assert (await svc.choices.selection(OWNER, sid))["skill_mode"] == "auto"
         request = package()
         page = await skill_imports.preview(svc, OWNER, request.preview())
         confirm = request.confirm(page)
@@ -70,15 +70,15 @@ async def test_auto_discovery_late_install_lazy_reads_and_owner_isolation(
             "id"
         ] == first["id"]
         other = await install_example(svc, OTHER, package())
-        assert (await svc.selection(OWNER, sid))["skills"] == []
-        assert not (await svc.prepare(OWNER, sid))["config"][
+        assert (await svc.choices.selection(OWNER, sid))["skills"] == []
+        assert not (await svc.turns.prepare(OWNER, sid))["config"][
             "mcp_servers.sunmoon_capabilities"
         ]["enabled"]
         _, _, sid = await seed(db, root="/home/u/research/second")
-        assert (await svc.selection(OWNER, sid))["skill_revisions"] == {
+        assert (await svc.choices.selection(OWNER, sid))["skill_revisions"] == {
             first["id"]: first["revision"]
         }
-        prepared = await svc.prepare(OWNER, sid)
+        prepared = await svc.turns.prepare(OWNER, sid)
         assert "Design Agently workflows" in str(prepared["inputs"])
         assert "Read references/guide.md" not in str(prepared["inputs"])
         assert "REFERENCE_SENTINEL" not in str(prepared["inputs"])
@@ -122,7 +122,7 @@ async def test_auto_discovery_late_install_lazy_reads_and_owner_isolation(
             await read_skill(
                 svc, sid, auth, {"skill_id": late["id"], "path": "SKILL.md"}
             )
-        new = await svc.prepare(OWNER, sid)
+        new = await svc.turns.prepare(OWNER, sid)
         assert "Newly installed" not in str(new["inputs"]) and "LATE_BODY" not in str(
             new["inputs"]
         )
@@ -135,7 +135,7 @@ async def test_auto_discovery_late_install_lazy_reads_and_owner_isolation(
                 svc, sid, token(new), {"skill_id": late["id"], "path": "SKILL.md"}
             )
         await select_skill(svc, sid, late)
-        limited = await svc.prepare(OWNER, sid)
+        limited = await svc.turns.prepare(OWNER, sid)
         assert "Newly installed" in str(limited["inputs"]) and "LATE_BODY" not in str(
             limited["inputs"]
         )
@@ -153,7 +153,7 @@ async def test_revocation_expiry_recovery_and_explicit_scope(db):
         svc = service(repo)
         a = await install_example(svc, OWNER, package())
         await select_skill(svc, sid, a)
-        auth = token(await svc.prepare(OWNER, sid))
+        auth = token(await svc.turns.prepare(OWNER, sid))
     # A new service/repository instance reconstructs the scope from PostgreSQL.
     async with db() as s:
         repo = WorkbenchRepository(s)
@@ -164,15 +164,15 @@ async def test_revocation_expiry_recovery_and_explicit_scope(db):
         await decide_example(svc, OWNER, a["id"], "disable")
         with pytest.raises(Forbidden):
             await read_skill(svc, sid, auth, {"skill_id": a["id"], "path": "SKILL.md"})
-        assert not (await svc.prepare(OWNER, sid))["config"][
+        assert not (await svc.turns.prepare(OWNER, sid))["config"][
             "mcp_servers.sunmoon_capabilities"
         ]["enabled"]
         enabled = await decide_example(svc, OWNER, a["id"], "enable")
-        assert not (await svc.prepare(OWNER, sid))["config"][
+        assert not (await svc.turns.prepare(OWNER, sid))["config"][
             "mcp_servers.sunmoon_capabilities"
         ]["enabled"]
         await select_skill(svc, sid, enabled)
-        p = await svc.prepare(OWNER, sid)
+        p = await svc.turns.prepare(OWNER, sid)
         selected = await repo.capability_selection(OWNER, sid)
         expired = {
             **selected["runtime"],
@@ -184,8 +184,8 @@ async def test_revocation_expiry_recovery_and_explicit_scope(db):
             await read_skill(
                 svc, sid, token(p), {"skill_id": a["id"], "path": "SKILL.md"}
             )
-        before = await svc.prepare(OWNER, sid)
-        await svc.save_selection(
+        before = await svc.turns.prepare(OWNER, sid)
+        await svc.choices.save_selection(
             OWNER,
             sid,
             SelectionPut(revision=selected["revision"], skill_revisions={}),
@@ -194,7 +194,7 @@ async def test_revocation_expiry_recovery_and_explicit_scope(db):
             await read_skill(
                 svc, sid, token(before), {"skill_id": a["id"], "path": "SKILL.md"}
             )
-        assert (await svc.prepare(OWNER, sid))["config"][
+        assert (await svc.turns.prepare(OWNER, sid))["config"][
             "mcp_servers.sunmoon_capabilities"
         ]["enabled"] is False
 
@@ -236,7 +236,7 @@ async def test_http_package_import_and_lazy_mcp_read(db):
         denied = await http.get(instructions_url.replace(asset["id"], other["id"]))
         assert denied.status_code == 404
         async with db() as s:
-            prepared = await service(WorkbenchRepository(s)).prepare(OWNER, sid)
+            prepared = await service(WorkbenchRepository(s)).turns.prepare(OWNER, sid)
         headers = {"Authorization": "Bearer " + token(prepared)}
         url = f"/api/mcp/capabilities/{sid}"
         tools = (
@@ -313,12 +313,12 @@ async def test_skill_discovery_never_grants_tool_dependencies(db):
         # No tool can be introduced by text in an archive.
         a = await install_example(svc, OWNER, package())
         await select_skill(svc, sid, a)
-        p = await svc.prepare(OWNER, sid)
+        p = await svc.turns.prepare(OWNER, sid)
         with pytest.raises(Forbidden):
             await request_call(svc, sid, token(p), "shell", {"command": "echo unsafe"})
         from app.domain.workbench.projects import ExecutionScene
 
-        frozen = await svc.prepare(OWNER, sid, scene=ExecutionScene.METHOD)
+        frozen = await svc.turns.prepare(OWNER, sid, scene=ExecutionScene.METHOD)
         assert (
             frozen["inputs"] == []
             and not frozen["config"]["mcp_servers.sunmoon_capabilities"]["enabled"]
@@ -328,7 +328,7 @@ async def test_skill_discovery_never_grants_tool_dependencies(db):
                 svc, sid, token(p), {"skill_id": a["id"], "path": "SKILL.md"}
             )
         svc.runtime_url = ""
-        excluded = await svc.prepare(OWNER, sid)
+        excluded = await svc.turns.prepare(OWNER, sid)
         assert not excluded["config"]["mcp_servers.sunmoon_capabilities"]["enabled"]
         assert "excluded from this turn" in str(excluded["inputs"])
 
@@ -415,7 +415,7 @@ async def test_skill_read_cannot_follow_a_turn_change_while_waiting_for_lock(
         svc = service(WorkbenchRepository(session))
         skill = await install_example(svc, OWNER, package())
         await select_skill(svc, sid, skill)
-        before = await svc.prepare(OWNER, sid)
+        before = await svc.turns.prepare(OWNER, sid)
         gateway = token(before)
         args = {"skill_id": skill["id"]}
         if not listing:
@@ -423,16 +423,16 @@ async def test_skill_read_cannot_follow_a_turn_change_while_waiting_for_lock(
         name = "skill_files" if listing else "skill_read"
         old = await observe_capability_call(svc, sid, name, args)
         waiting, resume = asyncio.Event(), asyncio.Event()
-        lock = svc._locked_session
+        lock = svc.scope.lock_turn
 
         async def pause(owner, session_id):
             waiting.set()
             await resume.wait()
             return await lock(owner, session_id)
 
-        monkeypatch.setattr(svc, "_locked_session", pause)
+        monkeypatch.setattr(svc.scope, "lock_turn", pause)
         pending = asyncio.create_task(
-            svc.skill_resource(sid, gateway, args, meta=old, listing=listing)
+            svc.gateway.skill_resource(sid, gateway, args, meta=old, listing=listing)
         )
         try:
             await asyncio.wait_for(waiting.wait(), 5)
@@ -456,7 +456,7 @@ async def test_skill_read_cannot_follow_a_turn_change_while_waiting_for_lock(
                         description="Second turn only",
                     ),
                 )
-                await other_svc.save_selection(
+                await other_svc.choices.save_selection(
                     OWNER,
                     sid,
                     SelectionPut(
@@ -464,22 +464,24 @@ async def test_skill_read_cannot_follow_a_turn_change_while_waiting_for_lock(
                         skill_revisions={replacement["id"]: replacement["revision"]},
                     ),
                 )
-                after = await other_svc.prepare(OWNER, sid, previous_gateway=gateway)
+                after = await other_svc.turns.prepare(
+                    OWNER, sid, previous_gateway=gateway
+                )
                 assert (
                     token(after) != gateway and after["scope_id"] != before["scope_id"]
                 )
                 with pytest.raises(Forbidden, match="authorization expired"):
-                    await other_svc.runtime(sid, gateway)
+                    await other_svc.gateway.runtime(sid, gateway)
                 retired = await observe_capability_call(other_svc, sid, name, args)
                 with pytest.raises(Forbidden, match="outside the selected scope"):
-                    await other_svc.skill_resource(
+                    await other_svc.gateway.skill_resource(
                         sid, token(after), args, meta=retired, listing=listing
                     )
                 current_args = {"skill_id": replacement["id"]}
                 if not listing:
                     current_args["path"] = "SKILL.md"
                 new = await observe_capability_call(other_svc, sid, name, current_args)
-                resource = await other_svc.skill_resource(
+                resource = await other_svc.gateway.skill_resource(
                     sid, token(after), current_args, meta=new, listing=listing
                 )
                 assert (

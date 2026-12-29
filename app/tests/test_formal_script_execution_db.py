@@ -384,7 +384,7 @@ async def test_formal_script_charges_root_and_freezes_after_a_real_approval(db):
         )
     async with db() as session:
         svc = factory(WorkbenchRepository(session))
-        await svc.reconcile_scripts()
+        await svc.delivery.reconcile_scripts()
     await settle(conductor, req)
     result = await status(db, req, factory)
     assert result["status"] == "passed", json.dumps(result, default=str)
@@ -421,7 +421,7 @@ async def collect_script(db, factory):
         while True:
             async with db() as session:
                 repo = WorkbenchRepository(session)
-                await factory(repo).reconcile_scripts()
+                await factory(repo).delivery.reconcile_scripts()
                 if not await repo.pending_metered_scripts():
                     return
             await asyncio.sleep(0.2)
@@ -508,7 +508,7 @@ async def mixed_expert(
         operations = (FORMAL_OPERATION, read_policy)
         svc = Capabilities(repo, remote, CIPHER, operations=operations)
         if shared_connector is None:
-            await svc.create_connection(
+            await svc.library.create_connection(
                 OWNER,
                 body(key="read-connection").model_copy(
                     update={"service_id": mcp_fixture.service(source_url).service_id}
@@ -714,7 +714,7 @@ async def mixed_expert(
                     )
                     assert not receipt.resumed
                 elif behavior == "cancel":
-                    await svc.cancel_script(OWNER, cid)
+                    await svc.delivery.cancel_script(OWNER, cid)
             conductor = KnowbotTestConductor(
                 workbench_stores(db), formal_capabilities=factory
             )
@@ -947,8 +947,8 @@ async def test_failed_registered_program_settles_once_without_output(db, result)
     async with db() as session:
         repo = WorkbenchRepository(session)
         svc = factory(repo)
-        await svc.reconcile_scripts()
-        await svc.reconcile_scripts()
+        await svc.delivery.reconcile_scripts()
+        await svc.delivery.reconcile_scripts()
         call = await repo.capability_call(OWNER, cid)
         assert call["status"] == "failed"
         assert call["detail"]["result"]["message"] == "worker stopped"
@@ -1137,7 +1137,7 @@ async def test_script_budget_failure_paths(db, failure):
     async with db() as session:
         repo = WorkbenchRepository(session)
         svc = factory(repo)
-        await svc.reconcile_scripts()
+        await svc.delivery.reconcile_scripts()
         rows = await repo.script_budget_entries(cid)
         if failure == "missing_meter":
             assert set(rows) == {"reserve"}
@@ -1188,7 +1188,9 @@ async def test_real_container_settlement_after_start(db, monkeypatch, terminate)
     if terminate == "cancel":
         await asyncio.sleep(1)
         async with db() as session:
-            await factory(WorkbenchRepository(session)).cancel_script(OWNER, cid)
+            await factory(WorkbenchRepository(session)).delivery.cancel_script(
+                OWNER, cid
+            )
     await collect_script(db, factory)
     async with db() as session:
         repo = WorkbenchRepository(session)
@@ -1230,20 +1232,20 @@ async def test_stop_waits_for_usage_and_recovers_job_cleanup(db, missing):
     async with db() as session:
         repo = WorkbenchRepository(session)
         svc = factory(repo)
-        await svc.cancel_script(OWNER, cid)
-        await svc.cancel_script(OWNER, cid)
+        await svc.delivery.cancel_script(OWNER, cid)
+        await svc.delivery.cancel_script(OWNER, cid)
         executor.request_stop.assert_awaited_once_with(OWNER, cid)
-        await svc.reconcile_scripts()
+        await svc.delivery.reconcile_scripts()
         assert (await repo.capability_call(OWNER, cid))["status"] == "dispatching"
         if missing:
             executor.receipts[cid] = {"state": "absent"}
-            await svc.reconcile_scripts()
+            await svc.delivery.reconcile_scripts()
             assert (await repo.capability_call(OWNER, cid))["status"] == "unknown"
         assert set(await repo.script_budget_entries(cid)) == {"reserve"}
     executor.receipts[cid] = final
     async with db() as session:
         repo = WorkbenchRepository(session)
-        await factory(repo).reconcile_scripts()
+        await factory(repo).delivery.reconcile_scripts()
         retained = await repo.capability_call(OWNER, cid)
         assert retained["status"] == ("unknown" if missing else "failed")
         assert retained["detail"]["result"]["stop_requested"] is True
@@ -1259,8 +1261,8 @@ async def test_stop_waits_for_usage_and_recovers_job_cleanup(db, missing):
     async with db() as session:
         repo = WorkbenchRepository(session)
         svc = factory(repo)
-        await svc.reconcile_scripts()
-        await svc.reconcile_scripts()
+        await svc.delivery.reconcile_scripts()
+        await svc.delivery.reconcile_scripts()
         assert not await repo.pending_metered_scripts()
         events = await repo.list_events(session_id=retained["session_id"])
         completed = [
@@ -1285,7 +1287,7 @@ async def test_successful_script_with_delayed_cleanup(db):
     await approve(db, req, factory, pending)
     async with db() as session:
         repo = WorkbenchRepository(session)
-        await factory(repo).reconcile_scripts()
+        await factory(repo).delivery.reconcile_scripts()
         call = await repo.capability_call(OWNER, cid)
         assert (
             call["status"] == "succeeded" and call["detail"]["script_cleanup_pending"]
@@ -1303,7 +1305,7 @@ async def test_successful_script_with_delayed_cleanup(db):
         assert validation is not None
         evidence = validation["execution_evidence"]
         assert evidence["cases"][0]["validated"]
-        await factory(repo).reconcile_scripts()
+        await factory(repo).delivery.reconcile_scripts()
         assert not await repo.pending_metered_scripts()
     assert (await status(db, req, factory))["status"] == "passed"
 
@@ -1368,7 +1370,7 @@ async def test_unavailable_metered_receipt_records_backoff_without_changing_dead
     async with db() as session:
         repo = WorkbenchRepository(session)
         original = await repo.capability_call(OWNER, cid)
-        await factory(repo).reconcile_scripts()
+        await factory(repo).delivery.reconcile_scripts()
         call = await repo.capability_call(OWNER, cid)
         assert (
             call["receipt_problem"] == "collector_unavailable:TimeoutError"
@@ -1377,7 +1379,7 @@ async def test_unavailable_metered_receipt_records_backoff_without_changing_dead
         assert call["updated_at"] == original[
             "updated_at"
         ] and "consume" not in await repo.script_budget_entries(cid)
-        await factory(repo).reconcile_scripts()
+        await factory(repo).delivery.reconcile_scripts()
         executor.status.assert_awaited_once()
 
 
@@ -1401,18 +1403,18 @@ async def test_unsent_script_retains_approval_and_only_debits_a_real_start(
         async def lost(*args):
             raise ConnectionError("client left before claim")
 
-        monkeypatch.setattr(svc, "dispatch_approved", lost)
+        monkeypatch.setattr(svc.delivery, "dispatch_approved", lost)
         decision = ActionDecision(
             decision="accept",
             token=pending["token"],
             subject_digest=pending["subject_digest"],
         )
         with pytest.raises(ConnectionError, match="before claim"):
-            await svc.decide(OWNER, cid, decision)
+            await svc.actions.decide(OWNER, cid, decision)
     async with db() as session:
         repo = WorkbenchRepository(session)
         svc = factory(repo)
-        await svc.reconcile_scripts()
+        await svc.delivery.reconcile_scripts()
         call = await repo.capability_call(OWNER, cid)
         assert call["status"] == "pending_dispatch" and not executor.calls
         assert set(await repo.script_budget_entries(cid)) == {"reserve"}
@@ -1445,9 +1447,9 @@ async def test_unsent_script_retains_approval_and_only_debits_a_real_start(
     async with db() as session:
         repo = WorkbenchRepository(session)
         svc = factory(repo)
-        await svc.recover_approved()
-        await svc.recover_approved()
-        await svc.reconcile_scripts()
+        await svc.delivery.recover_approved()
+        await svc.delivery.recover_approved()
+        await svc.delivery.reconcile_scripts()
         now = await repo.capability_call(OWNER, cid)
         ledger = await repo.script_budget_entries(cid)
         assert now["business_decision"] == call["business_decision"]
@@ -1458,7 +1460,7 @@ async def test_unsent_script_retains_approval_and_only_debits_a_real_start(
             assert now["status"] == "not_dispatched" and not executor.calls
             assert ledger["consume"]["amount"] == 0
             assert ledger["release"]["amount"] == ledger["reserve"]["amount"]
-            assert (await svc.decide(OWNER, cid, decision))[
+            assert (await svc.actions.decide(OWNER, cid, decision))[
                 "status"
             ] == "not_dispatched"
             assert not executor.calls
@@ -1495,7 +1497,7 @@ async def test_validation_waits_for_original_meter_before_sealing_evidence(
     executor.cancel = AsyncMock()
     async with db() as session:
         repo = WorkbenchRepository(session)
-        await factory(repo).reconcile_scripts()
+        await factory(repo).delivery.reconcile_scripts()
         assert (await repo.capability_call(OWNER, cid))["status"] == "succeeded"
     await settle(conductor, req)
     progress = await status(db, req, factory)
@@ -1523,7 +1525,7 @@ async def test_validation_waits_for_original_meter_before_sealing_evidence(
             {"id": cid},
         )
     async with db() as session:
-        await factory(WorkbenchRepository(session)).reconcile_scripts()
+        await factory(WorkbenchRepository(session)).delivery.reconcile_scripts()
     await settle(conductor, req)
     result = await status(db, req, factory)
     assert result["status"] == ("cancelled" if cancel else "passed")

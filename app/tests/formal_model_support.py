@@ -294,7 +294,9 @@ async def setup(db, fake, *, model=None):
     record = license_record(request.draft.source.model_dump())
     remote = StructuredRemote()
 
-    class ObservedCapabilities(Capabilities):
+    from app.application.workbench.turn_preparation import TurnPreparation
+
+    class ObservedPreparation(TurnPreparation):
         async def prepare(self, *args, **kwargs):
             try:
                 return await super().prepare(*args, **kwargs)
@@ -303,7 +305,7 @@ async def setup(db, fake, *, model=None):
                 raise
 
     def factory(repo):
-        return ObservedCapabilities(
+        services = Capabilities(
             repo,
             remote,
             CIPHER,
@@ -311,6 +313,9 @@ async def setup(db, fake, *, model=None):
             source_licenses=(record,),
             runtime_url="http://testserver/api/mcp/capabilities",
         )
+
+        services.turns = ObservedPreparation(services)
+        return services
 
     choices = {}
     if model:

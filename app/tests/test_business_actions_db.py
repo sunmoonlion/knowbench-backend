@@ -138,9 +138,9 @@ async def test_early_then_dispatch(db, monkeypatch, revoke):
             await drive(runner)
         else:
             # Hold the adapter between the durable claim and its outbound check.
-            from app.application.workbench.capabilities import Capabilities
+            from app.application.workbench.action_delivery import ActionDelivery
 
-            original_dispatch = Capabilities._dispatch_call
+            original_dispatch = ActionDelivery.send
             committed = asyncio.Event()
             release = asyncio.Event()
 
@@ -151,7 +151,7 @@ async def test_early_then_dispatch(db, monkeypatch, revoke):
                 return await original_dispatch(svc, owner, call, *args, **kwargs)
 
             with monkeypatch.context() as race:
-                race.setattr(Capabilities, "_dispatch_call", hold)
+                race.setattr(ActionDelivery, "send", hold)
                 driver = asyncio.create_task(drive(runner))
                 try:
                     await asyncio.wait_for(committed.wait(), 15)

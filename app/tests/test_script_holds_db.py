@@ -98,8 +98,8 @@ async def test_trial_waits_for_both_usage_and_original_settlement(db):
     assert await reconcile(HoldQueue(db), client)
     async with db() as session:
         svc = factory(WorkbenchRepository(session))
-        await svc.dispatch_approved(owner, str(call["id"]))
-        await svc.reconcile_scripts()
+        await svc.delivery.dispatch_approved(owner, str(call["id"]))
+        await svc.delivery.reconcile_scripts()
         await drive_script(svc, tid)
 
     async def check(session, confirmed):
@@ -236,7 +236,7 @@ async def execute_after_lost_hold(db, factory, executor, cid):
     assert await reconcile(HoldQueue(db), client)
     async with db() as s:
         repo = WorkbenchRepository(s)
-        await factory(repo).dispatch_approved(scripts.OWNER, cid)
+        await factory(repo).delivery.dispatch_approved(scripts.OWNER, cid)
         assert not executor.calls
         waiting = await repo.capability_call(scripts.OWNER, cid)
         task_id = str(waiting["task_id"])
@@ -253,7 +253,9 @@ async def execute_after_lost_hold(db, factory, executor, cid):
         assert after.held == before.held > 0
     for _ in range(2):
         async with db() as s:
-            await factory(WorkbenchRepository(s)).dispatch_approved(scripts.OWNER, cid)
+            await factory(WorkbenchRepository(s)).delivery.dispatch_approved(
+                scripts.OWNER, cid
+            )
     assert [str(run) for run in executor.calls] == [str(cid)]
     await scripts.collect_script(db, factory)
     return client

@@ -481,7 +481,7 @@ async def test_same_account_read_evidence_survives_withdrawal_without_new_access
             for n in ("a", "b")
         ]
         for call in (a, b):
-            await svc.decide(
+            await svc.actions.decide(
                 OWNER,
                 call["id"],
                 approval(call).model_copy(update={"remember_read": True}),

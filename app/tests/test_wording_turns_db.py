@@ -132,7 +132,7 @@ async def prepare(db, *, cipher, patch, case):
                 base_url=ROUTE.base_url,
                 cipher=cipher,
             )
-        asset = await service(repo, remote).create_connection(OWNER, body())
+        asset = await service(repo, remote).library.create_connection(OWNER, body())
 
     @asynccontextmanager
     async def host():

@@ -48,10 +48,10 @@ async def _candidates(
         raise Forbidden("Not a search turn")
     check_binding(message, selected)
     assets = await svc.repo.capability_assets(owner, lock=True)
-    eligible = await svc.eligible_formal_refs(
+    eligible = await svc.choices.eligible_formal_refs(
         owner, selected["detail"].get("formal_methods", [])
     )
-    fresh = await svc.view(owner, sid, selected, eligible=eligible)
+    fresh = await svc.choices.view(owner, sid, selected, eligible=eligible)
     if fresh["method"] or not fresh["editable"]:
         raise Forbidden("This turn is no longer active")
     warnings: list[Record] = []
@@ -83,7 +83,7 @@ async def _candidates(
         }
         if spec.get("connection_id") and not spec.get("execution_kind"):
             asset = by_id[spec["connection_id"]]
-            row["effect"] = svc.operation(asset, tool).effect
+            row["effect"] = svc.library.operation(asset, tool).effect
             row["reference"] = operation_ref(
                 scope,
                 selected["revision"],
@@ -137,7 +137,7 @@ async def search(
     svc: Capabilities, sid: str, token: str, args: Record, meta: Record | None
 ) -> Record:
     begin = monotonic_ns()
-    async with svc.verified_helper(sid, token, SEARCH, args, meta) as (
+    async with svc.gateway.verified_helper(sid, token, SEARCH, args, meta) as (
         selected,
         helper,
         invocation,

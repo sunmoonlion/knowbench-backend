@@ -198,7 +198,7 @@ async def _collect(svc: Capabilities, call: dict[str, Any]) -> dict[str, Any] | 
     authorized = call["status"] == "dispatching"
     if authorized:
         try:
-            await svc._check_before_send(owner, call, intent, collecting=True)
+            await svc.delivery.check_before_send(owner, call, intent, collecting=True)
         except WorkbenchError:
             authorized = False
     if receipt.state in ("running", "absent"):
@@ -236,7 +236,7 @@ async def _collect(svc: Capabilities, call: dict[str, Any]) -> dict[str, Any] | 
         except (WorkbenchError, ValueError, JsonSchemaValidationError):
             contract_error = "delivery"
     async with svc.repo.transaction(independent=True):
-        await svc._locked_call_session(owner, call)
+        await svc.scope.lock_call(owner, call)
         current = await svc.repo.capability_call(owner, cid, lock=True)
         if current["status"] != call["status"] or _observed(current):
             return None
@@ -252,7 +252,7 @@ async def _collect(svc: Capabilities, call: dict[str, Any]) -> dict[str, Any] | 
         intent = current["detail"]
         if current["status"] == "dispatching":
             try:
-                await svc._check_before_send(
+                await svc.delivery.check_before_send(
                     owner, current, intent, grants=grants, collecting=True
                 )
             except WorkbenchError:
@@ -299,7 +299,7 @@ async def _collect_meter(svc: Capabilities, call: dict[str, Any]) -> None:
     intent = call["detail"]
     amount, evidence = rated_usage(intent["script_quote"], cid, meter)
     async with svc.repo.transaction(independent=True):
-        await svc._locked_call_session(owner, call)
+        await svc.scope.lock_call(owner, call)
         current = await svc.repo.capability_call(owner, cid, lock=True)
         if "consume" in await svc.repo.script_budget_entries(cid):
             # A concurrent collector committed first. Check its evidence but
@@ -349,7 +349,7 @@ async def missing_receipt(
     """True only if this transaction newly requested a stop."""
     owner, cid = call["owner_actor_id"], call["id"]
     async with svc.repo.transaction():
-        await svc._locked_call_session(owner, call)
+        await svc.scope.lock_call(owner, call)
         current = await svc.repo.capability_call(owner, cid, lock=True)
         if current["status"] != "dispatching" or current["detail"] != call["detail"]:
             return False

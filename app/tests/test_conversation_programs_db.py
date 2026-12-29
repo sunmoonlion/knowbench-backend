@@ -39,14 +39,16 @@ async def test_turn_choice_consumed_once_at_ack_and_never_by_late_event(db):
             dict(item.pin.model_dump(mode="json"), scope=scope)
             for item, scope in [(a, "turn"), (b, "session")]
         ]
-        view = await svc.selection(OWNER, sid)
+        view = await svc.choices.selection(OWNER, sid)
 
         def selection(revision):
             return SelectionPut.model_validate(
                 dict(revision=revision, programs=choices)
             )
 
-        saved = await svc.save_selection(OWNER, sid, selection(view["revision"]))
+        saved = await svc.choices.save_selection(
+            OWNER, sid, selection(view["revision"])
+        )
 
         async def event(scope, turn, started=True):
             async with repo.transaction():
@@ -59,13 +61,13 @@ async def test_turn_choice_consumed_once_at_ack_and_never_by_late_event(db):
 
         offline = service(repo)
         offline.runtime_url = ""
-        unavailable = await offline.prepare(OWNER, sid)
+        unavailable = await offline.turns.prepare(OWNER, sid)
         skipped = await event(unavailable, "offline")
         assert not skipped["runtime"]["programs"]
         assert skipped["detail"]["programs"] == choices
         await event(unavailable, "offline", False)
-        first = await svc.prepare(OWNER, sid)
-        prepared = await svc.prepare(OWNER, sid)
+        first = await svc.turns.prepare(OWNER, sid)
+        prepared = await svc.turns.prepare(OWNER, sid)
         stale = await event(first, "old")
         assert stale["detail"]["programs"] == choices
         active = await event(prepared, "second")
@@ -88,12 +90,16 @@ async def test_turn_choice_consumed_once_at_ack_and_never_by_late_event(db):
         await event(prepared, "second", False)
         assert await scopes(a) == []
         assert await scopes(b) == ["session"]
-        next_turn = await svc.prepare(OWNER, sid)
+        next_turn = await svc.turns.prepare(OWNER, sid)
         assert (await event(next_turn, "third"))["runtime"]["programs"] == choices[1:]
         await event(next_turn, "third", False)
-        saved = await svc.save_selection(OWNER, sid, selection(active["revision"]))
-        pending = await svc.prepare(OWNER, sid)
-        revised = await svc.save_selection(OWNER, sid, selection(saved["revision"]))
+        saved = await svc.choices.save_selection(
+            OWNER, sid, selection(active["revision"])
+        )
+        pending = await svc.turns.prepare(OWNER, sid)
+        revised = await svc.choices.save_selection(
+            OWNER, sid, selection(saved["revision"])
+        )
         late = await event(pending, "late")
         assert late["revision"] == revised["revision"]
         assert late["detail"]["programs"] == choices

@@ -79,7 +79,7 @@ async def setup(db):
         from app.domain.workbench.projects import ExecutionScene
 
         await select_skill(svc, sid, asset)
-        guide = await svc.prepare(OWNER, sid, scene=ExecutionScene.CONVERSATION)
+        guide = await svc.turns.prepare(OWNER, sid, scene=ExecutionScene.CONVERSATION)
         assert (
             tool_key(asset["id"], "skill_run")
             not in guide["config"]["mcp_servers.sunmoon_capabilities"]["enabled_tools"]
@@ -102,7 +102,7 @@ async def approve(svc, sid, key, token):
         token=call["detail"]["approval_token"],
         subject_digest=call["digest"],
     )
-    return await svc.decide(OWNER, call["id"], decision), decision
+    return await svc.actions.decide(OWNER, call["id"], decision), decision
 
 
 def finished_receipt():
@@ -135,7 +135,7 @@ async def test_script_approval_receipt_and_artifact_redaction(db):
             await request_call(svc, sid, token, key, {"path": "scripts/invented.py"})
         call, decision = await approve(svc, sid, key, token)
         assert call["status"] == "dispatching" and len(executor.started) == 1
-        await svc.decide(OWNER, call["id"], decision)
+        await svc.actions.decide(OWNER, call["id"], decision)
         assert len(executor.started) == 1
         supplied = executor.started[0][2]
         assert supplied["stdin"] == "21" and len(supplied["files"]) == 3
@@ -148,13 +148,13 @@ async def test_script_approval_receipt_and_artifact_redaction(db):
                 ),
                 {"id": call["id"]},
             )
-        assert (await svc.calls(OWNER, sid))[0]["status"] == "dispatching"
-        await svc.reconcile_scripts()
+        assert (await svc.actions.calls(OWNER, sid))[0]["status"] == "dispatching"
+        await svc.delivery.reconcile_scripts()
         assert len(executor.started) == 1
         stored = await svc.repo.capability_call(OWNER, call["id"])
         assert stored["status"] == "succeeded"
         assert stored["detail"]["result"]["artifacts"][0]["data_base64"] == "NDI="
-        public = await svc.calls(OWNER, sid)
+        public = await svc.actions.calls(OWNER, sid)
         assert public[0]["source_asset_id"] == asset["id"]
         assert public[0]["connection_id"] is None
         assert public[0]["detail"]["connection_id"] is None
@@ -177,7 +177,7 @@ async def test_changed_skill_executor_cannot_collect_or_cancel_started_call(db):
         call, _ = await approve(svc, sid, key, token)
         assert len(executor.started) == 1
         assert "script_executor_digest" not in json.dumps(
-            await svc.calls(OWNER, sid), default=str
+            await svc.actions.calls(OWNER, sid), default=str
         )
         other = AsyncMock(
             target=ExecutionTarget(
@@ -185,7 +185,7 @@ async def test_changed_skill_executor_cannot_collect_or_cancel_started_call(db):
             )
         )
         svc.script_executor = other
-        await svc.reconcile_scripts()
+        await svc.delivery.reconcile_scripts()
         original = await svc.repo.capability_call(OWNER, call["id"])
         assert original["status"] == "dispatching" and original["receipt_problem"]
         await signal_stop(svc, OWNER, original)
@@ -202,13 +202,13 @@ async def test_disabled_skill_stops_running_script(db, reenable):
         await decide_example(svc, OWNER, asset["id"], "disable")
         if reenable:
             await decide_example(svc, OWNER, asset["id"], "enable")
-        await svc.reconcile_scripts()
+        await svc.delivery.reconcile_scripts()
         pending = await svc.repo.capability_call(OWNER, call["id"])
         assert pending["status"] == "dispatching"
         assert pending["detail"]["result"]["stop_requested"]
         assert executor.signals == [(OWNER, call["id"])] and not executor.cancelled
         executor.receipt = {"state": "failed", "error": "Terminated"}
-        await svc.reconcile_scripts()
+        await svc.delivery.reconcile_scripts()
         assert (await svc.repo.capability_call(OWNER, call["id"]))["status"] == "failed"
         assert (
             executor.cancelled == [(OWNER, call["id"])] and len(executor.started) == 1
@@ -295,7 +295,7 @@ async def test_http_script_waits_for_real_result_and_protects_download(db):
             async with db() as s:
                 svc = service(WorkbenchRepository(s))
                 svc.script_executor = executor
-                await svc.reconcile_scripts()
+                await svc.delivery.reconcile_scripts()
             finished = await asyncio.wait_for(pending, 5)
             assert (
                 finished.status_code == 200
@@ -345,11 +345,11 @@ async def test_completed_receipt_precedes_stop_and_cleanup(db, action):
         call, _ = await approve(svc, sid, key, token)
         executor.receipt = finished_receipt()
         if action == "stop":
-            await svc.cancel_script(OWNER, call["id"])
+            await svc.delivery.cancel_script(OWNER, call["id"])
         else:
             await decide_example(svc, OWNER, asset["id"], action)
         assert not executor.cancelled
-        await svc.reconcile_scripts()
+        await svc.delivery.reconcile_scripts()
         saved = await svc.repo.capability_call(OWNER, call["id"])
         assert saved["status"] == "succeeded"
         assert saved["detail"]["result"]["stdout"] == "42"
@@ -357,11 +357,15 @@ async def test_completed_receipt_precedes_stop_and_cleanup(db, action):
         assert bool(saved["detail"]["result"].get("stop_requested")) == (
             action == "stop"
         )
-        assert (await svc.cancel_script(OWNER, call["id"]))["status"] == "succeeded"
+        assert (await svc.delivery.cancel_script(OWNER, call["id"]))[
+            "status"
+        ] == "succeeded"
         assert len(executor.started) == 1 and executor.cancelled == [
             (OWNER, call["id"])
         ]
-        assert "data_base64" not in json.dumps(await svc.calls(OWNER, sid), default=str)
+        assert "data_base64" not in json.dumps(
+            await svc.actions.calls(OWNER, sid), default=str
+        )
 
 
 async def test_revocation_reaches_worker_while_status_is_unavailable(db):
@@ -376,7 +380,7 @@ async def test_revocation_reaches_worker_while_status_is_unavailable(db):
             raise TimeoutError
 
         executor.status = unavailable
-        await svc.reconcile_scripts()
+        await svc.delivery.reconcile_scripts()
         saved = await svc.repo.capability_call(OWNER, call["id"])
         assert (
             saved["status"] == "dispatching"
@@ -384,11 +388,11 @@ async def test_revocation_reaches_worker_while_status_is_unavailable(db):
         )
         assert executor.signals == [(OWNER, call["id"])]
         # The first signal advanced the call revision. Persist backoff against that revision.
-        await svc.reconcile_scripts()
+        await svc.delivery.reconcile_scripts()
         saved = await svc.repo.capability_call(OWNER, call["id"])
         assert saved["receipt_problem"] == "collector_unavailable:TimeoutError"
         assert saved["receipt_retry_at"] is not None
-        await svc.reconcile_scripts()
+        await svc.delivery.reconcile_scripts()
         assert executor.signals == [(OWNER, call["id"])] * 2
         assert len(executor.started) == 1 and not executor.cancelled
 
@@ -420,13 +424,13 @@ async def test_user_can_stop_script_without_relaunch(db):
 
         executor.request_stop = delayed
         for _ in range(2):
-            stopped = await svc.cancel_script(OWNER, call["id"])
+            stopped = await svc.delivery.cancel_script(OWNER, call["id"])
             assert stopped["status"] == "dispatching"
             assert stopped["detail"]["result"]["stop_requested"] is True
         assert executor.signals == [(OWNER, call["id"])]
         assert not executor.cancelled
         executor.receipt = {"state": "failed", "error": "Execution terminated"}
-        await svc.reconcile_scripts()
+        await svc.delivery.reconcile_scripts()
         saved = await svc.repo.capability_call(OWNER, call["id"])
         assert saved["status"] == "failed"
         assert saved["detail"]["result"] == dict(
@@ -450,14 +454,14 @@ async def test_stop_during_status_lookup_preserves_completion_and_does_not_submi
             async with db() as other:
                 second = service(WorkbenchRepository(other))
                 second.script_executor = executor
-                await second.cancel_script(owner, run)
+                await second.delivery.cancel_script(owner, run)
             return Delivery(
                 run_id=run, executor_digest=executor.target.key, **finished_receipt()
             )
 
         executor.status = race
-        await svc.reconcile_scripts()
-        await svc.reconcile_scripts()
+        await svc.delivery.reconcile_scripts()
+        await svc.delivery.reconcile_scripts()
         stored = await svc.repo.capability_call(OWNER, call["id"])
         assert (
             stored["status"] == "succeeded"
@@ -490,7 +494,7 @@ async def test_input_ack_lost_check_only_the_original_job(db, fault):
         saved = await svc.repo.capability_call(OWNER, call["id"])
         assert saved["receipt_problem"] == f"input_unconfirmed:{fault.__name__}"
         executor.receipt = finished_receipt()
-        await svc.reconcile_scripts()
+        await svc.delivery.reconcile_scripts()
         assert (await svc.repo.capability_call(OWNER, call["id"]))[
             "status"
         ] == "succeeded"
@@ -512,7 +516,7 @@ async def test_input_connect_failure_closes_prepared_job_without_a_second_delive
         svc = service(WorkbenchRepository(session))
         svc.script_executor = executor
         call, _ = await approve(svc, sid, key, token)
-        await svc.reconcile_scripts()
+        await svc.delivery.reconcile_scripts()
         assert attempts == [call["id"]]
         assert executor.cancelled == [(OWNER, call["id"])]
         assert call["status"] == "failed"
@@ -594,11 +598,11 @@ async def test_twenty_unavailable_script_receipts_do_not_starve_the_next_one(
             )
 
         monkeypatch.setattr(executor, "status", status)
-        await svc.reconcile_scripts()
+        await svc.delivery.reconcile_scripts()
         assert (await svc.repo.capability_call(OWNER, call["id"]))[
             "status"
         ] == "dispatching"
-        await svc.reconcile_scripts()
+        await svc.delivery.reconcile_scripts()
         assert (await svc.repo.capability_call(OWNER, call["id"]))[
             "status"
         ] == "succeeded"
@@ -629,7 +633,7 @@ async def test_package_script_requires_this_turn_complete_own_guide_even_without
             revision=selected["revision"],
             refs=("skill:" + package, "script:" + package),
         )
-        updated = await svc.prepare(OWNER, sid, binding=pin.bind(selected))
+        updated = await svc.turns.prepare(OWNER, sid, binding=pin.bind(selected))
         token = updated["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
             "Authorization"
         ].removeprefix("Bearer ")

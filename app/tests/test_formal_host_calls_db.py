@@ -181,7 +181,7 @@ async def test_host_uses_real_approval_exact_grant_and_common_adapter_without_mo
     async with db() as s:
         repo = WorkbenchRepository(s)
         svc = host_service(repo, record, remote)
-        call = await svc.request_host_call(OWNER, task, attempt)
+        call = await svc.host_calls.request(OWNER, task, attempt)
         Call.model_validate(call)
         assert call["status"] == "awaiting_approval" and not remote.calls
         assert call["detail"]["execution_kind"] == "formal_mcp"
@@ -196,12 +196,12 @@ async def test_host_uses_real_approval_exact_grant_and_common_adapter_without_mo
             & call["detail"].keys()
         )
         assert "expected-never-sent" not in json.dumps(call["detail"])
-        assert await svc.request_host_call(OWNER, task, attempt) == call
+        assert await svc.host_calls.request(OWNER, task, attempt) == call
         raw = await repo.capability_call(OWNER, call["id"])
         assert raw["task_id"] == task and raw["attempt_id"] == attempt
         assert await repo.method_authorization(OWNER, raw["parent_call_id"]) is None
         assert (await repo.get_task(task))["state"] == TaskState.WAITING
-        result = await svc.decide(OWNER, call["id"], approval(call))
+        result = await svc.actions.decide(OWNER, call["id"], approval(call))
         assert result["status"] == "succeeded"
         Call.model_validate(result)
         assert len(remote.calls) == 1 and remote.calls[0][-1] == {
@@ -219,8 +219,8 @@ async def test_host_uses_real_approval_exact_grant_and_common_adapter_without_mo
         assert str(grant.connection_id) == asset["id"]
         assert grant.requirement.resources[0].values == ("test@example.test",)
         assert grant.requirement.operations == ("send",)
-        assert await svc.decide(OWNER, call["id"], approval(call)) == result
-        assert (await svc.request_host_call(OWNER, task, attempt))["id"] == call["id"]
+        assert await svc.actions.decide(OWNER, call["id"], approval(call)) == result
+        assert (await svc.host_calls.request(OWNER, task, attempt))["id"] == call["id"]
         assert len(remote.calls) == 1
         events = await repo.list_events(session_id=sid)
         assert not any(
@@ -237,16 +237,16 @@ async def test_concurrent_host_requests_and_decisions_dispatch_once(db):
         async with db() as s:
             return await host_service(
                 WorkbenchRepository(s), record, remote
-            ).request_host_call(OWNER, task, attempt)
+            ).host_calls.request(OWNER, task, attempt)
 
     first, second = await asyncio.gather(request(), request())
     assert first["id"] == second["id"]
 
     async def decide():
         async with db() as s:
-            return await host_service(WorkbenchRepository(s), record, remote).decide(
-                OWNER, first["id"], approval(first)
-            )
+            return await host_service(
+                WorkbenchRepository(s), record, remote
+            ).actions.decide(OWNER, first["id"], approval(first))
 
     results = await asyncio.gather(decide(), decide())
     assert all(
@@ -279,7 +279,7 @@ async def test_host_approval_rechecks_source_policy_and_exact_live_work(db, chan
     async with db() as s:
         repo = WorkbenchRepository(s)
         svc = host_service(repo, record, remote)
-        call = await svc.request_host_call(OWNER, task, attempt)
+        call = await svc.host_calls.request(OWNER, task, attempt)
         if change == "license":
             svc = host_service(
                 repo, record.model_copy(update={"status": "revoked"}), remote
@@ -358,7 +358,7 @@ async def test_host_approval_rechecks_source_policy_and_exact_live_work(db, chan
                         OWNER, sid, revoked.model_dump(mode="json"), previous=0
                     )
         with pytest.raises((CapabilityError, Forbidden)):
-            await svc.decide(OWNER, call["id"], approval(call))
+            await svc.actions.decide(OWNER, call["id"], approval(call))
         assert not remote.calls
 
 
@@ -370,8 +370,8 @@ async def test_host_logical_action_is_not_reissued_by_another_attempt(db, outcom
     async with db() as s:
         repo = WorkbenchRepository(s)
         svc = host_service(repo, record, remote)
-        call = await svc.request_host_call(OWNER, task, attempt)
-        result = await svc.decide(
+        call = await svc.host_calls.request(OWNER, task, attempt)
+        result = await svc.actions.decide(
             OWNER,
             call["id"],
             approval(call, "decline" if outcome == "declined" else "accept"),
@@ -395,7 +395,7 @@ async def test_host_logical_action_is_not_reissued_by_another_attempt(db, outcom
             )
         )["attempt_id"]
         await led.attempt_transition(retry, AttemptState.RUNNING)
-        repeated = await svc.request_host_call(OWNER, task, retry)
+        repeated = await svc.host_calls.request(OWNER, task, retry)
         assert repeated["id"] == call["id"] and repeated["status"] == outcome
         assert len(remote.calls) == (0 if outcome == "declined" else 1)
 
@@ -406,10 +406,10 @@ async def test_foreign_owner_cannot_request_or_decide_host_work(db):
     async with db() as s:
         svc = host_service(WorkbenchRepository(s), record, remote)
         with pytest.raises(NotFound):
-            await svc.request_host_call(OTHER, task, attempt)
-        call = await svc.request_host_call(OWNER, task, attempt)
+            await svc.host_calls.request(OTHER, task, attempt)
+        call = await svc.host_calls.request(OWNER, task, attempt)
         with pytest.raises(NotFound):
-            await svc.decide(OTHER, call["id"], approval(call))
+            await svc.actions.decide(OTHER, call["id"], approval(call))
         assert not remote.calls
 
 
@@ -421,16 +421,16 @@ async def test_committed_dispatch_survives_worker_loss_without_a_second_call(
     async with db() as s:
         repo = WorkbenchRepository(s)
         svc = host_service(repo, record, remote)
-        call = await svc.request_host_call(OWNER, task, attempt)
+        call = await svc.host_calls.request(OWNER, task, attempt)
 
         async def lost(*args):
             raise RuntimeError("worker disappeared after committing dispatch")
 
-        monkeypatch.setattr(svc, "_dispatch_call", lost)
+        monkeypatch.setattr(svc.delivery, "send", lost)
         with pytest.raises(RuntimeError, match="worker disappeared"):
-            await svc.decide(OWNER, call["id"], approval(call))
+            await svc.actions.decide(OWNER, call["id"], approval(call))
         replacement = host_service(repo, record, remote)
-        assert (await replacement.request_host_call(OWNER, task, attempt))[
+        assert (await replacement.host_calls.request(OWNER, task, attempt))[
             "status"
         ] == "dispatching"
         async with repo.transaction():
@@ -440,10 +440,10 @@ async def test_committed_dispatch_survives_worker_loss_without_a_second_call(
                 ),
                 {"id": call["id"]},
             )
-        assert (await replacement.request_host_call(OWNER, task, attempt))[
+        assert (await replacement.host_calls.request(OWNER, task, attempt))[
             "status"
         ] == "unknown"
-        assert (await replacement.decide(OWNER, call["id"], approval(call)))[
+        assert (await replacement.actions.decide(OWNER, call["id"], approval(call)))[
             "status"
         ] == "unknown"
         assert not remote.calls
@@ -455,12 +455,12 @@ async def test_replay_returns_historical_call_when_present_source_authority_chan
     async with db() as s:
         repo = WorkbenchRepository(s)
         svc = host_service(repo, record, remote)
-        call = await svc.request_host_call(OWNER, task, attempt)
-        succeeded = await svc.decide(OWNER, call["id"], approval(call))
+        call = await svc.host_calls.request(OWNER, task, attempt)
+        succeeded = await svc.actions.decide(OWNER, call["id"], approval(call))
         expired = host_service(
             repo, record.model_copy(update={"status": "revoked"}), remote
         )
-        assert await expired.request_host_call(OWNER, task, attempt) == succeeded
+        assert await expired.host_calls.request(OWNER, task, attempt) == succeeded
         assert len(remote.calls) == 1
 
 
@@ -472,7 +472,7 @@ async def test_unreviewed_provider_cost_cannot_create_host_approval(db):
         with pytest.raises(CapabilityError, match="zero incremental"):
             await host_service(
                 repo, record, remote, operations=(OPERATION,)
-            ).request_host_call(OWNER, task, attempt)
+            ).host_calls.request(OWNER, task, attempt)
         assert (await repo.get_task(task))["state"] == TaskState.RUNNING
         assert not (await repo.get_attempt(attempt))["refs"].get("capability_call_id")
         assert not remote.calls
@@ -486,7 +486,7 @@ async def test_driver_recovers_expiry_and_lost_dispatch_without_another_action(
     remote = Remote()
     async with db() as s:
         repo = WorkbenchRepository(s)
-        call = await host_service(repo, record, remote).request_host_call(
+        call = await host_service(repo, record, remote).host_calls.request(
             OWNER, task, attempt
         )
         async with repo.transaction():
@@ -528,8 +528,8 @@ async def test_driver_refuses_call_evidence_from_another_work_item(db):
     async with db() as s:
         repo = WorkbenchRepository(s)
         svc = host_service(repo, record, remote)
-        call = await svc.request_host_call(OWNER, task, attempt)
-        await svc.decide(OWNER, call["id"], approval(call, "decline"))
+        call = await svc.host_calls.request(OWNER, task, attempt)
+        await svc.actions.decide(OWNER, call["id"], approval(call, "decline"))
         async with repo.transaction():
             raw = await repo.capability_call(OWNER, call["id"])
             raw["detail"]["formal_host"]["case_id"] = "another-case"
@@ -552,8 +552,8 @@ async def test_settlement_rechecks_late_receipt_under_the_task_lock(db):
     async with db() as s:
         repo = WorkbenchRepository(s)
         svc = host_service(repo, record, remote)
-        call = await svc.request_host_call(OWNER, task, attempt)
-        await svc.decide(OWNER, call["id"], approval(call))
+        call = await svc.host_calls.request(OWNER, task, attempt)
+        await svc.actions.decide(OWNER, call["id"], approval(call))
         async with repo.transaction():
             observed = await repo.capability_call(OWNER, call["id"])
             await repo.update_call(OWNER, call["id"], "unknown", observed["detail"])
@@ -582,7 +582,7 @@ async def test_model_watchdog_and_cancel_do_not_invent_host_turn_holds(db):
     _, _, record, _, task, attempt = await setup(db)
     async with db() as s:
         repo = WorkbenchRepository(s)
-        await host_service(repo, record, Remote()).request_host_call(
+        await host_service(repo, record, Remote()).host_calls.request(
             OWNER, task, attempt
         )
         before = await repo.get_task(task)
@@ -611,7 +611,7 @@ async def test_model_runner_restart_preserves_durable_host_approval(db):
     async with db() as s:
         repo = WorkbenchRepository(s)
         svc = host_service(repo, record, remote)
-        call = await svc.request_host_call(OWNER, task, attempt)
+        call = await svc.host_calls.request(OWNER, task, attempt)
         session = await repo.get_session(sid)
         async with repo.transaction():
             await repo.capability_revoke_sandbox(str(session["sandbox_id"]))
@@ -619,7 +619,7 @@ async def test_model_runner_restart_preserves_durable_host_approval(db):
                 sandbox_id=str(session["sandbox_id"]), reason="model runner restarted"
             )
         assert not expired
-        assert (await svc.decide(OWNER, call["id"], approval(call)))[
+        assert (await svc.actions.decide(OWNER, call["id"], approval(call)))[
             "status"
         ] == "succeeded"
         assert len(remote.calls) == 1

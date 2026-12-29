@@ -46,7 +46,7 @@ async def request_stop(
     from app.application.workbench.commission_control import close_unsent_call
 
     async with svc.repo.transaction():
-        await svc._locked_call_session(owner, call)
+        await svc.scope.lock_call(owner, call)
         current = await svc.repo.capability_call(owner, call["id"], lock=True)
         if not observed and script_preparation.waiting(current):
             await close_unsent_call(svc.repo, owner, current)

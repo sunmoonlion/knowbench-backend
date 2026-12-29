@@ -35,7 +35,7 @@ async def test_one_decision_does_not_broaden_resource_or_version_scope(db):
             svc, sid, token, key, {"id": ORDER, FIELD: skill["id"]}
         )
         call = await svc.repo.capability_call(OWNER, staged["call_id"])
-        result = await svc.decide(OWNER, call["id"], approval(call))
+        result = await svc.actions.decide(OWNER, call["id"], approval(call))
         assert result["status"] == "succeeded"
     app = application(db, factory)
     async with AsyncClient(

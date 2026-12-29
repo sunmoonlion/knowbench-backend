@@ -244,7 +244,6 @@ async def verify_approval(
 async def manage(
     svc, owner, call_id, *, consent=None, restriction=None, node_id: UUID | None = None
 ):
-    from app.application.workbench.formal_host_calls import FormalHostCalls
 
     repo = svc.repo
     async with repo.transaction(independent=True):
@@ -263,7 +262,7 @@ async def manage(
         call = await repo.capability_call(owner, str(call_id), lock=True)
         if call["status"] != "awaiting_approval":
             raise CapabilityError("The artifact action is no longer pending")
-        formal = FormalHostCalls(svc)
+        formal = svc.host_calls
         host = formal.pending_invocation(task, call)
         ctx = await formal.approval_context(owner, call, host, grants=grants)
         binding = ctx.artifact_read

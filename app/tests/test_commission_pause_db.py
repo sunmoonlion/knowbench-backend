@@ -295,7 +295,7 @@ async def test_ordinary_steps_only_proceed_after_owner_resume(db, monkeypatch, s
     from test_ordinary_expert_execution_db import selected_match
     from test_workbench_task_runtime_db import drive
 
-    from app.application.workbench.capabilities import Capabilities
+    from app.application.workbench.action_delivery import ActionDelivery
     from app.domain.workbench.skill_execution import public_call
 
     _, expert, leaves, factory, _ = await mixed_expert(db, "success", early=True)
@@ -350,7 +350,7 @@ async def test_ordinary_steps_only_proceed_after_owner_resume(db, monkeypatch, s
                     return public_call(await self.repo.capability_call(owner, call_id))
 
                 with monkeypatch.context() as mp:
-                    mp.setattr(Capabilities, "dispatch_approved", hold)
+                    mp.setattr(ActionDelivery, "dispatch_approved", hold)
                     result = await client.post(endpoint, json=answer)
                     assert (
                         result.status_code == 200
@@ -384,7 +384,7 @@ async def test_ordinary_steps_only_proceed_after_owner_resume(db, monkeypatch, s
                         {"cid": first["id"]},
                     )
                 assert not await repo.pending_dispatches()
-                result = await runner.capabilities(repo).dispatch_approved(
+                result = await runner.capabilities(repo).delivery.dispatch_approved(
                     actor, first["id"]
                 )
                 assert result["status"] == "pending_dispatch"
@@ -546,7 +546,7 @@ async def test_pause_after_claim_but_before_adapter_send(
     from test_ordinary_expert_execution_db import selected_match
     from test_workbench_task_runtime_db import drive
 
-    from app.application.workbench.capabilities import Capabilities
+    from app.application.workbench.action_delivery import ActionDelivery
 
     _, expert, leaves, factory, _ = await mixed_expert(db, "success", early=True)
     refs = {expert.reference, *(v.reference for v in leaves)}
@@ -574,7 +574,7 @@ async def test_pause_after_claim_but_before_adapter_send(
         if not early:
             await drive(runner)
             first = await tool()
-        dispatch = Capabilities._dispatch_call
+        dispatch = ActionDelivery.send
         visited = []
 
         async def pause_before_wire(self, owner, call, *args, **kwargs):
@@ -584,7 +584,7 @@ async def test_pause_after_claim_but_before_adapter_send(
             return await dispatch(self, owner, call, *args, **kwargs)
 
         with monkeypatch.context() as mp:
-            mp.setattr(Capabilities, "_dispatch_call", pause_before_wire)
+            mp.setattr(ActionDelivery, "send", pause_before_wire)
             if early:
                 await drive(runner)
             else:
@@ -611,14 +611,14 @@ async def test_pause_after_claim_but_before_adapter_send(
         async with db() as s:
             repo = WorkbenchRepository(s)
             svc = runner.capabilities(repo)
-            assert (await svc.dispatch_approved(actor, saved["id"]))[
+            assert (await svc.delivery.dispatch_approved(actor, saved["id"]))[
                 "status"
             ] == "pending_dispatch"
         await apply(db, tid, await request(db, tid, "resume"), actor)
         async with db() as s:
             svc = runner.capabilities(WorkbenchRepository(s))
             for _ in range(2):
-                result = await svc.dispatch_approved(actor, saved["id"])
+                result = await svc.delivery.dispatch_approved(actor, saved["id"])
                 assert result["status"] == (
                     "not_dispatched" if withdraw else "succeeded"
                 )

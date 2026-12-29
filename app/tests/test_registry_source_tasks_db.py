@@ -246,7 +246,7 @@ async def test_script_uses_confirmed_version_and_recovers_receipt(db, monkeypatc
         monkeypatch.setattr(repo, "direct_revision", read)
         svc = service(repo)
         await drive_script(svc, tid)
-        await svc.reconcile_scripts()
+        await svc.delivery.reconcile_scripts()
         await drive_script(svc, tid)
         read.assert_not_awaited()
         task = await repo.get_task(tid)
@@ -341,8 +341,8 @@ async def test_invalid_program_result_fails_the_call_before_publication(
             )
         result["stderr"] = "private diagnostic"
         result["capture"]["stderr"] = "truncated"
-        await svc.reconcile_scripts()
-        await svc.reconcile_scripts()
+        await svc.delivery.reconcile_scripts()
+        await svc.delivery.reconcile_scripts()
         await drive_script(svc, tid)
         call = await repo.capability_call(OWNER, cid)
         assert call["status"] == "failed"
@@ -583,7 +583,7 @@ async def test_web_approval_and_changed_authority_between_prepare_and_input(db):
             assert (await repo.get_task(tid))["active_attempt_id"] is None or (
                 await repo.list_attempts(tid)
             )[0]["status"] == "CANCELLED"
-            calls = await service(repo).calls(
+            calls = await service(repo).actions.calls(
                 OWNER, str((await repo.get_task(tid))["session_id"])
             )
             from app.domain.workbench.capability_contract import Call
@@ -696,7 +696,7 @@ async def test_registered_source_executes_in_real_worker(db, date_difference):
                     ),
                 )
         await drive_script(svc, tid)
-        await svc.reconcile_scripts()
+        await svc.delivery.reconcile_scripts()
         await drive_script(svc, tid)
         assert (await repo.get_task(tid))["state"] == "SUCCEEDED"
         artifact = await repo.get_artifact(
@@ -746,7 +746,7 @@ async def test_date_program_with_provisioner(db, entry):
         repo = WorkbenchRepository(session)
         svc = factory(repo)
         await drive_script(svc, tid)
-        await svc.reconcile_scripts()
+        await svc.delivery.reconcile_scripts()
         await drive_script(svc, tid)
         assert (await repo.get_task(tid))["state"] == "SUCCEEDED"
         artifact = await repo.get_artifact(
@@ -816,7 +816,7 @@ async def test_uncertain_script_is_never_resent_and_late_usage_settles_once(db):
                 ),
                 {"id": cid},
             )
-        await svc.reconcile_scripts()
+        await svc.delivery.reconcile_scripts()
         await drive_script(svc, tid)
         assert (await repo.get_task(tid))["state"] == "FAILED"
         assert (await repo.capability_call(OWNER, cid))["status"] == "unknown"
@@ -832,8 +832,8 @@ async def test_uncertain_script_is_never_resent_and_late_usage_settles_once(db):
         async with repo.transaction():
             await withdraw(repo, OWNER, req.source_id, req.version, req.digest)
         executor.receipts[cid] = late_worker_receipt
-        await svc.reconcile_scripts()
-        await svc.reconcile_scripts()
+        await svc.delivery.reconcile_scripts()
+        await svc.delivery.reconcile_scripts()
         await drive_script(svc, tid)
         assert (await repo.get_task(tid))["budget"]["used"] == "0.040000"
         assert (await repo.get_task(tid))["state"] == "FAILED"
@@ -912,13 +912,13 @@ async def test_stop_outage_after_prepare_preserves_request_until_metered(db):
     async with db() as session:
         repo = WorkbenchRepository(session)
         svc = service(repo)
-        await svc.reconcile_scripts()  # stop the original reservation
-        await svc.reconcile_scripts()  # settle its meter; first deletion fails
+        await svc.delivery.reconcile_scripts()  # stop the original reservation
+        await svc.delivery.reconcile_scripts()  # settle its meter; first deletion fails
         pending = (await snapshot(repo))["metered_scripts"]
         assert pending["pending"] == 1 and pending["alert"]
         assert "consume" in await repo.script_budget_entries(cid)
         for _ in range(3):
-            await svc.reconcile_scripts()
+            await svc.delivery.reconcile_scripts()
         assert (await snapshot(repo))["metered_scripts"] == {
             "pending": 0,
             "oldest_seconds": 0,
@@ -1007,7 +1007,7 @@ async def test_script_history_requires_original_binding_and_metering(db, change)
         svc = service(repo)
         tid = await confirm(svc, sid, req)
         await drive_script(svc, tid)
-        await svc.reconcile_scripts()
+        await svc.delivery.reconcile_scripts()
         await drive_script(svc, tid)
         [cid] = executor.calls
         assert (await script_evidence(repo, tid)).ledger_amount == "0.040000"

@@ -141,7 +141,7 @@ async def test_trial_without_registration_then_exact_version_and_history(db):
             assert closed.json()["saved"]["digest"] == pin["digest"]
         async with db() as s:
             svc = service(WorkbenchRepository(s))
-            await svc.reconcile_scripts()
+            await svc.delivery.reconcile_scripts()
             await drive_script(svc, tid)
             assert (
                 await s.scalar(text("SELECT count(*) FROM workbench_registry_sources"))
@@ -269,8 +269,8 @@ async def test_late_draft_receipt_refuses_withdrawn_origin_but_preserves_usage(d
             await drive_script(svc, tid)
             assert len(executor.calls) == 1
             await withdraw(repo, OWNER, req.source_id, req.version, req.digest)
-            await svc.reconcile_scripts()
-            await svc.reconcile_scripts()
+            await svc.delivery.reconcile_scripts()
+            await svc.delivery.reconcile_scripts()
             await drive_script(svc, tid)
         receipt = (await web.get(PATH, params=pin)).json()
         assert receipt["state"] == "failed" and receipt["failure"] == "authority"

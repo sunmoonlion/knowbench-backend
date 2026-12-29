@@ -38,7 +38,7 @@ async def dispatch(
     host = intent["formal_host"]
 
     async def build() -> dict[str, Any]:
-        await svc._initial_send(owner, call, intent)
+        await svc.delivery.initial_send(owner, call, intent)
         async with repo.transaction():
             task = await repo.get_task(host["task_id"], owner_actor_id=owner)
             snapshot = host_snapshot(task)
@@ -106,7 +106,7 @@ async def dispatch(
                 )
 
     async def recheck() -> None:
-        await svc._check_before_send(owner, call, intent)
+        await svc.delivery.check_before_send(owner, call, intent)
 
     async def uncertain() -> None:
         if await missing_receipt(svc, call, stopping=True):

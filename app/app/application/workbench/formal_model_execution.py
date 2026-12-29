@@ -174,8 +174,14 @@ class FormalModelExecution:
         )
 
     async def finish(
-        self, task_id, attempt_id, result, *, recovered=False, stop_confirmed=None
-    ):
+        self,
+        task_id: str,
+        attempt_id: str,
+        result: TurnResult,
+        *,
+        recovered: bool = False,
+        stop_confirmed: bool | None = None,
+    ) -> str:
         known = result.not_started or (
             result.usage_known
             and result.completion_confirmed
@@ -194,8 +200,21 @@ class FormalModelExecution:
             task = await repo.get_task(task_id, for_update=True)
             attempt = await repo.get_attempt(attempt_id, for_update=True)
             refs = attempt.get("refs") or {}
+            original = refs.get("formal_model_probe") or {}
+            if (
+                str(attempt["task_id"]) != task_id
+                or original.get("snapshot_digest") != task["pack_digest"]
+                or original.get("tool_name") != PROBE_TOOL
+                or (
+                    result.turn_id
+                    and refs.get("runtime_turn_id") not in (None, result.turn_id)
+                )
+            ):
+                raise CapabilityError(
+                    "The response does not belong to this model probe"
+                )
             probe = {
-                **refs.get("formal_model_probe", {}),
+                **original,
                 "state": "finished" if known and stopped else "unknown",
                 "turn_id": result.turn_id,
                 "usage_known": known,
@@ -207,9 +226,12 @@ class FormalModelExecution:
             }
             led = Ledger(repo)
             if attempt["status"] in ATTEMPT_TERMINAL:
-                await repo.update_attempt(
-                    attempt_id, refs={**refs, "formal_model_probe": probe}
-                )
+                # A late stop can free the turn. It must not overwrite an earlier
+                # complete observation or decide whether the bill is final.
+                if not original.get("stop_confirmed"):
+                    await repo.update_attempt(
+                        attempt_id, refs={**refs, "formal_model_probe": probe}
+                    )
                 await led.turn_meter.receive(task_id, attempt_id, result)
                 if stopped:
                     await led.release_turn(task_id, attempt_id=attempt_id)

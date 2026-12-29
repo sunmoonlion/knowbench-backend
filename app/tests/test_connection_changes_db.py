@@ -88,7 +88,7 @@ async def test_review_again_on_new_defaults_and_old_entry_removed(db):
         svc = service(repo, remote)
         assert not (await repo.connection_defaults(OWNER))[uid]["choices"]
         with pytest.raises(CapabilityError):
-            await svc.renew(
+            await svc.library.renew(
                 OWNER,
                 uid,
                 ConnectionRenew(operation_id=uuid4(), revision=2, token="replacement"),
@@ -96,7 +96,7 @@ async def test_review_again_on_new_defaults_and_old_entry_removed(db):
         receipt = await confirm(svc, OWNER, uid, "resume", 2)
         assert receipt.status == "active" and receipt.discovery_id
         assert not (await repo.connection_defaults(OWNER))[uid]["choices"]
-        assert (await svc.selection(OWNER, sid))["issues"] and not remote.calls
+        assert (await svc.choices.selection(OWNER, sid))["issues"] and not remote.calls
         assert (
             await s.scalar(
                 text("SELECT count(*) FROM workbench_mcp_connection_changes")
@@ -110,7 +110,7 @@ async def test_no_late_resume_after_local_disconnect_and_no_extra_listing(db):
     async with db() as s, db() as second:
         svc = service(WorkbenchRepository(s), remote)
         other = service(WorkbenchRepository(second), remote)
-        uid = (await svc.create_connection(OWNER, body()))["id"]
+        uid = (await svc.library.create_connection(OWNER, body()))["id"]
         await confirm(svc, OWNER, uid, "pause", 1)
         reviewed, _ = await preview(svc, OWNER, uid, "resume")
         cmd = request(reviewed)
@@ -136,7 +136,7 @@ async def test_incomplete_resume_and_explicit_retry_retain_restrictions(db):
     remote = Pages()
     async with db() as s:
         svc = service(WorkbenchRepository(s), remote)
-        uid = (await svc.create_connection(OWNER, body()))["id"]
+        uid = (await svc.library.create_connection(OWNER, body()))["id"]
         await confirm(svc, OWNER, uid, "pause", 1)
         remote.fail_page = True
         remote.tools[0]["description"] += " changed"
@@ -148,7 +148,7 @@ async def test_incomplete_resume_and_explicit_retry_retain_restrictions(db):
         assert (await confirm(svc, OWNER, uid, "resume", 2)).status == "active"
         await confirm(svc, OWNER, uid, "pause", 3)
         await confirm(svc, OWNER, uid, "resume", 4)
-        view = await svc.installation(OWNER, "connection", uid, 5)
+        view = await svc.library.installation(OWNER, "connection", uid, 5)
         assert view["refresh"].held == ["send"] and remote.scans == 3
 
 

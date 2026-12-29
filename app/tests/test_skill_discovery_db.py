@@ -99,7 +99,7 @@ async def test_unverified_scope_and_digest_change_never_follow_current_installat
         svc = service(repo)
         asset = await install_example(svc, OWNER, package())
         _, _, sid = await seed(db)
-        initial = await svc.selection(OWNER, sid)
+        initial = await svc.choices.selection(OWNER, sid)
         assert initial["skills"] == [asset["id"]]
         async with repo.transaction():
             await s.execute(
@@ -108,9 +108,9 @@ async def test_unverified_scope_and_digest_change_never_follow_current_installat
                 ),
                 {"id": asset["id"], "sid": sid},
             )
-        changed = await svc.selection(OWNER, sid)
+        changed = await svc.choices.selection(OWNER, sid)
         assert {"ref": asset["id"], "code": "revision_changed"} in changed["issues"]
-        assert not (await svc.prepare(OWNER, sid))["config"][
+        assert not (await svc.turns.prepare(OWNER, sid))["config"][
             "mcp_servers.sunmoon_capabilities"
         ]["enabled"]
         async with repo.transaction():
@@ -120,11 +120,11 @@ async def test_unverified_scope_and_digest_change_never_follow_current_installat
                 ),
                 {"sid": sid},
             )
-        legacy = await svc.selection(OWNER, sid)
+        legacy = await svc.choices.selection(OWNER, sid)
         assert (
             not legacy["skills"]
             and {"ref": "skills", "code": "scope_unverified"} in legacy["issues"]
         )
-        assert not (await svc.prepare(OWNER, sid))["config"][
+        assert not (await svc.turns.prepare(OWNER, sid))["config"][
             "mcp_servers.sunmoon_capabilities"
         ]["enabled"]

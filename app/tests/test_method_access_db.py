@@ -31,7 +31,7 @@ async def test_method_scope_limits_real_approval_and_frozen_evidence(db):
         assert call["detail"]["access"]["requirement"]["resources"][0]["values"] == [
             "test@example.test"
         ]
-        await svc.decide(OWNER, call["id"], approval(call))
+        await svc.actions.decide(OWNER, call["id"], approval(call))
         assert len(remote.calls) == 1
 
 
@@ -51,10 +51,10 @@ async def test_missing_saved_confirmation_is_not_reconstructed_from_declaration(
                 ),
                 {"c": context, "tid": selected["runtime"]["method"]["task_id"]},
             )
-        view = await svc.selection(OWNER, sid)
+        view = await svc.choices.selection(OWNER, sid)
         assert any(i["code"] == "method_permission_unconfirmed" for i in view["issues"])
         with pytest.raises(CapabilityError):
-            await svc.prepare(OWNER, sid, scene="method")
+            await svc.turns.prepare(OWNER, sid, scene="method")
         assert not remote.calls
 
 
@@ -88,13 +88,13 @@ async def test_changed_permission_invalidates_pending_approval_and_discovery(db)
             runtime = selected["runtime"]
             del runtime["tools"][key]["access"]
             await repo.capability_runtime(OWNER, sid, runtime)
-        assert key not in svc.runtime_tools(runtime)
+        assert key not in svc.gateway.runtime_tools(runtime)
         with pytest.raises(
             CapabilityError, match="permission.*(changed|no longer covers)"
         ):
-            await svc.decide(OWNER, call["id"], approval(call))
+            await svc.actions.decide(OWNER, call["id"], approval(call))
         assert (await repo.capability_call(OWNER, call["id"]))[
             "status"
         ] == "awaiting_approval"
         assert not remote.calls
-        await svc.decide(OWNER, call["id"], approval(call, decision="decline"))
+        await svc.actions.decide(OWNER, call["id"], approval(call, decision="decline"))

@@ -564,7 +564,7 @@ async def test_author_strict_then_ordinary_cross_family(
                             )
                         }
                     )
-                await svc.decide(OWNER, call["id"], body)
+                await svc.actions.decide(OWNER, call["id"], body)
             if scenario == "pass" and phase == "comparison":
 
                 async def reject_reused_receipt():

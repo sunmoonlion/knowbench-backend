@@ -43,14 +43,16 @@ async def test_install_before_connecting_then_bind_current_account_and_revoke(db
                 ],
             ),
         )
-        assert (await svc.installation(OWNER, "skill", skill["id"], skill["revision"]))[
-            "asset"
-        ]["detail"]["dependency_status"][0]["status"] == "connection_required"
+        assert (
+            await svc.library.installation(
+                OWNER, "skill", skill["id"], skill["revision"]
+            )
+        )["asset"]["detail"]["dependency_status"][0]["status"] == "connection_required"
         assert await svc.repo.capability_assets(OTHER) == []
-        assert not (await svc.selection(OWNER, sid))["skills"]
+        assert not (await svc.choices.selection(OWNER, sid))["skills"]
         _, _, sid = await seed(db, root="/home/u/research/auto")
         # Auto discovery includes guidance without granting any connection tools.
-        prepared = await svc.prepare(OWNER, sid)
+        prepared = await svc.turns.prepare(OWNER, sid)
         assert (
             '"unresolved_connection_dependencies": 1' in prepared["inputs"][0]["text"]
         )
@@ -68,8 +70,8 @@ async def test_install_before_connecting_then_bind_current_account_and_revoke(db
             == "Deliver a confirmed notice"
         )
         assert resource["connection_dependencies"][0]["origin"] == "confirmed"
-        selection = await svc.selection(OWNER, sid)
-        selection = await svc.save_selection(
+        selection = await svc.choices.selection(OWNER, sid)
+        selection = await svc.choices.save_selection(
             OWNER,
             sid,
             SelectionPut(
@@ -80,9 +82,15 @@ async def test_install_before_connecting_then_bind_current_account_and_revoke(db
         assert selection["skill_mode"] == "explicit"
         assert selection["tools"] == [] and selection["issues"] == []
         await check_guide_only(svc, sid, skill, "connection_required")
-        first = await svc.create_connection(OWNER, body("portable-first-account"))
-        second = await svc.create_connection(OWNER, body("portable-second-account"))
-        assert not (await svc.installation(OTHER, "skill", None, None))["requirements"]
+        first = await svc.library.create_connection(
+            OWNER, body("portable-first-account")
+        )
+        second = await svc.library.create_connection(
+            OWNER, body("portable-second-account")
+        )
+        assert not (await svc.library.installation(OTHER, "skill", None, None))[
+            "requirements"
+        ]
         async with AsyncClient(
             transport=ASGITransport(application(db, svc.remote)),
             base_url="http://testserver",
@@ -114,8 +122,8 @@ async def test_install_before_connecting_then_bind_current_account_and_revoke(db
                         json.dumps(data, ensure_ascii=False, indent=2),
                     )
         second_key = tool_key(second["id"], "send")
-        selection = await svc.selection(OWNER, sid)
-        selected = await svc.save_selection(
+        selection = await svc.choices.selection(OWNER, sid)
+        selected = await svc.choices.save_selection(
             OWNER,
             sid,
             SelectionPut(
@@ -126,7 +134,7 @@ async def test_install_before_connecting_then_bind_current_account_and_revoke(db
         )
         dependency = selected["available_skills"][0]["detail"]["dependency_status"][0]
         assert dependency["status"] == "selected" and len(dependency["candidates"]) == 2
-        prepared = await svc.prepare(OWNER, sid)
+        prepared = await svc.turns.prepare(OWNER, sid)
         enabled = prepared["config"]["mcp_servers.sunmoon_capabilities"][
             "enabled_tools"
         ]
@@ -135,14 +143,14 @@ async def test_install_before_connecting_then_bind_current_account_and_revoke(db
         degraded = await check_guide_only(svc, sid, skill, "selection_required")
         assert "excluded from this turn" in degraded["inputs"][0]["text"]
         # Presence of the first account never makes it an implicit replacement.
-        current = await svc.selection(OWNER, sid)
+        current = await svc.choices.selection(OWNER, sid)
         assert current["tools"] == [second_key]
         assert current["skills"] == [skill["id"]]
         assert {v["ref"] for v in current["issues"]} == {second_key}
 
 
 async def check_guide_only(svc, sid, skill, status):
-    prepared = await svc.prepare(OWNER, sid)
+    prepared = await svc.turns.prepare(OWNER, sid)
     server = prepared["config"]["mcp_servers.sunmoon_capabilities"]
     assert server["enabled"]
     token = server["http_headers"]["Authorization"].split()[1]

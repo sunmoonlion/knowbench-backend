@@ -1095,11 +1095,11 @@ async def test_work_conversion_keeps_only_reviewed_tools_and_rechecks_withdrawal
     async with db() as session:
         repo = WorkbenchRepository(session)
         caps = service(repo)
-        asset = await caps.create_connection(OWNER, body())
+        asset = await caps.library.create_connection(OWNER, body())
         key = tool_key(asset["id"], "send")
         for sid in [first, second]:
-            selection = await caps.selection(OWNER, sid)
-            await caps.save_selection(
+            selection = await caps.choices.selection(OWNER, sid)
+            await caps.choices.save_selection(
                 OWNER,
                 sid,
                 SelectionPut(
@@ -1116,7 +1116,7 @@ async def test_work_conversion_keeps_only_reviewed_tools_and_rechecks_withdrawal
         review = await change.preview(first, OWNER, target)
         assert review.capabilities == ["Office mail · office@example.test · send"]
         await change.confirm(first, OWNER, review)
-        assert (await caps.selection(OWNER, first))["tools"] == [key]
+        assert (await caps.choices.selection(OWNER, first))["tools"] == [key]
         other = await change.preview(second, OWNER, target)
         await confirm(caps, OWNER, asset["id"], "pause", 1)
         with pytest.raises(ConversationChangeRefused):

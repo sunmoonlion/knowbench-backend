@@ -128,12 +128,12 @@ async def test_material_is_resolved_only_after_approval_and_rechecked_before_inp
             if change == "replaced":
                 data.content = "替换后的正文"
             if change == "lost_call":
-                await svc.cancel_script(OWNER, run)
+                await svc.delivery.cancel_script(OWNER, run)
 
             return await original_prepare(owner, run, body)
 
         executor.prepare = prepare
-        receipt = await svc.decide(OWNER, call["id"], approval(call))
+        receipt = await svc.actions.decide(OWNER, call["id"], approval(call))
         if change == "none":
             assert receipt["status"] == "dispatching"
             assert data.calls == [0, 60000, 0, 60000]
@@ -143,7 +143,7 @@ async def test_material_is_resolved_only_after_approval_and_rechecked_before_inp
                 item["path"] == "report.txt"
                 and base64.b64decode(item["data_base64"]).decode() == original
             )
-            await svc.decide(OWNER, call["id"], approval(call))
+            await svc.actions.decide(OWNER, call["id"], approval(call))
             assert len(executor.started) == 1
         else:
             assert receipt["status"] == "failed" and not executor.started
@@ -236,7 +236,7 @@ async def test_package_reads_only_a_completed_session_result(db, outcome):
         }
         staged = await request_call(svc, sid, token, key, args)
         call = await repo.capability_call(OWNER, staged["call_id"])
-        receipt = await svc.decide(OWNER, call["id"], approval(call))
+        receipt = await svc.actions.decide(OWNER, call["id"], approval(call))
         if outcome == "delivered":
             assert receipt["status"] == "dispatching"
             (delivered,) = executor.started[0][2]["inputs"]

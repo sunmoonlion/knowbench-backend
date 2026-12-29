@@ -39,7 +39,7 @@ async def account_list(db):
     )
     async with db() as s:
         svc = service(WorkbenchRepository(s), remote, operations=policies)
-        project = await svc.create_connection(
+        project = await svc.library.create_connection(
             OWNER, body().model_copy(update={"account_label": "项目组"})
         )
         for i, tool in enumerate(remote.tools):
@@ -61,11 +61,11 @@ async def account_list(db):
                 ),
             )
         remote.tools = [dict(remote.tools[0], description="Read only"), remote.tools[1]]
-        private = await svc.create_connection(
+        private = await svc.library.create_connection(
             OWNER, body("other-contract").model_copy(update={"account_label": "个人"})
         )
         remote.tools = [TOOLS[0], remote.tools[1]]
-        prior = await svc.create_connection(
+        prior = await svc.library.create_connection(
             OWNER, body("interrupted").model_copy(update={"account_label": "归档"})
         )
         remote.finish.set()
@@ -80,12 +80,12 @@ async def test_manual_lookup_preserves_account_contracts_and_stops_at_discovery(
     remote, policies, project, private, prior = await account_list(db)
     async with db() as s:
         svc = service(WorkbenchRepository(s), remote, operations=policies)
-        initial = await svc.selection(OWNER, sid)
+        initial = await svc.choices.selection(OWNER, sid)
         view = Selection.model_validate(initial)
         assert not view.tools and view.tool_limit == 50
         by_account = {str(a.connection_id): a for a in view.operation_accounts}
         project_tools = by_account[project["id"]].tools
-        check = await svc.installation(OWNER, "connection", project["id"], 1)
+        check = await svc.library.installation(OWNER, "connection", project["id"], 1)
         for tool in project_tools:
             evidence = check["operation_evidence"][tool.key]
             assert evidence["effect"] == tool.effect
@@ -119,14 +119,14 @@ async def test_manual_lookup_preserves_account_contracts_and_stops_at_discovery(
         for blocked in (held, shadow):
             assert blocked.selection_proof is None
             with pytest.raises(CapabilityError):
-                await svc.save_selection(
+                await svc.choices.save_selection(
                     OWNER,
                     sid,
                     SelectionPut(
                         revision=view.revision, tool_proofs={blocked.key: "0" * 64}
                     ),
                 )
-        assert await svc.selection(OWNER, sid) == initial
+        assert await svc.choices.selection(OWNER, sid) == initial
         assert remote.scans == 1 and not remote.calls
         with pytest.raises(ValidationError):
             Selection.model_validate(dict(initial, available_tools=[]))

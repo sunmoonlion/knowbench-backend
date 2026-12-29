@@ -293,7 +293,7 @@ async def browser_connection(db, monkeypatch, policy=ORDER, *, additional=()):
         repo = WorkbenchRepository(s)
         svc = service(repo, remote, operations=operations)
         svc.browser_executor = worker
-        installed = await svc.create_connection(
+        installed = await svc.library.create_connection(
             OWNER,
             ConnectionCreate(
                 operation_id=uuid4(),
@@ -389,8 +389,8 @@ async def test_only_approved_listing_and_no_repeat_after_verification(
     ):
         worker.value = value
         key = tool_key(installed["id"], "lookup")
-        selected = await svc.selection(OWNER, sid)
-        await svc.save_selection(
+        selected = await svc.choices.selection(OWNER, sid)
+        await svc.choices.save_selection(
             OWNER,
             sid,
             SelectionPut(
@@ -399,7 +399,7 @@ async def test_only_approved_listing_and_no_repeat_after_verification(
                 purpose="Check file listing",
             ),
         )
-        runtime = await svc.prepare(OWNER, sid)
+        runtime = await svc.turns.prepare(OWNER, sid)
         token = runtime["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
             "Authorization"
         ].split()[1]
@@ -407,9 +407,9 @@ async def test_only_approved_listing_and_no_repeat_after_verification(
         call = await repo.capability_call(OWNER, requested["call_id"])
         scope = public_call(call)["detail"]["approval"]["browser"]
         assert scope == MANIFEST.preview() and worker.docs == []
-        result = await svc.decide(OWNER, call["id"], approval(call))
+        result = await svc.actions.decide(OWNER, call["id"], approval(call))
         assert result["status"] == status, result["detail"]["result"]
-        original = await svc.decide(OWNER, call["id"], approval(call))
+        original = await svc.actions.decide(OWNER, call["id"], approval(call))
         assert (
             original["status"] == status and worker.docs == [1, 3] and worker.opens == 2
         )
@@ -515,7 +515,7 @@ async def test_owner_approval_and_no_replay_after_dispatch(db, monkeypatch, mode
         assert worker.opens == 1 and worker.docs == []
         assert installed["detail"]["account_label"] == "anonymous"
         assert not options(svc.operations, installed)[key]["pin"]
-        selected = await svc.selection(OWNER, sid)
+        selected = await svc.choices.selection(OWNER, sid)
         assert (
             next(
                 t
@@ -525,7 +525,7 @@ async def test_owner_approval_and_no_replay_after_dispatch(db, monkeypatch, mode
             )["browser"]
             == WEB.preview()
         )
-        await svc.save_selection(
+        await svc.choices.save_selection(
             OWNER,
             sid,
             SelectionPut(
@@ -534,7 +534,7 @@ async def test_owner_approval_and_no_replay_after_dispatch(db, monkeypatch, mode
                 purpose="Check delivery",
             ),
         )
-        runtime = await svc.prepare(OWNER, sid)
+        runtime = await svc.turns.prepare(OWNER, sid)
         token = runtime["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
             "Authorization"
         ].split()[1]
@@ -543,22 +543,22 @@ async def test_owner_approval_and_no_replay_after_dispatch(db, monkeypatch, mode
         assert public_call(call)["detail"]["approval"]["browser"]["site"] == MAIL
         assert worker.docs == []
         if mode == "replaced":
-            [before] = await svc.calls(OWNER, sid)
+            [before] = await svc.actions.calls(OWNER, sid)
             assert "accept" in before["business_decision"]["options"]
             data = ORDER.model_dump()
             data["browser"]["inventory"]["version"] = "replacement"
             current = service(repo, operations=(McpOperation.model_validate(data),))
             current.browser_executor = worker
-            [after] = await current.calls(OWNER, sid, call["id"])
+            [after] = await current.actions.calls(OWNER, sid, call["id"])
             assert after["business_decision"]["options"] == ["decline"]
             with pytest.raises(CapabilityError):
-                await current.decide(OWNER, call["id"], approval(call))
+                await current.actions.decide(OWNER, call["id"], approval(call))
             assert worker.opens == 1 and not worker.docs
             return
         worker.corrupt = mode == "invalid"
         worker.loss = mode == "loss"
         worker.changed = mode == "changed"
-        result = await svc.decide(OWNER, call["id"], approval(call))
+        result = await svc.actions.decide(OWNER, call["id"], approval(call))
         expected = {
             "ok": "succeeded",
             "loss": "unknown",
@@ -594,7 +594,7 @@ async def test_owner_approval_and_no_replay_after_dispatch(db, monkeypatch, mode
         assert not await repo.record_browser_step(
             OWNER, call["id"], 1, 0, "claimed", None
         )
-        await svc.decide(OWNER, call["id"], approval(call))
+        await svc.actions.decide(OWNER, call["id"], approval(call))
         assert isinstance(svc.remote, Remote)
         assert worker.opens == 2 and not svc.remote.calls
         assert worker.docs == ([] if mode == "changed" else [1, 3])
@@ -647,7 +647,7 @@ async def test_followup_uses_verified_form_and_a_new_approval(db, monkeypatch, m
         other = tool_key(installed["id"], "forecast")
         picks = [key] if mode == "unselected" else [key, other]
         if mode == "account":
-            alternative = await svc.create_connection(
+            alternative = await svc.library.create_connection(
                 OWNER,
                 ConnectionCreate(
                     operation_id=uuid4(),
@@ -660,8 +660,8 @@ async def test_followup_uses_verified_form_and_a_new_approval(db, monkeypatch, m
             )
             other = tool_key(alternative["id"], "forecast")
             picks.append(other)
-        selected = await svc.selection(OWNER, sid)
-        await svc.save_selection(
+        selected = await svc.choices.selection(OWNER, sid)
+        await svc.choices.save_selection(
             OWNER,
             sid,
             SelectionPut(
@@ -670,19 +670,21 @@ async def test_followup_uses_verified_form_and_a_new_approval(db, monkeypatch, m
                 purpose="Check delivery",
             ),
         )
-        prepared = await svc.prepare(OWNER, sid)
+        prepared = await svc.turns.prepare(OWNER, sid)
         token = prepared["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
             "Authorization"
         ].split()[1]
         first = await request_call(svc, sid, token, key, {"order": "ABC"})
         source = await repo.capability_call(OWNER, first["call_id"])
-        assert (await svc.decide(OWNER, source["id"], approval(source)))[
+        assert (await svc.actions.decide(OWNER, source["id"], approval(source)))[
             "status"
         ] == "succeeded"
         assert worker.docs == [1, 3]
         args = {"call_id": source["id"]}
         meta = await observe_capability_call(svc, sid, "action_result", args)
-        async with svc.verified_helper(sid, token, "action_result", args, meta) as (
+        async with svc.gateway.verified_helper(
+            sid, token, "action_result", args, meta
+        ) as (
             row,
             _,
             invocation,
@@ -711,7 +713,10 @@ async def test_followup_uses_verified_form_and_a_new_approval(db, monkeypatch, m
         if mode in ("target", "account"):
             with pytest.raises(Forbidden):
                 await propose("DEF" if mode == "target" else "ABC")
-            assert len(await svc.calls(OWNER, sid)) == 1 and worker.docs == [1, 3]
+            assert len(await svc.actions.calls(OWNER, sid)) == 1 and worker.docs == [
+                1,
+                3,
+            ]
             return
         requested = await propose()
         call = await repo.capability_call(OWNER, requested["call_id"])
@@ -732,12 +737,12 @@ async def test_followup_uses_verified_form_and_a_new_approval(db, monkeypatch, m
                     row["runtime"].pop("view_reads")
                     await repo.capability_runtime(OWNER, sid, row["runtime"])
             with pytest.raises((Forbidden, CapabilityError)):
-                await svc.decide(OWNER, call["id"], approval(call))
+                await svc.actions.decide(OWNER, call["id"], approval(call))
             assert worker.docs == [1, 3]
             return
         if mode == "changed":
             worker.entry = "changed"
-        result = await svc.decide(OWNER, call["id"], approval(call))
+        result = await svc.actions.decide(OWNER, call["id"], approval(call))
         if mode == "changed":
             assert result["status"] == "failed"
             assert worker.docs == [1, 3, 1]
@@ -756,7 +761,7 @@ async def test_followup_uses_verified_form_and_a_new_approval(db, monkeypatch, m
                 "order": "ABC",
                 "arrival": "2026-12-04",
             }
-        await svc.decide(OWNER, call["id"], approval(call))
+        await svc.actions.decide(OWNER, call["id"], approval(call))
         assert worker.opens == 3
 
 

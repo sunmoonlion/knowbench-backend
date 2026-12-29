@@ -59,10 +59,9 @@ async def check_formal_dispatch(
     if registered_function or intent.get("execution_kind") == "formal_script":
         if not host:
             raise CapabilityError("Missing formal host binding")
-        from app.application.workbench.formal_host_calls import FormalHostCalls
 
         probe = function_probe if registered_function else is_probe_call(intent)
-        context = await FormalHostCalls(svc).context(
+        context = await svc.host_calls.context(
             owner,
             host["task_id"],
             host["attempt_id"],
@@ -186,9 +185,7 @@ async def check_formal_dispatch(
             )
             and intent.get("execution_kind") != "formal_script"
         ):
-            from app.application.workbench.formal_host_calls import FormalHostCalls
-
-            context = await FormalHostCalls(svc).context(
+            context = await svc.host_calls.context(
                 owner, host["task_id"], host["attempt_id"], grants=grants
             )
             if context.identity != call["digest"]:

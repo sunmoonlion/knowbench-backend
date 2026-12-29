@@ -23,7 +23,9 @@ async def test_directory_reverse_source_order_cannot_deadlock_preparation(db):
     template, first, remote, factory, conductor = await setup(db)
     async with db() as session:
         repo = WorkbenchRepository(session)
-        second = await factory(repo).create_connection(OWNER, body("second-source"))
+        second = await factory(repo).library.create_connection(
+            OWNER, body("second-source")
+        )
     assets = sorted([first, second], key=lambda asset: asset["id"])
     versions = []
     # Real test executions and registrations: later-created method uses the
@@ -106,7 +108,7 @@ async def test_directory_reverse_source_order_cannot_deadlock_preparation(db):
 
     async def prepare():
         async with db() as session:
-            return await factory(PreparingRepository(session)).prepare(
+            return await factory(PreparingRepository(session)).turns.prepare(
                 OWNER, prepare_session
             )
 

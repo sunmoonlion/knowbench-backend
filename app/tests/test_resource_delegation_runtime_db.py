@@ -48,7 +48,7 @@ async def setup(db, *, include_report=False):
 
     async with db() as session:
         repo = WorkbenchRepository(session)
-        asset = await service(repo).create_connection(OWNER, body())
+        asset = await service(repo).library.create_connection(OWNER, body())
         row = await repo.get_task(tid)
         pack = row["pack_snapshot"]
         unit = next(
@@ -119,7 +119,7 @@ async def setup(db, *, include_report=False):
 async def confirm(db, ctx, *, delegated=True, reference=None):
     async with db() as session:
         svc = ctx.service(WorkbenchRepository(session))
-        view = await svc.selection(OWNER, ctx.sid)
+        view = await svc.choices.selection(OWNER, ctx.sid)
         return await decide_current(
             svc,
             OWNER,
@@ -136,7 +136,7 @@ async def confirm(db, ctx, *, delegated=True, reference=None):
 async def prepare(db, ctx):
     opened = await open_step(db, ctx.tid)
     async with db() as session:
-        prepared = await ctx.service(WorkbenchRepository(session)).prepare(
+        prepared = await ctx.service(WorkbenchRepository(session)).turns.prepare(
             OWNER, ctx.sid, scene="method"
         )
     token = prepared["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
@@ -151,7 +151,9 @@ async def test_explicit_confirmation_binds_one_child_and_preserves_action_approv
 ):
     ctx = await setup(db)
     async with db() as session:
-        view = await ctx.service(WorkbenchRepository(session)).selection(OWNER, ctx.sid)
+        view = await ctx.service(WorkbenchRepository(session)).choices.selection(
+            OWNER, ctx.sid
+        )
         assert view["delegations"] == {}
         assert view["method"]["delegation_options"][0][
             "authority"
@@ -193,10 +195,10 @@ async def test_explicit_confirmation_binds_one_child_and_preserves_action_approv
     # A new service instance must recover both the grant and the exact action.
     async with db() as session:
         svc = ctx.service(WorkbenchRepository(session))
-        assert (await svc.decide(OWNER, call["id"], approval(call)))[
+        assert (await svc.actions.decide(OWNER, call["id"], approval(call)))[
             "status"
         ] == "succeeded"
-        assert (await svc.decide(OWNER, call["id"], approval(call)))[
+        assert (await svc.actions.decide(OWNER, call["id"], approval(call)))[
             "status"
         ] == "succeeded"
     assert len(ctx.remote.calls) == 1
@@ -232,11 +234,11 @@ async def test_step_requires_the_digest_of_this_parent_on_open_and_dispatch(
             async with repo.transaction():
                 await step_call(repo, task, meta)
         svc = ctx.service(repo)
-        assert (await svc.selection(OWNER, ctx.sid))["method"][
+        assert (await svc.choices.selection(OWNER, ctx.sid))["method"][
             "permission_status"
         ] != "active"
         with pytest.raises(CapabilityError):
-            await svc.prepare(OWNER, ctx.sid, scene="method")
+            await svc.turns.prepare(OWNER, ctx.sid, scene="method")
     assert not ctx.remote.calls
 
 
@@ -289,9 +291,9 @@ async def test_withdrawal_is_rechecked_before_prepare_and_dispatch(db, stage):
         svc = ctx.service(WorkbenchRepository(session))
         with pytest.raises(CapabilityError):
             if stage == "prepare":
-                await svc.prepare(OWNER, ctx.sid, scene="method")
+                await svc.turns.prepare(OWNER, ctx.sid, scene="method")
             else:
-                await svc.decide(OWNER, call["id"], approval(call))
+                await svc.actions.decide(OWNER, call["id"], approval(call))
     assert not ctx.remote.calls
 
 
@@ -309,8 +311,8 @@ async def test_live_withdrawal_persists_stop_and_requires_explicit_reconfirmatio
     async with db() as session:
         repo = WorkbenchRepository(session)
         svc = ctx.service(repo)
-        await svc.refresh_method_authority((ctx.tid, opened["attempt_id"]))
-        await svc.refresh_method_authority((ctx.tid, opened["attempt_id"]))
+        await svc.turns.refresh_method_authority((ctx.tid, opened["attempt_id"]))
+        await svc.turns.refresh_method_authority((ctx.tid, opened["attempt_id"]))
         attempt = await repo.get_attempt(opened["attempt_id"])
         assert attempt["refs"]["permission_revocation"]
         root = await repo.call_by_key(OWNER, ctx.sid, "task:" + ctx.tid)
@@ -330,7 +332,9 @@ async def test_live_withdrawal_persists_stop_and_requires_explicit_reconfirmatio
         assert (await repo.capability_call(OWNER, call["id"]))["status"] == "expired"
     ctx.records.append(ctx.record)
     async with db() as session:
-        view = await ctx.service(WorkbenchRepository(session)).selection(OWNER, ctx.sid)
+        view = await ctx.service(WorkbenchRepository(session)).choices.selection(
+            OWNER, ctx.sid
+        )
         assert view["method"]["permission_status"] == "revoked"
     assert (await confirm(db, ctx))["method"]["permission_status"] == "active"
     assert not ctx.remote.calls
@@ -364,7 +368,7 @@ async def test_old_attempt_poll_cannot_revoke_after_attempt_has_finished(
         root = await repo.call_by_key(OWNER, ctx.sid, "task:" + ctx.tid)
         assert root is not None
         authority = await repo.method_authorization(OWNER, root["id"])
-        await ctx.service(repo).refresh_method_authority(
+        await ctx.service(repo).turns.refresh_method_authority(
             (ctx.tid, opened["attempt_id"])
         )
         assert await repo.method_authorization(OWNER, root["id"]) == authority
@@ -412,7 +416,7 @@ async def test_runtime_guard_rechecks_each_path_even_while_resource_record_is_ac
             await repo.save_method_authorization(
                 OWNER, ctx.sid, authority, previous=previous
             )
-        await ctx.service(repo).refresh_method_authority(
+        await ctx.service(repo).turns.refresh_method_authority(
             (ctx.tid, opened["attempt_id"])
         )
         attempt = await repo.get_attempt(opened["attempt_id"])

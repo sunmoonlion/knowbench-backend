@@ -173,7 +173,7 @@ async def dispatch(
 
     async def authorize() -> str:
         try:
-            await svc._check_before_send(owner, call, intent)
+            await svc.delivery.check_before_send(owner, call, intent)
             async with repo.transaction(independent=True):
                 if await route(repo, owner, paired) != target:
                     return "revoke"

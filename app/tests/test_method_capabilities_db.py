@@ -52,7 +52,7 @@ async def setup_method(
             if operation
             else service(repo, remote)
         )
-        connection = await svc.create_connection(OWNER, body())
+        connection = await svc.library.create_connection(OWNER, body())
         key = tool_key(connection["id"], entry)
         skill = await install_example(
             svc,
@@ -101,7 +101,7 @@ async def setup_method(
         BUILTIN_PACKS[profile] = type(SMOKE).model_validate(
             {**pack, "profile_id": profile, "version": "1"}
         )
-        selected = await svc.selection(OWNER, sid)
+        selected = await svc.choices.selection(OWNER, sid)
         assert (
             not selected["editable"]
             and selected["method"]["managed_bindings_supported"]
@@ -109,7 +109,7 @@ async def setup_method(
         assert selected["issues"][0]["code"] == "method_bindings_required"
         assert [a["id"] for a in selected["available_skills"]] == [skill["id"]]
         with pytest.raises(CapabilityError):
-            await svc.prepare(OWNER, sid, scene=ExecutionScene.METHOD)
+            await svc.turns.prepare(OWNER, sid, scene=ExecutionScene.METHOD)
         with pytest.raises(CapabilityError):
             await decide_current(
                 svc, OWNER, selected, "grant", tools=[key], skills=[unrelated["id"]]
@@ -130,7 +130,7 @@ async def setup_method(
             step_id=pack["workflow"][0]["step_id"],
             step_version="1",
         )
-        prepared = await svc.prepare(OWNER, sid, scene=ExecutionScene.METHOD)
+        prepared = await svc.turns.prepare(OWNER, sid, scene=ExecutionScene.METHOD)
         assert "METHOD_SKILL_BODY" not in str(prepared["inputs"])
         assert "NOT_FOR_THIS_STEP" not in str(prepared)
         config = prepared["config"]["mcp_servers.sunmoon_capabilities"]
@@ -163,7 +163,7 @@ async def test_refresh_of_required_connection_still_blocks_method_step(db):
             svc, OWNER, conn["id"], RefreshRequest(operation_id=uuid4(), revision=1)
         )
         with pytest.raises(CapabilityError, match="need attention"):
-            await svc.prepare(OWNER, sid, scene=ExecutionScene.METHOD)
+            await svc.turns.prepare(OWNER, sid, scene=ExecutionScene.METHOD)
         assert not remote.calls
 
 
@@ -180,7 +180,7 @@ async def test_step_scope_lazy_read_and_cancellation(db):
             await read_skill(
                 svc, sid, token, {"skill_id": other["id"], "path": "SKILL.md"}
             )
-        selection = await svc.selection(OWNER, sid)
+        selection = await svc.choices.selection(OWNER, sid)
         assert not selection["editable"]
         with pytest.raises(CapabilityError):
             await decide_current(
@@ -285,7 +285,7 @@ async def test_step_approval_expiry_and_revoke_before_dispatch(db):
         call = await repo.capability_call(OWNER, requested["call_id"])
         await confirm(svc, OWNER, conn["id"], "pause", 1)
         with pytest.raises(CapabilityError):
-            await svc.decide(OWNER, call["id"], approval(call))
+            await svc.actions.decide(OWNER, call["id"], approval(call))
         assert not remote.calls
         async with repo.transaction():
             await s.execute(
@@ -294,7 +294,7 @@ async def test_step_approval_expiry_and_revoke_before_dispatch(db):
                 ),
                 {"i": call["interaction_id"]},
             )
-        assert (await svc.method_call_result(sid, token, call["id"]))[
+        assert (await svc.actions.method_call_result(sid, token, call["id"]))[
             "status"
         ] == "expired"
         assert (await repo.get_task(tid))["state"] == TaskState.WAITING
@@ -314,7 +314,7 @@ async def test_step_transition_rejects_old_scope(db):
                 {"t": tid},
             )
         with pytest.raises(Forbidden):
-            await service(repo, remote).runtime(sid, token)
+            await service(repo, remote).gateway.runtime(sid, token)
 
 
 async def test_dynamic_plan_step_inherits_requirements_after_planning_finishes(db):
@@ -381,12 +381,12 @@ async def test_dynamic_plan_step_inherits_requirements_after_planning_finishes(d
     async with db() as s:
         repo = WorkbenchRepository(s)
         svc = service(repo)
-        assert await svc.hold_method(OWNER, sid)
+        assert await svc.turns.hold_method(OWNER, sid)
         waiting = await repo.get_task(tid)
         assert waiting["state"] == TaskState.WAITING
         # A binding pause must not open a billable execution attempt.
         assert len(await repo.list_attempts(tid)) == 1
-        selected = await svc.selection(OWNER, sid)
+        selected = await svc.choices.selection(OWNER, sid)
         assert not selected["editable"] and selected["method"]["step_id"] == "inspect_1"
         from app.application.workbench.resource_permissions import resource_page
 
@@ -402,16 +402,16 @@ async def test_dynamic_plan_step_inherits_requirements_after_planning_finishes(d
         assert (await repo.get_interaction(str(waiting["active_interaction_id"])))[
             "status"
         ] == "consumed"
-        assert not await svc.hold_method(OWNER, sid)
+        assert not await svc.turns.hold_method(OWNER, sid)
     opened = await open_step(db, tid)
     async with db() as s:
         svc = service(WorkbenchRepository(s))
         svc.script_executor = object()
-        prepared = await svc.prepare(OWNER, sid, scene=ExecutionScene.METHOD)
+        prepared = await svc.turns.prepare(OWNER, sid, scene=ExecutionScene.METHOD)
         token = prepared["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
             "Authorization"
         ].split()[1]
-        assert (await svc.runtime(sid, token))["runtime"]["method"][
+        assert (await svc.gateway.runtime(sid, token))["runtime"]["method"][
             "attempt_id"
         ] == opened["attempt_id"]
         result = await read_skill(
@@ -423,7 +423,7 @@ async def test_dynamic_plan_step_inherits_requirements_after_planning_finishes(d
             d["status"] == "outside_step" and not d["selected_tools"]
             for d in result["connection_dependencies"]
         )
-        assert not (await svc.runtime(sid, token))["runtime"]["tools"]
+        assert not (await svc.gateway.runtime(sid, token))["runtime"]["tools"]
         for name in ("skill_run", "send", "milestones"):
             with pytest.raises(Forbidden):
                 await request_call(
@@ -442,7 +442,7 @@ async def test_dynamic_plan_step_inherits_requirements_after_planning_finishes(d
 async def test_unknown_runtime_is_rejected(db):
     async with db() as s:
         with pytest.raises(Forbidden):
-            await service(WorkbenchRepository(s)).runtime(
+            await service(WorkbenchRepository(s)).gateway.runtime(
                 "00000000-0000-4000-8000-000000000000", "unknown"
             )
 
@@ -492,7 +492,7 @@ async def test_business_and_native_decisions_share_attempt_but_not_permission(
             )
 
         async def business():
-            result = await svc.request_call(sid, token, key, args, meta=meta)
+            result = await svc.actions.request_call(sid, token, key, args, meta=meta)
             return await repo.capability_call(OWNER, result["call_id"])
 
         if open_business_first:
@@ -509,12 +509,14 @@ async def test_business_and_native_decisions_share_attempt_but_not_permission(
                         ),
                         {"iid": action["interaction_id"]},
                     )
-                result = await svc.method_call_result(sid, token, action["id"])
+                result = await svc.actions.method_call_result(sid, token, action["id"])
                 assert result["status"] == "expired"
 
                 await scan(db)
             else:
-                result = await svc.decide(OWNER, action["id"], approval(action, choice))
+                result = await svc.actions.decide(
+                    OWNER, action["id"], approval(action, choice)
+                )
                 assert result["status"] == (
                     "succeeded" if choice == "accept" else "declined"
                 )

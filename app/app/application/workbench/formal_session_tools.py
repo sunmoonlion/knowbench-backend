@@ -27,7 +27,7 @@ class FormalSessionTools:
     async def resolve(self, owner, reference, *, eligible=None):
         reference = MethodRef.model_validate(reference)
         if eligible is None:
-            await self.capabilities.require_formal_use(
+            await self.capabilities.choices.require_formal_use(
                 owner, reference.model_dump(mode="json")
             )
         elif reference not in eligible:
@@ -75,7 +75,9 @@ class FormalSessionTools:
     async def issues(self, owner, references, *, eligible=None):
         issues = []
         if eligible is None:
-            eligible = await self.capabilities.eligible_formal_refs(owner, references)
+            eligible = await self.capabilities.choices.eligible_formal_refs(
+                owner, references
+            )
         for raw in references:
             reference = MethodRef.model_validate(raw)
             try:
@@ -95,7 +97,7 @@ class FormalSessionTools:
         """Current rights must still match the prepared snapshot at discovery."""
         if runtime.get("tools"):
             await self.repo.personal_mcp_services(owner)
-        tools = self.capabilities.runtime_tools(runtime)
+        tools = self.capabilities.gateway.runtime_tools(runtime)
         for key, spec in list(tools.items()):
             try:
                 if spec.get("execution_kind") == "conversation_program":

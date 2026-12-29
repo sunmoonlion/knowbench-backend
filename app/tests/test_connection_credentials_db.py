@@ -15,9 +15,9 @@ async def test_credentials_cannot_be_substituted_even_for_same_service_and_token
     async with db() as s:
         repo = WorkbenchRepository(s)
         svc = service(repo)
-        first = await svc.create_connection(OWNER, body())
-        second = await svc.create_connection(OWNER, body("create-connection-2"))
-        assert first["id"] == (await svc.create_connection(OWNER, body()))["id"]
+        first = await svc.library.create_connection(OWNER, body())
+        second = await svc.library.create_connection(OWNER, body("create-connection-2"))
+        assert first["id"] == (await svc.library.create_connection(OWNER, body()))["id"]
         a, b = [
             await repo.capability_asset(OWNER, item["id"]) for item in (first, second)
         ]
@@ -42,7 +42,7 @@ async def test_credentials_cannot_be_substituted_even_for_same_service_and_token
             (OWNER, dict(a, detail={**a["detail"], "service_revision": 2})),
         ]:
             with pytest.raises(CapabilityError):
-                await svc.bearer(owner, account)
+                await svc.library.bearer(owner, account)
         with pytest.raises(IntegrityError):
             async with s.begin_nested():
                 await s.execute(
@@ -70,8 +70,8 @@ async def test_credentials_cannot_be_substituted_even_for_same_service_and_token
                 dict(other=b["credential_ref"], local=a["credential_ref"]),
             )
         with pytest.raises(CapabilityError):
-            await svc.bearer(OWNER, a)
-        assert await svc.bearer(OWNER, b) == "only-server-knows"
+            await svc.library.bearer(OWNER, a)
+        assert await svc.library.bearer(OWNER, b) == "only-server-knows"
         await confirm(svc, OWNER, a["id"], "disconnect", 1)
         assert not await s.scalar(
             text(
@@ -79,5 +79,5 @@ async def test_credentials_cannot_be_substituted_even_for_same_service_and_token
             ),
             dict(id=a["id"]),
         )
-        assert await svc.bearer(OWNER, b) == "only-server-knows"
+        assert await svc.library.bearer(OWNER, b) == "only-server-knows"
         assert not await s.scalar(text("SELECT count(*) FROM workbench_calls"))

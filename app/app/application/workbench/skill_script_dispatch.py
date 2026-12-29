@@ -35,7 +35,7 @@ async def start(
         raise CapabilityError("Script execution is unavailable")
     check_target(executor.target, intent)
     call_id = call["id"]
-    await svc._initial_send(owner, call, intent)
+    await svc.delivery.initial_send(owner, call, intent)
     try:
         inputs = await resolve_inputs(svc.repo, owner, call, svc.script_material_source)
     except WorkbenchError:
@@ -46,7 +46,7 @@ async def start(
     try:
         check_target(executor.target, intent)
         await executor.prepare(owner, call_id, script_input)
-        await svc._check_before_send(owner, call, intent)
+        await svc.delivery.check_before_send(owner, call, intent)
         if inputs:
             # A slow image pull must not extend a revoked material grant.
             live = await resolve_inputs(
@@ -57,7 +57,7 @@ async def start(
                     "Approved script inputs changed while preparing the container"
                 )
             async with svc.repo.transaction():
-                await svc._check_before_send(owner, call, intent)
+                await svc.delivery.check_before_send(owner, call, intent)
                 await svc.repo.append_event(
                     session_id=call["session_id"],
                     task_id=call.get("task_id"),

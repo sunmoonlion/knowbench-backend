@@ -369,7 +369,7 @@ async def test_directory_and_dispatch_stop_with_same_service(db):
         with pytest.raises(CapabilityError):
             await confirm(svc, OWNER, account["id"], "resume", 1)
         with pytest.raises(CapabilityError):
-            await svc.renew(
+            await svc.library.renew(
                 OWNER,
                 account["id"],
                 ConnectionRenew(operation_id=uuid4(), token="new", revision=1),
@@ -504,7 +504,7 @@ async def test_moving_a_manifest_to_browser_requires_new_review_and_connection(
             repo = WorkbenchRepository(session)
             svc = service(repo, operations=repo.default_catalog)
             svc.link_service = link
-            return await svc.create_connection(
+            return await svc.library.create_connection(
                 OWNER,
                 ConnectionCreate(
                     operation_id=uuid4(),

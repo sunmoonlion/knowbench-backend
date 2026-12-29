@@ -786,7 +786,7 @@ class FormalOrchestrationExecution:
                     if self.capabilities is None:
                         raise CapabilityError("Formal execution service is unavailable")
                     async with self.stores() as repo:
-                        call = await self.capabilities(repo).request_host_call(
+                        call = await self.capabilities(repo).host_calls.request(
                             owner, task_id, str(active)
                         )
                     call_id = call["id"]
@@ -903,7 +903,6 @@ class FormalOrchestrationExecution:
 
     async def pending_denial(self, task_id, attempt_id, call_id):
         """Expire invalid authority only while the exact action is undispatched."""
-        from app.application.workbench.formal_host_calls import FormalHostCalls
 
         grants = {}
         if self.capabilities is not None:
@@ -927,7 +926,7 @@ class FormalOrchestrationExecution:
             try:
                 if self.capabilities is None:
                     raise CapabilityError("Formal execution service is unavailable")
-                await FormalHostCalls(self.capabilities(repo)).context(
+                await self.capabilities(repo).host_calls.context(
                     owner, task_id, attempt_id, grants=grants
                 )
             except (CapabilityError, ValueError) as exc:

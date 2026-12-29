@@ -42,7 +42,7 @@ async def case(db, monkeypatch, *, include=True):
         svc = service(repo)
         task = await confirm(svc, sid, current)
         await drive_script(svc, task)
-        await svc.reconcile_scripts()
+        await svc.delivery.reconcile_scripts()
         await drive_script(svc, task)
         [opened] = await repo.list_task_events(task, types=("attempt/opened",))
         [action] = await repo.list_task_calls(OWNER, task)

@@ -45,7 +45,7 @@ async def test_binding_and_handoff(db, monkeypatch, mode, expected):
     async with paired_call(db, monkeypatch, source) as (svc, link, remote, call):
         cid = call["id"]
         args = (OWNER, call["session_id"], cid)
-        result = await svc.decide(OWNER, cid, approval(call))
+        result = await svc.actions.decide(OWNER, cid, approval(call))
         if source == "manifest_loss":
             assert result["status"] == "unknown"
             with pytest.raises(WorkbenchError):
@@ -190,7 +190,7 @@ async def test_empty_roots_are_reported_before_claim_even_after_a_valid_preview(
 ):
     async with paired_call(db, monkeypatch, "manifest_web") as (svc, link, _, call):
         args = (OWNER, call["session_id"], call["id"])
-        await svc.decide(OWNER, call["id"], approval(call))
+        await svc.actions.decide(OWNER, call["id"], approval(call))
         offer = await inbox.inspect(svc, *args)
         assert offer.status == "available"
 
@@ -234,7 +234,7 @@ async def test_incomplete_claim_recovered_by_id_never_contacts_link(
         call,
     ):
         args = OWNER, call["session_id"], call["id"]
-        await svc.decide(OWNER, call["id"], approval(call))
+        await svc.actions.decide(OWNER, call["id"], approval(call))
         offer = await inbox.inspect(svc, *args)
         choice = OriginalDecision(action="download", basis=offer.basis)
         original = svc.repo.original_receipt

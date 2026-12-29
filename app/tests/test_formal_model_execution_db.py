@@ -145,7 +145,7 @@ async def test_second_model_is_pinned_on_start_resume_and_use(
             _, call = await pending_model_call(db, request)
             assert call, (routes, fake.failures)
             async with db() as session:
-                await factory(WorkbenchRepository(session)).decide(
+                await factory(WorkbenchRepository(session)).actions.decide(
                     OWNER, call["id"], approval(call)
                 )
         await runner.wait_drivers(timeout=30)
@@ -232,7 +232,7 @@ async def test_rebuilt_probe_sandbox_never_receives_the_approved_input(db, when)
         await fake.close()
 
 
-async def test_cancel_then_actual_completion_settles_fee_and_releases_old_turn(db):
+async def test_cancel_then_stop_releases_turn_but_only_final_receipt_settles_fee(db):
     fake, runner = ModelServer(hold_completion=True), None
     await fake.start()
 
@@ -258,12 +258,32 @@ async def test_cancel_then_actual_completion_settles_fee_and_releases_old_turn(d
             task = await repo.get_task(task_id)
             attempt = (await repo.list_attempts(task_id))[0]
             assert task["state"] == "CANCELLED"
-            assert "usage_pending" not in attempt["refs"]
-            assert attempt["refs"]["formal_model_probe"]["stop_confirmed"] is True
-            assert attempt["refs"]["formal_model_probe"]["usage_known"] is True
+            refs = attempt["refs"]
+            probe = refs["formal_model_probe"]
+            assert probe["stop_confirmed"] is True and probe["usage_known"] is True
             assert "turn_open" not in task["original_input"]["client_context"]
+            assert refs["usage_pending"]["turn_id"] == probe["turn_id"]
+            assert Decimal(task["budget"]["reserved"]) > 0
+            assert Decimal(task["budget"]["used"]) == 0
+            # A complete stop cannot turn incremental usage into a final bill.
+            amount = Decimal(probe["cost"])
+            assert amount > 0
+            for _ in range(2):
+                await Ledger(repo).turn_meter.record_late_cost(
+                    task_id,
+                    attempt_id=str(attempt["id"]),
+                    turn_id=probe["turn_id"],
+                    tokens=probe["tokens"],
+                    consumed=amount,
+                )
+            task = await repo.get_task(task_id)
+            assert task["state"] == "CANCELLED"
             assert Decimal(task["budget"]["reserved"]) == 0
-            assert Decimal(task["budget"]["used"]) > 0
+            assert Decimal(task["budget"]["used"]) == amount
+            assert (
+                "usage_pending"
+                not in (await repo.get_attempt(str(attempt["id"])))["refs"]
+            )
         await FormalModelExecution(runner.stores, None, factory).drive(task_id)
         assert len(fake.turn_inputs) == len(remote.calls) == 1
     finally:

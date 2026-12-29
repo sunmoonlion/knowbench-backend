@@ -60,7 +60,7 @@ async def test_builtin_guidance_requires_explicit_install_and_grants_no_control(
             assert (await confirm(svc, offer))["id"] == asset["id"]
             installed.append(asset["id"])
         assert len(installed) == 2
-        assert not (await svc.selection(OWNER, prior))["skills"]
+        assert not (await svc.choices.selection(OWNER, prior))["skills"]
         assert not (
             await search_resources(svc, OTHER, ResourceSearch(kind="skill"))
         ).items
@@ -69,7 +69,7 @@ async def test_builtin_guidance_requires_explicit_install_and_grants_no_control(
     _, _, new = await seed(db, root="/home/u/research/guides")
     async with db() as s:
         repo = WorkbenchRepository(s)
-        selection = await service(repo).selection(OWNER, new)
+        selection = await service(repo).choices.selection(OWNER, new)
         assert set(selection["skills"]) == set(installed)
         assert not selection["tools"]
         assert not await s.scalar(text("select count(*) from workbench_native_grants"))
@@ -121,9 +121,11 @@ async def test_platform_publication_changed_or_withdrawn_does_not_switch_implici
         updated = await confirm(svc, offer)
         assert updated["id"] != first["id"]
         assert (
-            await svc.installed_instructions(OWNER, first["id"])
+            await svc.library.installed_instructions(OWNER, first["id"])
         ) == original.content
-        assert (await svc.installed_instructions(OWNER, updated["id"])) == content
+        assert (
+            await svc.library.installed_instructions(OWNER, updated["id"])
+        ) == content
         assert (
             await search_resources(svc, OWNER, ResourceSearch(kind="skill"))
         ).total == 1

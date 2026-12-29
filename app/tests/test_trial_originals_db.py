@@ -98,7 +98,7 @@ async def test_original_is_bound_once_and_only_verified_receipts_survive(
             assert len(sent) == 1
             assert [f["path"] for f in sent[0]] == ["arguments.json", "shipments.csv"]
             assert b64decode(sent[0][1]["data_base64"]) == RAW
-            await svc.reconcile_scripts()
+            await svc.delivery.reconcile_scripts()
             await drive_script(svc, tid)
         after = await web.post(PATH, json=body)
         assert after.status_code == 200, after.text
@@ -171,7 +171,7 @@ async def test_each_original_is_attested_separately(db, monkeypatch, case):
                 evidence.pop()
             else:
                 evidence[-1]["sha256"] = "0" * 64
-            await svc.reconcile_scripts()
+            await svc.delivery.reconcile_scripts()
             await drive_script(svc, tid)
         result = (await web.post(PATH, json=quote)).json()
         assert result["state"] == "failed" and result["failure"] == "delivery"

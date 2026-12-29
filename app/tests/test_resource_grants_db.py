@@ -160,7 +160,7 @@ async def test_current_read_and_qualification_are_distinct_and_rechecked(db):
             for n in ("a", "b")
         ]
         for call in (a, b):
-            await svc.decide(
+            await svc.actions.decide(
                 OWNER,
                 call["id"],
                 approval(call).model_copy(update={"remember_read": True}),
@@ -272,8 +272,8 @@ async def test_operator_evidence_is_bound_to_exact_subject_and_entry_without_cal
 
     async with db() as s:
         svc = build(WorkbenchRepository(s))
-        first = await svc.create_connection(OWNER, body())
-        second = await svc.create_connection(
+        first = await svc.library.create_connection(OWNER, body())
+        second = await svc.library.create_connection(
             OWNER,
             body("other-account").model_copy(
                 update={"account_label": "second@example.test"}

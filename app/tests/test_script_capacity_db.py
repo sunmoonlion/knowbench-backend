@@ -82,7 +82,7 @@ async def test_queued_trial_rechecks_one_approval_before_start(db, action):
             assert set(await repo.script_budget_entries(cid)) == {"reserve"}
             assert not await repo.pending_metered_scripts()
             assert not await repo.pending_dispatches()
-            await svc.dispatch_approved(OWNER, cid)
+            await svc.delivery.dispatch_approved(OWNER, cid)
         assert executor.preparations == [cid] and not executor.calls
         queued = (await web.get(PATH, params=key)).json()
         assert queued["state"] == "queued" and queued["waiting_for_capacity"]
@@ -109,14 +109,14 @@ async def test_queued_trial_rechecks_one_approval_before_start(db, action):
 
         async def resume():
             async with db() as s:
-                await factory(WorkbenchRepository(s)).recover_approved()
+                await factory(WorkbenchRepository(s)).delivery.recover_approved()
 
         await asyncio.gather(resume(), resume())
         if action == "after_launch":
             await reduce_ceiling(db, task)
         async with db() as s:
             svc = factory(WorkbenchRepository(s))
-            await svc.reconcile_scripts()
+            await svc.delivery.reconcile_scripts()
             await drive_script(svc, task)
             [final] = await svc.repo.list_task_calls(OWNER, task)
             assert final["id"] == cid and final["attempt_id"] == call["attempt_id"]
@@ -195,7 +195,7 @@ async def test_formal_slot_wait_keeps_approval_and_settles_once(
         assert set(await repo.script_budget_entries(cid)) == {"reserve"}
         if decision == "stop":
             for _ in range(2):
-                assert (await svc.cancel_script(OWNER, cid))[
+                assert (await svc.delivery.cancel_script(OWNER, cid))[
                     "status"
                 ] == "not_dispatched"
     if decision == "budget":
@@ -206,10 +206,10 @@ async def test_formal_slot_wait_keeps_approval_and_settles_once(
     async with db() as s:
         repo = WorkbenchRepository(s)
         svc = factory(repo)
-        await svc.recover_approved()
+        await svc.delivery.recover_approved()
         if decision == "after_launch":
             await reduce_ceiling(db, call["task_id"])
-        await svc.reconcile_scripts()
+        await svc.delivery.reconcile_scripts()
         assert executor.calls == ([] if blocked else [cid])
         assert executor.preparations == ([cid] if blocked else [cid, cid])
         row = await repo.capability_call(OWNER, cid)

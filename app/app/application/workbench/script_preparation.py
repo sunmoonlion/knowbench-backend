@@ -108,7 +108,7 @@ async def _unstarted(
 
     repo, cid = svc.repo, call["id"]
     async with repo.transaction(independent=True):
-        await svc._locked_call_session(owner, call)
+        await svc.scope.lock_call(owner, call)
         current = await repo.capability_call(owner, cid, lock=True)
         if (
             stage == OCCUPIED
@@ -141,6 +141,6 @@ async def _unstarted(
             "isError": True,
             "message": "Script did not start",
         }
-        await svc.finish_dispatch(
+        await svc.delivery.finish_dispatch(
             owner, current, digest(detail), {**detail, "result": result}, "failed"
         )

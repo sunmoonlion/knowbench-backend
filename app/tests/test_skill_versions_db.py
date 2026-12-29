@@ -60,7 +60,7 @@ async def test_preview_and_switch_compare_current_and_keep_snapshots(db):
         assert await skill_imports.install(svc, OWNER, preview, body) == second
         with pytest.raises(StaleStateVersion):
             await skill_imports.install(svc, OWNER, stale, other)
-        assert set((await svc.selection(OWNER, old))["skills"]) == {
+        assert set((await svc.choices.selection(OWNER, old))["skills"]) == {
             first["id"],
             twin["id"],
         }
@@ -73,20 +73,22 @@ async def test_preview_and_switch_compare_current_and_keep_snapshots(db):
             second["id"],
             twin["id"],
         }
-        assert (await svc.installed_instructions(OWNER, first["id"])).endswith("Task 1")
-        assert (await svc.installed_instructions(OWNER, second["id"])).endswith(
+        assert (await svc.library.installed_instructions(OWNER, first["id"])).endswith(
+            "Task 1"
+        )
+        assert (await svc.library.installed_instructions(OWNER, second["id"])).endswith(
             "Task 2"
         )
     _, _, new = await seed(db, kind="work", root="/home/u/research/second")
     async with db() as s:
         svc = service(WorkbenchRepository(s))
-        assert set((await svc.selection(OWNER, new))["skills"]) == {
+        assert set((await svc.choices.selection(OWNER, new))["skills"]) == {
             second["id"],
             twin["id"],
         }
         original = await install(svc, "1", second)
         assert original["id"] == first["id"]
-        assert set((await svc.selection(OWNER, new))["skills"]) == {
+        assert set((await svc.choices.selection(OWNER, new))["skills"]) == {
             second["id"],
             twin["id"],
         }
@@ -98,7 +100,7 @@ async def test_preview_and_switch_compare_current_and_keep_snapshots(db):
     _, _, third = await seed(db, kind="work", root="/home/u/research/third")
     async with db() as s:
         svc = service(WorkbenchRepository(s))
-        assert set((await svc.selection(OWNER, third))["skills"]) == {
+        assert set((await svc.choices.selection(OWNER, third))["skills"]) == {
             first["id"],
             twin["id"],
         }
@@ -171,7 +173,7 @@ async def test_old_receipt_lookup_cannot_reapply_or_replace_a_decision(db):
         }
         assert (await repo.capability_asset(OWNER, twin["id"]))["status"] == "active"
         assert {"ref": next_version["id"], "code": "skill_unavailable"} in (
-            await svc.selection(OWNER, sid)
+            await svc.choices.selection(OWNER, sid)
         )["issues"]
         _, retained = await review(svc, first, "switch", next_version)
         await skill_changes.change(svc, OWNER, first["id"], retained)
@@ -206,7 +208,9 @@ async def test_reviewed_tool_still_opens_original_instructions_after_switch(db):
         svc = service(repo)
         trial = FormalMethods(repo, source_licenses=(license,))
         replacement = await install(svc, "2", asset)
-        assert (await svc.installed_instructions(OWNER, replacement["id"])) != ENTRY
+        assert (
+            await svc.library.installed_instructions(OWNER, replacement["id"])
+        ) != ENTRY
         assert (
             await trial.prepare_instruction_trial(
                 "author", req.run_id, ARGS, caller="knowlab"

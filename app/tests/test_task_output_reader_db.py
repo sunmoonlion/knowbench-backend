@@ -106,7 +106,7 @@ async def reader(db):
                 ),
                 caller="knowlab",
             )
-        asset = await svc.create_connection(
+        asset = await svc.library.create_connection(
             OWNER,
             body(key="read-platform-output").model_copy(
                 update={
@@ -155,7 +155,7 @@ async def test_disabled_registration_stops_output_reader_before_approval_and_dis
         assert (await svc.formal_sources.sources("author"))["items"] == []
         call = await svc.repo.capability_call(OWNER, action["call_id"])
         with pytest.raises(CapabilityError, match="Installed source changed"):
-            await svc.decide(OWNER, call["id"], approval(call))
+            await svc.actions.decide(OWNER, call["id"], approval(call))
         stored = await svc.repo.capability_call(OWNER, call["id"])
         assert stored["status"] == "awaiting_approval"
         assert "result" not in stored["detail"]

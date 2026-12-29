@@ -1077,7 +1077,7 @@ class FormalHostCalls:
                 )
         if approved_dispatch is not None:
             d_call, d_asset, d_intent, d_kb = approved_dispatch
-            return await self.capabilities._dispatch_call(
+            return await self.capabilities.delivery.send(
                 owner, d_call, d_asset, d_intent, d_kb
             )
         return public_call(await self.repo.capability_call(owner, call["id"]))
@@ -1244,7 +1244,7 @@ class FormalHostCalls:
                     payload={"task_id": host["task_id"]},
                 )
         if status == "pending_dispatch":
-            return await self.capabilities.dispatch_approved(owner, call["id"])
+            return await self.capabilities.delivery.dispatch_approved(owner, call["id"])
         return public_call(await self.repo.capability_call(owner, call["id"]))
 
     async def authorize(

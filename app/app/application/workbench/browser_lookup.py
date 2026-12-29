@@ -214,7 +214,7 @@ async def dispatch(
     action = UUID(str(call["id"]))
 
     async def authorize() -> None:
-        await svc._check_before_send(owner, call, intent)
+        await svc.delivery.check_before_send(owner, call, intent)
 
     async def observe(event: str, step: int, proof: str | None) -> None:
         async with svc.repo.transaction(independent=True):

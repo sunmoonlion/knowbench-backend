@@ -46,8 +46,8 @@ async def setup(db, *, kind="chat", selected=True):
             )
         if selected:
             caps = factory(repo)
-            current = await caps.selection(OWNER, sid)
-            await caps.save_selection(
+            current = await caps.choices.selection(OWNER, sid)
+            await caps.choices.save_selection(
                 OWNER,
                 sid,
                 SelectionPut(

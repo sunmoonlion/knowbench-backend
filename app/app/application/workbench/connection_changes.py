@@ -110,7 +110,7 @@ async def change(
         oauth = detail["auth"] == "oauth"
         external = "none"
         if body.action == "resume":
-            spec = await svc.require_service(owner, detail, lock=True)
+            spec = await svc.library.require_service(owner, detail, lock=True)
             attempt = await repo.open_refresh(owner, asset, spec, None)
             if attempt is None:
                 raise StaleStateVersion("Check the current discovery before resuming")

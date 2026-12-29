@@ -87,7 +87,7 @@ async def test_upgrade_invalidates_implicit_authority_preserves_evidence_and_cha
         assert (await repo.get_interaction(expired["interaction_id"]))[
             "status"
         ] == "expired"
-        assert (await svc.decide(OWNER, expired["id"], approval(expired)))[
+        assert (await svc.actions.decide(OWNER, expired["id"], approval(expired)))[
             "status"
         ] == "expired"
         assert not remote.calls
@@ -101,7 +101,7 @@ async def test_upgrade_invalidates_implicit_authority_preserves_evidence_and_cha
         # Once the stopped attempt is settled, an explicit confirmation issues
         # only new exact-call grants. The archived documents are never read.
         await Ledger(repo).attempt_transition(opened["attempt_id"], AttemptState.FAILED)
-        panel = await svc.selection(OWNER, sid)
+        panel = await svc.choices.selection(OWNER, sid)
         await decide_current(svc, OWNER, panel, "grant", tools=[key], skills=[])
         child_id = attempt["refs"]["method_call_id"]
         child = MethodAuthorization.model_validate(

@@ -170,7 +170,7 @@ class FormalExecution:
                 )
             try:
                 async with self.stores() as repo:
-                    call = await self.capabilities(repo).request_host_call(
+                    call = await self.capabilities(repo).host_calls.request(
                         owner, task_id, str(active)
                     )
             except CapabilityError as exc:

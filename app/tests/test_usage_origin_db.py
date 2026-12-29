@@ -114,7 +114,7 @@ async def test_original_program_receipt_cannot_open_private_session(
         async with db() as s:
             svc = service(WorkbenchRepository(s))
             await drive_script(svc, tid)
-            await svc.reconcile_scripts()
+            await svc.delivery.reconcile_scripts()
             await drive_script(svc, tid)
     [ref] = executor.calls
     path = f"/api/workbench/usage/{ref}"

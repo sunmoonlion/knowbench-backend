@@ -85,7 +85,7 @@ async def withdraw_read(svc, owner, approval_id, body: ReadWithdrawal):
     repo = svc.repo
     peek = await _owned(repo, owner, approval_id)
     async with repo.transaction():
-        await svc._locked_call_session(owner, peek)
+        await svc.scope.lock_call(owner, peek)
         grant = await repo.capability_call(owner, approval_id, lock=True)
         if (
             grant["session_id"] != peek["session_id"]

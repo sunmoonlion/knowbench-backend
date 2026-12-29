@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import Literal
@@ -41,7 +41,9 @@ from app.application.workbench.artifact_read_authority import (
 from app.application.workbench.artifact_read_authority import (
     manage as manage_artifact_read,
 )
+from app.application.workbench.capabilities import Capabilities
 from app.application.workbench.external_history import ExternalHistory
+from app.application.workbench.formal_method_calls import FormalMethodCalls
 from app.application.workbench.gateway_helpers import (
     action_result,
     available_helpers,
@@ -194,8 +196,7 @@ router = APIRouter(
 )
 
 
-def formal_service(svc=Depends(service)):
-    from app.application.workbench.formal_method_calls import FormalMethodCalls
+def formal_service(svc: Capabilities = Depends(service)) -> FormalMethodCalls:
 
     return FormalMethodCalls(svc)
 
@@ -211,7 +212,7 @@ async def browse_directory(
     response: Response,
     body: DirectoryBrowse,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     from app.application.workbench.directory_browse import browse
 
@@ -232,7 +233,7 @@ async def list_planning_methods(
     response: Response,
     body: PlanningQuery,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
     limit: int = Query(30, ge=1, le=100),
     offset: int = Query(0, ge=0),
 ):
@@ -250,7 +251,7 @@ async def planning_declaration(
     response: Response,
     body: MethodRef,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     response.headers["Cache-Control"] = "private, no-store"
     try:
@@ -266,7 +267,7 @@ async def locate_resource(
     response: Response,
     body: ResourceTarget,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     """Only a click in an authorized usage or grant record issues a temporary locator."""
     response.headers["Cache-Control"] = "private, no-store"
@@ -286,7 +287,7 @@ async def resolved_resource(
     session_id: UUID,
     commission_id: UUID,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     """The original commission rechecks the selected receipt and its current display rights."""
     response.headers["Cache-Control"] = "private, no-store"
@@ -309,7 +310,7 @@ async def personal_grants(
     response: Response,
     body: GrantFilters,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     """The center and its usage detail look up the original qualification or decision."""
     response.headers["Cache-Control"] = "private, no-store"
@@ -324,7 +325,7 @@ async def usage_history(
     response: Response,
     body: UsageFilters,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     """Both center views page the same authorized calls and skill reads."""
     response.headers["Cache-Control"] = "private, no-store"
@@ -341,7 +342,7 @@ async def usage_receipt(
     response: Response,
     record_id: UUID,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     """Read the allowed part of a selected record, never the raw connector payload."""
     response.headers["Cache-Control"] = "private, no-store"
@@ -362,7 +363,7 @@ async def usage_visibility(
     record_id: UUID,
     body: VisibilityChoice,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     """Hide or restore a single result on the owner's personal list."""
     response.headers["Cache-Control"] = "private, no-store"
@@ -381,7 +382,7 @@ async def personal_resources(
     response: Response,
     body: ResourceSearch,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     """The shared center requests one owner-scoped resource page, never a method catalog."""
     response.headers["Cache-Control"] = "private, no-store"
@@ -399,7 +400,7 @@ async def available_formal_methods(
     session_id: UUID,
     response: Response,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(formal_service),
+    svc: FormalMethodCalls = Depends(formal_service),
 ):
     response.headers["Cache-Control"] = "private, no-store"
     try:
@@ -416,7 +417,7 @@ async def formal_method_call_history(
     session_id: UUID,
     response: Response,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(formal_service),
+    svc: FormalMethodCalls = Depends(formal_service),
 ):
     response.headers["Cache-Control"] = "private, no-store"
     try:
@@ -435,10 +436,12 @@ async def renew_connection(
     body: ConnectionRenew,
     handoff: UUID | None = None,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     try:
-        return await svc.renew(_actor(user), str(asset_id), body, handoff=handoff)
+        return await svc.library.renew(
+            _actor(user), str(asset_id), body, handoff=handoff
+        )
     except WorkbenchError as exc:
         raise _http(exc) from exc
 
@@ -451,7 +454,7 @@ async def wording_review(
     name: str = Query(min_length=1, max_length=128),
     descriptor_digest: str = Query(pattern="^[a-f0-9]{64}$"),
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(method_read_service),
+    svc: Capabilities = Depends(method_read_service),
 ) -> WordingOffer | WordingReceipt:
     """Only the connection owner can preview the exact transfer or inspect the original charge."""
     from app.application.workbench.wording_turns import personal
@@ -476,7 +479,7 @@ async def approve_wording(
     body: WordingApproval,
     response: Response,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(method_read_service),
+    svc: Capabilities = Depends(method_read_service),
 ) -> WordingReceipt:
     """User confirms one private description and the cost ceiling on the center's account page."""
     from app.application.workbench.wording_turns import personal
@@ -495,7 +498,7 @@ async def amend_personal_operation(
     asset_id: UUID,
     body: Correction,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ) -> Label:
     """Only the account owner can edit the wording of one private operation."""
     from app.application.workbench.operation_labels import correct_private
@@ -519,7 +522,7 @@ async def public_operations(
     q: str = Query("", max_length=110),
     offset: int = Query(0, ge=0, le=MAX_LISTING_TOOLS),
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     """The shared center inspects a reviewed service before connecting any account."""
     from app.application.workbench.public_operations import personal_page
@@ -547,12 +550,12 @@ async def installation_view(
     asset_id: UUID | None = None,
     revision: int | None = Query(None, ge=1),
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     """Only the shared center opens one account or Skill, or its matching add form."""
     response.headers["Cache-Control"] = "private, no-store"
     try:
-        return await svc.installation(
+        return await svc.library.installation(
             _actor(user),
             kind,
             asset_id,
@@ -581,7 +584,7 @@ async def external_accounts(
     after: UUID | None = None,
     limit: int = Query(20, ge=1, le=50),
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     """Workbench external agents panel. Only the signed-in person's retained accounts."""
     response.headers["Cache-Control"] = "no-store"
@@ -605,7 +608,7 @@ async def external_submissions(
     after: UUID | None = None,
     limit: int = Query(20, ge=1, le=50),
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     """Show original work and receipt status without exposing submission inputs."""
     response.headers["Cache-Control"] = "no-store"
@@ -628,7 +631,7 @@ async def external_receipt(
     body: ReceiptAction,
     response: Response,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     """Check one existing submission or explicitly request cancellation from its history."""
     response.headers["Cache-Control"] = "no-store"
@@ -649,7 +652,7 @@ async def connection_impact(
     action: Change,
     response: Response,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     """The shared account panel previews affected choices and unresolved calls."""
     response.headers["Cache-Control"] = "private, no-store"
@@ -671,7 +674,7 @@ async def change_connection(
     body: ConnectionChange,
     response: Response,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     """Apply the confirmed preview from the center or a historical account."""
     response.headers["Cache-Control"] = "private, no-store"
@@ -690,7 +693,7 @@ async def read_connection_change(
     operation_id: UUID,
     response: Response,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     """Recover the original acknowledgement without changing state or resending."""
     response.headers["Cache-Control"] = "private, no-store"
@@ -711,7 +714,7 @@ async def refresh_history(
     response: Response,
     before: UUID | None = None,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     """The account panel lists the owner's prior results, including older notices."""
     response.headers["Cache-Control"] = "private, no-store"
@@ -729,7 +732,7 @@ async def receive_refresh_notice(
     asset_id: UUID,
     discovery_id: UUID,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     """Acknowledge this change notice without retrying a listing or unblocking a tool."""
     try:
@@ -749,7 +752,7 @@ async def refresh_connection(
     body: RefreshRequest,
     response: Response,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     """The account panel requests a new listing or recovers the original request."""
     response.headers["Cache-Control"] = "private, no-store"
@@ -768,7 +771,7 @@ async def connection_refresh_receipt(
     operation_id: UUID,
     response: Response,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     """Read the original receipt after an interrupted response without discovery."""
     response.headers["Cache-Control"] = "private, no-store"
@@ -786,7 +789,7 @@ async def view_connection_defaults(
     asset_id: UUID,
     response: Response,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     """The connection panel edits a single account with separate chat and work columns."""
     response.headers["Cache-Control"] = "private, no-store"
@@ -806,7 +809,7 @@ async def save_connection_defaults(
     body: DefaultChange,
     response: Response,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     """Store exactly the reviewed operations. Existing selections are immutable here."""
     response.headers["Cache-Control"] = "private, no-store"
@@ -822,7 +825,7 @@ async def save_connection_defaults(
 async def read_discovery(
     response: Response,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     """The Skill tab shows the defaults for future chat and work sessions."""
     response.headers["Cache-Control"] = "private, no-store"
@@ -836,7 +839,7 @@ async def change_discovery(
     body: DiscoveryUpdate,
     response: Response,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     """Save a reviewed revision from the Skill tab without touching open sessions."""
     response.headers["Cache-Control"] = "private, no-store"
@@ -851,7 +854,7 @@ async def begin_maintenance(
     body: HandoffRequest,
     response: Response,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     """The conversation panel or a specific permission card opens maintenance."""
     response.headers["Cache-Control"] = "private, no-store"
@@ -868,7 +871,7 @@ async def maintenance_progress(
     reference: UUID,
     response: Response,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     """The center and original window check the same receipt on return."""
     response.headers["Cache-Control"] = "private, no-store"
@@ -886,7 +889,7 @@ async def cancel_maintenance(
     reference: UUID,
     response: Response,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     """The center closes an open request without changing the original selection."""
     response.headers["Cache-Control"] = "private, no-store"
@@ -905,7 +908,7 @@ async def record_choice(
     body: HandoffChoice,
     response: Response,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     """The center records an explicitly reviewed version. Does not select it for execution."""
     response.headers["Cache-Control"] = "private, no-store"
@@ -922,7 +925,7 @@ async def record_choice(
 async def cancel_authorization(
     operation_id: UUID,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     try:
         return await svc.oauth.cancel(_actor(user), operation_id)
@@ -934,7 +937,7 @@ async def cancel_authorization(
 async def start_authorization(
     body: OAuthStart,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     try:
         result = await svc.oauth.start(_actor(user), body)
@@ -948,7 +951,7 @@ async def finish_connection_oauth(
     provider_id: str,
     request: Request,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     params = request.query_params
     if (
@@ -985,7 +988,7 @@ async def finish_connection_oauth(
 async def connection_results(
     before: UUID | None = None,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     try:
         return await svc.repo.setup_results(_actor(user), before)
@@ -1000,7 +1003,7 @@ async def connection_results(
 async def connection_result(
     operation_id: UUID,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     try:
         return await svc.repo.setup_result(_actor(user), operation_id)
@@ -1018,10 +1021,10 @@ async def create_connection(
     body: ConnectionCreate,
     handoff: UUID | None = None,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     try:
-        return await svc.create_connection(_actor(user), body, handoff=handoff)
+        return await svc.library.create_connection(_actor(user), body, handoff=handoff)
     except WorkbenchError as exc:
         raise _http(exc) from exc
 
@@ -1033,11 +1036,11 @@ async def installed_instructions(
     asset_id: UUID,
     response: Response,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     response.headers["Cache-Control"] = "private, no-store"
     try:
-        return await svc.installed_instructions(_actor(user), str(asset_id))
+        return await svc.library.installed_instructions(_actor(user), str(asset_id))
     except WorkbenchError as exc:
         raise _http(exc) from exc
 
@@ -1052,7 +1055,7 @@ async def skill_impact(
     response: Response,
     target: UUID | None = None,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     response.headers["Cache-Control"] = "private, no-store"
     try:
@@ -1071,7 +1074,7 @@ async def change_skill(
     asset_id: UUID,
     body: SkillChange,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     try:
         return await skill_changes.change(svc, _actor(user), str(asset_id), body)
@@ -1084,7 +1087,7 @@ async def find_skill_decision(
     operation_id: UUID,
     response: Response,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     response.headers["Cache-Control"] = "private, no-store"
     try:
@@ -1100,7 +1103,7 @@ async def find_skill_decision(
 async def list_operation_needs(
     session_id: UUID,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     try:
         return await operation_needs.list_for_session(
@@ -1119,7 +1122,7 @@ async def decide_operation_need(
     need_id: UUID,
     body: OperationDecision,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     try:
         return await operation_needs.decide(
@@ -1138,7 +1141,7 @@ async def stop_waiting_operation(
     need_id: UUID,
     body: OperationStop,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     try:
         return await operation_needs.stop_waiting(
@@ -1156,10 +1159,10 @@ async def stop_waiting_operation(
 async def get_selection(
     session_id: UUID,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     try:
-        return await svc.selection(_actor(user), str(session_id))
+        return await svc.choices.selection(_actor(user), str(session_id))
     except WorkbenchError as exc:
         raise _http(exc) from exc
 
@@ -1173,10 +1176,10 @@ async def put_selection(
     session_id: UUID,
     body: SelectionPut,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     try:
-        return await svc.save_selection(_actor(user), str(session_id), body)
+        return await svc.choices.save_selection(_actor(user), str(session_id), body)
     except WorkbenchError as exc:
         raise _http(exc) from exc
 
@@ -1190,10 +1193,10 @@ async def list_calls(
     session_id: UUID,
     call_id: UUID | None = None,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     try:
-        calls = await svc.calls(
+        calls = await svc.actions.calls(
             _actor(user), str(session_id), str(call_id) if call_id else None
         )
         return {"calls": calls}
@@ -1206,7 +1209,7 @@ async def preview_artifact_read(
     call_id: UUID,
     response: Response,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(method_read_service),
+    svc: Capabilities = Depends(method_read_service),
 ):
     response.headers["Cache-Control"] = "no-store"
     try:
@@ -1220,7 +1223,7 @@ async def confirm_artifact_read(
     call_id: UUID,
     body: ArtifactConsent,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(method_read_service),
+    svc: Capabilities = Depends(method_read_service),
 ):
     try:
         return await manage_artifact_read(svc, _actor(user), call_id, consent=body)
@@ -1234,7 +1237,7 @@ async def narrow_artifact_read(
     node_id: UUID,
     body: ArtifactRestriction,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(method_read_service),
+    svc: Capabilities = Depends(method_read_service),
 ):
     try:
         return await manage_artifact_read(
@@ -1256,7 +1259,7 @@ async def preview_knowbase_read(
     call_id: UUID,
     user: Principal = Depends(get_web_current_user),
     user_token: Callable[[], Awaitable[str]] = Depends(get_web_knowbase_token_provider),
-    svc=Depends(method_read_service),
+    svc: Capabilities = Depends(method_read_service),
 ):
     from app.application.errors.exceptions import AppException
     from app.application.workbench.knowbase_method_read import (
@@ -1266,6 +1269,8 @@ async def preview_knowbase_read(
     from app.infrastructure.external.knowbase_client import KnowbaseRefused
 
     try:
+        if svc.data_function is None:
+            raise CapabilityError("KnowBase function execution is unavailable")
         pending = await pending_read(svc, _actor(user), call_id)
         leaf = pending["read"]["path"][-1]["call_id"]
         result = await svc.data_function.client.method_receipt(await user_token(), leaf)
@@ -1289,7 +1294,7 @@ async def approve_knowbase_read(
     body: PinnedParentApproval,
     user: Principal = Depends(get_web_current_user),
     user_token: Callable[[], Awaitable[str]] = Depends(get_web_knowbase_token_provider),
-    svc=Depends(method_read_service),
+    svc: Capabilities = Depends(method_read_service),
 ):
     from app.application.workbench.knowbase_method_read import (
         pending_read,
@@ -1298,6 +1303,8 @@ async def approve_knowbase_read(
     from app.infrastructure.external.knowbase_client import KnowbaseRefused
 
     try:
+        if svc.data_function is None:
+            raise CapabilityError("KnowBase function execution is unavailable")
         request = await pending_read(svc, _actor(user), call_id, for_consent=True)
         if request["subject_digest"] != body.subject_digest:
             raise Forbidden("Consent does not match the displayed method read")
@@ -1378,7 +1385,7 @@ async def revoke_knowbase_read(
 async def show_read_approval(
     approval_id: UUID,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     try:
         return await read_approval(svc.repo, _actor(user), str(approval_id))
@@ -1394,7 +1401,7 @@ async def stop_approved_reads(
     approval_id: UUID,
     body: ReadWithdrawal,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     try:
         return await withdraw_read(svc, _actor(user), str(approval_id), body)
@@ -1410,7 +1417,7 @@ async def find_read_withdrawal(
     approval_id: UUID,
     operation_id: UUID,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     try:
         return await read_withdrawal(
@@ -1429,13 +1436,13 @@ async def decide_call(
     call_id: UUID,
     body: ActionDecision,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
-    trial_svc=Depends(method_read_service),
+    svc: Capabilities = Depends(service),
+    trial_svc: Capabilities = Depends(method_read_service),
 ):
     try:
         owner = _actor(user)
         try:
-            return await svc.decide(owner, str(call_id), body)
+            return await svc.actions.decide(owner, str(call_id), body)
         except TestManagedInKnowlab:
             # Keep the existing owner/token-bound decision usable for trial
             # calls without exposing the parent Task through browser listings.
@@ -1449,7 +1456,7 @@ async def decide_call(
                 "formal_instruction",
             ):
                 raise
-            return await trial_svc.decide(owner, str(call_id), body)
+            return await trial_svc.actions.decide(owner, str(call_id), body)
     except WorkbenchError as exc:
         raise _http(exc) from exc
 
@@ -1458,7 +1465,9 @@ async def decide_call(
     "/workbench/tasks/{task_id}/resource-permissions", response_model=ResourcePage
 )
 async def resource_requests(
-    task_id: UUID, user: Principal = Depends(get_web_current_user), svc=Depends(service)
+    task_id: UUID,
+    user: Principal = Depends(get_web_current_user),
+    svc: Capabilities = Depends(service),
 ):
     """工作台原委托、步骤和待办按同一请求号核对实际授权范围。"""
     try:
@@ -1475,7 +1484,7 @@ async def decide_resource_request(
     task_id: UUID,
     body: ResourceDecision,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     """本人在原委托逐路径办理补授权、拒绝、重授或收回。"""
     try:
@@ -1492,7 +1501,7 @@ async def read_resource_decision(
     task_id: UUID,
     operation_id: UUID,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     """断线与重开时按原委托、操作号查回本人决定。"""
     try:
@@ -1508,7 +1517,7 @@ async def script_artifact(
     call_id: UUID,
     index: int,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     try:
         call = await svc.repo.capability_call(_actor(user), str(call_id))
@@ -1546,7 +1555,7 @@ async def control_local_action(
     call_id: UUID,
     body: LinkControl,
     user: Principal = Depends(get_web_current_user),
-    svc=Depends(service),
+    svc: Capabilities = Depends(service),
 ):
     """原问题的本人回执卡请求暂停、恢复、停止或仅查原设备回执。"""
     from app.application.workbench.link_control import control
@@ -1563,10 +1572,12 @@ async def control_local_action(
     response_model_exclude_unset=True,
 )
 async def stop_script(
-    call_id: UUID, user: Principal = Depends(get_web_current_user), svc=Depends(service)
+    call_id: UUID,
+    user: Principal = Depends(get_web_current_user),
+    svc: Capabilities = Depends(service),
 ):
     try:
-        return await svc.cancel_script(_actor(user), str(call_id))
+        return await svc.delivery.cancel_script(_actor(user), str(call_id))
     except WorkbenchError as exc:
         raise _http(exc) from exc
 
@@ -1576,14 +1587,14 @@ async def capability_rpc(
     session_id: UUID,
     request: Request,
     authorization: str | None = Header(default=None),
-    svc=Depends(method_read_service),
+    svc: Capabilities = Depends(method_read_service),
 ):
     """Authenticate the session token before resolving its tools, including author trials."""
     scheme, _, token = (authorization or "").partition(" ")
     if scheme.lower() != "bearer":
         return Response(status_code=401)
     try:
-        selected = await svc.runtime(str(session_id), token)
+        selected = await svc.gateway.runtime(str(session_id), token)
         raw = bytearray()
         async for chunk in request.stream():
             raw.extend(chunk)
@@ -1615,27 +1626,30 @@ async def capability_rpc(
             params = msg.get("params") or {}
             if not isinstance(params, dict):
                 return Response(status_code=400)
-            args = params.get("arguments") or {}
+            name = params.get("name")
+            if not isinstance(name, str) or not name:
+                return Response(status_code=400)
+            args = params.get("arguments", {})
             if not isinstance(args, dict):
                 raise Forbidden("Invalid tool arguments")
-            if params.get("name") == SEARCH:
+            if name == SEARCH:
                 value = await search(
                     svc, str(session_id), token, args, params.get("_meta")
                 )
-            elif params.get("name") == HELPER:
+            elif name == HELPER:
                 value = await operation_needs.propose(
                     svc, str(session_id), token, args, params.get("_meta")
                 )
-            elif params.get("name") in ("skill_files", "skill_read"):
-                value = await svc.skill_resource(
+            elif name in ("skill_files", "skill_read"):
+                value = await svc.gateway.skill_resource(
                     str(session_id),
                     token,
                     args,
                     meta=params.get("_meta"),
                     listing=params["name"] == "skill_files",
                 )
-            elif params.get("name") == "action_result":
-                async with svc.verified_helper(
+            elif name == "action_result":
+                async with svc.gateway.verified_helper(
                     str(session_id), token, "action_result", args, params.get("_meta")
                 ) as (selected, revision, invocation):
                     value = await action_result(
@@ -1643,14 +1657,14 @@ async def capability_rpc(
                     )
                     check_output(revision, value)
             else:
-                value = await svc.request_call(
+                value = await svc.actions.request_call(
                     str(session_id),
                     token,
-                    params.get("name"),
+                    name,
                     args,
                     meta=params.get("_meta"),
                 )
-                spec = selected["runtime"].get("tools", {}).get(params.get("name"), {})
+                spec = selected["runtime"].get("tools", {}).get(name, {})
                 if selected["runtime"].get("method") or spec.get("execution_kind") in {
                     "skill_script",
                     "formal_probe",
@@ -1711,11 +1725,13 @@ async def capability_rpc(
         return Response(status_code=400)
 
 
-async def method_call_stream(svc, session_id, token, call_id, mid):
+async def method_call_stream(
+    svc: Capabilities, session_id: str, token: str, call_id: str, mid: str | int | None
+) -> AsyncIterator[str]:
     deadline = asyncio.get_running_loop().time() + 950
     while True:
         try:
-            value = await svc.method_call_result(session_id, token, call_id)
+            value = await svc.actions.method_call_result(session_id, token, call_id)
         except WorkbenchError as exc:
             value = {
                 "call_id": call_id,

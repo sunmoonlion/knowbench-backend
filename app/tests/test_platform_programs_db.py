@@ -295,7 +295,7 @@ async def test_platform_program_actions_are_independent(db, case):
             )
             return
         await drive_script(svc, task)
-        await svc.reconcile_scripts()
+        await svc.delivery.reconcile_scripts()
         await drive_script(svc, task)
         assert (await svc.repo.get_task(task))["state"] == "SUCCEEDED"
         [cid] = executor.calls

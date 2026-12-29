@@ -43,7 +43,7 @@ async def refresh(
             raise CapabilityError("Only available connections can be checked")
         if asset["revision"] != body.revision:
             raise StaleStateVersion("Read the current connection before checking")
-        spec = await svc.require_service(owner, asset["detail"], lock=True)
+        spec = await svc.library.require_service(owner, asset["detail"], lock=True)
         attempt = await repo.open_refresh(owner, asset, spec, body.operation_id)
 
     if attempt:
@@ -106,14 +106,14 @@ async def discover_account(
                 provider, token, asset["detail"]["oauth"]["scopes"], record_page=stage
             )
         else:
-            token = await svc.bearer(owner, asset, resume=resume)
+            token = await svc.library.bearer(owner, asset, resume=resume)
             if asset["detail"]["auth"] == "bearer" and not token:
                 raise CapabilityReauthRequired("Use a valid credential")
             if not setup and asset["detail"].get("bearer_subject"):
-                await svc.bearer_identity(
+                await svc.library.bearer_identity(
                     spec, token, expected=asset["detail"]["bearer_subject"]
                 )
-            listing = await svc._discover(
+            listing = await svc.library.discover(
                 owner,
                 spec.url,
                 token,

@@ -153,9 +153,9 @@ async def test_committed_artifact_action_is_never_repeated_after_worker_loss(
             )
             raise RuntimeError("lost after dispatch commit")
 
-        monkeypatch.setattr(svc, "_dispatch_call", lost)
+        monkeypatch.setattr(svc.delivery, "send", lost)
         with pytest.raises(RuntimeError, match="lost after dispatch"):
-            await svc.decide(ctx.owner, call_id, approval(call))
+            await svc.actions.decide(ctx.owner, call_id, approval(call))
     async with db() as session:
         repo = WorkbenchRepository(session)
         async with repo.transaction():
@@ -171,13 +171,13 @@ async def test_committed_artifact_action_is_never_repeated_after_worker_loss(
     async def recover():
         async with db() as session:
             svc = ctx.factory(WorkbenchRepository(session))
-            return await svc.request_host_call(ctx.owner, tid, aid)
+            return await svc.host_calls.request(ctx.owner, tid, aid)
 
     results = await asyncio.gather(recover(), recover())
     assert [(r["id"], r["status"]) for r in results] == [(call_id, "unknown")] * 2
     async with db() as session:
         svc = ctx.factory(WorkbenchRepository(session))
-        assert (await svc.decide(ctx.owner, call_id, approval(call)))[
+        assert (await svc.actions.decide(ctx.owner, call_id, approval(call)))[
             "status"
         ] == "unknown"
     assert len(ctx.remote.calls) == 2

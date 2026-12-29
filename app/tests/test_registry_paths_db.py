@@ -82,8 +82,8 @@ async def test_installed_send_and_expert_leaf_share_source_and_require_separate_
             )
             await repo.set_session_thread(sid, "native-thread")
         svc = service(repo, ctx.remote)
-        current = await svc.selection(OWNER, sid)
-        await svc.save_selection(
+        current = await svc.choices.selection(OWNER, sid)
+        await svc.choices.save_selection(
             OWNER,
             sid,
             SelectionPut(
@@ -92,7 +92,7 @@ async def test_installed_send_and_expert_leaf_share_source_and_require_separate_
                 purpose="Notify the report recipient",
             ),
         )
-        prepared = await svc.prepare(OWNER, sid)
+        prepared = await svc.turns.prepare(OWNER, sid)
         config = prepared["config"]["mcp_servers.sunmoon_capabilities"]
         token = config["http_headers"]["Authorization"].split()[1]
         if scene == "work":
@@ -134,8 +134,8 @@ async def test_installed_send_and_expert_leaf_share_source_and_require_separate_
         )
         assert not ctx.remote.calls
         with pytest.raises(Forbidden):
-            await svc.decide(OWNER, native["id"], approval(expert))
-        assert (await svc.decide(OWNER, native["id"], approval(native)))[
+            await svc.actions.decide(OWNER, native["id"], approval(expert))
+        assert (await svc.actions.decide(OWNER, native["id"], approval(native)))[
             "status"
         ] == "succeeded"
         assert (await repo.capability_call(OWNER, expert["id"]))[
@@ -216,8 +216,8 @@ async def test_installation_and_two_derived_methods_in_one_turn(db):
             raw = tool_key(str(source.asset_id), source.entry)
             refs = [v.reference for v in versions]
             keys = [raw, *(formal_tool_key(r) for r in refs)]
-            current = await svc.selection(OWNER, sid)
-            await svc.save_selection(
+            current = await svc.choices.selection(OWNER, sid)
+            await svc.choices.save_selection(
                 OWNER,
                 sid,
                 SelectionPut(
@@ -227,7 +227,7 @@ async def test_installation_and_two_derived_methods_in_one_turn(db):
                     purpose="Two registered notices",
                 ),
             )
-            prepared = await svc.prepare(OWNER, sid)
+            prepared = await svc.turns.prepare(OWNER, sid)
             token = prepared["config"]["mcp_servers.sunmoon_capabilities"][
                 "http_headers"
             ]["Authorization"].split()[1]
@@ -242,7 +242,7 @@ async def test_installation_and_two_derived_methods_in_one_turn(db):
             assert len({str(c["source_asset_id"]) for c in calls}) == 1
             assert not remote.calls
             for call in calls:
-                assert (await svc.decide(OWNER, call["id"], approval(call)))[
+                assert (await svc.actions.decide(OWNER, call["id"], approval(call)))[
                     "status"
                 ] == "succeeded"
             assert len(remote.calls) == 3
@@ -321,10 +321,10 @@ async def test_link_writes_report_and_work_session_delivers_approved_content(
                 {"sid": sid},
             )
         svc = service(repo, remote, operations=(policy,))
-        asset = await svc.create_connection(OWNER, body())
+        asset = await svc.library.create_connection(OWNER, body())
         key = tool_key(asset["id"], tool["name"])
-        selection = await svc.selection(OWNER, sid)
-        await svc.save_selection(
+        selection = await svc.choices.selection(OWNER, sid)
+        await svc.choices.save_selection(
             OWNER,
             sid,
             SelectionPut(
@@ -333,7 +333,7 @@ async def test_link_writes_report_and_work_session_delivers_approved_content(
                 purpose="Send the approved report",
             ),
         )
-        turn = await svc.prepare(OWNER, sid)
+        turn = await svc.turns.prepare(OWNER, sid)
         token = turn["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
             "Authorization"
         ].split()[1]
@@ -341,7 +341,7 @@ async def test_link_writes_report_and_work_session_delivers_approved_content(
         requested = await request_call(svc, sid, token, key, args)
         call = await repo.capability_call(OWNER, requested["call_id"])
         assert call["detail"]["arguments"] == args and not remote.calls
-        assert (await svc.decide(OWNER, call["id"], approval(call)))[
+        assert (await svc.actions.decide(OWNER, call["id"], approval(call)))[
             "status"
         ] == "succeeded"
         assert len(remote.calls) == 1 and remote.calls[0][-1] == args

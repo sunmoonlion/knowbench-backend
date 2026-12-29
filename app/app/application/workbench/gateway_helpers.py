@@ -243,7 +243,9 @@ async def action_result(
         or detail.get("program_turn")
         or detail.get("execution_kind") in ("formal_method_model", "skill_script")
     ):
-        return await svc.method_call_result(invocation.session_id, token, call_id)
+        return await svc.actions.method_call_result(
+            invocation.session_id, token, call_id
+        )
     # A chat can finish its original turn before approval. The gateway can be
     # renewed, but the thread, selection, purpose and live registration must match.
     if (
@@ -304,7 +306,7 @@ async def _check_result_scope(
     if asset["status"] != "active" or asset["revision"] != detail["revision"]:
         raise Forbidden("The original account is unavailable")
     if asset["kind"] == "connection":
-        await svc.require_service(owner, asset["detail"])
+        await svc.library.require_service(owner, asset["detail"])
     origin = detail.get("read_approval_id") or (
         call["id"]
         if call.get("read_scope_key") and call["status"] == "succeeded"

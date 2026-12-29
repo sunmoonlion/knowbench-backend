@@ -33,7 +33,7 @@ async def defer_unsent(
 ) -> dict[str, Any]:
     repo = svc.repo
     async with repo.transaction(independent=True):
-        await svc._locked_call_session(owner, call)
+        await svc.scope.lock_call(owner, call)
         current = await repo.capability_call(owner, call["id"], lock=True)
         if (
             current["status"] == "dispatching"
@@ -123,7 +123,7 @@ async def _verify(
     if asset["detail"].get("auth") == "bearer":
         # Verify local credential availability before committing the send claim.
         # Do not keep a decrypted credential in the queue or projection.
-        await svc.bearer(owner, asset)
+        await svc.library.bearer(owner, asset)
     script_input = None
     if kind == "skill_script":
         resources = await svc.repo.skill_package_files(owner, asset["id"])
@@ -155,7 +155,8 @@ async def record_dispatch(
 
 async def dispatch(svc: Capabilities, owner: str, call_id: str) -> dict[str, Any]:
     repo = svc.repo
-    peek = await repo.capability_call(owner, call_id)
+    async with repo.transaction(independent=True):
+        peek = await repo.capability_call(owner, call_id)
     if peek["status"] != "pending_dispatch" or script_preparation.deferred(peek):
         return public_call(peek)
     if peek["detail"].get("execution_kind") == "registry_script":
@@ -168,7 +169,7 @@ async def dispatch(svc: Capabilities, owner: str, call_id: str) -> dict[str, Any
     except WorkbenchError:
         grants = None
     async with repo.transaction(independent=True):
-        await svc._locked_call_session(owner, peek)
+        await svc.scope.lock_call(owner, peek)
         call = await repo.capability_call(owner, call_id, lock=True)
         if call.get("task_id"):
             from app.application.workbench.commission_control import held
@@ -213,7 +214,7 @@ async def dispatch(svc: Capabilities, owner: str, call_id: str) -> dict[str, Any
             )
         call = await record_dispatch(repo, owner, call, "dispatching")
     if script_input is not None:
-        return await svc._dispatch_call(
+        return await svc.delivery.send(
             owner, call, asset, call["detail"], script_input=script_input
         )
-    return await svc._dispatch_call(owner, call, asset, call["detail"], read)
+    return await svc.delivery.send(owner, call, asset, call["detail"], read)

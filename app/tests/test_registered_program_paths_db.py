@@ -279,8 +279,8 @@ async def late_receipt(db, req, conductor, factory, executor, cid, failure):
     async with db() as s:
         repo = WorkbenchRepository(s)
         svc = factory(repo)
-        await svc.cancel_script(OWNER, cid)
-        await svc.reconcile_scripts()
+        await svc.delivery.cancel_script(OWNER, cid)
+        await svc.delivery.reconcile_scripts()
         assert (await repo.capability_call(OWNER, cid))["status"] == "unknown"
         assert set(await repo.script_budget_entries(cid)) == {"reserve"}
     await settle(conductor, req)
@@ -299,7 +299,7 @@ async def late_receipt(db, req, conductor, factory, executor, cid, failure):
     await collect_script(db, factory)
     async with db() as s:
         repo = WorkbenchRepository(s)
-        await factory(repo).reconcile_scripts()
+        await factory(repo).delivery.reconcile_scripts()
         call = await repo.capability_call(OWNER, cid)
         assert (
             call["status"] == "unknown" and call["detail"]["result"]["stop_requested"]

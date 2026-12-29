@@ -91,7 +91,6 @@ def verify_material(content, binding):
 
 
 async def pending_read(svc, owner, call_id, *, for_consent=False):
-    from app.application.workbench.formal_host_calls import FormalHostCalls
 
     async with svc.repo.transaction(independent=True):
         call = await svc.repo.capability_call(owner, str(call_id))
@@ -113,7 +112,7 @@ async def pending_read(svc, owner, call_id, *, for_consent=False):
         call = await svc.repo.capability_call(owner, str(call_id), lock=True)
         if call["status"] != "awaiting_approval" or not svc.data_function:
             raise CapabilityError("This call has no pending KnowBase material read")
-        formal = FormalHostCalls(svc)
+        formal = svc.host_calls
         host = formal.pending_invocation(task, call)
         context = await formal.approval_context(owner, call, host, grants=grants)
         if not context.knowbase_read:

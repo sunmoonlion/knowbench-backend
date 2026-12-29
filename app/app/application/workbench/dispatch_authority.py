@@ -102,7 +102,7 @@ async def grants(
     # Remote eligibility probes never run while holding a session lock.
     if intent.get("execution_kind") == "formal_method_model":
         reference = intent["formal_method"]["reference"]
-        await svc.require_formal_use(owner, reference)
+        await svc.choices.require_formal_use(owner, reference)
         return {"qualified_reference": reference}
     host = intent.get("formal_host")
     if not host:

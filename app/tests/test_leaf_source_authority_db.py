@@ -27,7 +27,9 @@ async def test_public_connector_uses_customer_account_but_requires_current_deliv
         await methods.register(root, caller="knowlab")
         reg = methods.registry
         original = ctx.leaf.draft.source
-        asset = await service(repo).create_connection(OTHER, body("buyer-account"))
+        asset = await service(repo).library.create_connection(
+            OTHER, body("buyer-account")
+        )
         assert str(original.asset_id) != asset["id"]
         author = license_record(
             original.model_dump(), rights={"execute": True, "deliver": True}

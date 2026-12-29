@@ -244,10 +244,10 @@ async def test_revocation_between_request_and_dispatch_keeps_original_receipt(
     async with db() as s:
         repo = WorkbenchRepository(s)
         svc = service(repo, remote, operations=repo.default_catalog)
-        account = await svc.create_connection(OWNER, body())
+        account = await svc.library.create_connection(OWNER, body())
         key = tool_key(account["id"], "send")
-        selection = await svc.selection(OWNER, sid)
-        await svc.save_selection(
+        selection = await svc.choices.selection(OWNER, sid)
+        await svc.choices.save_selection(
             OWNER,
             sid,
             SelectionPut(
@@ -256,7 +256,7 @@ async def test_revocation_between_request_and_dispatch_keeps_original_receipt(
                 purpose="Send once",
             ),
         )
-        runtime = await svc.prepare(OWNER, sid)
+        runtime = await svc.turns.prepare(OWNER, sid)
         token = runtime["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
             "Authorization"
         ].split()[1]
@@ -270,7 +270,7 @@ async def test_revocation_between_request_and_dispatch_keeps_original_receipt(
         repo = WorkbenchRepository(s)
         svc = service(repo, remote, operations=repo.default_catalog)
         try:
-            result = await svc.decide(OWNER, call["id"], approval(call))
+            result = await svc.actions.decide(OWNER, call["id"], approval(call))
         except CapabilityError:
             pass
         else:

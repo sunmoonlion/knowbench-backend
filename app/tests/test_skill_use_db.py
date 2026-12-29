@@ -40,8 +40,8 @@ async def test_adoption_requires_the_same_version_full_read_intent_and_receipt(
             for slug in ("web-interaction", "desktop-interaction")
         ]
         key = tool_key(installed["id"], "lookup")
-        selected = await svc.selection(OWNER, sid)
-        await svc.save_selection(
+        selected = await svc.choices.selection(OWNER, sid)
+        await svc.choices.save_selection(
             OWNER,
             sid,
             SelectionPut(
@@ -51,7 +51,7 @@ async def test_adoption_requires_the_same_version_full_read_intent_and_receipt(
                 skill_revisions={UUID(a["id"]): a["revision"] for a in [web, desk]},
             ),
         )
-        prepared = await svc.prepare(OWNER, sid)
+        prepared = await svc.turns.prepare(OWNER, sid)
         token = prepared["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
             "Authorization"
         ].split()[1]
@@ -97,16 +97,16 @@ async def test_adoption_requires_the_same_version_full_read_intent_and_receipt(
             await decide_example(svc, OWNER, web["id"], "disable")
             if mode == "reenabled":
                 await decide_example(svc, OWNER, web["id"], "enable")
-                view = await svc.selection(OWNER, sid)
+                view = await svc.choices.selection(OWNER, sid)
                 assert {"ref": web["id"], "code": "revision_changed"} in view["issues"]
                 assert view["tools"] == [key]
                 assert all(issue["ref"] == web["id"] for issue in view["issues"])
             with pytest.raises(CapabilityError):
-                await svc.decide(OWNER, call["id"], approval(call))
+                await svc.actions.decide(OWNER, call["id"], approval(call))
             assert not worker.docs and not await records(status="used")
             return
         worker.loss = mode == "lost"
-        result = await svc.decide(OWNER, call["id"], approval(call))
+        result = await svc.actions.decide(OWNER, call["id"], approval(call))
         assert result["status"] == ("unknown" if worker.loss else "succeeded")
         observed = await detail(repo, OWNER, UUID(call["id"]))
         if mode == "unrelated":
@@ -143,7 +143,7 @@ async def test_dependency_contract_is_checked_before_approval_and_dispatch(db, c
         remote = Remote()
         repo = WorkbenchRepository(session)
         svc = service(repo, remote)
-        conn = await svc.create_connection(OWNER, body())
+        conn = await svc.library.create_connection(OWNER, body())
         key = tool_key(conn["id"], "send")
         skill = await install_example(
             svc,
@@ -169,8 +169,8 @@ async def test_dependency_contract_is_checked_before_approval_and_dispatch(db, c
                 ],
             ),
         )
-        selected = await svc.selection(OWNER, sid)
-        await svc.save_selection(
+        selected = await svc.choices.selection(OWNER, sid)
+        await svc.choices.save_selection(
             OWNER,
             sid,
             SelectionPut(
@@ -180,7 +180,7 @@ async def test_dependency_contract_is_checked_before_approval_and_dispatch(db, c
                 skill_revisions={UUID(skill["id"]): skill["revision"]},
             ),
         )
-        prepared = await svc.prepare(OWNER, sid)
+        prepared = await svc.turns.prepare(OWNER, sid)
         token = prepared["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
             "Authorization"
         ].split()[1]
@@ -207,7 +207,7 @@ async def test_dependency_contract_is_checked_before_approval_and_dispatch(db, c
         call = await repo.capability_call(OWNER, result["call_id"])
         assert not remote.calls and FIELD not in call["detail"]["arguments"]
         if change == "valid":
-            saved = await svc.decide(OWNER, call["id"], approval(call))
+            saved = await svc.actions.decide(OWNER, call["id"], approval(call))
             assert saved["status"] == "succeeded"
             [(_, _, operation, native)] = remote.calls
             assert operation == "send" and native == {"to": args["to"]}
@@ -221,7 +221,7 @@ async def test_dependency_contract_is_checked_before_approval_and_dispatch(db, c
                 {"id": skill["id"]},
             )
         with pytest.raises(Forbidden, match="differs"):
-            await svc.decide(OWNER, call["id"], approval(call))
+            await svc.actions.decide(OWNER, call["id"], approval(call))
         assert not remote.calls
 
 

@@ -6,7 +6,6 @@ import secrets
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from app.application.workbench.formal_host_calls import FormalHostCalls
 from app.application.workbench.gateway_helpers import gateway_scope
 from app.application.workbench.tool_invocation import verify_tool_invocation
 from app.domain.workbench.capabilities import CapabilityError, digest
@@ -115,7 +114,7 @@ class FormalModelCalls:
             )
             if (attempt.get("refs") or {}).get("runtime_turn_id"):
                 raise CapabilityError("This model probe already started its only turn")
-            target = await FormalHostCalls(self.capabilities).probe_target(
+            target = await self.capabilities.host_calls.probe_target(
                 owner, str(task["id"]), attempt_id
             )
             procedure = probe_procedure(snapshot)
@@ -192,17 +191,17 @@ class FormalModelCalls:
             raise Forbidden(
                 "Only the pinned candidate is available to this model probe"
             )
-        invocation = await self.capabilities.verify_invocation(
+        invocation = await self.capabilities.gateway.verify_invocation(
             session_id, token, key, arguments, meta
         )
-        selected = await self.capabilities.runtime(session_id, token)
+        selected = await self.capabilities.gateway.runtime(session_id, token)
         owner = selected["owner_actor_id"]
         async with self.repo.transaction():
             session = await self.repo.get_session(session_id, owner_actor_id=owner)
             task, attempt, snapshot = await self.scope(
                 owner, session, selected["runtime"], lock=True
             )
-            await self.capabilities.verify_invocation(
+            await self.capabilities.gateway.verify_invocation(
                 session_id, token, key, arguments, meta, observe_seconds=0
             )
             if not snapshot.program_excerpt and digest(arguments) != digest(
@@ -212,7 +211,7 @@ class FormalModelCalls:
             probe = (attempt.get("refs") or {}).get("formal_model_probe") or {}
             if probe.get("invocation_key") not in (None, invocation.key):
                 raise Forbidden("This model probe permits only one method invocation")
-            call = await FormalHostCalls(self.capabilities).request(
+            call = await self.capabilities.host_calls.request(
                 owner,
                 str(task["id"]),
                 str(attempt["id"]),

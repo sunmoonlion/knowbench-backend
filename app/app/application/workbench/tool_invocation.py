@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass
 from typing import Any
 
@@ -36,6 +37,13 @@ class ToolInvocation:
             "call_id": self.call_id,
             "server": self.server,
         }
+
+
+def observation(
+    repo: WorkbenchStore, seconds: float
+) -> AbstractAsyncContextManager[None]:
+    """Release the read connection before sleeping. A locked recheck never waits."""
+    return repo.transaction(independent=True) if seconds > 0 else nullcontext()
 
 
 async def verify_tool_invocation(
@@ -89,12 +97,13 @@ async def verify_tool_invocation(
     invocation = ToolInvocation(str(session["id"]), thread, turn_id, call_id, server)
     deadline = asyncio.get_running_loop().time() + observe_seconds
     while True:
-        observed = await repo.observed_mcp_call(
-            session_id=invocation.session_id,
-            thread_id=invocation.thread_id,
-            turn_id=turn_id,
-            call_id=call_id,
-        )
+        async with observation(repo, observe_seconds):
+            observed = await repo.observed_mcp_call(
+                session_id=invocation.session_id,
+                thread_id=invocation.thread_id,
+                turn_id=turn_id,
+                call_id=call_id,
+            )
         if observed:
             break
         if asyncio.get_running_loop().time() >= deadline:

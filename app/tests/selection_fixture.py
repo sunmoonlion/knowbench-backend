@@ -22,7 +22,7 @@ async def prepare_package_script(svc, owner, sid, asset):
     )
     from tool_invocation_support import read_skill
 
-    prepared = await svc.prepare(owner, sid, binding=resources.bind(selected))
+    prepared = await svc.turns.prepare(owner, sid, binding=resources.bind(selected))
     token = prepared["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
         "Authorization"
     ].removeprefix("Bearer ")

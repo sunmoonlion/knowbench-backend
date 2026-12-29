@@ -135,13 +135,15 @@ async def test_exact_matches_stale_manual_choices_and_identity_isolation(db):
         assert (await client.post(path + "/confirm", json=body)).json() == asset
     async with db() as s:
         svc = service(WorkbenchRepository(s))
-        view = await svc.installation(OWNER, "skill", asset["id"], asset["revision"])
+        view = await svc.library.installation(
+            OWNER, "skill", asset["id"], asset["revision"]
+        )
         assert view["asset"]["detail"]["program_status"][0]["status"] == "unavailable"
         assert (
             view["history"]["editions"][0]["program_requirements"]
             == asset["detail"]["program_requirements"]
         )
-        assert not (await svc.selection(OWNER, sid))["skills"]
+        assert not (await svc.choices.selection(OWNER, sid))["skills"]
 
 
 async def test_live_read_rechecks_disable_without_regrant_or_code(db):
@@ -187,7 +189,7 @@ async def test_live_read_rechecks_disable_without_regrant_or_code(db):
     _, _, sid = await seed(db, root="/home/u/research/fulfillment")
     async with db() as s:
         svc = service(WorkbenchRepository(s))
-        status = await svc.selection(OWNER, sid)
+        status = await svc.choices.selection(OWNER, sid)
         assert (
             status["available_skills"][0]["detail"]["program_status"][0]["status"]
             == "matched"
@@ -222,7 +224,7 @@ async def test_live_read_rechecks_disable_without_regrant_or_code(db):
             ).status_code == 404
         async with browser(db, OTHER) as client:
             assert (await client.get(route, params=params)).status_code == 404
-        prepared = await svc.prepare(OWNER, sid)
+        prepared = await svc.turns.prepare(OWNER, sid)
         assert '"unmatched_program_dependencies": 0' in prepared["inputs"][0]["text"]
         token = prepared["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
             "Authorization"

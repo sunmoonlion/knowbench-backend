@@ -163,7 +163,7 @@ async def test_record_withdrawal_interrupts_real_turn_and_preserves_pending_fees
             assert "费用待核对" in wait["prompt"]["question"]
         ctx.records.append(ctx.record)
         async with db() as session:
-            view = await ctx.service(WorkbenchRepository(session)).selection(
+            view = await ctx.service(WorkbenchRepository(session)).choices.selection(
                 str(ctx.record.owner_actor_id), ctx.sid
             )
             assert view["method"]["permission_status"] == "revoked"

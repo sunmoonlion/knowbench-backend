@@ -150,7 +150,9 @@ def asset_tools(
                         "revision": asset["revision"],
                         "tool": tool,
                         "service_url": asset["detail"]["url"],
-                        "operation_digest": svc.operation(asset, tool).policy_digest,
+                        "operation_digest": svc.library.operation(
+                            asset, tool
+                        ).policy_digest,
                         **(
                             {"access": authorized.get("access", {}).get(key)}
                             if method_binding

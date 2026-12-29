@@ -45,8 +45,8 @@ runpy.run_path("fulfillment.py", run_name="__main__")
 
 async def stage(svc, owner, sid, *, wait=False):
     asset = await install_example(svc, owner, shipment_package(wait=wait))
-    view = await svc.selection(owner, sid)
-    await svc.save_selection(
+    view = await svc.choices.selection(owner, sid)
+    await svc.choices.save_selection(
         owner,
         sid,
         SelectionPut(
@@ -76,7 +76,9 @@ async def test_worker_receipt_survives_stop_until_recorded(db, action):
         svc.script_executor = executor
         asset, call = await stage(svc, OWNER, sid, wait=action == "running")
         cid = call["id"]
-        assert (await svc.decide(OWNER, cid, approval(call)))["status"] == "dispatching"
+        assert (await svc.actions.decide(OWNER, cid, approval(call)))[
+            "status"
+        ] == "dispatching"
         if action != "running":
             async with asyncio.timeout(25):
                 while True:
@@ -86,7 +88,7 @@ async def test_worker_receipt_survives_stop_until_recorded(db, action):
                     await asyncio.sleep(0.15)
             assert receipt.state == "finished"
         if action in ("stop", "running"):
-            pending = await svc.cancel_script(OWNER, cid)
+            pending = await svc.delivery.cancel_script(OWNER, cid)
             assert (
                 pending["status"] == "dispatching"
                 and pending["detail"]["result"]["stop_requested"]
@@ -96,7 +98,7 @@ async def test_worker_receipt_survives_stop_until_recorded(db, action):
         assert (await executor.status(OWNER, cid)).state != "absent"
         async with asyncio.timeout(50):
             while True:
-                await svc.reconcile_scripts()
+                await svc.delivery.reconcile_scripts()
                 saved = await svc.repo.capability_call(OWNER, cid)
                 if saved["status"] != "dispatching":
                     break

@@ -103,7 +103,7 @@ async def test_refusal_closes_only_original_wait_and_reconsider_requires_origina
     async with db() as s:
         repo = WorkbenchRepository(s)
         svc = ctx.service(repo)
-        assert await svc.hold_method(OWNER, ctx.sid)
+        assert await svc.turns.hold_method(OWNER, ctx.sid)
         task = await repo.get_task(ctx.tid)
         iid = str(task["active_interaction_id"])
         [opened] = await repo.list_task_events(ctx.tid, types=("interaction/opened",))
@@ -269,7 +269,7 @@ async def test_partial_decision_keeps_one_request_without_blocking_other_steps(
     async with db() as s:
         repo = WorkbenchRepository(s, browser_view=True)
         svc = ctx.service(repo)
-        assert await svc.hold_method(OWNER, ctx.sid)
+        assert await svc.turns.hold_method(OWNER, ctx.sid)
         desk = ExpertDesk(repo)
 
         async def one():
@@ -329,7 +329,7 @@ async def test_partial_decision_keeps_one_request_without_blocking_other_steps(
                     expected_version=latest["state_version"],
                     current_step=second.index,
                 )
-            assert await svc.hold_method(OWNER, ctx.sid)
+            assert await svc.turns.hold_method(OWNER, ctx.sid)
             assert (await one())["interaction_id"] == iid
             task = await repo.get_task(ctx.tid)
             assert (

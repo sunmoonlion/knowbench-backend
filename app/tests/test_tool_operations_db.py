@@ -44,19 +44,19 @@ async def test_same_operation_name_and_account_label_do_not_transfer_between_pro
     async with db() as session:
         repo = WorkbenchRepository(session)
         svc = service(repo, remote, operations=(OPERATION, policy))
-        second = await svc.create_connection(
+        second = await svc.library.create_connection(
             OWNER,
             body("other-provider").model_copy(update={"service_id": other.service_id}),
         )
         assert original["detail"]["account_label"] == second["detail"]["account_label"]
         other_key = tool_key(second["id"], policy.tool_name)
-        view = await svc.selection(OWNER, sid)
+        view = await svc.choices.selection(OWNER, sid)
         assert view["tools"] == [key] and not view["issues"]
         args = {"to": "approved@example.test"}
         request = await request_call(svc, sid, token, key, args)
         call = await repo.capability_call(OWNER, request["call_id"])
         with pytest.raises(StaleStateVersion):
-            await svc.save_selection(
+            await svc.choices.save_selection(
                 OWNER,
                 sid,
                 SelectionPut(
@@ -64,9 +64,9 @@ async def test_same_operation_name_and_account_label_do_not_transfer_between_pro
                     tool_proofs={other_key: selected_proofs(view, key)[key]},
                 ),
             )
-        [active] = await svc.calls(OWNER, sid)
+        [active] = await svc.actions.calls(OWNER, sid)
         assert "accept" in active["business_decision"]["options"]
-        chosen = await svc.save_selection(
+        chosen = await svc.choices.save_selection(
             OWNER,
             sid,
             SelectionPut(
@@ -76,13 +76,13 @@ async def test_same_operation_name_and_account_label_do_not_transfer_between_pro
             ),
         )
         assert chosen["tools"] == [other_key] and not chosen["issues"]
-        [prior] = await svc.calls(OWNER, sid)
+        [prior] = await svc.actions.calls(OWNER, sid)
         assert prior["connection_id"] == original["id"]
         assert prior["business_decision"]["options"] == ["decline"]
         with pytest.raises(CapabilityError):
-            await svc.decide(OWNER, call["id"], approval(call))
-        await svc.decide(OWNER, call["id"], approval(call, "decline"))
-        runtime = await svc.prepare(OWNER, sid)
+            await svc.actions.decide(OWNER, call["id"], approval(call))
+        await svc.actions.decide(OWNER, call["id"], approval(call, "decline"))
+        runtime = await svc.turns.prepare(OWNER, sid)
         config = runtime["config"]["mcp_servers.sunmoon_capabilities"]
         assert (
             key not in config["enabled_tools"] and other_key in config["enabled_tools"]
@@ -93,7 +93,7 @@ async def test_same_operation_name_and_account_label_do_not_transfer_between_pro
         assert next_call["status"] == "awaiting_approval" and not remote.calls
         assert next_call["connection_id"] == second["id"]
         assert next_call["digest"] != call["digest"]
-        result = await svc.decide(OWNER, next_call["id"], approval(next_call))
+        result = await svc.actions.decide(OWNER, next_call["id"], approval(next_call))
         assert result["status"] == "succeeded"
         assert [item[0] for item in remote.calls] == [other.url]
 
@@ -101,10 +101,10 @@ async def test_same_operation_name_and_account_label_do_not_transfer_between_pro
 async def use_policy(db, sid, remote, policy):
     async with db() as session:
         svc = service(WorkbenchRepository(session), remote, operations=(policy,))
-        review = await svc.selection(OWNER, sid)
+        review = await svc.choices.selection(OWNER, sid)
         [key] = review["tools"]
         assert review["issues"] == [{"ref": key, "code": "operation_changed"}]
-        await svc.save_selection(
+        await svc.choices.save_selection(
             OWNER,
             sid,
             SelectionPut(
@@ -113,7 +113,7 @@ async def use_policy(db, sid, remote, policy):
                 purpose=review["purpose"],
             ),
         )
-        runtime = await svc.prepare(OWNER, sid)
+        runtime = await svc.turns.prepare(OWNER, sid)
         return runtime["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
             "Authorization"
         ].split()[1]
@@ -123,7 +123,7 @@ async def test_unreviewed_tool_is_retained_but_cannot_be_exposed_or_selected(db)
     sid, asset, key, token, remote = await prepared(db)
     async with db() as session:
         svc = service(WorkbenchRepository(session), remote, operations=())
-        selection = await svc.selection(OWNER, sid)
+        selection = await svc.choices.selection(OWNER, sid)
         assert selection["tools"] == [key]
         assert {"ref": key, "code": "operation_unavailable"} in selection["issues"]
         tool = selection["operation_accounts"][0]["tools"][0]
@@ -131,7 +131,7 @@ async def test_unreviewed_tool_is_retained_but_cannot_be_exposed_or_selected(db)
         assert tool["selection_proof"] is None
         assert (await svc.repo.capability_assets(OWNER))[0]["id"] == asset["id"]
         with pytest.raises(CapabilityError, match="reviewed"):
-            await svc.save_selection(
+            await svc.choices.save_selection(
                 OWNER,
                 sid,
                 SelectionPut(
@@ -142,11 +142,11 @@ async def test_unreviewed_tool_is_retained_but_cannot_be_exposed_or_selected(db)
         # Even a previously prepared scope cannot bypass a removed operator policy.
         with pytest.raises(CapabilityError, match="reviewed"):
             await request_call(svc, sid, token, key, {"to": "a@example.test"})
-        assert await svc.calls(OWNER, sid) == []
-        runtime = await svc.prepare(OWNER, sid)
+        assert await svc.actions.calls(OWNER, sid) == []
+        runtime = await svc.turns.prepare(OWNER, sid)
         assert runtime["config"]["mcp_servers.sunmoon_capabilities"]["enabled"] is False
         assert "operation_unavailable" in str(runtime["inputs"])
-        assert (await svc.selection(OWNER, sid))["tools"] == [key]
+        assert (await svc.choices.selection(OWNER, sid))["tools"] == [key]
         assert not remote.calls
 
 
@@ -182,22 +182,26 @@ async def test_policy_removal_is_honored_by_live_mcp_listing_and_skill_dependenc
         [result_need] = read["connection_dependencies"]
         assert result_need["selected_tools"] == []
         assert result_need["status"] == "connection_inactive"
-        result = await svc.installation(OWNER, "skill", skill["id"], skill["revision"])
+        result = await svc.library.installation(
+            OWNER, "skill", skill["id"], skill["revision"]
+        )
         [need] = result["asset"]["detail"]["dependency_status"]
         assert need["status"] == "connection_inactive"
         assert {c["status"] for c in need["candidates"]} == {"operation_unavailable"}
-        assert not (await svc.installation(OWNER, "skill", None, None))["requirements"]
+        assert not (await svc.library.installation(OWNER, "skill", None, None))[
+            "requirements"
+        ]
         page = await search(svc, OWNER, ResourceSearch.model_validate({}))
         notice = next(row for row in page.items if str(row.id) == skill["id"])
         assert notice.status == "missing_dependency" and notice.attention
         connections = [row for row in page.items if row.kind == "mcp" and row.account]
         assert connections and all(row.status == "no_operations" for row in connections)
-        assert (await svc.selection(OWNER, sid))["available_skills"][0]["detail"][
-            "dependency_status"
-        ] == [need]
+        assert (await svc.choices.selection(OWNER, sid))["available_skills"][0][
+            "detail"
+        ]["dependency_status"] == [need]
         # Required method capabilities are not silently omitted as in ordinary chat.
         with pytest.raises(CapabilityError, match="need attention"):
-            await svc.prepare(OWNER, sid, scene=ExecutionScene.METHOD)
+            await svc.turns.prepare(OWNER, sid, scene=ExecutionScene.METHOD)
         assert not remote.calls
 
 
@@ -282,23 +286,23 @@ async def test_changed_policy_invalidates_prepared_scope_and_pending_approval(
             data[change] = "read" if change == "effect" else "2"
             policies = (McpOperation.model_validate(data),)
         changed = service(repo, remote, operations=policies)
-        [original] = await svc.calls(OWNER, sid, call["id"])
+        [original] = await svc.actions.calls(OWNER, sid, call["id"])
         assert "accept" in original["business_decision"]["options"]
-        [unavailable] = await changed.calls(OWNER, sid, call["id"])
+        [unavailable] = await changed.actions.calls(OWNER, sid, call["id"])
         assert unavailable["business_decision"]["options"] == ["decline"]
         assert original["digest"] == unavailable["digest"]
         with pytest.raises(CapabilityError):
             await request_call(changed, sid, token, key, {"to": "a@example.test"})
         with pytest.raises(CapabilityError):
-            await changed.decide(OWNER, call["id"], approval(call))
+            await changed.actions.decide(OWNER, call["id"], approval(call))
         assert not remote.calls
         assert (await repo.capability_call(OWNER, call["id"]))[
             "status"
         ] == "awaiting_approval"
         # Policy withdrawal cannot prevent refusing an old request.
-        assert (await changed.decide(OWNER, call["id"], approval(call, "decline")))[
-            "status"
-        ] == "declined"
+        assert (
+            await changed.actions.decide(OWNER, call["id"], approval(call, "decline"))
+        )["status"] == "declined"
 
 
 async def test_missing_policy_evidence_is_not_reconstructed_for_old_approval(db):
@@ -316,7 +320,7 @@ async def test_missing_policy_evidence_is_not_reconstructed_for_old_approval(db)
                 {"id": call["id"]},
             )
         with pytest.raises(CapabilityError, match="policy changed"):
-            await svc.decide(OWNER, call["id"], approval(call))
+            await svc.actions.decide(OWNER, call["id"], approval(call))
         assert not remote.calls
 
 

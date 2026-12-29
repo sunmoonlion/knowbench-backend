@@ -243,7 +243,7 @@ async def test_new_work_blocks_delete_until_settled_and_keeps_the_old_result(db)
         await drive_script(svc, tid)
         view = await controls.preview(repo, OWNER, pin, workshop=empty_workshop)
         assert {"calls", "unsettled"}.issubset(view.deletion_blocks)
-        await svc.reconcile_scripts()
+        await svc.delivery.reconcile_scripts()
         await drive_script(svc, tid)
         assert (
             await controls.preview(repo, OWNER, pin, workshop=empty_workshop)
@@ -377,7 +377,7 @@ async def test_frozen_formal_method_retains_its_registered_program(db):
     await conductor.advance(str(req.run_id))
     await approve(db, req, factory, await status(db, req, factory))
     async with db() as session:
-        await factory(WorkbenchRepository(session)).reconcile_scripts()
+        await factory(WorkbenchRepository(session)).delivery.reconcile_scripts()
     await settle(conductor, req)
     result = await status(db, req, factory)
     assert result["status"] == "passed"

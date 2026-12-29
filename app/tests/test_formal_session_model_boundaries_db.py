@@ -84,8 +84,8 @@ async def test_model_approval_rechecks_live_context_and_authority(db, change):
             repo = WorkbenchRepository(session)
             if change == "deselected":
                 caps = factory(repo)
-                current = await caps.selection(OWNER, sid)
-                await caps.save_selection(
+                current = await caps.choices.selection(OWNER, sid)
+                await caps.choices.save_selection(
                     OWNER, sid, SelectionPut(revision=current["revision"])
                 )
             else:

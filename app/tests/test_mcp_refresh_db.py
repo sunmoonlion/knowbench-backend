@@ -58,8 +58,8 @@ async def test_one_claim_per_account_old_entry_closed_and_unverified_page_held(d
     remote = Pages()
     async with db() as s:
         svc = service(WorkbenchRepository(s), remote)
-        first = await svc.create_connection(OWNER, body())
-        second = await svc.create_connection(OWNER, body("second-account"))
+        first = await svc.library.create_connection(OWNER, body())
+        second = await svc.library.create_connection(OWNER, body("second-account"))
     app = application(db, remote)
     root = "/api/workbench/method-skill-center/connections/"
     path = root + first["id"] + "/refresh"
@@ -153,13 +153,13 @@ async def test_unchanged_personal_selection_survives_addition_but_approval_is_fr
         final = await refresh(svc, OWNER, asset["id"], command(2))
         assert final.status == "complete" and not final.changes
         with pytest.raises(CapabilityError):
-            await svc.decide(OWNER, call["id"], approval(call))
+            await svc.actions.decide(OWNER, call["id"], approval(call))
         assert (await repo.capability_selection(OWNER, sid))["detail"] == selected[
             "detail"
         ]
-        view = await svc.selection(OWNER, sid)
+        view = await svc.choices.selection(OWNER, sid)
         assert view["tools"] == [key] and not view["issues"]
-        assert (await svc.prepare(OWNER, sid))["config"][
+        assert (await svc.turns.prepare(OWNER, sid))["config"][
             "mcp_servers.sunmoon_capabilities"
         ]["enabled"]
         assert not remote.calls
@@ -167,13 +167,13 @@ async def test_unchanged_personal_selection_survives_addition_but_approval_is_fr
         revised = await refresh(svc, OWNER, asset["id"], command(3))
         assert revised.changes[0].fields == ["description", "policy"]
         assert revised.held == ["send"]
-        detail = await svc.installation(OWNER, "connection", asset["id"], 4)
+        detail = await svc.library.installation(OWNER, "connection", asset["id"], 4)
         assert str(detail["affected_sessions"][0]["id"]) == sid and detail[
             "affected_sessions"
         ][0]["operations"] == ["send"]
         repeated = await refresh(svc, OWNER, asset["id"], command(4))
         assert repeated.held == ["send"] and not repeated.changes
-        assert (await svc.selection(OWNER, sid))["issues"]
+        assert (await svc.choices.selection(OWNER, sid))["issues"]
         assert not remote.calls
 
 
@@ -181,7 +181,7 @@ async def test_disconnect_beats_late_page(db):
     remote = Pages()
     async with db() as s, db() as other:
         svc = service(WorkbenchRepository(s), remote)
-        asset = await svc.create_connection(OWNER, body())
+        asset = await svc.library.create_connection(OWNER, body())
         task = asyncio.create_task(refresh(svc, OWNER, asset["id"], command()))
         await asyncio.wait_for(remote.started.wait(), 5)
         await confirm(
@@ -224,7 +224,7 @@ async def test_worker_loss_only_recovers_the_inflight_listing(db):
     async with db() as s:
         repo = WorkbenchRepository(s)
         svc = service(repo, remote)
-        asset = await svc.create_connection(OWNER, body())
+        asset = await svc.library.create_connection(OWNER, body())
         first = command()
         task = asyncio.create_task(refresh(svc, OWNER, asset["id"], first))
         await asyncio.wait_for(remote.started.wait(), 5)
@@ -242,7 +242,7 @@ async def test_worker_loss_only_recovers_the_inflight_listing(db):
         assert await refresh(svc, OWNER, asset["id"], first) == old
         assert await refresh(svc, OWNER, asset["id"], command()) == old
         assert remote.scans == 1 and not remote.calls
-        check = await svc.installation(OWNER, "connection", asset["id"], 1)
+        check = await svc.library.installation(OWNER, "connection", asset["id"], 1)
         assert all(
             f["eligibility"] == "held" for f in check["operation_evidence"].values()
         )
@@ -257,6 +257,6 @@ async def test_large_catalog_published_once_without_activating_new_tools(db):
         result = await refresh(svc, OWNER, asset["id"], request)
         assert result.status == "complete" and len(result.changes) == 145
         assert result == await refresh(svc, OWNER, asset["id"], request)
-        view = await svc.selection(OWNER, sid)
+        view = await svc.choices.selection(OWNER, sid)
         assert view["tools"] == [key] and not view["issues"]
         assert not remote.calls

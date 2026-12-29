@@ -50,7 +50,7 @@ def _installation(
         unavailable = "unavailable" if status == "active" else status
         for tool in data.get("tools", []):
             try:
-                op = svc.operation(asset, tool)
+                op = svc.library.operation(asset, tool)
             except CapabilityError:
                 paths.append(GrantPath(**common, state=unavailable, entry=tool["name"]))
                 continue
@@ -524,7 +524,8 @@ def _read(
             state = (
                 "active"
                 if tool
-                and svc.operation(asset, tool).policy_digest == op["policy_digest"]
+                and svc.library.operation(asset, tool).policy_digest
+                == op["policy_digest"]
                 else "unavailable"
             )
         except CapabilityError:

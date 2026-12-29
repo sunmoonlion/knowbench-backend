@@ -86,7 +86,7 @@ async def propose(
 ) -> dict[str, Any]:
     demand = MissingOperation.model_validate(args)
     repo = svc.repo
-    async with svc.verified_helper(sid, token, HELPER, args, meta) as (
+    async with svc.gateway.verified_helper(sid, token, HELPER, args, meta) as (
         selection,
         revision,
         invocation,
@@ -141,7 +141,7 @@ async def propose(
                 )
         elif demand.reference:
             raise Forbidden("This is not a search turn")
-        live = svc.runtime_tools(runtime)
+        live = svc.gateway.runtime_tools(runtime)
         if any(v.key in live and v.selected for v in options):
             result = {"status": "already_available"}
         else:
@@ -632,7 +632,7 @@ async def require_prepared(
         or runtime.get("scope_id") != scope
         or runtime.get("status") != "prepared"
         or runtime.get("selection_revision") != row.selected_revision
-        or set(svc.runtime_tools(runtime)) != {choice.key}
+        or set(svc.gateway.runtime_tools(runtime)) != {choice.key}
         or runtime.get("temporary_operation")
         != (choice.key if question.temporary else None)
         or runtime.get("packages")

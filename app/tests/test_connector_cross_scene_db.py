@@ -166,8 +166,8 @@ async def test_same_connection_across_chat_work_and_expert(db, connector):
             svc = service(repo, remote, operations=policies)
             assert (await repo.get_session(sid))["kind"] == scene
             keys = {name: tool_key(asset_id, name) for name in ("lookup", "send")}
-            view = await svc.selection(OWNER, sid)
-            await svc.save_selection(
+            view = await svc.choices.selection(OWNER, sid)
+            await svc.choices.save_selection(
                 OWNER,
                 sid,
                 SelectionPut(
@@ -176,7 +176,7 @@ async def test_same_connection_across_chat_work_and_expert(db, connector):
                     purpose="Read and deliver synthetic records",
                 ),
             )
-            prepared = await svc.prepare(OWNER, sid)
+            prepared = await svc.turns.prepare(OWNER, sid)
             token = prepared["config"]["mcp_servers.sunmoon_capabilities"][
                 "http_headers"
             ]["Authorization"].split()[1]
@@ -203,7 +203,7 @@ async def test_same_connection_across_chat_work_and_expert(db, connector):
                 answer = approval(call, decision).model_copy(
                     update={"remember_read": name == "lookup"}
                 )
-                result = await svc.decide(OWNER, call["id"], answer)
+                result = await svc.actions.decide(OWNER, call["id"], answer)
                 if name == "lookup":
                     approvals[scene] = (sid, token, keys[name], call["id"])
                 assert result["status"] == outcome

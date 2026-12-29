@@ -615,7 +615,7 @@ class FormalExecutions:
             )
         except ValidationError as exc:
             raise Forbidden("Invalid action decision") from exc
-        await self.capabilities.decide(owner, call_id, answer)
+        await self.capabilities.actions.decide(owner, call_id, answer)
         return await self.status(subject, run_id, caller=caller)
 
     async def cancel(self, subject, run_id, *, caller):

@@ -23,9 +23,11 @@ async def test_reinstall_does_not_claim_original_script_or_session(db):
         worker = svc.script_executor = Executor()
         original, call = await stage(svc, OWNER, sid)
         old, cid = original["id"], call["id"]
-        assert (await svc.decide(OWNER, cid, approval(call)))["status"] == "dispatching"
+        assert (await svc.actions.decide(OWNER, cid, approval(call)))[
+            "status"
+        ] == "dispatching"
         worker.receipt = finished_receipt()
-        await svc.reconcile_scripts()
+        await svc.delivery.reconcile_scripts()
         before = await detail(repo, OWNER, cid)
         await decide_example(svc, OWNER, old, "remove")
         new = await install_example(svc, OWNER, shipment_package())
@@ -34,7 +36,7 @@ async def test_reinstall_does_not_claim_original_script_or_session(db):
             await skill_changes.preview(svc, OWNER, old, "enable")
         with pytest.raises(NotFound):
             await detail(repo, OTHER, cid)
-        choice = await svc.selection(OWNER, sid)
+        choice = await svc.choices.selection(OWNER, sid)
         assert choice["skill_revisions"] == {old: original["revision"]}
         assert {"ref": old, "code": "skill_unavailable"} in choice["issues"]
         after = await detail(repo, OWNER, cid)
@@ -51,7 +53,13 @@ async def test_reinstall_does_not_claim_original_script_or_session(db):
                 dict(asset_id=old, version="3.2", term="多仓订单")
             ),
         )
-        assert [str(i.record_id) for i in found.items] == [cid]
+        assert before.skill_read_id == after.skill_read_id and after.skill_read_id
+        assert len(found.items) == 2
+        assert {str(i.record_id): i.status for i in found.items} == {
+            cid: "succeeded",
+            str(after.skill_read_id): "used",
+        }
+        assert all(str(i.asset_id) == old for i in found.items)
         for filters in (
             UsageFilters.model_validate(dict(asset_id=new["id"])),
             UsageFilters.model_validate(dict(asset_id=old, version="1")),

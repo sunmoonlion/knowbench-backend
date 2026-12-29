@@ -244,11 +244,11 @@ async def request(
     args: dict[str, object],
     meta: object,
 ) -> dict[str, str]:
-    invocation = await svc.verify_invocation(sid, token, key, args, meta)
+    invocation = await svc.gateway.verify_invocation(sid, token, key, args, meta)
     repo = svc.repo
     async with repo.transaction():
-        owner = (await svc.runtime(sid, token))["owner_actor_id"]
-        session = await svc._conversation_session(owner, sid)
+        owner = (await svc.gateway.runtime(sid, token))["owner_actor_id"]
+        session = await svc.scope.conversation(owner, sid)
         selected = await repo.capability_selection(owner, sid, lock=True)
         spec = selected["runtime"].get("tools", {}).get(key, {})
         if spec.get(
@@ -293,7 +293,7 @@ async def request(
             ],
             subject=_subject(snap),
         )
-        iid, answer = await svc.record_approval(sid, None, prompt, identity)
+        iid, answer = await svc.actions.record_approval(sid, None, prompt, identity)
         row = await repo.add_call(
             dict(
                 id=cid,

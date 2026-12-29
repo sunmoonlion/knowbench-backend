@@ -348,7 +348,9 @@ async def inspect_resources(
                 actions=actions,
                 delegation_options=[
                     DelegationOption.model_validate(item)
-                    for item in await service.delegation_options(owner, scope, by_tool)
+                    for item in await service.choices.delegation_options(
+                        owner, scope, by_tool
+                    )
                 ],
                 calls=dict(usage),
             )

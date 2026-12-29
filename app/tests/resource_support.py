@@ -29,4 +29,4 @@ async def decide_current(svc, owner, panel, action, **choices):
     command = await current_command(svc, owner, task_id, action, **choices)
     assert command.contexts == (panel["method"]["context"],)
     await decide_resource(svc, owner, task_id, command)
-    return await svc.selection(owner, panel["session_id"])
+    return await svc.choices.selection(owner, panel["session_id"])

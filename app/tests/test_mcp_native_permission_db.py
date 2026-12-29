@@ -158,11 +158,13 @@ async def test_native_tool_requires_its_own_bound_answer(db, case):
             ]
             assert not await repo.capability_calls(OWNER, sid)
             if case == "accept":
-                request = await svc.request_call(sid, token, key, args, meta=meta)
+                request = await svc.actions.request_call(
+                    sid, token, key, args, meta=meta
+                )
                 assert request["status"] == "awaiting_approval" and not remote.calls
                 call = await repo.capability_call(OWNER, request["call_id"])
                 assert call["interaction_id"] != str(it["id"])
-                await svc.decide(OWNER, call["id"], approval(call))
+                await svc.actions.decide(OWNER, call["id"], approval(call))
                 assert len(remote.calls) == 1
                 pending = await detail(repo, OWNER, call["id"])
                 assert pending.native == "unknown" and not pending.native_permission_id

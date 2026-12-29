@@ -75,8 +75,8 @@ async def program(db, scene, *, with_skill=False):
                 decision(candidate, "markdown", program_requirements=uses),
             )
             revisions[skill["id"]] = skill["revision"]
-        initial = await svc.selection(OWNER, sid)
-        await svc.save_selection(
+        initial = await svc.choices.selection(OWNER, sid)
+        await svc.choices.save_selection(
             OWNER,
             sid,
             SelectionPut.model_validate(
@@ -87,7 +87,7 @@ async def program(db, scene, *, with_skill=False):
                 )
             ),
         )
-        cfg = (await svc.prepare(OWNER, sid))["config"][
+        cfg = (await svc.turns.prepare(OWNER, sid))["config"][
             "mcp_servers.sunmoon_capabilities"
         ]
         token = cfg["http_headers"]["Authorization"].split()[1]
@@ -121,10 +121,10 @@ async def program(db, scene, *, with_skill=False):
                     call_id="fake",
                 )
         meta = await observe_capability_call(svc, sid, key, args)
-        runtime = (await svc.runtime(sid, token))["runtime"]
+        runtime = (await svc.gateway.runtime(sid, token))["runtime"]
         assert key in await FormalSessionTools(svc).available(OWNER, runtime)
-        req = await svc.request_call(sid, token, key, args, meta=meta)
-        assert req == await svc.request_call(sid, token, key, args, meta=meta)
+        req = await svc.actions.request_call(sid, token, key, args, meta=meta)
+        assert req == await svc.actions.request_call(sid, token, key, args, meta=meta)
         call = await repo.capability_call(OWNER, req["call_id"])
         assert not executor.calls and not call["task_id"]
         assert call["status"] == "awaiting_approval"
@@ -142,7 +142,9 @@ async def test_conversation_program(db, scene, with_skill):
 
     async def accept():
         async with db() as s:
-            return await factory(s, browser=True).decide(OWNER, cid, approval(call))
+            return await factory(s, browser=True).actions.decide(
+                OWNER, cid, approval(call)
+            )
 
     results = await asyncio.gather(accept(), accept(), return_exceptions=True)
     for item in results:
@@ -164,7 +166,7 @@ async def test_conversation_program(db, scene, with_skill):
         )
         await drive_script(svc, task)
         assert executor.calls == [cid]
-        await svc.reconcile_scripts()
+        await svc.delivery.reconcile_scripts()
         await drive_script(svc, task)
         assert (await repo.get_task(task))["state"] == "SUCCEEDED"
         assert set(await repo.script_budget_entries(cid)) == {
@@ -175,7 +177,7 @@ async def test_conversation_program(db, scene, with_skill):
         assert executor.calls == [cid]
         session = await repo.get_session(sid)
         assert session["wheel"] == "user" and not session["active_task_id"]
-        assert (await svc.method_call_result(sid, token, cid)) == {
+        assert (await svc.actions.method_call_result(sid, token, cid)) == {
             "call_id": cid,
             "status": "succeeded",
             "result": {"receipt": "warehouse"},
@@ -183,7 +185,7 @@ async def test_conversation_program(db, scene, with_skill):
     assert (await accept())["status"] == "succeeded"
     async with db() as s:
         svc = factory(s, browser=True)
-        (public,) = await svc.calls(OWNER, sid)
+        (public,) = await svc.actions.calls(OWNER, sid)
         Call.model_validate(public)
         assert public["business_decision"]["choice"] == "accept"
         assert "token_hash" not in str(public)
@@ -238,8 +240,8 @@ async def test_turn_program_rechecks_before_dispatch(db, when):
     async with db() as s:
         svc = factory(s, browser=True)
         with pytest.raises(NotFound):
-            await svc.decide(OTHER, cid, approval(call))
-        (visible,) = await svc.calls(OWNER, sid)
+            await svc.actions.decide(OTHER, cid, approval(call))
+        (visible,) = await svc.actions.calls(OWNER, sid)
         assert "accept" in visible["business_decision"]["options"]
         assert visible["detail"]["review"]["arguments"] == {"to": "warehouse"}
         assert (
@@ -248,21 +250,21 @@ async def test_turn_program_rechecks_before_dispatch(db, when):
         )
         Call.model_validate(visible)
         if when == "decline":
-            assert (await svc.decide(OWNER, cid, approval(call, "decline")))[
+            assert (await svc.actions.decide(OWNER, cid, approval(call, "decline")))[
                 "status"
             ] == "declined"
         elif when != "before":
-            await svc.decide(OWNER, cid, approval(call))
+            await svc.actions.decide(OWNER, cid, approval(call))
         if when in ("before", "after"):
             await withdraw(svc.repo, OWNER, source["source_id"], 1, source["digest"])
         if when == "before":
-            (stale,) = await svc.calls(OWNER, sid, cid)
+            (stale,) = await svc.actions.calls(OWNER, sid, cid)
             assert stale["business_decision"]["options"] == ["decline"]
             assert stale["status"] == "awaiting_approval"
             Call.model_validate(stale)
             with pytest.raises(WorkbenchError):
-                await svc.decide(OWNER, cid, approval(call))
-            assert (await svc.decide(OWNER, cid, approval(call, "decline")))[
+                await svc.actions.decide(OWNER, cid, approval(call))
+            assert (await svc.actions.decide(OWNER, cid, approval(call, "decline")))[
                 "status"
             ] == "declined"
     async with db() as s:
@@ -283,8 +285,8 @@ async def test_turn_program_rechecks_before_dispatch(db, when):
                         sid, "", call["detail"]["invocation"]["turn_id"], started=False
                     )
             if when == "replaced":
-                selected = await svc.selection(OWNER, sid)
-                await svc.save_selection(
+                selected = await svc.choices.selection(OWNER, sid)
+                await svc.choices.save_selection(
                     OWNER, sid, SelectionPut(revision=selected["revision"], programs=())
                 )
             if when == "different_price":
@@ -325,16 +327,16 @@ async def test_program_does_not_send_input_after_preparation(
                 await withdraw(web.repo, OWNER, src["source_id"], 1, src["digest"])
                 return
             with pytest.raises(NotFound):
-                await web.cancel_script(OTHER, cid)
+                await web.delivery.cancel_script(OTHER, cid)
             for _ in range(2):
-                result = await web.cancel_script(OWNER, cid)
+                result = await web.delivery.cancel_script(OWNER, cid)
                 assert result["detail"]["result"]["stop_requested"]
 
     monkeypatch.setattr(executor, "prepare", prepare)
     monkeypatch.setattr(executor, "request_stop", stop)
     async with db() as s:
         svc = factory(s)
-        await svc.decide(OWNER, cid, approval(call))
+        await svc.actions.decide(OWNER, cid, approval(call))
         task = str(
             (
                 await s.execute(
@@ -344,9 +346,9 @@ async def test_program_does_not_send_input_after_preparation(
             ).scalar_one()
         )
         await drive_script(svc, task)
-        await svc.dispatch_approved(OWNER, cid)
+        await svc.delivery.dispatch_approved(OWNER, cid)
         await drive_script(svc, task)
-        (receipt,) = await svc.calls(OWNER, sid)
+        (receipt,) = await svc.actions.calls(OWNER, sid)
         assert receipt["id"] == cid and receipt["status"] == "dispatching"
         assert receipt["detail"]["result"]["stop_requested"]
         assert prepared == stopped == [(OWNER, cid)]
@@ -369,5 +371,5 @@ async def test_skill_program_revoked_before_approval(db):
         assert [str(r.call_id) for r in impact.uses] == [call["id"]]
         await decide_example(svc, OWNER, skill, "disable")
         with pytest.raises(WorkbenchError):
-            await svc.decide(OWNER, call["id"], approval(call))
+            await svc.actions.decide(OWNER, call["id"], approval(call))
         assert not executor.calls

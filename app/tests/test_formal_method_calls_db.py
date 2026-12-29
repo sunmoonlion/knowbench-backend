@@ -236,7 +236,7 @@ async def test_catalog_hides_a_session_archived_during_qualification(
     factory, remote, sid, *_ = observed_method
     async with db() as session:
         caps = factory(WorkbenchRepository(session))
-        qualified = caps.eligible_formal_refs
+        qualified = caps.choices.eligible_formal_refs
 
         async def archive(owner, references):
             async with db() as writer, writer.begin():
@@ -244,7 +244,7 @@ async def test_catalog_hides_a_session_archived_during_qualification(
                 await WorkbenchRepository(writer).archive_session(sid, archived=True)
             return await qualified(owner, references)
 
-        monkeypatch.setattr(caps, "eligible_formal_refs", archive)
+        monkeypatch.setattr(caps.choices, "eligible_formal_refs", archive)
         with pytest.raises(CapabilityError, match="active user-controlled"):
             await FormalMethodCalls(caps).catalog(OWNER, sid)
         assert not remote.calls
@@ -302,7 +302,7 @@ async def test_lost_committed_dispatch_recovers_unknown_without_authority_refres
         async def lost(*args):
             raise RuntimeError("lost after committed dispatch")
 
-        monkeypatch.setattr(caps, "_dispatch_call", lost)
+        monkeypatch.setattr(caps.delivery, "send", lost)
         with pytest.raises(RuntimeError, match="lost after"):
             await svc.decide(
                 OWNER, requested["call"]["id"], approval(requested["call"])
@@ -346,13 +346,13 @@ async def test_session_approval_needs_current_listing_at_decision_and_dispatch(
             await svc.decide(OWNER, child["id"], approval(child))
         assert not remote.calls
         caps.formal_market = TestListings([frozen])
-        before_send = caps._check_before_send
+        before_send = caps.delivery.check_before_send
 
         async def withdraw_then_check(*args):
             caps.formal_market.versions.clear()
             await before_send(*args)
 
-        monkeypatch.setattr(caps, "_check_before_send", withdraw_then_check)
+        monkeypatch.setattr(caps.delivery, "check_before_send", withdraw_then_check)
         failed = await svc.decide(OWNER, child["id"], approval(child))
         assert failed["status"] == "failed" and not remote.calls
 
@@ -388,7 +388,7 @@ async def test_remote_qualification_leaves_session_writable(
         if action == "approve":
             staged = await calls.status(OWNER, sid, body.request_id)
             child = await caps.repo.capability_call(OWNER, staged["call"]["id"])
-        qualified = caps.eligible_formal_refs
+        qualified = caps.choices.eligible_formal_refs
 
         async def checked(owner, references):
             # The live runner can journal a turn on another connection. Check the
@@ -410,7 +410,7 @@ async def test_remote_qualification_leaves_session_writable(
                 )
             return await qualified(owner, references)
 
-        monkeypatch.setattr(caps, "eligible_formal_refs", checked)
+        monkeypatch.setattr(caps.choices, "eligible_formal_refs", checked)
         if action == "catalog":
             assert (await calls.catalog(OWNER, sid))["items"]
         else:

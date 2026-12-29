@@ -316,10 +316,12 @@ Compare orders and receipts.""".format("a" * 64),
             {**declared, "origin": "declared"},
             {**confirmed, "origin": "confirmed"},
         ]
-        selection = await svc.selection(OWNER, sid)
+        selection = await svc.choices.selection(OWNER, sid)
         assert not selection["tools"] and not selection["skills"]
-        assert not await svc.calls(OWNER, sid)
-        detail = await svc.installation(OWNER, "skill", asset["id"], asset["revision"])
+        assert not await svc.actions.calls(OWNER, sid)
+        detail = await svc.library.installation(
+            OWNER, "skill", asset["id"], asset["revision"]
+        )
         deps = detail["asset"]["detail"]["dependency_status"]
         assert [d["origin"] for d in deps] == ["declared", "confirmed"]
         assert all(not d["candidates"] for d in deps)

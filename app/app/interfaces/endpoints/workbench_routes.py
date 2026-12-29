@@ -1785,7 +1785,7 @@ async def respond_interaction(
                     status_code=422,
                     detail="Choose an offered connector approval decision with its subject digest",
                 )
-            resolved = await capability_service(repo).decide(
+            resolved = await capability_service(repo).actions.decide(
                 _actor(principal),
                 capability_call,
                 ActionDecision(

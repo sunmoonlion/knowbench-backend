@@ -376,6 +376,7 @@ def build_machine_sync(
 
 if TYPE_CHECKING:
     from app.application.workbench.agent_service import LocalActions
+    from app.application.workbench.capabilities import Capabilities
     from app.application.workbench.deliverable_check import (
         AgentDeliverableCheck,
         DeliverableCheck,
@@ -487,7 +488,9 @@ def build_incubation_folders(
     )
 
 
-def capability_service(repo, *, maintenance=False):
+def capability_service(
+    repo: WorkbenchStore, *, maintenance: bool = False
+) -> Capabilities:
     from app.application.workbench.capabilities import Capabilities
     from app.infrastructure.workbench.browser_executor import configured_browser
     from app.infrastructure.workbench.capability_mcp import RemoteMcp

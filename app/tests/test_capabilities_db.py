@@ -124,10 +124,10 @@ async def prepared(db, *, kind="work", result_recipient=None):
         repo = WorkbenchRepository(s)
         remote = Remote()
         svc = service(repo, remote)
-        a = await svc.create_connection(OWNER, body())
+        a = await svc.library.create_connection(OWNER, body())
         key = tool_key(a["id"], "send")
-        selection = await svc.selection(OWNER, sid)
-        await svc.save_selection(
+        selection = await svc.choices.selection(OWNER, sid)
+        await svc.choices.save_selection(
             OWNER,
             sid,
             SelectionPut(
@@ -136,7 +136,7 @@ async def prepared(db, *, kind="work", result_recipient=None):
                 purpose="Notify one recipient",
             ),
         )
-        runtime = await svc.prepare(OWNER, sid, result_recipient=result_recipient)
+        runtime = await svc.turns.prepare(OWNER, sid, result_recipient=result_recipient)
         assert runtime["config"]["mcp_servers.sunmoon_capabilities"]["enabled"] is True
         token = runtime["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
             "Authorization"
@@ -162,16 +162,16 @@ async def test_connection_ownership_encryption_idempotence_and_defaults(db):
     async with db() as s:
         repo = WorkbenchRepository(s)
         svc = service(repo)
-        a = await svc.create_connection(OWNER, body())
+        a = await svc.library.create_connection(OWNER, body())
         assert "secret" not in a and "only-server-knows" not in str(a)
-        assert a["id"] == (await svc.create_connection(OWNER, body()))["id"]
+        assert a["id"] == (await svc.library.create_connection(OWNER, body()))["id"]
         raw = await repo.capability_asset(OWNER, a["id"])
         assert (
             "secret" not in raw and "credential_ref" not in a and raw["credential_ref"]
         )
         sealed, _ = await repo.account_credential(OWNER, raw)
         assert "only-server-knows" not in sealed.ciphertext
-        assert await svc.bearer(OWNER, raw) == "only-server-knows"
+        assert await svc.library.bearer(OWNER, raw) == "only-server-knows"
         with pytest.raises(NotFound):
             await repo.capability_asset(OTHER, a["id"])
         assert await svc.repo.capability_assets(OTHER) == []
@@ -179,18 +179,18 @@ async def test_connection_ownership_encryption_idempotence_and_defaults(db):
     _, _, sid = await seed(db, operations=(OPERATION,))
     async with db() as s:
         svc = service(WorkbenchRepository(s))
-        selected = await svc.selection(OWNER, sid)
+        selected = await svc.choices.selection(OWNER, sid)
         assert (
             selected["tools"] == [tool_key(a["id"], "send")]
             and selected["issues"] == []
         )
         changed = await choose_defaults(svc, OWNER, a, work=[])
         assert changed.revision == 2
-        assert (await svc.selection(OWNER, sid))["tools"] == selected["tools"]
-        assert not (await svc.selection(OWNER, sid))["issues"]
+        assert (await svc.choices.selection(OWNER, sid))["tools"] == selected["tools"]
+        assert not (await svc.choices.selection(OWNER, sid))["issues"]
     _, _, later = await seed(db)
     async with db() as s:
-        assert (await service(WorkbenchRepository(s)).selection(OWNER, later))[
+        assert (await service(WorkbenchRepository(s)).choices.selection(OWNER, later))[
             "tools"
         ] == []
 
@@ -214,8 +214,8 @@ async def test_selection_conflicts_dependencies_disabled_revision_and_method_bou
                 ],
             ),
         )
-        selection = await svc.selection(OWNER, sid)
-        selection = await svc.save_selection(
+        selection = await svc.choices.selection(OWNER, sid)
+        selection = await svc.choices.save_selection(
             OWNER,
             sid,
             SelectionPut(
@@ -224,15 +224,15 @@ async def test_selection_conflicts_dependencies_disabled_revision_and_method_bou
             ),
         )
         assert selection["skills"] == [skill["id"]] and selection["tools"] == []
-        guide = await svc.prepare(OWNER, sid)
+        guide = await svc.turns.prepare(OWNER, sid)
         assert (
             key
             not in guide["config"]["mcp_servers.sunmoon_capabilities"]["enabled_tools"]
         )
         with pytest.raises(Forbidden):
-            await svc.runtime(sid, token)
+            await svc.gateway.runtime(sid, token)
         assert not remote.calls
-        selection = await svc.save_selection(
+        selection = await svc.choices.save_selection(
             OWNER,
             sid,
             SelectionPut(
@@ -241,26 +241,26 @@ async def test_selection_conflicts_dependencies_disabled_revision_and_method_bou
                 skill_revisions={skill["id"]: skill["revision"]},
             ),
         )
-        result = await svc.prepare(OWNER, sid)
+        result = await svc.turns.prepare(OWNER, sid)
         assert "SKILL_SENTINEL" not in str(
             result["inputs"]
         ) and "only-server-knows" not in str(result)
         assert "Notice" in str(result["inputs"])
         with pytest.raises(StaleStateVersion):
-            await svc.save_selection(
+            await svc.choices.save_selection(
                 OWNER, sid, SelectionPut(revision=selection["revision"] - 1)
             )
-        frozen = await svc.prepare(OWNER, sid, scene=ExecutionScene.METHOD)
+        frozen = await svc.turns.prepare(OWNER, sid, scene=ExecutionScene.METHOD)
         assert (
             frozen["inputs"] == []
             and frozen["config"]["mcp_servers.sunmoon_capabilities"]["enabled"] is False
         )
         await decide_example(svc, OWNER, skill["id"], "disable")
-        degraded = await svc.prepare(OWNER, sid)
+        degraded = await svc.turns.prepare(OWNER, sid)
         assert skill["id"] not in str(degraded["config"])
         assert "excluded from this turn" in str(degraded["inputs"])
         with pytest.raises(Forbidden):
-            await svc.runtime(sid, token)
+            await svc.gateway.runtime(sid, token)
 
 
 async def test_approval_exact_once_replay_and_owner(db):
@@ -277,17 +277,17 @@ async def test_approval_exact_once_replay_and_owner(db):
         call = await repo.capability_call(OWNER, requested["call_id"])
         assert call["detail"]["account_label"] == "office@example.test"
         with pytest.raises(NotFound):
-            await svc.decide(OTHER, call["id"], approval(call))
+            await svc.actions.decide(OTHER, call["id"], approval(call))
         with pytest.raises(Forbidden):
-            await svc.decide(
+            await svc.actions.decide(
                 OWNER,
                 call["id"],
                 approval(call).model_copy(update={"subject_digest": "0" * 64}),
             )
-        done = await svc.decide(OWNER, call["id"], approval(call))
+        done = await svc.actions.decide(OWNER, call["id"], approval(call))
         assert done["status"] == "succeeded" and len(remote.calls) == 1
         assert remote.calls[0][1] == "only-server-knows"
-        await svc.decide(OWNER, call["id"], approval(call))
+        await svc.actions.decide(OWNER, call["id"], approval(call))
         assert len(remote.calls) == 1
 
 
@@ -300,14 +300,14 @@ async def test_revocation_after_prompt_rejects_call_and_does_not_resend(db):
         call = await repo.capability_call(OWNER, request["call_id"])
         await confirm(svc, OWNER, a["id"], "disconnect", 1)
         with pytest.raises(CapabilityError):
-            await svc.decide(OWNER, call["id"], approval(call))
+            await svc.actions.decide(OWNER, call["id"], approval(call))
         with pytest.raises(CapabilityError):
             await request_call(svc, sid, token, key, {"to": "other@example.test"})
         assert (
             not remote.calls
             and (await repo.capability_asset(OWNER, a["id"]))["credential_ref"] is None
         )
-        assert (await svc.decide(OWNER, call["id"], approval(call, "decline")))[
+        assert (await svc.actions.decide(OWNER, call["id"], approval(call, "decline")))[
             "status"
         ] == "declined"
 
@@ -320,10 +320,10 @@ async def test_timeout_and_crash_are_unknown_never_retried(db):
         svc = service(repo, remote)
         req = await request_call(svc, sid, token, key, {"to": "r@example.test"})
         call = await repo.capability_call(OWNER, req["call_id"])
-        assert (await svc.decide(OWNER, call["id"], approval(call)))[
+        assert (await svc.actions.decide(OWNER, call["id"], approval(call)))[
             "status"
         ] == "unknown"
-        await svc.decide(OWNER, call["id"], approval(call))
+        await svc.actions.decide(OWNER, call["id"], approval(call))
         assert len(remote.calls) == 1
         async with repo.transaction():
             await s.execute(
@@ -334,9 +334,9 @@ async def test_timeout_and_crash_are_unknown_never_retried(db):
             )
         from call_receipt_support import scan
 
-        assert (await svc.calls(OWNER, sid))[0]["status"] == "dispatching"
+        assert (await svc.actions.calls(OWNER, sid))[0]["status"] == "dispatching"
         await scan(db)
-        recovered = await svc.calls(OWNER, sid)
+        recovered = await svc.actions.calls(OWNER, sid)
         assert recovered[0]["status"] == "unknown" and len(remote.calls) == 1
 
 
@@ -371,10 +371,12 @@ async def test_real_mcp_adapter_outcomes_are_recorded_without_retry(
             svc, sid, token, key, {"to": "reader@example.test"}
         )
         call = await repo.capability_call(OWNER, requested["call_id"])
-        result = await svc.decide(OWNER, call["id"], approval(call))
+        result = await svc.actions.decide(OWNER, call["id"], approval(call))
         assert result["status"] == status
         assert (await repo.capability_call(OWNER, call["id"]))["status"] == status
-        assert (await svc.decide(OWNER, call["id"], approval(call)))["status"] == status
+        assert (await svc.actions.decide(OWNER, call["id"], approval(call)))[
+            "status"
+        ] == status
         assert len(calls) == dispatches
 
 
@@ -389,7 +391,7 @@ async def test_disconnected_identity_cannot_be_revived_by_replacing_a_credential
 
         remote.discover = AsyncMock(wraps=remote.discover)
         with pytest.raises(CapabilityError, match="new connection"):
-            await svc.renew(
+            await svc.library.renew(
                 OWNER,
                 asset["id"],
                 ConnectionRenew(
@@ -402,7 +404,9 @@ async def test_disconnected_identity_cannot_be_revived_by_replacing_a_credential
         old = await svc.repo.capability_asset(OWNER, asset["id"])
         assert old["status"] == "disconnected" and old["credential_ref"] is None
         assert old["revision"] == prior.publication_revision
-        fresh = await svc.create_connection(OWNER, body("create-new-connection"))
+        fresh = await svc.library.create_connection(
+            OWNER, body("create-new-connection")
+        )
         assert fresh["id"] != asset["id"] and fresh["revision"] == 1
 
 
@@ -423,7 +427,7 @@ async def test_changed_connection_does_not_block_chat_or_reuse_old_approval(
         )
         call = await repo.capability_call(OWNER, requested["call_id"])
         if change == "renew":
-            await svc.renew(
+            await svc.library.renew(
                 OWNER,
                 asset["id"],
                 ConnectionRenew(operation_id=uuid4(), revision=1, token="replacement"),
@@ -445,11 +449,11 @@ async def test_changed_connection_does_not_block_chat_or_reuse_old_approval(
                 RefreshRequest(operation_id=uuid4(), revision=1),
             )
         with pytest.raises(CapabilityError):
-            await svc.decide(OWNER, call["id"], approval(call))
-        result = await svc.prepare(OWNER, sid)
+            await svc.actions.decide(OWNER, call["id"], approval(call))
+        result = await svc.turns.prepare(OWNER, sid)
         assert result["config"]["mcp_servers.sunmoon_capabilities"]["enabled"] is False
         assert "excluded from this turn" in str(result["inputs"])
-        selected = await svc.selection(OWNER, sid)
+        selected = await svc.choices.selection(OWNER, sid)
         assert selected["tools"] == [key]  # User's intent remains visible for review.
         assert any(issue["code"] == "revision_changed" for issue in selected["issues"])
         assert not remote.calls
@@ -481,7 +485,7 @@ async def test_dedupe_is_not_limited_to_latest_100_and_expiry(db):
             )
         from call_receipt_support import scan
 
-        page = await svc.calls(OWNER, sid)
+        page = await svc.actions.calls(OWNER, sid)
         assert len(page) == 100 and all(row["status"] == "expired" for row in page)
         assert (await repo.capability_call(OWNER, first["call_id"]))[
             "status"
@@ -510,7 +514,7 @@ async def test_parallel_approval_dispatches_only_once_and_session_cleanup(db):
 
     async def decide():
         async with db() as s:
-            return await service(WorkbenchRepository(s), remote).decide(
+            return await service(WorkbenchRepository(s), remote).actions.decide(
                 OWNER, call["id"], approval(call)
             )
 
@@ -531,15 +535,15 @@ async def test_prepare_rechecks_asset_after_preflight_and_blocks_schema_refresh(
     async with db() as s:
         repo = WorkbenchRepository(s)
         svc = service(repo, remote)
-        original = svc.selection
+        original = svc.choices.selection
 
         async def race(owner, session_id):
             view = await original(owner, session_id)
             await confirm(svc, owner, a["id"], "pause", 1)
             return view
 
-        svc.selection = race
-        result = await svc.prepare(OWNER, sid)
+        svc.choices.selection = race
+        result = await svc.turns.prepare(OWNER, sid)
         assert result["config"]["mcp_servers.sunmoon_capabilities"]["enabled"] is False
         assert (await required_runtime(repo, sid))["status"] == "prepared"
         # The old token still cannot stage a call to a now-disabled connection.
@@ -557,7 +561,7 @@ async def test_renew_requires_reconfirmation_and_completed_scope_cannot_stage_ca
     async with db() as s:
         repo = WorkbenchRepository(s)
         svc = service(repo, remote)
-        renewed = await svc.renew(
+        renewed = await svc.library.renew(
             OWNER,
             a["id"],
             ConnectionRenew(
@@ -567,7 +571,7 @@ async def test_renew_requires_reconfirmation_and_completed_scope_cannot_stage_ca
         assert renewed["revision"] == 2 and "replacement-only-server" not in str(
             renewed
         )
-        assert (await svc.selection(OWNER, sid))["issues"][0][
+        assert (await svc.choices.selection(OWNER, sid))["issues"][0][
             "code"
         ] == "revision_changed"
         with pytest.raises(CapabilityError):
@@ -577,7 +581,7 @@ async def test_renew_requires_reconfirmation_and_completed_scope_cannot_stage_ca
             runtime["status"] = "completed"
             await repo.capability_runtime(OWNER, sid, runtime)
         with pytest.raises(Forbidden):
-            await svc.runtime(sid, token)
+            await svc.gateway.runtime(sid, token)
 
 
 async def test_late_turn_events_cannot_overwrite_new_scope(db):
@@ -593,7 +597,7 @@ async def test_late_turn_events_cannot_overwrite_new_scope(db):
             )
     async with db() as s:
         repo = WorkbenchRepository(s)
-        await service(repo).prepare(OWNER, sid)
+        await service(repo).turns.prepare(OWNER, sid)
         current = await required_runtime(repo, sid)
         assert current["scope_id"] != old["scope_id"]
     async with db() as s:
@@ -633,8 +637,8 @@ async def test_new_runner_closes_persisted_scope_without_in_memory_scope(
                 version="1",
             ),
         )
-        selected = await svc.selection(OWNER, sid)
-        await svc.save_selection(
+        selected = await svc.choices.selection(OWNER, sid)
+        await svc.choices.save_selection(
             OWNER,
             sid,
             SelectionPut(
@@ -643,7 +647,7 @@ async def test_new_runner_closes_persisted_scope_without_in_memory_scope(
                 skill_revisions={skill["id"]: skill["revision"]},
             ),
         )
-        prepared_scope = await svc.prepare(OWNER, sid)
+        prepared_scope = await svc.turns.prepare(OWNER, sid)
         token = prepared_scope["config"]["mcp_servers.sunmoon_capabilities"][
             "http_headers"
         ]["Authorization"].split()[1]
@@ -709,25 +713,25 @@ async def test_new_runner_closes_persisted_scope_without_in_memory_scope(
             await request_call(svc, sid, token, key, {"to": "another@example.test"})
         if event != "completed":
             with pytest.raises(CapabilityError):
-                await svc.decide(OWNER, call["id"], approval(call))
+                await svc.actions.decide(OWNER, call["id"], approval(call))
             assert not remote.calls
         else:
             # Normal completion permits the user to approve the already-staged
             # exact operation until its original deadline, without a reconnect.
-            assert (await svc.decide(OWNER, call["id"], approval(call)))[
+            assert (await svc.actions.decide(OWNER, call["id"], approval(call)))[
                 "status"
             ] == "succeeded"
             assert len(remote.calls) == 1
         # Present the old link's credential even on takeover. Only a normal
         # completion on the same connection may reuse it.
-        next_scope = await svc.prepare(OWNER, sid, previous_gateway=token)
+        next_scope = await svc.turns.prepare(OWNER, sid, previous_gateway=token)
         header = next_scope["config"]["mcp_servers.sunmoon_capabilities"][
             "http_headers"
         ]["Authorization"]
         assert (header == "Bearer " + token) is (event == "completed")
         if event != "completed":
             with pytest.raises(Forbidden):
-                await svc.runtime(sid, token)
+                await svc.gateway.runtime(sid, token)
 
 
 async def test_migration_down_up_preserves_existing_sessions(empty_db):
@@ -772,7 +776,7 @@ async def test_migration_down_up_preserves_existing_sessions(empty_db):
 
         await conn.run_sync(cycle)
         await s.commit()
-        selected = await service(WorkbenchRepository(s)).selection(OWNER, sid)
+        selected = await service(WorkbenchRepository(s)).choices.selection(OWNER, sid)
         assert selected["tools"] == [] and selected["skills"] == []
 
 
@@ -785,7 +789,7 @@ async def test_method_panel_projects_frozen_tools_without_chat_authority(db):
     async with db() as s:
         repo = WorkbenchRepository(s)
         await Ledger(repo).handover(handover(sid), owner_actor_id=OWNER)
-        projection = await service(repo).selection(OWNER, sid)
+        projection = await service(repo).choices.selection(OWNER, sid)
         assert not projection["editable"] and projection["method"] is not None
         assert projection["tools"] == [] and projection["skills"] == []
         assert projection["method"]["managed_bindings_supported"] is True
@@ -805,7 +809,7 @@ async def test_data_plan_panel_lists_the_tools_available_in_that_step(db):
                 text("UPDATE workbench_attempts SET step_id='data-plan' WHERE id=:id"),
                 {"id": attempt},
             )
-        method = (await service(repo).selection(OWNER, sid))["method"]
+        method = (await service(repo).choices.selection(OWNER, sid))["method"]
         assert method["step_id"] == "data-plan"
         assert method["declared_tools"] == [
             "describe_items",
@@ -841,7 +845,7 @@ async def test_stable_gateway_does_not_renew_pending_approval_or_cancelled_turn(
         svc = service(repo, remote)
         args = {"to": "person@example.test"}
         meta = await observe_capability_call(svc, sid, key, args)
-        pending = await svc.request_call(sid, gateway, key, args, meta=meta)
+        pending = await svc.actions.request_call(sid, gateway, key, args, meta=meta)
         call = await repo.capability_call(OWNER, pending["call_id"])
         # Stop has been accepted, but the provider has not consumed its command.
         current_scope = await required_runtime(repo, sid)
@@ -866,11 +870,11 @@ async def test_stable_gateway_does_not_renew_pending_approval_or_cancelled_turn(
             operation_id=str(uuid4()),
         )
         with pytest.raises(Forbidden):
-            await svc.request_call(sid, gateway, key, args, meta=meta)
+            await svc.actions.request_call(sid, gateway, key, args, meta=meta)
         with pytest.raises(CapabilityError):
-            await svc.decide(OWNER, call["id"], approval(call))
+            await svc.actions.decide(OWNER, call["id"], approval(call))
 
-        next_turn = await svc.prepare(OWNER, sid, previous_gateway=gateway)
+        next_turn = await svc.turns.prepare(OWNER, sid, previous_gateway=gateway)
         assert (
             next_turn["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
                 "Authorization"
@@ -879,14 +883,14 @@ async def test_stable_gateway_does_not_renew_pending_approval_or_cancelled_turn(
         )
         current = await observe_capability_call(svc, sid, key, args)
         with pytest.raises(Forbidden, match="another execution turn"):
-            await svc.request_call(sid, gateway, key, args, meta=meta)
+            await svc.actions.request_call(sid, gateway, key, args, meta=meta)
         with pytest.raises(RecordsRefused):
-            await svc.request_call(sid, gateway, key, args)
-        assert (await svc.request_call(sid, gateway, key, args, meta=current))[
+            await svc.actions.request_call(sid, gateway, key, args)
+        assert (await svc.actions.request_call(sid, gateway, key, args, meta=current))[
             "call_id"
         ] != call["id"]
         with pytest.raises(CapabilityError):
-            await svc.decide(OWNER, call["id"], approval(call))
+            await svc.actions.decide(OWNER, call["id"], approval(call))
         assert not remote.calls
 
 
@@ -910,9 +914,9 @@ async def test_interrupt_before_ack_only_revokes_matching_turn(db, requested):
             )
         if requested == "starting-turn":
             with pytest.raises(Forbidden):
-                await service(repo).runtime(sid, gateway)
+                await service(repo).gateway.runtime(sid, gateway)
         else:
-            assert (await service(repo).runtime(sid, gateway))["runtime"][
+            assert (await service(repo).gateway.runtime(sid, gateway))["runtime"][
                 "turn_id"
             ] == "starting-turn"
 
@@ -921,9 +925,9 @@ async def test_changed_return_schema_revokes_prior_effect_and_default(db):
     remote = Remote()
     async with db() as session:
         svc = service(WorkbenchRepository(session), remote)
-        asset = await svc.create_connection(OWNER, body())
+        asset = await svc.library.create_connection(OWNER, body())
         key = tool_key(asset["id"], "send")
-        original = await svc.installation(OWNER, "connection", asset["id"], 1)
+        original = await svc.library.installation(OWNER, "connection", asset["id"], 1)
         facts = original["operation_evidence"][key]
         assert facts["effect"] == "send" and facts["eligibility"] == "active"
         await choose_defaults(svc, OWNER, asset, work=[key])
@@ -933,7 +937,7 @@ async def test_changed_return_schema_revokes_prior_effect_and_default(db):
         await refresh(
             svc, OWNER, asset["id"], RefreshRequest(operation_id=uuid4(), revision=1)
         )
-        changed = await svc.installation(OWNER, "connection", asset["id"], 2)
+        changed = await svc.library.installation(OWNER, "connection", asset["id"], 2)
         current = changed["operation_evidence"][key]
         assert current["effect"] is None and current["eligibility"] == "held"
         assert changed["refresh"].changes[0].fields == ["outputSchema"]
@@ -941,7 +945,7 @@ async def test_changed_return_schema_revokes_prior_effect_and_default(db):
         tool = changed["asset"]["detail"]["tools"][0]
         assert tool["outputSchema"] == {"type": "object"} and "annotations" not in tool
         _, _, sid = await seed(db, operations=(OPERATION,))
-        check = await svc.selection(OWNER, sid)
+        check = await svc.choices.selection(OWNER, sid)
         assert not check["tools"]
         assert {"ref": asset["id"], "code": "default_operation_changed"} in check[
             "issues"

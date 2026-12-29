@@ -363,7 +363,7 @@ class ConnectionOAuth:
     async def _current(
         self, owner: str, p: OAuthProvider, tx: Authorization
     ) -> tuple[McpService, dict[str, Any] | None]:
-        spec = await self.service.require_service(
+        spec = await self.service.library.require_service(
             owner,
             dict(
                 url=p.service_url,

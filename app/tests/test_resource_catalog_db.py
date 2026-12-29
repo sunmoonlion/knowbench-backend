@@ -207,8 +207,8 @@ async def test_resource_paging_rechecks_owner_filter_and_visibility(db):
 async def test_personal_accounts_and_repair_filter(db):
     async with db() as s:
         svc = service(WorkbenchRepository(s))
-        a = await svc.create_connection(OWNER, body("first-owner"))
-        b = await svc.create_connection(
+        a = await svc.library.create_connection(OWNER, body("first-owner"))
+        b = await svc.library.create_connection(
             OWNER, body("second-owner").model_copy(update={"account_label": "Archive"})
         )
         async with svc.repo.transaction():
@@ -317,7 +317,7 @@ async def test_authorized_summary_survives_index_rebuild_and_loses_revoked_depen
 
     async with db() as session:
         svc = service(WorkbenchRepository(session))
-        account = await svc.create_connection(OWNER, body("summary-rebuild"))
+        account = await svc.library.create_connection(OWNER, body("summary-rebuild"))
         await install_example(
             svc,
             OWNER,

@@ -35,7 +35,7 @@ async def original(
         repo = WorkbenchRepository(s)
         svc = service(repo, remote)
         for label in accounts:
-            asset = await svc.create_connection(
+            asset = await svc.library.create_connection(
                 OWNER,
                 body(label).model_copy(
                     update={"name": label, "account_label": label + "@test"}
@@ -44,8 +44,8 @@ async def original(
             if label == enabled:
                 from app.domain.workbench.capabilities import SelectionPut, tool_key
 
-                current = await svc.selection(OWNER, sid)
-                await svc.save_selection(
+                current = await svc.choices.selection(OWNER, sid)
+                await svc.choices.save_selection(
                     OWNER,
                     sid,
                     SelectionPut(
@@ -70,7 +70,7 @@ async def original(
             SessionService(repo), sid, OWNER, question, "question", resources=resources
         )
         selected = await repo.capability_selection(OWNER, sid)
-        prepared = await svc.prepare(OWNER, sid, binding=resources.bind(selected))
+        prepared = await svc.turns.prepare(OWNER, sid, binding=resources.bind(selected))
         cfg = prepared["config"]["mcp_servers.sunmoon_capabilities"]
         assert HELPER in cfg["enabled_tools"]
         async with repo.transaction():
@@ -294,14 +294,15 @@ async def test_operation_confirmation_never_substitutes_another_account(db, case
 
             async with db() as s:
                 svc = service(WorkbenchRepository(s), remote)
-                await svc.save_selection(
+                await svc.choices.save_selection(
                     OWNER,
                     sid,
                     SelectionPut(
                         revision=item["revision"],
                         purpose="other tab",
                         tool_proofs=selected_proofs(
-                            await svc.selection(OWNER, sid), item["options"][1]["key"]
+                            await svc.choices.selection(OWNER, sid),
+                            item["options"][1]["key"],
                         ),
                     ),
                 )
@@ -573,7 +574,7 @@ async def test_selected_operation_can_be_used_and_pending_original_holds_continu
                         ),
                     },
                 )
-            requested = await svc.request_call(
+            requested = await svc.actions.request_call(
                 sid,
                 headers["Authorization"].split()[1],
                 key,
@@ -715,7 +716,7 @@ async def test_original_only_addition_cannot_become_a_default_or_access_both_acc
         async with db() as s:
             repo = WorkbenchRepository(s)
             svc = service(repo, remote)
-            prepared = await svc.prepare(OWNER, sid, continuation=item["id"])
+            prepared = await svc.turns.prepare(OWNER, sid, continuation=item["id"])
             row = await repo.capability_selection(OWNER, sid)
             key = item["options"][0]["key"]
             assert set(row["runtime"]["tools"]) == {key}

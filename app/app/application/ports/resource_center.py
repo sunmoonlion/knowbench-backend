@@ -5,12 +5,19 @@ from datetime import datetime
 from typing import Any, Protocol
 from uuid import UUID
 
+from app.domain.workbench.capabilities import DiscoverySettings, DiscoveryUpdate
 from app.domain.workbench.resource_catalog import Resource, ResourceSearch
-from app.domain.workbench.resource_history import UsageFilters
+from app.domain.workbench.resource_history import UsageFilters, VisibilityChoice
 from app.domain.workbench.tool_operations import OperationCatalog
 
 
 class ResourceCenterStore(Protocol):
+    async def set_usage_visibility(
+        self, owner: str, record_id: UUID, body: VisibilityChoice
+    ) -> dict[str, Any]: ...
+    async def update_discovery(
+        self, owner: str, body: DiscoveryUpdate
+    ) -> DiscoverySettings: ...
     async def program_versions(
         self, owner: str, source_id: UUID, revision: int
     ) -> list[dict[str, Any]]: ...

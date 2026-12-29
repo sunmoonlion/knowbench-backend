@@ -28,11 +28,11 @@ async def test_only_explicit_qualified_reference_is_mounted_and_experts_do_not_i
     async with db() as session:
         repo = WorkbenchRepository(session)
         svc = factory(repo)
-        initial = await svc.selection(OWNER, sid)
+        initial = await svc.choices.selection(OWNER, sid)
         assert initial["formal_methods"] == []
-        empty = await svc.prepare(OWNER, sid)
+        empty = await svc.turns.prepare(OWNER, sid)
         assert not empty["config"]["mcp_servers.sunmoon_capabilities"]["enabled"]
-        chosen = await svc.save_selection(
+        chosen = await svc.choices.save_selection(
             OWNER,
             sid,
             SelectionPut(
@@ -40,7 +40,7 @@ async def test_only_explicit_qualified_reference_is_mounted_and_experts_do_not_i
             ),
         )
         assert chosen["formal_methods"] == [frozen.reference.model_dump(mode="json")]
-        prepared = await svc.prepare(OWNER, sid)
+        prepared = await svc.turns.prepare(OWNER, sid)
         key = formal_tool_key(frozen.reference)
         assert prepared["config"]["mcp_servers.sunmoon_capabilities"][
             "enabled_tools"
@@ -56,9 +56,9 @@ async def test_only_explicit_qualified_reference_is_mounted_and_experts_do_not_i
         assert (
             await FormalSessionTools(svc).available(OWNER, runtime) == runtime["tools"]
         )
-        isolated = await svc.prepare(OWNER, sid, scene=ExecutionScene.METHOD)
+        isolated = await svc.turns.prepare(OWNER, sid, scene=ExecutionScene.METHOD)
         assert not isolated["config"]["mcp_servers.sunmoon_capabilities"]["enabled"]
-        assert (await svc.selection(OWNER, sid))["formal_methods"] == chosen[
+        assert (await svc.choices.selection(OWNER, sid))["formal_methods"] == chosen[
             "formal_methods"
         ]
         svc.formal_market.versions.clear()
@@ -75,18 +75,18 @@ async def test_prepared_formal_method_is_removed_after_current_source_or_policy_
     async with db() as session:
         repo = WorkbenchRepository(session)
         svc = factory(repo)
-        current = await svc.selection(OWNER, sid)
-        await svc.save_selection(
+        current = await svc.choices.selection(OWNER, sid)
+        await svc.choices.save_selection(
             OWNER,
             sid,
             SelectionPut(
                 revision=current["revision"], formal_methods=(frozen.reference,)
             ),
         )
-        await svc.prepare(OWNER, sid)
+        await svc.turns.prepare(OWNER, sid)
         runtime = (await repo.capability_selection(OWNER, sid))["runtime"]
         svc.operations = OperationCatalog(())
-        assert svc.runtime_tools(runtime) == {}
+        assert svc.gateway.runtime_tools(runtime) == {}
         svc = factory(repo)
         async with repo.transaction():
             await session.execute(
@@ -96,13 +96,13 @@ async def test_prepared_formal_method_is_removed_after_current_source_or_policy_
                 {"id": str(frozen.draft.source.asset_id)},
             )
         assert await FormalSessionTools(svc).available(OWNER, runtime) == {}
-        current = await svc.selection(OWNER, sid)
+        current = await svc.choices.selection(OWNER, sid)
         assert current["formal_methods"] == [frozen.reference.model_dump(mode="json")]
         assert {
             "ref": formal_tool_key(frozen.reference),
             "code": "formal_method_unavailable",
         } in current["issues"]
-        prepared = await svc.prepare(OWNER, sid)
+        prepared = await svc.turns.prepare(OWNER, sid)
         assert not prepared["config"]["mcp_servers.sunmoon_capabilities"]["enabled"]
         assert (await repo.capability_selection(OWNER, sid))["runtime"]["tools"] == {}
 
@@ -112,16 +112,16 @@ async def test_host_only_qualification_cannot_be_selected_for_a_model(db):
     _, _, sid = await seed(db, root="/home/u/research/formal-tools")
     async with db() as session:
         svc = factory(WorkbenchRepository(session))
-        current = await svc.selection(OWNER, sid)
+        current = await svc.choices.selection(OWNER, sid)
         with pytest.raises(CapabilityError):
-            await svc.save_selection(
+            await svc.choices.save_selection(
                 OWNER,
                 sid,
                 SelectionPut(
                     revision=current["revision"], formal_methods=(frozen.reference,)
                 ),
             )
-        assert (await svc.selection(OWNER, sid))["formal_methods"] == []
+        assert (await svc.choices.selection(OWNER, sid))["formal_methods"] == []
 
 
 async def test_two_entries_from_one_installation_survive_reload_and_revoke_independently(
@@ -137,8 +137,8 @@ async def test_two_entries_from_one_installation_survive_reload_and_revoke_indep
     async with db() as session:
         repo = WorkbenchRepository(session)
         svc = factory(repo)
-        current = await svc.selection(OWNER, sid)
-        await svc.save_selection(
+        current = await svc.choices.selection(OWNER, sid)
+        await svc.choices.save_selection(
             OWNER,
             sid,
             SelectionPut(
@@ -148,7 +148,7 @@ async def test_two_entries_from_one_installation_survive_reload_and_revoke_indep
                 purpose="Send a synthetic notice",
             ),
         )
-        await svc.prepare(OWNER, sid)
+        await svc.turns.prepare(OWNER, sid)
     async with db() as session:
         repo = WorkbenchRepository(session)
         svc = factory(repo)

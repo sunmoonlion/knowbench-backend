@@ -160,7 +160,7 @@ async def test_connection_registration_refuses_duplicate_tools_before_saving(db)
             service_revision=spec.revision,
         )
         with pytest.raises(CapabilityError, match="Duplicate"):
-            await svc.create_connection(OWNER, body)
+            await svc.library.create_connection(OWNER, body)
         assert not await repo.capability_assets(OWNER)
         assert (
             await repo.setup_result(OWNER, body.operation_id)

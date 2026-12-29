@@ -53,7 +53,7 @@ async def planned_skill(db):
     await accept(db, tid, *await planned_attempt(db, tid))
     async with db() as session:
         svc = service(WorkbenchRepository(session))
-        assert await svc.hold_method(OWNER, sid)
+        assert await svc.turns.hold_method(OWNER, sid)
         [group] = (await resource_page(svc, OWNER, tid)).requests
         assert group.suggested.skills == [skill["id"]]
         assert [p.step_id for p in group.paths] == ["inspect_1", "report_1"]

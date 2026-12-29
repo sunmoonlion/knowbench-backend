@@ -43,7 +43,7 @@ def _choices(
     call: dict[str, Any],
     source: McpOperation,
 ) -> Iterator[McpOperation]:
-    available = svc.runtime_tools(runtime)
+    available = svc.gateway.runtime_tools(runtime)
     if not source.lookup:
         raise Forbidden("No verified lookup was approved")
     original = source.lookup.key(call["detail"]["arguments"])

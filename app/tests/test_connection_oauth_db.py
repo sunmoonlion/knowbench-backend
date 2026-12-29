@@ -451,8 +451,8 @@ async def test_actual_approved_operation_uses_bound_account(db, monkeypatch):
     key = tool_key(asset["id"], asset["detail"]["tools"][0]["name"])
     async with db() as s:
         svc = p.service(s)
-        current = await svc.selection(OWNER, sid)
-        await svc.save_selection(
+        current = await svc.choices.selection(OWNER, sid)
+        await svc.choices.save_selection(
             OWNER,
             sid,
             SelectionPut(
@@ -461,7 +461,7 @@ async def test_actual_approved_operation_uses_bound_account(db, monkeypatch):
                 purpose="Get one result",
             ),
         )
-        runtime = await svc.prepare(OWNER, sid)
+        runtime = await svc.turns.prepare(OWNER, sid)
         token = runtime["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
             "Authorization"
         ].split()[1]
@@ -470,10 +470,10 @@ async def test_actual_approved_operation_uses_bound_account(db, monkeypatch):
         call = await svc.repo.capability_call(OWNER, req["call_id"])
         assert not p.tasks and not p.remote.calls
         p.expire()
-        done = await svc.decide(OWNER, call["id"], approval(call))
+        done = await svc.actions.decide(OWNER, call["id"], approval(call))
         assert done["status"] == "succeeded", done
         assert "private" not in json.dumps(done, default=str)
-        await svc.decide(OWNER, call["id"], approval(call))
+        await svc.actions.decide(OWNER, call["id"], approval(call))
         assert p.remote.calls == [(URL, "test-access-2", "send", args)]
         assert p.grants == ["authorization_code", "refresh_token"]
 
@@ -599,7 +599,7 @@ async def test_rewrap_preserves_pending_authorization_rotating_claim_and_old_bea
         mcp_fixture.directory(
             monkeypatch, mcp_fixture.service(URL, oauth=True), records
         )
-        bearer = await legacy.create_connection(
+        bearer = await legacy.library.create_connection(
             OWNER, body().model_copy(update={"service_id": records.service_id})
         )
     p.expire()
@@ -629,7 +629,7 @@ async def test_rewrap_preserves_pending_authorization_rotating_claim_and_old_bea
         assert (await svc.oauth.credential(OWNER, asset["id"], 1))[1] == "test-access-2"
         await svc.oauth.finish(OWNER, "mcp", pending, None, pending, False)
         raw = await svc.repo.capability_asset(OWNER, bearer["id"])
-        assert await svc.bearer(OWNER, raw) == "only-server-knows"
+        assert await svc.library.bearer(OWNER, raw) == "only-server-knows"
         record, _ = await svc.repo.account_credential(OWNER, raw)
         with pytest.raises(InvalidToken):
             old.decrypt(record.ciphertext.encode())
@@ -862,8 +862,8 @@ async def test_provider_revocation_unconfirmed_still_disables_account_and_old_pr
     key = tool_key(asset["id"], "send")
     async with db() as session:
         svc = p.service(session)
-        selected = await svc.selection(OWNER, sid)
-        await svc.save_selection(
+        selected = await svc.choices.selection(OWNER, sid)
+        await svc.choices.save_selection(
             OWNER,
             sid,
             SelectionPut(
@@ -872,7 +872,7 @@ async def test_provider_revocation_unconfirmed_still_disables_account_and_old_pr
                 purpose="Notify",
             ),
         )
-        runtime = await svc.prepare(OWNER, sid)
+        runtime = await svc.turns.prepare(OWNER, sid)
         token = runtime["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
             "Authorization"
         ].split()[1]
@@ -889,7 +889,7 @@ async def test_provider_revocation_unconfirmed_still_disables_account_and_old_pr
         second = await p.connect("mcp")
         assert second["id"] != asset["id"]
         with pytest.raises(CapabilityError):
-            await svc.decide(OWNER, call["id"], approval(call))
+            await svc.actions.decide(OWNER, call["id"], approval(call))
         assert not p.remote.calls
         assert (
             await svc.repo.mcp_connection_receipt(
@@ -1124,12 +1124,12 @@ async def test_closed_a2a_rejects_new_and_queued_actions(db, monkeypatch):
             "tools"
         ]
         assert not svc.formal_sources._sources(asset, "author", now=p.now)
-        selected = await svc.selection(OWNER, sid)
+        selected = await svc.choices.selection(OWNER, sid)
         assert not selected["operation_accounts"]
         for name, tool in A2A_TOOLS.items():
             key = tool_key(asset["id"], name)
             with pytest.raises(CapabilityError):
-                await svc.save_selection(
+                await svc.choices.save_selection(
                     OWNER,
                     sid,
                     SelectionPut(
@@ -1168,9 +1168,9 @@ async def test_closed_a2a_rejects_new_and_queued_actions(db, monkeypatch):
             with pytest.raises(CapabilityError):
                 await FormalExecutions(svc.repo, svc).accept(request, caller="knowlab")
         with pytest.raises(CapabilityError):
-            await svc.decide(OWNER, sent["id"], approval(sent))
+            await svc.actions.decide(OWNER, sent["id"], approval(sent))
         with pytest.raises(CapabilityError):
-            await svc._dispatch_call(OWNER, sent, asset, sent["detail"])
+            await svc.delivery.send(OWNER, sent, asset, sent["detail"])
         assert not p.tasks and not p.remote.calls and not p.grants
 
 

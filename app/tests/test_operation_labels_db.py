@@ -108,7 +108,7 @@ async def test_reviewer_cannot_promote_private_variant_or_edit_permissions(
         )
         assert first.pop("proposal") is None
         assert public["items"] == [dict(first, label=saved)]
-        same = await svc.create_connection(OWNER, body())
+        same = await svc.library.create_connection(OWNER, body())
         labels = await account_labels(repo, OWNER, [same])
         assert list(labels.values()) == [saved]
         await s.execute(
@@ -131,8 +131,8 @@ async def test_private_corrections_stay_with_the_original_definition_and_account
     remote.tools = [PRIVATE]
     async with db() as s:
         svc = service(WorkbenchRepository(s), remote)
-        first = await svc.create_connection(OWNER, body())
-        second = await svc.create_connection(OWNER, body("other-account"))
+        first = await svc.library.create_connection(OWNER, body())
+        second = await svc.library.create_connection(OWNER, body("other-account"))
     async with db.begin() as s:
         # Two accounts retain one exact native contract. Recreate a pre-registration asset.
         result = await s.execute(
@@ -176,9 +176,9 @@ async def test_private_corrections_stay_with_the_original_definition_and_account
         async with db() as s:
             repo = WorkbenchRepository(s)
             svc = service(repo, remote)
-            assert (await svc.installation(OWNER, "connection", first["id"], 1))[
-                "asset"
-            ] == first
+            assert (
+                await svc.library.installation(OWNER, "connection", first["id"], 1)
+            )["asset"] == first
             assert (
                 await s.scalar(text("SELECT count(*) FROM workbench_mcp_labels")) == 1
             )

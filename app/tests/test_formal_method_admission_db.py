@@ -106,7 +106,7 @@ async def setup(db, *, licensed=False):
                 VALUES (:o,'test','author','[]','[]'),(:other,'test','other','[]','[]')"""),
                 {"o": OWNER, "other": OTHER},
             )
-        asset = await service(repo).create_connection(OWNER, body())
+        asset = await service(repo).library.create_connection(OWNER, body())
         catalog = await FormalMethods(repo, operations=(OPERATION,)).sources("author")
         assert len(catalog["items"]) == 1
         if licensed:

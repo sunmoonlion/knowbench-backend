@@ -37,8 +37,8 @@ async def test_two_windows_two_accounts_replay_and_revocation(db, monkeypatch):
     remote = Remote()
     async with db() as s:
         svc = service(WorkbenchRepository(s), remote)
-        first = await svc.create_connection(OWNER, body())
-        second = await svc.create_connection(
+        first = await svc.library.create_connection(OWNER, body())
+        second = await svc.library.create_connection(
             OWNER,
             body("second-account").model_copy(
                 update={"account_label": "personal", "token": "other"}
@@ -96,7 +96,7 @@ async def test_two_windows_two_accounts_replay_and_revocation(db, monkeypatch):
             assert r["tools"] == ([key] if kind == "work" else [])
         async with db() as s:
             svc = service(WorkbenchRepository(s), remote)
-            await svc.renew(
+            await svc.library.renew(
                 OWNER,
                 first["id"],
                 ConnectionRenew(operation_id=uuid4(), revision=1, token="replacement"),
@@ -132,16 +132,16 @@ async def test_only_revised_policy_loses_default_and_needs_explicit_selection(db
     async with db() as s:
         repo = WorkbenchRepository(s)
         svc = service(repo, remote, operations=original)
-        asset = await svc.create_connection(OWNER, body())
+        asset = await svc.library.create_connection(OWNER, body())
         send, other = [tool_key(asset["id"], name) for name in ("send", "other")]
         await choose_defaults(svc, OWNER, asset, work=[send, other])
         _, _, sid = await seed(db, operations=original)
-        before = await svc.selection(OWNER, sid)
+        before = await svc.choices.selection(OWNER, sid)
         assert before["tools"] == [send, other] and not before["issues"]
         updated = service(repo, remote, operations=changed)
-        view = await updated.selection(OWNER, sid)
+        view = await updated.choices.selection(OWNER, sid)
         assert view["issues"] == [{"ref": send, "code": "operation_changed"}]
-        prepared = await updated.prepare(OWNER, sid)
+        prepared = await updated.turns.prepare(OWNER, sid)
         enabled = prepared["config"]["mcp_servers.sunmoon_capabilities"][
             "enabled_tools"
         ]
@@ -158,7 +158,7 @@ async def test_only_revised_policy_loses_default_and_needs_explicit_selection(db
             other: True,
         }
         _, _, second = await seed(db, operations=changed, root="/home/u/research/new")
-        future = await updated.selection(OWNER, second)
+        future = await updated.choices.selection(OWNER, second)
         assert future["tools"] == [other]
         assert future["issues"] == [
             {"ref": asset["id"], "code": "default_operation_changed"}
@@ -172,12 +172,12 @@ async def test_limit_never_truncates_a_new_scope_and_policy_change_cannot_expand
     operations = tuple(reviewed(tool) for tool in remote.tools)
     async with db() as s:
         svc = service(WorkbenchRepository(s), remote, operations=operations)
-        asset = await svc.create_connection(OWNER, body())
+        asset = await svc.library.create_connection(OWNER, body())
         initial, _, _ = await inspect(svc, OWNER, asset["id"])
         assert len(initial.options) == 51
         work = [op.key for op in initial.options[:50]]
         await choose_defaults(svc, OWNER, asset, work=work)
-        second = await svc.create_connection(OWNER, body("another-account"))
+        second = await svc.library.create_connection(OWNER, body("another-account"))
         other, _, _ = await inspect(svc, OWNER, second["id"])
         assert other.work.remaining == 0 and other.chat.remaining == 50
         import pytest
@@ -188,7 +188,7 @@ async def test_limit_never_truncates_a_new_scope_and_policy_change_cannot_expand
             await choose_defaults(svc, OWNER, second, work=[other.options[0].key])
         await choose_defaults(svc, OWNER, second, work=[], chat=[other.options[0].key])
         _, _, sid = await seed(db, operations=operations)
-        assert (await svc.selection(OWNER, sid))["tools"] == work
+        assert (await svc.choices.selection(OWNER, sid))["tools"] == work
         # Original key stays unchanged. A revised description has a different approval basis.
         remote.tools[0] = {
             **remote.tools[0],
@@ -203,12 +203,12 @@ async def test_limit_never_truncates_a_new_scope_and_policy_change_cannot_expand
         view, _, _ = await inspect(updated, OWNER, asset["id"])
         assert view.work.unavailable == ["send_0"] and len(view.work.selected) == 49
         _, _, new = await seed(db, operations=changed, root="/home/u/research/later")
-        current = await updated.selection(OWNER, new)
+        current = await updated.choices.selection(OWNER, new)
         assert current["tools"] == view.work.selected
         assert {"ref": asset["id"], "code": "default_operation_changed"} in current[
             "issues"
         ]
-        assert (await updated.selection(OWNER, sid))["tools"] == work
+        assert (await updated.choices.selection(OWNER, sid))["tools"] == work
         assert not remote.calls
 
 
@@ -219,7 +219,7 @@ async def test_internal_answers_and_lab_runs_never_inherit_personal_defaults(db)
 
         repo = FixtureOperations(session, (OPERATION,))
         svc = service(repo)
-        asset = await svc.create_connection(OWNER, body())
+        asset = await svc.library.create_connection(OWNER, body())
         key = tool_key(asset["id"], "send")
         await choose_defaults(svc, OWNER, asset, chat=[key], work=[key])
         async with repo.transaction():

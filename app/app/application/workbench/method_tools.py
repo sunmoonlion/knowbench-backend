@@ -20,6 +20,7 @@ from app.application.workbench.ledger import Ledger
 from app.application.workbench.records import as_id
 from app.application.workbench.tool_invocation import (
     ToolInvocation,
+    observation,
     verify_tool_invocation,
 )
 from app.domain.workbench.errors import RecordsRefused
@@ -145,11 +146,14 @@ class MethodToolGuard:
         ):
             raise RecordsRefused("the data session does not belong to this execution")
         if not active:
-            while not await self.repo.is_accepted_user_turn(
-                session_id=str(session["id"]),
-                thread_id=invocation.thread_id,
-                turn_id=turn_id,
-            ):
+            while True:
+                async with observation(self.repo, self.observe_seconds):
+                    if await self.repo.is_accepted_user_turn(
+                        session_id=str(session["id"]),
+                        thread_id=invocation.thread_id,
+                        turn_id=turn_id,
+                    ):
+                        break
                 if asyncio.get_running_loop().time() >= deadline:
                     raise RecordsRefused("this is not an accepted user turn")
                 await asyncio.sleep(0.05)
@@ -171,15 +175,18 @@ class MethodToolGuard:
             or not task.get("active_attempt_id")
         ):
             raise RecordsRefused("the method is not running")
-        attempt = await self.repo.get_attempt(str(task["active_attempt_id"]))
-        while not (attempt.get("refs") or {}).get("runtime_turn_id"):
+        attempt_id = str(task["active_attempt_id"])
+        while True:
+            async with observation(self.repo, self.observe_seconds):
+                task = await self.repo.get_task(str(active), owner_actor_id=self.owner)
+                if str(task.get("active_attempt_id")) != attempt_id:
+                    raise RecordsRefused("the active execution changed")
+                attempt = await self.repo.get_attempt(attempt_id)
+                if (attempt.get("refs") or {}).get("runtime_turn_id"):
+                    break
             if asyncio.get_running_loop().time() >= deadline:
                 raise RecordsRefused("the execution turn has not been verified")
             await asyncio.sleep(0.05)
-            task = await self.repo.get_task(str(active), owner_actor_id=self.owner)
-            if str(task.get("active_attempt_id")) != str(attempt["id"]):
-                raise RecordsRefused("the active execution changed")
-            attempt = await self.repo.get_attempt(str(attempt["id"]))
         source_attempt = await self.repo.attempt_for_runtime_turn(
             session_id=str(session["id"]),
             thread_id=invocation.thread_id,

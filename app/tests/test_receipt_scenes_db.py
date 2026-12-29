@@ -70,11 +70,11 @@ async def receipt_scopes(db):
         )
         async with db() as s:
             svc = service(WorkbenchRepository(s), remote, operations=(READ_POLICY,))
-            view = await svc.selection(OWNER, sid)
+            view = await svc.choices.selection(OWNER, sid)
             assert view["skill_mode"] == "auto"
             if scene == "chat":
                 assert not view["tools"]
-                view = await svc.save_selection(
+                view = await svc.choices.save_selection(
                     OWNER,
                     sid,
                     SelectionPut(
@@ -89,7 +89,7 @@ async def receipt_scopes(db):
             else:
                 assert set(view["skills"]) == {skill["id"], other["id"]}
             assert view["tools"] == [key]
-            prepared = await svc.prepare(OWNER, sid)
+            prepared = await svc.turns.prepare(OWNER, sid)
             config = prepared["config"]["mcp_servers.sunmoon_capabilities"]
             assert GUIDE not in str(prepared)
             scopes[scene] = (sid, config["http_headers"]["Authorization"].split()[1])
@@ -136,10 +136,10 @@ async def test_receipt_usage_is_not_inherited_between_scenes(db):
             answer = approval(call).model_copy(update={"remember_read": True})
             if scene == "work":
                 with pytest.raises(CapabilityError, match="once-only"):
-                    await svc.decide(OWNER, call["id"], answer)
+                    await svc.actions.decide(OWNER, call["id"], answer)
                 assert len(remote.calls) == index
                 answer = approval(call)
-            result = await svc.decide(OWNER, call["id"], answer)
+            result = await svc.actions.decide(OWNER, call["id"], answer)
             assert result["status"] == "succeeded"
             assert remote.calls == [(READ_POLICY.tool_name, {"id": ORDER})] * (
                 index + 1

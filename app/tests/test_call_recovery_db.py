@@ -56,9 +56,9 @@ async def test_task_poll_cannot_advance_owner_wait_but_worker_advances_once(db):
         await expire(s, original["interaction_id"])
         before = await evidence(s)
         for _ in range(2):
-            result = await caps.method_call_result(sid, token, cid)
+            result = await caps.actions.method_call_result(sid, token, cid)
             assert result["status"] == "expired"
-            [shown] = await caps.calls(OWNER, sid, cid)
+            [shown] = await caps.actions.calls(OWNER, sid, cid)
             assert shown["status"] == "expired"
             assert (await repo.get_task(tid))["state"] == "WAITING"
         assert before == await evidence(s)

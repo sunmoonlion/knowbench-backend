@@ -148,10 +148,10 @@ async def setup(
     _, _, sid = await seed(db)
     async with db() as session:
         svc = service(WorkbenchRepository(session), remote, operations=policies)
-        a = await svc.create_connection(OWNER, body())
+        a = await svc.library.create_connection(OWNER, body())
         key = tool_key(a["id"], tool["name"])
-        current = await svc.selection(OWNER, sid)
-        await svc.save_selection(
+        current = await svc.choices.selection(OWNER, sid)
+        await svc.choices.save_selection(
             OWNER,
             sid,
             SelectionPut(
@@ -160,7 +160,7 @@ async def setup(
                 purpose=purpose,
             ),
         )
-        run = await svc.prepare(OWNER, sid)
+        run = await svc.turns.prepare(OWNER, sid)
         token = run["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
             "Authorization"
         ].split()[1]
@@ -180,7 +180,7 @@ async def test_reuse_is_per_exact_arguments_owner_and_selection_and_is_revocable
         svc = service(WorkbenchRepository(session), remote, operations=(READ_POLICY,))
         args = {"id": "report", "view": "summary"}
         first = await prompt(svc, sid, token, key, args, "first")
-        granted = await svc.decide(
+        granted = await svc.actions.decide(
             OWNER,
             first["id"],
             approval(first).model_copy(update={"remember_read": True}),
@@ -221,7 +221,7 @@ async def test_reuse_is_per_exact_arguments_owner_and_selection_and_is_revocable
         assert (await read_approval(svc.repo, OWNER, first["id"])).receipt == revoked
         for original in (first, new):
             with pytest.raises(Forbidden):
-                await svc.method_call_result(sid, token, original["id"])
+                await svc.actions.method_call_result(sid, token, original["id"])
         with pytest.raises(Forbidden):
             await request_call(svc, sid, token, key, args, call_id="repeat")
         await prompt(svc, sid, token, key, args, "after-revocation")
@@ -238,7 +238,7 @@ async def test_read_scope_cannot_outlive_or_expand_its_authority(db, change):
         svc = service(WorkbenchRepository(s), remote, operations=(READ_POLICY,))
         args = {"id": "a"}
         first = await prompt(svc, sid, token, key, args, "first")
-        await svc.decide(
+        await svc.actions.decide(
             OWNER,
             first["id"],
             approval(first).model_copy(update={"remember_read": change != "test_once"}),
@@ -257,8 +257,8 @@ async def test_read_scope_cannot_outlive_or_expand_its_authority(db, change):
                 await request_call(svc, sid, token, key, args, call_id="after-change")
             return
         if change == "selection":
-            sel = await svc.selection(OWNER, sid)
-            await svc.save_selection(
+            sel = await svc.choices.selection(OWNER, sid)
+            await svc.choices.save_selection(
                 OWNER,
                 sid,
                 SelectionPut(
@@ -267,7 +267,7 @@ async def test_read_scope_cannot_outlive_or_expand_its_authority(db, change):
                     purpose="Another purpose",
                 ),
             )
-            run = await svc.prepare(OWNER, sid)
+            run = await svc.turns.prepare(OWNER, sid)
             token = run["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
                 "Authorization"
             ].split()[1]
@@ -294,7 +294,7 @@ async def test_revocation_during_read_blocks_dispatch_or_withholds_result(db, se
         svc = service(WorkbenchRepository(s), remote, operations=(READ_POLICY,))
         args = {"id": "a"}
         first = await prompt(svc, sid, token, key, args, "first")
-        await svc.decide(
+        await svc.actions.decide(
             OWNER,
             first["id"],
             approval(first).model_copy(update={"remember_read": True}),
@@ -337,12 +337,12 @@ async def test_write_approval_is_once_only_and_binds_recipient_body_and_bytes(db
             ],
         }
         first = await prompt(svc, sid, token, key, args, "write-1")
-        view = (await svc.calls(OWNER, sid))[0]
+        view = (await svc.actions.calls(OWNER, sid))[0]
         assert view["detail"]["approval"]["attachments"] == [
             {"name": "report", "size": 2, "sha256": hashlib.sha256(b"v1").hexdigest()}
         ]
         with pytest.raises(CapabilityError):
-            await svc.decide(
+            await svc.actions.decide(
                 OWNER,
                 first["id"],
                 approval(first).model_copy(update={"remember_read": True}),
@@ -356,7 +356,7 @@ async def test_write_approval_is_once_only_and_binds_recipient_body_and_bytes(db
         ):
             changed = await prompt(svc, sid, token, key, modified, f"change-{index}")
             with pytest.raises(Forbidden):
-                await svc.decide(OWNER, changed["id"], approval(first))
+                await svc.actions.decide(OWNER, changed["id"], approval(first))
         with pytest.raises(CapabilityError):
             await request_call(
                 svc,
@@ -377,14 +377,14 @@ async def test_write_approval_is_once_only_and_binds_recipient_body_and_bytes(db
             async with db() as other:
                 return await service(
                     WorkbenchRepository(other), remote, operations=(SEND_POLICY,)
-                ).decide(OWNER, first["id"], approval(first))
+                ).actions.decide(OWNER, first["id"], approval(first))
 
         await asyncio.gather(accept(), accept())
         assert remote.calls == [("send", args)]
         pending = await prompt(svc, sid, token, key, args, "another-action")
         await confirm(svc, OWNER, asset["id"], "pause", 1)
         with pytest.raises(CapabilityError):
-            await svc.decide(OWNER, pending["id"], approval(pending))
+            await svc.actions.decide(OWNER, pending["id"], approval(pending))
         assert len(remote.calls) == 1
 
 
@@ -425,7 +425,7 @@ async def test_method_awaits_owner_once_and_reuses_only_its_live_step_grant(db):
             "accept_read_scope",
             "decline",
         ]
-        await svc.decide(
+        await svc.actions.decide(
             OWNER,
             first["id"],
             approval(first).model_copy(update={"remember_read": True}),
@@ -443,7 +443,7 @@ async def test_method_awaits_owner_once_and_reuses_only_its_live_step_grant(db):
         assert raw["parent_call_id"] == first["parent_call_id"]
         with pytest.raises(CapabilityError):
             await request_call(svc, sid, token, key, {"id": "b"}, call_id="outside")
-        view = await svc.selection(OWNER, sid)
+        view = await svc.choices.selection(OWNER, sid)
         await decide_current(
             svc,
             OWNER,
@@ -477,8 +477,8 @@ async def test_oauth_account_switch_cannot_inherit_another_accounts_read_approva
             p.account = f"external-{index}"
             asset = await p.connect()
             key = tool_key(asset["id"], policy.tool_name)
-            current = await svc.selection(OWNER, sid)
-            await svc.save_selection(
+            current = await svc.choices.selection(OWNER, sid)
+            await svc.choices.save_selection(
                 OWNER,
                 sid,
                 SelectionPut(
@@ -487,14 +487,14 @@ async def test_oauth_account_switch_cannot_inherit_another_accounts_read_approva
                     purpose="Read one task",
                 ),
             )
-            run = await svc.prepare(OWNER, sid)
+            run = await svc.turns.prepare(OWNER, sid)
             token = run["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
                 "Authorization"
             ].split()[1]
             call = await prompt(svc, sid, token, key, args, f"account-{index}")
             if index == 1:
                 approved = approval(call)
-                await svc.decide(
+                await svc.actions.decide(
                     OWNER,
                     call["id"],
                     approved.model_copy(update={"remember_read": True}),
@@ -508,7 +508,7 @@ async def test_oauth_account_switch_cannot_inherit_another_accounts_read_approva
                 }
             else:
                 with pytest.raises(Forbidden):
-                    await svc.decide(OWNER, call["id"], approved)
+                    await svc.actions.decide(OWNER, call["id"], approved)
         assert p.remote.calls == [(READ["name"], args)] * 2
 
 
@@ -572,7 +572,7 @@ async def test_set_scope_covers_subsets_without_combining_approvals_and_filters_
         svc = service(WorkbenchRepository(s), remote, operations=(reviewed,))
         for ids, identifier in [(["a", "b"], "first"), (["c"], "second")]:
             initial = await prompt(svc, sid, token, key, args(ids), identifier)
-            await svc.decide(
+            await svc.actions.decide(
                 OWNER,
                 initial["id"],
                 approval(initial).model_copy(update={"remember_read": True}),
@@ -780,7 +780,7 @@ async def test_read_hint_or_empty_purpose_cannot_create_scope(db, reason):
         first = await prompt(svc, sid, token, key, {"id": "a"}, "no-scope")
         assert not first["detail"].get("read_offer_key")
         with pytest.raises(CapabilityError):
-            await svc.decide(
+            await svc.actions.decide(
                 OWNER,
                 first["id"],
                 approval(first).model_copy(update={"remember_read": True}),
@@ -800,7 +800,7 @@ async def test_completed_action_rechecks_the_original_decision_before_replay(db,
         svc = service(WorkbenchRepository(s), remote, operations=(READ_POLICY,))
         first = await prompt(svc, sid, token, key, {"id": "a"}, "original")
         answer = approval(first)
-        done = await svc.decide(OWNER, first["id"], answer)
+        done = await svc.actions.decide(OWNER, first["id"], answer)
         assert done["status"] == "succeeded"
         if bad == "category":
             async with svc.repo.transaction():
@@ -818,7 +818,7 @@ async def test_completed_action_rechecks_the_original_decision_before_replay(db,
             }[bad]
             answer = answer.model_copy(update=change)
         with pytest.raises(WorkbenchError):
-            await svc.decide(OWNER, first["id"], answer)
+            await svc.actions.decide(OWNER, first["id"], answer)
         assert len(remote.calls) == 1
 
 
@@ -838,7 +838,7 @@ async def test_changed_read_offer_cannot_create_a_remembered_permission(db):
                 {"id": first["interaction_id"]},
             )
         with pytest.raises(WorkbenchError):
-            await svc.decide(
+            await svc.actions.decide(
                 OWNER,
                 first["id"],
                 approval(first).model_copy(update={"remember_read": True}),
@@ -875,15 +875,15 @@ async def test_approved_unsent_survives_restart_and_rechecks_original(
         async def disconnected(*args, **kwargs):
             raise ConnectionError("lost client after decision")
 
-        monkeypatch.setattr(svc, "dispatch_approved", disconnected)
+        monkeypatch.setattr(svc.delivery, "dispatch_approved", disconnected)
         with pytest.raises(ConnectionError):
-            await svc.decide(OWNER, cid, approval(call))
+            await svc.actions.decide(OWNER, cid, approval(call))
     async with db() as s:
         svc = build(s)
         row = await svc.repo.capability_call(OWNER, cid)
         assert row["status"] == "pending_dispatch"
         assert row["business_decision"]["choice"] == "accept" and not remote.calls
-        receipt = await svc.decide(OWNER, cid, approval(call))
+        receipt = await svc.actions.decide(OWNER, cid, approval(call))
         assert receipt["status"] == "pending_dispatch" and not remote.calls
         async with svc.repo.transaction():
             await s.execute(
@@ -992,7 +992,7 @@ async def test_lost_after_external_send_does_not_reenter_dispatch_queue(
 
         monkeypatch.setattr(svc.repo, "update_call", lose_reply)
         with pytest.raises(ConnectionError):
-            await svc.decide(OWNER, call["id"], approval(call))
+            await svc.actions.decide(OWNER, call["id"], approval(call))
         assert remote.calls == [("send", args)]
     async with db() as s:
         svc = service(WorkbenchRepository(s), remote, operations=(SEND_POLICY,))
@@ -1003,9 +1003,9 @@ async def test_lost_after_external_send_does_not_reenter_dispatch_queue(
                 ),
                 {"id": call["id"]},
             )
-        await svc.recover_approved()
+        await svc.delivery.recover_approved()
         await svc.repo.recover_calls(OWNER, sid)
-        assert (await svc.decide(OWNER, call["id"], approval(call)))[
+        assert (await svc.actions.decide(OWNER, call["id"], approval(call)))[
             "status"
         ] == "unknown"
         assert remote.calls == [("send", args)]
@@ -1043,7 +1043,7 @@ async def test_an_unbound_business_prompt_cannot_issue_a_decision(db, bad):
         else:
             assert original["business_decision"]["options"] == []
         with pytest.raises(WorkbenchError):
-            await svc.decide(OWNER, call["id"], approval(call))
+            await svc.actions.decide(OWNER, call["id"], approval(call))
         assert (await repo.get_interaction(call["interaction_id"]))[
             "status"
         ] == "pending"
@@ -1060,7 +1060,7 @@ async def test_independent_same_scope_grants_cannot_revoke_each_other(db):
             await prompt(svc, sid, token, key, args, n) for n in ("previous", "next")
         ]
         for call in (a, b):
-            await svc.decide(
+            await svc.actions.decide(
                 OWNER,
                 call["id"],
                 approval(call).model_copy(update={"remember_read": True}),
@@ -1123,7 +1123,7 @@ async def test_concurrent_withdrawal_survives_missing_impact_and_preserves_ledge
         await s.commit()
         svc = service(WorkbenchRepository(s), remote, operations=(READ_POLICY,))
         a = await prompt(svc, sid, token, key, args, "first")
-        await svc.decide(
+        await svc.actions.decide(
             OWNER, a["id"], approval(a).model_copy(update={"remember_read": True})
         )
 

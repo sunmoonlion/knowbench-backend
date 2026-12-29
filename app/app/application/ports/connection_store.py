@@ -8,14 +8,23 @@ from app.application.ports.oauth import Authorization, SetupRef
 from app.domain.workbench.connection_changes import ConnectionPreview, ConnectionReceipt
 from app.domain.workbench.connection_credentials import Credential
 from app.domain.workbench.connection_oauth import OAuthProvider, OAuthStart
-from app.domain.workbench.connection_setup import ConnectionResult
-from app.domain.workbench.mcp_refresh import RefreshReceipt
+from app.domain.workbench.connection_setup import ConnectionResult, ConnectionResults
+from app.domain.workbench.mcp_refresh import RefreshPage, RefreshReceipt
 from app.domain.workbench.mcp_services import McpService
 
 type Record = dict[str, Any]
 
 
 class ConnectionStore(Protocol):
+    async def setup_results(
+        self, owner: str, before: UUID | None
+    ) -> ConnectionResults: ...
+    async def refresh_page(
+        self, owner: str, connection: UUID, before: UUID | None
+    ) -> RefreshPage: ...
+    async def receive_refresh(
+        self, owner: str, connection: UUID, discovery: UUID
+    ) -> None: ...
     async def account_credential(
         self, owner: str, asset: Record, *, maintenance: bool = False
     ) -> tuple[Credential, int]: ...

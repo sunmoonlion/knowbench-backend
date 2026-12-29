@@ -1,6 +1,7 @@
 """Exercise the actual router, response schemas and scoped MCP protocol."""
 
 import json
+from datetime import UTC
 from pathlib import Path
 
 import pytest
@@ -77,7 +78,7 @@ async def test_result_requires_original_selection_and_active_account(db, change)
         svc = service(repo, remote)
         staged = await request_call(svc, sid, token, key, {"to": "r@example.test"})
         call = await repo.capability_call(OWNER, staged["call_id"])
-        done = await svc.decide(OWNER, call["id"], approval(call))
+        done = await svc.actions.decide(OWNER, call["id"], approval(call))
         assert done["status"] == "succeeded"
         runtime = await required_runtime(repo, sid)
         async with repo.transaction():
@@ -85,7 +86,7 @@ async def test_result_requires_original_selection_and_active_account(db, change)
                 sid, runtime["scope_id"], runtime["turn_id"], started=False
             )
         if change == "account":
-            second = await svc.create_connection(
+            second = await svc.library.create_connection(
                 OWNER,
                 body("another-account").model_copy(
                     update={
@@ -96,9 +97,9 @@ async def test_result_requires_original_selection_and_active_account(db, change)
                 ),
             )
             key = tool_key(second["id"], "send")
-        selection = await svc.selection(OWNER, sid)
+        selection = await svc.choices.selection(OWNER, sid)
         if change in ("purpose", "account"):
-            await svc.save_selection(
+            await svc.choices.save_selection(
                 OWNER,
                 sid,
                 SelectionPut(
@@ -109,7 +110,7 @@ async def test_result_requires_original_selection_and_active_account(db, change)
                     else "Notify one recipient",
                 ),
             )
-        next_turn = await svc.prepare(
+        next_turn = await svc.turns.prepare(
             OWNER, sid, result_recipient=("9" if change == "recipient" else "8") * 64
         )
         headers = next_turn["config"]["mcp_servers.sunmoon_capabilities"][
@@ -348,7 +349,7 @@ async def test_withdrawn_helper_disappears_from_active_gateway_and_cannot_read(
             from test_skill_package_db import select_skill
 
             await select_skill(svc, sid, skill)
-            scope = await svc.prepare(OWNER, sid)
+            scope = await svc.turns.prepare(OWNER, sid)
         gateway_token = token(scope)
         args = {"skill_id": skill["id"]}
         if name == "skill_read":
@@ -385,3 +386,63 @@ async def test_withdrawn_helper_disappears_from_active_gateway_and_cannot_read(
             )
         ).json()
         assert "registration changed" in str(response)
+
+
+async def test_invalid_tool_name_and_non_object_arguments_never_stage_an_action(db):
+    from httpx import ASGITransport
+
+    sid, _, key, token, remote = await prepared(db)
+    async with AsyncClient(
+        transport=ASGITransport(app=application(db, remote)),
+        base_url="http://testserver",
+    ) as http:
+        for params, code in [
+            ({}, 400),
+            ({"name": []}, 400),
+            ({"name": key, "arguments": []}, 403),
+        ]:
+            result = await http.post(
+                f"/api/mcp/capabilities/{sid}",
+                headers={"Authorization": "Bearer " + token},
+                json={"id": 2, "method": "tools/call", "params": params},
+            )
+            assert result.status_code == code
+        calls = await http.get(f"/api/workbench/sessions/{sid}/capability-calls")
+        assert not calls.json()["calls"]
+    assert not remote.calls
+
+
+async def test_unavailable_knowledge_reader_does_not_exchange_identity_or_consent(db):
+    from datetime import datetime
+    from uuid import uuid4
+
+    from httpx import ASGITransport
+
+    _, _, _, _, remote = await prepared(db)
+    app = application(db, remote)
+
+    async def unexpected():
+        pytest.fail("Unconfigured service requested the user's access token")
+
+    app.dependency_overrides[routes.get_web_knowbase_token_provider] = lambda: (
+        unexpected
+    )
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver"
+    ) as http:
+        url = f"/api/workbench/capability-calls/{uuid4()}/knowbase-read"
+        get = await http.get(url)
+        post = await http.post(
+            url,
+            json={
+                "expires_at": datetime.now(UTC).isoformat(),
+                "sha256": "c" * 64,
+                "subject_digest": "b" * 64,
+            },
+        )
+        for result in (get, post):
+            assert (
+                result.status_code == 409
+                and result.json()["code"] == "capability_unavailable"
+            )
+    assert not remote.calls

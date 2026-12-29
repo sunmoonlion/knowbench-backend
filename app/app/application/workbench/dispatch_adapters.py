@@ -104,10 +104,12 @@ async def invoke(
     else:
         if connection["detail"]["url"] in svc.oauth.urls:
             raise CapabilityError("This service requires a verified OAuth connection")
+        async with svc.repo.transaction(independent=True):
+            token = await svc.library.bearer(owner, connection)
         result = await send_mcp(
             svc.remote,
             connection["detail"]["url"],
-            await svc.bearer(owner, connection),
+            token,
             intent["tool"]["name"],
             intent["arguments"],
             before_send=before_send,

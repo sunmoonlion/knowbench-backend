@@ -106,7 +106,7 @@ async def test_cross_author_reference_uses_consumers_account(db, change):
         repo = WorkbenchRepository(sql)
         svc = factory(repo).formal_sources
         assert not (await svc.shared_tools("other"))["items"]
-        buyer_asset = await service(repo).create_connection(
+        buyer_asset = await service(repo).library.create_connection(
             OTHER, body().model_copy(update={"token": "only-consumer-token"})
         )
         assert buyer_asset["id"] != str(pub.draft.source.asset_id)
@@ -120,7 +120,7 @@ async def test_cross_author_reference_uses_consumers_account(db, change):
             ranked["items"][0]["selected"] == buyer_asset["id"]
             and ranked["partial"] is False
         )
-        second = await service(repo).create_connection(
+        second = await service(repo).library.create_connection(
             OTHER,
             body("second-account").model_copy(
                 update={"token": "second-token", "account_label": "second@example.test"}

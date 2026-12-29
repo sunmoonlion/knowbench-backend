@@ -53,7 +53,9 @@ class FormalMethodCalls:
         async with self.repo.transaction():
             await self._session(owner, session_id, active=True, lock=False)
             references = await self.repo.formal_method_references(owner)
-        eligible = await self.capabilities.eligible_formal_refs(owner, references)
+        eligible = await self.capabilities.choices.eligible_formal_refs(
+            owner, references
+        )
         items = await self._catalog.list_owned(owner, caller="model", eligible=eligible)
         # Qualification and catalog lookup may outlive the caller's active session.
         async with self.repo.transaction():
@@ -149,12 +151,12 @@ class FormalMethodCalls:
     async def request_model(self, session_id, token, key, arguments, *, meta):
         from app.domain.workbench.formal_method_calls import FormalMethodCallRequest
 
-        selected = await self.capabilities.runtime(session_id, token)
+        selected = await self.capabilities.gateway.runtime(session_id, token)
         owner = selected["owner_actor_id"]
         spec = selected["runtime"].get("tools", {}).get(key) or {}
         if spec.get("execution_kind") != "formal_method_model":
             raise Forbidden("Formal method is not selected for this model turn")
-        invocation = await self.capabilities.verify_invocation(
+        invocation = await self.capabilities.gateway.verify_invocation(
             session_id, token, key, arguments, meta
         )
         # Bind to host-observed identity, not a model-chosen request UUID.
@@ -242,7 +244,7 @@ class FormalMethodCalls:
 
     async def _request(self, owner, session_id, body, *, model):
         document = body.model_dump(mode="json", by_alias=True)
-        eligible = await self.capabilities.eligible_formal_refs(
+        eligible = await self.capabilities.choices.eligible_formal_refs(
             owner, [document["reference"]]
         )
         async with self.repo.transaction():
@@ -512,11 +514,11 @@ class FormalMethodCalls:
 
     async def model_result(self, session_id, token, child_id):
         async with self.repo.transaction():
-            selected = await self.capabilities.runtime(session_id, token)
+            selected = await self.capabilities.gateway.runtime(session_id, token)
             owner = selected["owner_actor_id"]
             session = await self._session(owner, session_id, active=True)
             await self.repo.capability_selection(owner, session_id, lock=True)
-            selected = await self.capabilities.runtime(session_id, token)
+            selected = await self.capabilities.gateway.runtime(session_id, token)
             child = await self.repo.capability_call(owner, child_id)
             if (
                 child["session_id"] != session_id
@@ -565,7 +567,7 @@ class FormalMethodCalls:
         session_id = peek["session_id"]
         ref = (peek["detail"].get("formal_method") or {}).get("reference")
         eligible = (
-            await self.capabilities.eligible_formal_refs(owner, [ref])
+            await self.capabilities.choices.eligible_formal_refs(owner, [ref])
             if ref
             and peek["status"] == "awaiting_approval"
             and body.decision == "accept"
@@ -640,7 +642,7 @@ class FormalMethodCalls:
                 "pending_dispatch" if resolved else "declined",
             )
         if resolved:
-            await self.capabilities.dispatch_approved(owner, child_call_id)
+            await self.capabilities.delivery.dispatch_approved(owner, child_call_id)
         return await self.status(
             owner, session_id, root["detail"]["request"]["request_id"]
         )

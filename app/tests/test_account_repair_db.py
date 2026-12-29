@@ -35,8 +35,8 @@ async def account_pair(db, monkeypatch):
     key = tool_key(project["id"], project["detail"]["tools"][0]["name"])
     async with db() as session:
         svc = p.service(session)
-        current = await svc.selection(OWNER, sid)
-        await svc.save_selection(
+        current = await svc.choices.selection(OWNER, sid)
+        await svc.choices.save_selection(
             OWNER,
             sid,
             SelectionPut(
@@ -45,13 +45,13 @@ async def account_pair(db, monkeypatch):
                 purpose="Project receipt",
             ),
         )
-        scope = await svc.prepare(OWNER, sid)
+        scope = await svc.turns.prepare(OWNER, sid)
         token = scope["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
             "Authorization"
         ].split()[1]
         staged = await request_call(svc, sid, token, key, {"to": "project"})
         call = await svc.repo.capability_call(OWNER, staged["call_id"])
-        done = await svc.decide(OWNER, call["id"], approval(call))
+        done = await svc.actions.decide(OWNER, call["id"], approval(call))
         assert done["status"] == "succeeded"
     p.expire()
     p.issue_refresh = True
@@ -177,7 +177,7 @@ async def test_paused_or_disconnected_accounts_are_not_reauthorization_requests(
         AsyncClient(transport=ASGITransport(app), base_url="http://testserver") as http,
     ):
         svc = basic_service(WorkbenchRepository(session))
-        asset = await svc.create_connection(OWNER, body())
+        asset = await svc.library.create_connection(OWNER, body())
         for action, state in (("pause", "disabled"), ("disconnect", "disconnected")):
             await confirm(svc, OWNER, asset["id"], action, asset["revision"])
             asset = await svc.repo.capability_asset(OWNER, asset["id"])

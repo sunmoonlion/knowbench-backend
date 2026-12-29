@@ -87,7 +87,7 @@ async def _collect(svc: Capabilities, call: dict[str, Any]) -> None:
         await svc.repo.record_call_poll(call)
         return
 
-    saved = await svc.finish_dispatch(
+    saved = await svc.delivery.finish_dispatch(
         owner, call, digest(intent), {**intent, "result": result}, status
     )
     if state in ("finished", "failed") and saved["status"] in ("succeeded", "failed"):

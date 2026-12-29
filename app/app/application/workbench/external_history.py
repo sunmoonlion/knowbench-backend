@@ -208,7 +208,7 @@ class ExternalHistory:
             or initial["connection_id"] != connection
         ):
             raise Forbidden("External call does not belong to this work and account")
-        await self.svc._locked_call_session(owner, initial)
+        await self.svc.scope.lock_call(owner, initial)
         call = await self.repo.capability_call(owner, call_id, lock=True)
         asset = await self.repo.capability_asset(owner, connection, lock=True)
         if not external_account(asset) or asset["revision"] != body.revision:

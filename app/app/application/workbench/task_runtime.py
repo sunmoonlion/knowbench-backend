@@ -334,7 +334,7 @@ class TaskRuntime:
             ):
                 if self.capabilities is None:
                     raise RuntimeError("Managed method capabilities are not configured")
-                if await self.capabilities(repo).hold_method(
+                if await self.capabilities(repo).turns.hold_method(
                     str(task["owner_actor_id"]), str(task["session_id"])
                 ):
                     return TaskState.WAITING

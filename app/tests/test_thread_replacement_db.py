@@ -145,7 +145,7 @@ async def test_tool_requires_acceptance_on_the_observed_thread(db, completed):
             )
         if not completed:
             with pytest.raises(Forbidden):
-                await svc.verify_invocation(
+                await svc.gateway.verify_invocation(
                     sid, token, key, args, meta, observe_seconds=0
                 )
         async with repo.transaction():
@@ -155,7 +155,7 @@ async def test_tool_requires_acceptance_on_the_observed_thread(db, completed):
                 event_type="turn/accepted",
                 payload={"by": "user", "thread_id": thread, "turn": {"id": turn}},
             )
-        invocation = await svc.verify_invocation(
+        invocation = await svc.gateway.verify_invocation(
             sid, token, key, args, meta, observe_seconds=0
         )
         assert invocation.thread_id == thread

@@ -43,7 +43,7 @@ async def _target(
         or not detail.get("bearer_subject")
     ):
         raise CapabilityError("The account cannot be verified. Use a new connection")
-    spec = await svc.require_service(owner, detail, lock=True)
+    spec = await svc.library.require_service(owner, detail, lock=True)
     if not spec.account_url:
         raise CapabilityError("The account cannot be verified. Use a new connection")
     return spec, asset
@@ -153,7 +153,7 @@ async def connect(
         )
 
     try:
-        identity = await svc.bearer_identity(
+        identity = await svc.library.bearer_identity(
             spec,
             body.token,
             expected=asset["detail"]["bearer_subject"] if asset else None,
@@ -163,7 +163,7 @@ async def connect(
         tools = (
             []
             if identity
-            else await svc._discover(owner, spec.url, body.token, paired=paired)
+            else await svc.library.discover(owner, spec.url, body.token, paired=paired)
         )
         detail = {
             **spec.binding(),
@@ -188,7 +188,7 @@ async def connect(
                 if fresh["credential_ref"] != asset["credential_ref"]:
                     raise StaleStateVersion("The account credential changed")
             else:
-                current = await svc.require_service(owner, detail, lock=True)
+                current = await svc.library.require_service(owner, detail, lock=True)
             if current.fingerprint != spec.fingerprint:
                 raise StaleStateVersion("The service changed during verification")
             saved, attempt = await save_account(

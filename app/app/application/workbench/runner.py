@@ -690,7 +690,7 @@ class SandboxLink:
                 .get("Authorization", "")
                 .removeprefix("Bearer ")
             )
-            prepared = await self.runner.capabilities(repo).prepare(
+            prepared = await self.runner.capabilities(repo).turns.prepare(
                 str(session["owner_actor_id"]),
                 str(session["id"]),
                 scene=scene,
@@ -1795,7 +1795,9 @@ class SandboxLink:
         """Read approval wait and durable revocation for this exact active attempt."""
         if self.runner.capabilities is not None:
             async with self.runner.stores() as repo:
-                await self.runner.capabilities(repo).refresh_method_authority(expected)
+                await self.runner.capabilities(repo).turns.refresh_method_authority(
+                    expected
+                )
         async with self.runner.stores() as repo:
             task = await repo.get_task(expected[0])
             if str(task.get("active_attempt_id")) != expected[1]:
@@ -2516,7 +2518,7 @@ class Runner:
                 )
 
                 if self.capabilities is not None and task.get("active_attempt_id"):
-                    await self.capabilities(repo).refresh_method_authority(
+                    await self.capabilities(repo).turns.refresh_method_authority(
                         (task_id, str(task["active_attempt_id"]))
                     )
                 state = await recover_revoked_method(repo, task, stopped=stopped)
@@ -2578,7 +2580,7 @@ class Runner:
             return
         try:
             async with self.stores() as repo:
-                await self.capabilities(repo).recover_approved()
+                await self.capabilities(repo).delivery.recover_approved()
         except Exception:
             log.exception("could not recover unclaimed business decisions")
 
@@ -2587,7 +2589,7 @@ class Runner:
             return
         try:
             async with self.stores() as repo:
-                await self.capabilities(repo).reconcile_scripts()
+                await self.capabilities(repo).delivery.reconcile_scripts()
         except Exception:
             log.exception("could not reconcile Skill script receipts")
 

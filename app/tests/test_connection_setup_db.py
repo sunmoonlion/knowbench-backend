@@ -120,7 +120,7 @@ async def test_first_verified_account_is_saved_before_complete_listing_and_retri
     cmd = body()
     async with db() as s:
         svc = service(WorkbenchRepository(s), remote)
-        task = asyncio.create_task(svc.create_connection(OWNER, cmd))
+        task = asyncio.create_task(svc.library.create_connection(OWNER, cmd))
         await asyncio.wait_for(remote.started.wait(), 5)
         async with db() as other:
             repo = WorkbenchRepository(other)
@@ -138,12 +138,12 @@ async def test_first_verified_account_is_saved_before_complete_listing_and_retri
                 == 1
             )
             with pytest.raises(StaleStateVersion):
-                await service(repo, remote).create_connection(OWNER, cmd)
+                await service(repo, remote).library.create_connection(OWNER, cmd)
         remote.finish.set()
         a = await task
         result = await svc.repo.setup_result(OWNER, cmd.operation_id)
         assert result.status == "incomplete" and not a["detail"]["tools"]
-        assert await svc.create_connection(OWNER, cmd) == a
+        assert await svc.library.create_connection(OWNER, cmd) == a
         assert remote.scans == 1
         remote.fail_page = False
         follow = await refresh(
@@ -163,12 +163,14 @@ async def test_one_rotation_only_and_same_number_with_another_token_denied(
     async with db() as s:
         repo = WorkbenchRepository(s)
         svc = service(repo, remote)
-        a = await svc.create_connection(OWNER, body())
+        a = await svc.library.create_connection(OWNER, body())
         cmd = ConnectionRenew(operation_id=uuid4(), revision=1, token="replacement")
-        saved = await svc.renew(OWNER, a["id"], cmd)
-        assert await svc.renew(OWNER, a["id"], cmd) == saved
+        saved = await svc.library.renew(OWNER, a["id"], cmd)
+        assert await svc.library.renew(OWNER, a["id"], cmd) == saved
         with pytest.raises(IdempotencyConflict):
-            await svc.renew(OWNER, a["id"], cmd.model_copy(update=dict(token="other")))
+            await svc.library.renew(
+                OWNER, a["id"], cmd.model_copy(update=dict(token="other"))
+            )
         r = await repo.setup_result(OWNER, cmd.operation_id)
         assert r.status == "connected" and r.revision == 2 and r.target_revision == 1
         assert remote.scans == 2 and not remote.calls
@@ -182,7 +184,7 @@ async def test_cancelled_worker_does_not_reenter_the_provider(db):
     cmd = body()
     async with db() as s:
         svc = service(WorkbenchRepository(s), remote)
-        task = asyncio.create_task(svc.create_connection(OWNER, cmd))
+        task = asyncio.create_task(svc.library.create_connection(OWNER, cmd))
         await asyncio.wait_for(remote.entered.wait(), 5)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -199,7 +201,7 @@ async def test_cancelled_worker_does_not_reenter_the_provider(db):
             await svc.repo.setup_result(OWNER, cmd.operation_id)
         ).status == "unknown"
         with pytest.raises(StaleStateVersion):
-            await svc.create_connection(OWNER, cmd)
+            await svc.library.create_connection(OWNER, cmd)
         assert remote.scans == 1
         assert not await s.scalar(
             text("SELECT count(*) FROM workbench_mcp_credentials")

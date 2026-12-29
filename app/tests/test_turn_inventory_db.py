@@ -74,10 +74,10 @@ async def catalog(repo, sid):
     )
     svc = service(repo, remote, operations=operations)
     svc.resource_windows = (WINDOW,)
-    asset = await svc.create_connection(OWNER, body())
+    asset = await svc.library.create_connection(OWNER, body())
     keys = [tool_key(asset["id"], t["name"]) for t in remote.tools]
-    view = await svc.selection(OWNER, sid)
-    await svc.save_selection(
+    view = await svc.choices.selection(OWNER, sid)
+    await svc.choices.save_selection(
         OWNER,
         sid,
         SelectionPut(
@@ -101,16 +101,16 @@ async def test_five_of_one_hundred_load_without_search_and_one_never_truncates(d
             ).bind(selected)
             if n == 6:
                 with pytest.raises(InventoryWithheld):
-                    await svc.prepare(OWNER, sid, binding=choice, prompt=PROMPT)
+                    await svc.turns.prepare(OWNER, sid, binding=choice, prompt=PROMPT)
                 continue
-            await svc.prepare(OWNER, sid, binding=choice, prompt=PROMPT)
+            await svc.turns.prepare(OWNER, sid, binding=choice, prompt=PROMPT)
             runtime = (await repo.capability_selection(OWNER, sid))["runtime"]
             assert set(runtime["tools"]) == set(keys[:n])
             assert not runtime["discovery"]
             assert 0 < runtime["load"]["bytes"] <= 16000
             if n == 1:
                 with pytest.raises(InventoryWithheld):
-                    await svc.prepare(
+                    await svc.turns.prepare(
                         OWNER,
                         sid,
                         binding=choice,
@@ -128,7 +128,7 @@ async def test_discovery_pages_are_read_only_pinned_and_expire(db):
         choice = MessageResources(mode="session", revision=selected["revision"]).bind(
             selected
         )
-        prepared = await svc.prepare(OWNER, sid, binding=choice, prompt=PROMPT)
+        prepared = await svc.turns.prepare(OWNER, sid, binding=choice, prompt=PROMPT)
         cfg = prepared["config"]["mcp_servers.sunmoon_capabilities"]
         assert cfg["enabled_tools"] == [SEARCH]
         token = cfg["http_headers"]["Authorization"].split()[1]
@@ -166,8 +166,8 @@ async def test_scope_change_invalidates_page_and_unselected_guide_is_unreadable(
         repo = WorkbenchRepository(s)
         svc, keys, _, remote = await catalog(repo, sid)
         skill = await install_example(svc, OWNER, package())
-        view = await svc.selection(OWNER, sid)
-        await svc.save_selection(
+        view = await svc.choices.selection(OWNER, sid)
+        await svc.choices.save_selection(
             OWNER,
             sid,
             SelectionPut(
@@ -178,7 +178,7 @@ async def test_scope_change_invalidates_page_and_unselected_guide_is_unreadable(
             ),
         )
         selected = await repo.capability_selection(OWNER, sid)
-        result = await svc.prepare(
+        result = await svc.turns.prepare(
             OWNER,
             sid,
             prompt=PROMPT,
@@ -221,10 +221,10 @@ async def test_oversize_schema_never_discards_constraints_or_delegates_to_search
             }
         )
         svc = service(repo, remote, operations=(operation,))
-        asset = await svc.create_connection(OWNER, body())
+        asset = await svc.library.create_connection(OWNER, body())
         key = tool_key(asset["id"], "send")
-        view = await svc.selection(OWNER, sid)
-        await svc.save_selection(
+        view = await svc.choices.selection(OWNER, sid)
+        await svc.choices.save_selection(
             OWNER,
             sid,
             SelectionPut(
@@ -235,7 +235,7 @@ async def test_oversize_schema_never_discards_constraints_or_delegates_to_search
         )
         before = await repo.capability_selection(OWNER, sid)
         with pytest.raises(InventoryWithheld):
-            await svc.prepare(
+            await svc.turns.prepare(
                 OWNER,
                 sid,
                 binding=MessageResources(

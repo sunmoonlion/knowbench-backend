@@ -36,9 +36,9 @@ async def test_missing_approval_basis_is_never_rebuilt_from_the_current_policy(d
                     SET detail=detail-'operation_pins' WHERE session_id=:sid"""),
                 {"sid": sid},
             )
-        view = await svc.selection(OWNER, sid)
+        view = await svc.choices.selection(OWNER, sid)
         assert view["issues"] == [{"ref": key, "code": "operation_changed"}]
-        await svc.prepare(OWNER, sid)
+        await svc.turns.prepare(OWNER, sid)
         assert key not in (await required_runtime(repo, sid))["tools"]
         assert (
             "operation_pins"
@@ -75,10 +75,10 @@ async def test_same_account_and_descriptor_cannot_rebind_an_existing_selection(
     }
     async with db() as session:
         repo = WorkbenchRepository(session)
-        before = await service(repo, remote).selection(OWNER, sid)
+        before = await service(repo, remote).choices.selection(OWNER, sid)
         replacement = OPERATION.model_copy(update=updates[change])
         svc = service(repo, remote, operations=(replacement,))
-        after = await svc.selection(OWNER, sid)
+        after = await svc.choices.selection(OWNER, sid)
         assert (
             after["operation_accounts"][0]["revision"]
             == before["operation_accounts"][0]["revision"]
@@ -88,10 +88,10 @@ async def test_same_account_and_descriptor_cannot_rebind_an_existing_selection(
         assert operation["operation_version"] == replacement.version
         assert operation["verified_zero_cost"] is (change == "price")
         assert after["issues"] == [{"ref": key, "code": "operation_changed"}]
-        await svc.prepare(OWNER, sid)
+        await svc.turns.prepare(OWNER, sid)
         assert key not in (await required_runtime(repo, sid))["tools"]
         with pytest.raises(StaleStateVersion):
-            await svc.save_selection(
+            await svc.choices.save_selection(
                 OWNER,
                 sid,
                 SelectionPut(
@@ -99,7 +99,7 @@ async def test_same_account_and_descriptor_cannot_rebind_an_existing_selection(
                     tool_proofs=selected_proofs(before, key),
                 ),
             )
-        confirmed = await svc.save_selection(
+        confirmed = await svc.choices.save_selection(
             OWNER,
             sid,
             SelectionPut(
@@ -107,7 +107,7 @@ async def test_same_account_and_descriptor_cannot_rebind_an_existing_selection(
             ),
         )
         assert not confirmed["issues"]
-        await svc.prepare(OWNER, sid)
+        await svc.turns.prepare(OWNER, sid)
         active = await required_runtime(repo, sid)
         assert active["tools"][key]["operation_digest"] == replacement.policy_digest
         assert not remote.calls
@@ -163,7 +163,7 @@ async def test_turn_keeps_original_revision_and_records_after_selection_changes(
     async with db() as session:
         repo = WorkbenchRepository(session)
         svc = service(repo, remote)
-        before = await svc.selection(OWNER, sid)
+        before = await svc.choices.selection(OWNER, sid)
         assert before["turn"] is None
         assert before["prepared_revision"] == before["revision"]
         runtime = await required_runtime(repo, sid)
@@ -177,7 +177,7 @@ async def test_turn_keeps_original_revision_and_records_after_selection_changes(
                 started=True,
                 inventory={"thread_id": thread, "names": [key]},
             )
-        view = await svc.selection(OWNER, sid)
+        view = await svc.choices.selection(OWNER, sid)
         Selection.model_validate(view)
         [entry] = view["turn"]["operations"]
         assert entry == {
@@ -189,7 +189,7 @@ async def test_turn_keeps_original_revision_and_records_after_selection_changes(
             "latest": None,
         }
         pending = await request_call(svc, sid, token, key, {"to": "test@example.test"})
-        selected = await svc.save_selection(
+        selected = await svc.choices.save_selection(
             OWNER, sid, SelectionPut(revision=view["revision"])
         )
         assert selected["revision"] == view["revision"] + 1 and not selected["tools"]
@@ -200,9 +200,9 @@ async def test_turn_keeps_original_revision_and_records_after_selection_changes(
             entry, state="blocked", records=1, latest=pending["call_id"]
         )
         with pytest.raises(Forbidden):
-            await svc.runtime(sid, token)
+            await svc.gateway.runtime(sid, token)
         with pytest.raises(StaleStateVersion):
-            await svc.save_selection(
+            await svc.choices.save_selection(
                 OWNER,
                 sid,
                 SelectionPut(
@@ -211,10 +211,10 @@ async def test_turn_keeps_original_revision_and_records_after_selection_changes(
             )
         async with repo.transaction():
             await repo.capability_runtime_event(sid, None, "first", started=False)
-        assert (await svc.selection(OWNER, sid))["turn"]["operations"][0][
+        assert (await svc.choices.selection(OWNER, sid))["turn"]["operations"][0][
             "state"
         ] == "closed"
-        await svc.save_selection(
+        await svc.choices.save_selection(
             OWNER,
             sid,
             SelectionPut(
@@ -222,7 +222,7 @@ async def test_turn_keeps_original_revision_and_records_after_selection_changes(
                 tool_proofs=selected_proofs(selected, key),
             ),
         )
-        second = await svc.prepare(OWNER, sid)
+        second = await svc.turns.prepare(OWNER, sid)
         async with repo.transaction():
             await repo.capability_runtime_event(
                 sid,
@@ -238,7 +238,7 @@ async def test_turn_keeps_original_revision_and_records_after_selection_changes(
                 started=True,
                 inventory={"thread_id": thread, "names": [key]},
             )
-        next_view = await svc.selection(OWNER, sid)
+        next_view = await svc.choices.selection(OWNER, sid)
         assert next_view["turn"]["turn_id"] == "second"
         assert next_view["turn"]["operations"] == [dict(entry, state="missing")]
         assert not remote.calls
@@ -267,12 +267,12 @@ async def test_inventory_cannot_transfer_across_threads_or_revoked_accounts(db, 
                 status="disabled",
                 detail=asset["detail"],
             )
-        view = await svc.selection(OWNER, sid)
+        view = await svc.choices.selection(OWNER, sid)
         assert view["turn"]["operations"][0]["state"] == (
             "blocked" if thread == "original" else "unverified"
         )
         assert view["issues"] == [{"ref": key, "code": "connection_unavailable"}]
-        await svc.prepare(OWNER, sid)
+        await svc.turns.prepare(OWNER, sid)
         runtime = await required_runtime(repo, sid)
         assert key not in runtime["tools"]
         assert not remote.calls

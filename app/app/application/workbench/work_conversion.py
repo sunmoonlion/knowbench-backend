@@ -86,7 +86,7 @@ class WorkConversion:
             if lock:
                 for key in sorted(detail.get("bindings", {})):
                     await self.repo.capability_asset(owner, key, lock=True)
-            view = await self.capabilities.view(
+            view = await self.capabilities.choices.view(
                 owner, sid, {**selection, "detail": detail}, eligible=eligible
             )
             if view["issues"] or not view["editable"] or view["method"]:
@@ -214,7 +214,7 @@ class WorkConversion:
         # Only the server-resolved path goes to Link. No network calls under row locks.
         await self.projects.require_directory(current.directory, target)
         eligible = (
-            await self.capabilities.eligible_formal_refs(
+            await self.capabilities.choices.eligible_formal_refs(
                 owner, detail["formal_methods"]
             )
             if self.capabilities and detail.get("formal_methods")

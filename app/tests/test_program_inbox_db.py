@@ -150,7 +150,7 @@ async def attach_desktop(svc, source, sid, name, raw, profile):
             agent_token_ciphertext="a",
             sandbox_token_ciphertext="b",
         )
-    return await svc.create_connection(
+    return await svc.library.create_connection(
         OWNER,
         ConnectionCreate(
             operation_id=uuid4(),
@@ -204,8 +204,8 @@ async def listings(db, monkeypatch, files, *, desktop=None, skill=None):
         if skill:
             svc.platform_skills = platform_catalog()
             package = await confirm(svc, svc.platform_skills[skill].offer)
-        selected = await svc.selection(OWNER, sid)
-        await svc.save_selection(
+        selected = await svc.choices.selection(OWNER, sid)
+        await svc.choices.save_selection(
             OWNER,
             sid,
             SelectionPut(
@@ -217,7 +217,7 @@ async def listings(db, monkeypatch, files, *, desktop=None, skill=None):
                 purpose="Check file listing",
             ),
         )
-        runtime = await svc.prepare(OWNER, sid)
+        runtime = await svc.turns.prepare(OWNER, sid)
         token = runtime["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
             "Authorization"
         ].split()[1]
@@ -242,7 +242,7 @@ async def listings(db, monkeypatch, files, *, desktop=None, skill=None):
             args = (OWNER, sid, call["id"])
             with pytest.raises(NotFound):
                 await inbox.inspect(svc, *args)
-            assert (await svc.decide(OWNER, call["id"], approval(call)))[
+            assert (await svc.actions.decide(OWNER, call["id"], approval(call)))[
                 "status"
             ] == "succeeded"
             svc.browser_executor = source
@@ -277,7 +277,7 @@ async def test_skill_listing_rechecks_original_read_after_turn(
             await svc.repo.capability_runtime_event(
                 sid, runtime["scope_id"], runtime["turn_id"], started=False
             )
-        await svc.prepare(owner, sid)
+        await svc.turns.prepare(owner, sid)
         assert (await inbox.inspect(svc, *args)).basis == decision.basis
         assert source.sent == 0
         receipt = await inbox.decide(svc, *args, decision)

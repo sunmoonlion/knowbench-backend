@@ -94,7 +94,7 @@ async def test_registered_comparison_requires_two_scoped_and_verified_samples(db
             async with db() as s:
                 svc = service(WorkbenchRepository(s))
                 await drive_script(svc, tid)
-                await svc.reconcile_scripts()
+                await svc.delivery.reconcile_scripts()
                 await drive_script(svc, tid)
             return trial["trial_id"]
 
@@ -234,7 +234,7 @@ async def test_concurrent_trial_recovery_and_owner_scope(db):
         async with db() as s:
             svc = service(WorkbenchRepository(s))
             await drive_script(svc, newer["task_id"])
-            await svc.reconcile_scripts()
+            await svc.delivery.reconcile_scripts()
             await drive_script(svc, tid)
             assert len(await svc.repo.list_task_calls(OWNER, tid)) == 1
         assert (await web.get(PATH, params=pin)).json() == stopped.json()
@@ -289,7 +289,7 @@ async def test_trial_reports_only_verified_outputs(db, expected, comparison):
         async with db() as s:
             svc = service(WorkbenchRepository(s))
             await drive_script(svc, tid)
-            await svc.reconcile_scripts()
+            await svc.delivery.reconcile_scripts()
             await drive_script(svc, tid)
         key = dict(accepted["source"], trial_id=accepted["trial_id"])
         result = (await web.get(PATH, params=key)).json()
@@ -337,7 +337,7 @@ async def test_correct_business_output_cannot_replace_input_receipt(db, change):
                 evidence[0]["sha256"] = "0" * 64
             else:
                 evidence.append(dict(evidence[0], name="more.json"))
-            await svc.reconcile_scripts()
+            await svc.delivery.reconcile_scripts()
             await drive_script(svc, tid)
         key = dict(accepted["source"], trial_id=accepted["trial_id"])
         for _ in range(2):
@@ -384,13 +384,13 @@ async def test_stop_stays_pending_until_original_meter_and_cannot_publish_late_r
                 and not interrupted.json()["can_stop"]
             )
         async with db() as s:
-            await service(WorkbenchRepository(s)).reconcile_scripts()
+            await service(WorkbenchRepository(s)).delivery.reconcile_scripts()
         executor.request_stop.assert_awaited_once_with(OWNER, call)
         assert (await web.get(PATH, params=key)).json()["state"] == "stopping"
         executor.receipts[call] = saved
         async with db() as s:
             svc = service(WorkbenchRepository(s))
-            await svc.reconcile_scripts()
+            await svc.delivery.reconcile_scripts()
             await drive_script(svc, tid)
         old = (await web.get(PATH, params=key)).json()
         assert old["state"] == "stopped" and old["actual"] is None
@@ -454,7 +454,7 @@ async def test_trial_retains_checked_result_until_original_meter_arrives(db):
         )
         async with db() as session:
             repo = WorkbenchRepository(session)
-            await service(repo).reconcile_scripts()
+            await service(repo).delivery.reconcile_scripts()
         # A different session must see the committed receipt, even after restart.
         async with db() as session:
             repo = WorkbenchRepository(session)
@@ -482,8 +482,8 @@ async def test_trial_retains_checked_result_until_original_meter_arrives(db):
             )
         async with db() as session:
             repo = WorkbenchRepository(session)
-            await service(repo).reconcile_scripts()
-            await service(repo).reconcile_scripts()
+            await service(repo).delivery.reconcile_scripts()
+            await service(repo).delivery.reconcile_scripts()
             entries = await repo.script_budget_entries(cid)
             assert entries["consume"]["amount"] == Decimal("0.04")
             assert (
@@ -529,7 +529,7 @@ async def test_revision_change_at_the_same_url_never_reads_stops_or_settles_a_fo
             repo = WorkbenchRepository(session)
             alternate = service(repo)
             alternate.script_executor = other
-            await alternate.reconcile_scripts()
+            await alternate.delivery.reconcile_scripts()
             assert set(await repo.script_budget_entries(cid)) == {"reserve"}
             original = await repo.capability_call(OWNER, cid)
             assert original["status"] == "dispatching" and original["receipt_problem"]
@@ -557,7 +557,7 @@ async def test_revision_change_at_the_same_url_never_reads_stops_or_settles_a_fo
             )
         async with db() as session:
             repo = WorkbenchRepository(session)
-            await service(repo).reconcile_scripts()
+            await service(repo).delivery.reconcile_scripts()
             assert (await repo.capability_call(OWNER, cid))["status"] == "succeeded"
             assert set(await repo.script_budget_entries(cid)) == {
                 "reserve",
@@ -598,7 +598,7 @@ async def test_lost_input_ack_waits_for_original_and_never_launches_again(db):
         assert not pending["amount"] and pending["actual"] is None
         async with db() as session:
             svc = service(WorkbenchRepository(session))
-            await svc.reconcile_scripts()
+            await svc.delivery.reconcile_scripts()
             await drive_script(svc, tid)
         received = (await web.get(PATH, params=pin)).json()
         assert (

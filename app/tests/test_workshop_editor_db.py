@@ -237,7 +237,7 @@ async def test_adoption_matches_only_original_successful_trial_and_binding(
         async with db() as s:
             svc = service(WorkbenchRepository(s))
             await drive_script(svc, run["task_id"])
-            await svc.reconcile_scripts()
+            await svc.delivery.reconcile_scripts()
             await drive_script(svc, run["task_id"])
             assert len(executor.calls) == 1
         result = await send("trials", body=pin, operation=trial)

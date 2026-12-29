@@ -39,7 +39,7 @@ async def test_stop_during_prepare(db, formal, failure):
 
     async def interrupt(owner, run, body):
         async with db() as other:
-            await factory(WorkbenchRepository(other)).cancel_script(owner, run)
+            await factory(WorkbenchRepository(other)).delivery.cancel_script(owner, run)
         if failure == "unstarted":
             raise ScriptNotProvisioned("slot_occupied_before_creation", "Slot occupied")
         if failure == "lost_prepare":
@@ -59,7 +59,7 @@ async def test_stop_during_prepare(db, formal, failure):
     owner, cid = executor.request_stop.await_args.args
     async with db() as session:
         repo = WorkbenchRepository(session)
-        await factory(repo).reconcile_scripts()
+        await factory(repo).delivery.reconcile_scripts()
         call = await repo.capability_call(owner, cid)
         assert call["detail"]["result"]["stop_requested"] is True
         entries = await repo.script_budget_entries(cid)
@@ -85,8 +85,8 @@ async def test_stop_receipts_are_scoped_to_the_attempt(db, outcome):
         await drive_script(svc, tid)
         [cid] = executor.calls
         executor.receipts[cid] = {"state": "absent" if outcome == "lost" else "running"}
-        await svc.cancel_script(OWNER, cid)
-        await svc.cancel_script(OWNER, cid)
+        await svc.delivery.cancel_script(OWNER, cid)
+        await svc.delivery.cancel_script(OWNER, cid)
         executor.request_stop.assert_awaited_once_with(OWNER, cid)
         pending = await script_evidence(repo, tid)
         assert pending.script_usage and pending.script_usage.stop_requested
@@ -96,7 +96,7 @@ async def test_stop_receipts_are_scoped_to_the_attempt(db, outcome):
         )
         assert pending.ledger_amount is None
         if outcome == "lost":
-            await svc.reconcile_scripts()
+            await svc.delivery.reconcile_scripts()
             unknown = await script_evidence(repo, tid)
             assert (
                 unknown.operation_status == "unknown"
@@ -107,8 +107,8 @@ async def test_stop_receipts_are_scoped_to_the_attempt(db, outcome):
             executor.meters[cid] = ScriptNotStarted(
                 run_id=cid, job_uid=uuid4(), pod_uid=uuid4(), reason="unscheduled"
             )
-        await svc.reconcile_scripts()
-        await svc.reconcile_scripts()
+        await svc.delivery.reconcile_scripts()
+        await svc.delivery.reconcile_scripts()
         if outcome == "wrong_meter":
             async with repo.transaction():
                 await session.execute(
@@ -175,7 +175,7 @@ async def test_real_container_control_during_direct_execution(db):
             await command_for(repo, OWNER, pin, "disable"),
             workshop=empty_workshop,
         )
-        await svc.reconcile_scripts()
+        await svc.delivery.reconcile_scripts()
         first = await script_evidence(repo, tid)
         assert first.script_usage and first.script_usage.stop_requested
     await collect_script(db, factory)
@@ -296,7 +296,7 @@ async def test_meter_migration_keeps_the_original_funding_proof_and_never_guesse
             executor.meters[cid] = ScriptNotStarted(
                 run_id=cid, job_uid=uuid4(), pod_uid=uuid4(), reason="unscheduled"
             )
-        await svc.reconcile_scripts()
+        await svc.delivery.reconcile_scripts()
         current = await repo.script_budget_entries(cid)
         async with repo.transaction():
             with pytest.raises(RuntimeError, match="Keep execution"):

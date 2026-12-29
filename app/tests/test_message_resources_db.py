@@ -42,12 +42,12 @@ async def accounts(repo, sid):
     keys = []
     for subject in ("alpha", "beta"):
         remote.subject = subject
-        asset = await svc.create_connection(
+        asset = await svc.library.create_connection(
             OWNER, body(subject).model_copy(update={"account_label": subject})
         )
         keys.append(tool_key(asset["id"], "send"))
-    view = await svc.selection(OWNER, sid)
-    await svc.save_selection(
+    view = await svc.choices.selection(OWNER, sid)
+    await svc.choices.save_selection(
         OWNER,
         sid,
         SelectionPut(
@@ -75,7 +75,7 @@ async def test_subscription_may_repeat_but_authority_never_transfers(db):
                 if target
                 else MessageResources(mode="none")
             )
-            result = await svc.prepare(
+            result = await svc.turns.prepare(
                 OWNER, sid, binding=choice.bind(selected), previous_gateway=gateway
             )
             config = result["config"]["mcp_servers.sunmoon_capabilities"]
@@ -94,7 +94,7 @@ async def test_subscription_may_repeat_but_authority_never_transfers(db):
                 assert previous == gateway
             elif previous:
                 with pytest.raises(Forbidden):
-                    await svc.runtime(sid, previous)
+                    await svc.gateway.runtime(sid, previous)
             if target:
                 with pytest.raises(Forbidden):
                     await request_call(
@@ -125,7 +125,7 @@ async def test_original_message_retains_scope_across_edit_and_conflicting_retry(
         repo = WorkbenchRepository(session)
         svc, (a, b), remote = await accounts(repo, sid)
         turns = SessionService(repo)
-        view = await svc.selection(OWNER, sid)
+        view = await svc.choices.selection(OWNER, sid)
         rev = view["revision"]
         choice = MessageResources(mode="only", revision=rev, refs=(a,))
         request = str(uuid4())
@@ -160,5 +160,5 @@ async def test_original_message_retains_scope_across_edit_and_conflicting_retry(
         async with repo.transaction():
             await repo.capability_save_selection(OWNER, sid, rev, {"tools": [b]})
         with pytest.raises(StaleStateVersion):
-            await svc.prepare(OWNER, sid, binding=old)
+            await svc.turns.prepare(OWNER, sid, binding=old)
         assert not remote.calls

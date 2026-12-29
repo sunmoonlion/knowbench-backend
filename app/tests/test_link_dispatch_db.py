@@ -266,14 +266,16 @@ async def paired_call(db, monkeypatch, mode):
             with pytest.raises(ValueError, match="execution"):
                 ConnectionCreate.model_validate(dict(old, execution="cloud_browser"))
             with pytest.raises(CapabilityError, match="explicit reviewed"):
-                await svc.create_connection(OWNER, ConnectionCreate.model_validate(old))
+                await svc.library.create_connection(
+                    OWNER, ConnectionCreate.model_validate(old)
+                )
             assert link.starts == link.probes == 0
             async with repo.transaction():
                 assert not await s.scalar(
                     text("SELECT 1 FROM workbench_mcp_setups WHERE operation_id=:op"),
                     {"op": connection.operation_id},
                 )
-        installed = await svc.create_connection(OWNER, connection)
+        installed = await svc.library.create_connection(OWNER, connection)
         assert {t["name"] for t in installed["detail"]["tools"]} == set(choices)
         if listing or mode in ("ok", "controls"):
             from app.application.workbench.formal_methods import FormalMethods
@@ -329,7 +331,7 @@ async def paired_call(db, monkeypatch, mode):
             )
             altered = dict(installed, detail=dict(installed["detail"], paired=None))
             assert not methods._sources(altered, "author", now=methods.now())
-        selected = await svc.selection(OWNER, sid)
+        selected = await svc.choices.selection(OWNER, sid)
         assert selected["operation_accounts"][0]["paired"] == paired.model_dump(
             mode="json"
         )
@@ -343,7 +345,7 @@ async def paired_call(db, monkeypatch, mode):
             )["local"]["location"]
             == policy.location
         )
-        await svc.save_selection(
+        await svc.choices.save_selection(
             OWNER,
             sid,
             SelectionPut(
@@ -354,7 +356,7 @@ async def paired_call(db, monkeypatch, mode):
                 purpose="Check delivery",
             ),
         )
-        runtime = await svc.prepare(OWNER, sid)
+        runtime = await svc.turns.prepare(OWNER, sid)
         token = runtime["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
             "Authorization"
         ].split()[1]
@@ -397,7 +399,7 @@ async def test_device_approval_controls_and_recovery(db, monkeypatch, mode):
     listing = mode.startswith("manifest")
     async with paired_call(db, monkeypatch, mode) as (svc, link, remote, call):
         cid = call["id"]
-        result = await svc.decide(OWNER, cid, approval(call))
+        result = await svc.actions.decide(OWNER, cid, approval(call))
         from app.application.workbench.resource_history import detail
 
         history = await detail(svc.repo, OWNER, cid)
@@ -431,7 +433,7 @@ async def test_device_approval_controls_and_recovery(db, monkeypatch, mode):
         assert "challenge" not in json.dumps(
             result, default=str
         ) and "relay-owner" not in json.dumps(result, default=str)
-        await svc.decide(OWNER, cid, approval(call))
+        await svc.actions.decide(OWNER, cid, approval(call))
         await control(svc, OWNER, cid, inspect)
         assert (
             link.reads == int(mode in ("loss", "manifest_loss", "adapter_fault"))
@@ -450,14 +452,14 @@ async def test_local_result_guides_a_separate_permitted_action(db, monkeypatch, 
 
     async with paired_call(db, monkeypatch, mode) as (svc, link, remote, source):
         sid = source["session_id"]
-        result = await svc.decide(OWNER, source["id"], approval(source))
+        result = await svc.actions.decide(OWNER, source["id"], approval(source))
         assert result["status"] == "succeeded"
         prior = await required_runtime(svc.repo, sid)
         async with svc.repo.transaction():
             await svc.repo.capability_runtime_event(
                 sid, prior["scope_id"], prior["turn_id"], started=False
             )
-        fresh = await svc.prepare(
+        fresh = await svc.turns.prepare(
             OWNER, sid, result_recipient=prior["result_recipient"]
         )
         token = fresh["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
@@ -465,7 +467,9 @@ async def test_local_result_guides_a_separate_permitted_action(db, monkeypatch, 
         ].split()[1]
         args = {"call_id": source["id"]}
         meta = await observe_capability_call(svc, sid, "action_result", args)
-        async with svc.verified_helper(sid, token, "action_result", args, meta) as (
+        async with svc.gateway.verified_helper(
+            sid, token, "action_result", args, meta
+        ) as (
             row,
             _,
             invocation,
@@ -482,7 +486,7 @@ async def test_local_result_guides_a_separate_permitted_action(db, monkeypatch, 
         call = await svc.repo.capability_call(OWNER, proposed["call_id"])
         assert link.starts == 1 and call["status"] == "awaiting_approval"
         assert public_call(call)["detail"]["view_origin"]["call_id"] == source["id"]
-        done = await svc.decide(OWNER, call["id"], approval(call))
+        done = await svc.actions.decide(OWNER, call["id"], approval(call))
         assert done["status"] == "succeeded" and link.starts == 2
         assert link.reads == 0 and not remote.calls
 
@@ -543,7 +547,7 @@ def test_portable_lookup_still_pins_scope_and_target(policy):
 async def test_superseded_lookup_offers_only_decline(db, monkeypatch, change):
     async with paired_call(db, monkeypatch, "controls") as (svc, link, remote, call):
         cid, sid = call["id"], call["session_id"]
-        [before] = await svc.calls(OWNER, sid)
+        [before] = await svc.actions.calls(OWNER, sid)
         assert "accept" in before["business_decision"]["options"]
         policy = APP
         if change == "driver":
@@ -558,15 +562,15 @@ async def test_superseded_lookup_offers_only_decline(db, monkeypatch, change):
                 )
         current = service(svc.repo, remote, operations=(policy,))
         current.link_service = link
-        [after] = await current.calls(OWNER, sid, cid)
+        [after] = await current.actions.calls(OWNER, sid, cid)
         assert after["business_decision"]["options"] == ["decline"]
         assert (
             after["digest"] == before["digest"]
             and after["status"] == "awaiting_approval"
         )
         with pytest.raises(CapabilityError):
-            await current.decide(OWNER, cid, approval(call))
-        denied = await current.decide(OWNER, cid, approval(call, "decline"))
+            await current.actions.decide(OWNER, cid, approval(call))
+        denied = await current.actions.decide(OWNER, cid, approval(call, "decline"))
         assert denied["status"] == "declined"
         assert link.starts == link.reads == 0 and link.probes == 1 and not remote.calls
 
@@ -575,7 +579,7 @@ async def test_superseded_lookup_offers_only_decline(db, monkeypatch, change):
 async def test_invalid_saved_link_evidence_stays_unknown(db, monkeypatch, damage):
     async with paired_call(db, monkeypatch, "loss") as (svc, link, remote, call):
         cid = call["id"]
-        result = await svc.decide(OWNER, cid, approval(call))
+        result = await svc.actions.decide(OWNER, cid, approval(call))
         assert result["status"] == "unknown"
         request = link.request.model_dump()
         request["task"]["account"] = "Changed"
@@ -615,7 +619,7 @@ async def test_unknown_link_after_driver_change_only_reads_original(
 ):
     async with paired_call(db, monkeypatch, "loss") as (svc, link, remote, call):
         cid = call["id"]
-        result = await svc.decide(OWNER, cid, approval(call))
+        result = await svc.actions.decide(OWNER, cid, approval(call))
         assert result["status"] == "unknown"
         replacement = change_driver(monkeypatch, APP, version=version)
         current = service(svc.repo, remote, operations=(replacement,))

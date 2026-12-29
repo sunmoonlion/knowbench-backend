@@ -54,7 +54,7 @@ async def test_new_identity_never_replaces_connection_or_reuses_rights(
     async with db() as s:
         repo = WorkbenchRepository(s)
         svc = service(repo, remote)
-        account = await svc.create_connection(OWNER, body())
+        account = await svc.library.create_connection(OWNER, body())
         uid = account["id"]
         assert account["detail"]["bearer_verified"] is verified
         assert "bearer_subject" not in account["detail"]
@@ -62,7 +62,7 @@ async def test_new_identity_never_replaces_connection_or_reuses_rights(
         remote.subject = "other-account"
         remote.discover = AsyncMock(wraps=remote.discover)
         with pytest.raises(CapabilityError, match="new connection") as failure:
-            await svc.renew(
+            await svc.library.renew(
                 OWNER,
                 uid,
                 ConnectionRenew(operation_id=uuid4(), revision=1, token="replacement"),
@@ -96,9 +96,9 @@ async def test_legacy_implicit_auth_and_empty_replacement_never_downgrade(db):
 
     remote = Remote()
     async with db() as session:
-        asset = await service(WorkbenchRepository(session), remote).create_connection(
-            OWNER, body()
-        )
+        asset = await service(
+            WorkbenchRepository(session), remote
+        ).library.create_connection(OWNER, body())
     remote.discover = AsyncMock(wraps=remote.discover)
     root = "/api/workbench/method-skill-center/"
     async with AsyncClient(

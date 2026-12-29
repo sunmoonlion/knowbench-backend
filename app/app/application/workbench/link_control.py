@@ -124,7 +124,7 @@ async def control(
     else:
         status = "succeeded"
         result = result_for(request, receipt, op)
-    return await svc.finish_dispatch(
+    return await svc.delivery.finish_dispatch(
         owner,
         call,
         digest(call["detail"]),

@@ -59,7 +59,9 @@ async def test_deselect_waits_for_approval_then_blocks_a_dispatch_still_negotiat
         call = await wait_call(db, sid)
         assert call, fake.failures
         async with db() as session:
-            selected = await factory(WorkbenchRepository(session)).selection(OWNER, sid)
+            selected = await factory(WorkbenchRepository(session)).choices.selection(
+                OWNER, sid
+            )
         original = FormalSessionTools.resolve
 
         async def pause_resolve(self, owner, reference, *, eligible=None):
@@ -83,7 +85,7 @@ async def test_deselect_waits_for_approval_then_blocks_a_dispatch_still_negotiat
             async with db() as session:
                 caps = factory(WorkbenchRepository(session))
                 saving.set()
-                await caps.save_selection(
+                await caps.choices.save_selection(
                     OWNER, sid, SelectionPut(revision=selected["revision"])
                 )
                 saved.set()
@@ -116,7 +118,7 @@ async def test_deselect_waits_for_approval_then_blocks_a_dispatch_still_negotiat
             current = await repo.capability_call(OWNER, call["id"])
             assert current["status"] == "not_dispatched"
             assert current["business_decision"]["choice"] == "accept"
-            selected = await factory(repo).selection(OWNER, sid)
+            selected = await factory(repo).choices.selection(OWNER, sid)
             assert selected["formal_methods"] == []
     finally:
         release.set()
@@ -143,7 +145,7 @@ async def test_result_rechecks_token_after_waiting_for_conversation(db):
         async def read_result():
             async with db() as session:
                 caps = factory(WorkbenchRepository(session))
-                original = caps.runtime
+                original = caps.gateway.runtime
                 first = True
 
                 async def pause_initial_runtime(*args):
@@ -155,7 +157,7 @@ async def test_result_rechecks_token_after_waiting_for_conversation(db):
                         await release.wait()
                     return value
 
-                caps.runtime = pause_initial_runtime
+                caps.gateway.runtime = pause_initial_runtime
                 return await FormalMethodCalls(caps).model_result(
                     sid, token, call["id"]
                 )
