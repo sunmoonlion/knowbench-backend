@@ -449,10 +449,36 @@ async def test_budget_hard_stop_mid_task(db):
                 for e in await repo.list_events(session_id=sid)
                 if e["type"] == "interaction/opened"
             )
+            from app.application.workbench.expert_desk import ExpertDesk
+
+            review = await ExpertDesk(repo).review(str(it["id"]), owner_actor_id=OWNER)
+            assert review["subject"]["budget"]["required"] == "0.05"
+            assert review["subject"]["budget"]["left"] == "0.045"
+            saved = await Ledger(repo).respond_interaction(
+                str(it["id"]),
+                token=token,
+                owner_actor_id=OWNER,
+                subject_digest=review["subject"]["digest"],
+                response={"decision": "adjust", "answer": {"text": "先用已有清单"}},
+            )
+            assert saved["state"] == TaskState.WAITING
+            (it,) = await repo.list_interactions(session_id=sid, status="pending")
+            review = await ExpertDesk(repo).review(str(it["id"]), owner_actor_id=OWNER)
+            token = next(
+                e["payload"]["token"]
+                for e in await repo.list_events(session_id=sid)
+                if e["type"] == "interaction/opened"
+                and e["payload"]["interaction_id"] == str(it["id"])
+            )
             r = await Ledger(repo).respond_interaction(
                 str(it["id"]),
                 token=token,
-                response={"decision": "topup", "amount": "1"},
+                response={
+                    "decision": "topup",
+                    "amount": "1",
+                    "answer": {"limit": "1.055", "segment_limit": "1.055"},
+                },
+                subject_digest=review["subject"]["digest"],
                 owner_actor_id=OWNER,
             )
             assert r["state"] == TaskState.QUEUED
@@ -468,6 +494,11 @@ async def test_budget_hard_stop_mid_task(db):
             assert (await WorkbenchRepository(s).get_task(t))[
                 "state"
             ] == TaskState.SUCCEEDED
+        assert len(fake.turn_inputs) == 2
+        assert (
+            "先用已有清单" in fake.turn_inputs[1]
+            and "Redo this step" not in fake.turn_inputs[1]
+        )
         await close(runner)
     finally:
         await fake.close()

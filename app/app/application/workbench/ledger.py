@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import re
 import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -14,7 +13,11 @@ from decimal import Decimal
 from typing import Any, Literal
 
 from app.application.ports.workbench import WorkbenchStore
-from app.application.workbench import collaboration_runtime, commission_control
+from app.application.workbench import (
+    budget_decisions,
+    collaboration_runtime,
+    commission_control,
+)
 from app.application.workbench.catalog import (
     SNAPSHOT_SOURCES,
     PinnedTestCatalog,
@@ -1582,64 +1585,13 @@ class Ledger:
             # 预算硬停：Attempt 超限 → Task WAITING(RESOURCE)，追加须用户批准（C-A10、AT-12）
             if target is AttemptState.BUDGET_EXCEEDED:
                 await self.repo.flush()
-                await self._enter_waiting_resource(str(task["id"]), version)
+                await budget_decisions.wait_for_budget(self, str(task["id"]))
+                version = (await self.repo.get_task(str(task["id"])))["state_version"]
             return {
                 "attempt_id": attempt_id,
                 "status": target,
                 "task_state_version": version,
             }
-
-    async def _enter_waiting_resource(self, task_id: str, version: int) -> None:
-        task = await self.repo.get_task(task_id, for_update=True)
-        validate_task_transition(
-            task["state"], TaskState.WAITING, waiting_reason=WaitingReason.RESOURCE
-        )
-        token = secrets.token_urlsafe(32)
-        iid = await self.repo.insert_interaction(
-            session_id=str(task["session_id"]),
-            task_id=task_id,
-            attempt_id=None,
-            kind="resource",
-            prompt=InteractionPrompt(
-                title="预算已用尽",
-                question="是否追加预算继续？",
-                options=[
-                    {"id": "topup", "label": "追加"},
-                    {"id": "stop", "label": "停止"},
-                ],
-                subject={"budget": task["budget"]},
-            ).model_dump(),
-            subject_digest=None,
-            token=token,
-            target_state_version=version + 1,
-            expires_at=datetime.now(UTC) + INTERACTION_TTL,
-        )
-        await self.repo.cas_task(
-            task_id,
-            expected_version=version,
-            state=TaskState.WAITING,
-            waiting_reason=WaitingReason.RESOURCE,
-            active_interaction_id=iid,
-        )
-        await self.repo.append_event(
-            session_id=str(task["session_id"]),
-            kind="task",
-            event_type="task/state",
-            payload={
-                "task_id": task_id,
-                "from": task["state"],
-                "to": TaskState.WAITING,
-                "waiting_reason": WaitingReason.RESOURCE,
-            },
-            task_id=task_id,
-        )
-        await self.repo.append_event(
-            session_id=str(task["session_id"]),
-            kind="interaction",
-            event_type="interaction/opened",
-            payload={"interaction_id": iid, "kind": "resource", "token": token},
-            task_id=task_id,
-        )
 
     # ---------------- Interaction ----------------
     async def open_interaction(
@@ -1956,6 +1908,18 @@ class Ledger:
                         interaction_id=interaction_id,
                     )
                 remaining = [w for w in waits if str(w["id"]) != interaction_id]
+            if it["kind"] == "resource":
+                if (
+                    not task
+                    or str(task["owner_actor_id"]) != owner_actor_id
+                    or remaining
+                ):
+                    raise InteractionRejected(
+                        "Only the owner can decide the original work budget"
+                    )
+                response = await budget_decisions.validate_decision(
+                    self.repo, task, it, response, subject_digest
+                )
             if not await self.repo.consume_interaction(
                 interaction_id, response=response, responded_by=owner_actor_id
             ):
@@ -2005,99 +1969,49 @@ class Ledger:
                     result.update(await resolve_decision(self, task, it, response))
                     return result
                 if it["kind"] == "resource":
-                    if response.get("decision") not in ("topup", "stop"):
-                        raise InteractionRejected(
-                            "choose whether to top up or stop",
-                            interaction_id=interaction_id,
-                        )
-                    if response["decision"] == "topup":
-                        amount = str(response.get("amount", ""))
-                        if (
-                            not re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,6})?", amount)
-                            or Decimal(amount) <= 0
-                        ):
-                            raise InteractionRejected(
-                                "a positive top-up amount is required",
-                                interaction_id=interaction_id,
-                            )
-                        budget = _budget(task)
-                        await self.repo.increase_commission_limit(
-                            str(task["id"]), Decimal(amount)
-                        )
-                        budget.limit = (budget.limit or Decimal("0")) + Decimal(amount)
-                        await self.repo.cas_task(
-                            str(task["id"]),
-                            expected_version=int(task["state_version"]),
-                            budget=budget.as_json(),
-                            active_interaction_id=None,
-                        )
-                        await self.repo.ledger_append(
-                            task_id=str(task["id"]),
-                            attempt_id=None,
-                            entry="topup",
-                            amount=Decimal(str(response["amount"])),
-                            actor_id=owner_actor_id,
-                        )
-                        result.update(
-                            await self.transition(
-                                str(task["id"]),
-                                TaskState.QUEUED,
-                                reason={"topup": str(response["amount"])},
-                            )
-                        )
-                    else:
-                        await self.repo.cas_task(
-                            str(task["id"]),
-                            expected_version=int(task["state_version"]),
-                            active_interaction_id=None,
-                        )
-                        result.update(
-                            await self.transition(
-                                str(task["id"]),
-                                TaskState.FAILED,
-                                reason={"budget": "user declined top-up"},
-                            )
-                        )
-                else:
-                    await self.repo.cas_task(
-                        str(task["id"]),
-                        expected_version=int(task["state_version"]),
-                        active_interaction_id=None,
+                    result.update(
+                        await budget_decisions.apply_decision(self, task, it, response)
                     )
-                    if response.get("decision") == "stop" and (
-                        (it.get("prompt") or {}).get("subject") or {}
-                    ).get("out_of_scope"):
-                        # 专家说不归它、用户也说不做了：这件委托是取消，不是失败（账 130）
-                        result.update(
-                            await self.transition(
-                                str(task["id"]),
-                                TaskState.CANCELLED,
-                                reason={
-                                    "interaction": interaction_id,
-                                    "by": "user",
-                                    "code": "out_of_scope",
-                                },
-                            )
+                    return result
+                await self.repo.cas_task(
+                    str(task["id"]),
+                    expected_version=int(task["state_version"]),
+                    active_interaction_id=None,
+                )
+                if response.get("decision") == "stop" and (
+                    (it.get("prompt") or {}).get("subject") or {}
+                ).get("out_of_scope"):
+                    # 专家说不归它、用户也说不做了：这件委托是取消，不是失败（账 130）
+                    result.update(
+                        await self.transition(
+                            str(task["id"]),
+                            TaskState.CANCELLED,
+                            reason={
+                                "interaction": interaction_id,
+                                "by": "user",
+                                "code": "out_of_scope",
+                            },
                         )
-                    elif response.get("decision") == "stop":
-                        result.update(
-                            await self.transition(
-                                str(task["id"]),
-                                TaskState.FAILED,
-                                reason={
-                                    "interaction": interaction_id,
-                                    "by": "user stopped",
-                                },
-                            )
+                    )
+                elif response.get("decision") == "stop":
+                    result.update(
+                        await self.transition(
+                            str(task["id"]),
+                            TaskState.FAILED,
+                            reason={
+                                "interaction": interaction_id,
+                                "by": "user stopped",
+                            },
                         )
-                    else:
-                        result.update(
-                            await self.transition(
-                                str(task["id"]),
-                                resume_to,
-                                reason={"interaction": interaction_id},
-                            )
+                    )
+                else:
+                    result.update(
+                        await self.transition(
+                            str(task["id"]),
+                            resume_to,
+                            reason={"interaction": interaction_id},
                         )
+                    )
             else:
                 await self.repo.append_event(
                     session_id=str(session["id"]),

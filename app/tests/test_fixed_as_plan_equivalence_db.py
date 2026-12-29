@@ -179,8 +179,22 @@ async def _answer(db, sid: str, sb: str, tid: str, response: dict[str, Any]) -> 
             if e["type"] == "interaction/opened"
             and e["payload"].get("interaction_id") in (None, str(it["id"]))
         )
+        from app.application.workbench.expert_desk import ExpertDesk
+
+        snapshot = None
+        if response.get("decision") == "topup":
+            review = await ExpertDesk(repo).review(str(it["id"]), owner_actor_id=OWNER)
+            snapshot = review["subject"]["digest"]
+            response = {
+                **response,
+                "answer": {"limit": "1.055", "segment_limit": "1.055"},
+            }
         await Ledger(repo).respond_interaction(
-            str(it["id"]), token=token, response=response, owner_actor_id=OWNER
+            str(it["id"]),
+            token=token,
+            response=response,
+            owner_actor_id=OWNER,
+            subject_digest=snapshot,
         )
         async with repo.transaction():
             await repo.enqueue_command(

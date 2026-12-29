@@ -11,9 +11,8 @@ from typing import Any
 
 from app.domain.workbench.native_registry import MCP_TOOL_CALL
 from app.domain.workbench.packs import ExpertPack
-from app.domain.workbench.step_view import budget_view
 
-AFTER_EXPIRY = "过期不等于同意，也不等于拒绝：委托停在等待，要重新请专家或重新发起"
+AFTER_EXPIRY = "到期后这次确认失效。请从原事项核对进度和回执，结果未明时不要重复提交。"
 
 KIND_WORDS = {
     "input": "验收没有通过",
@@ -50,7 +49,11 @@ def consequence(
     finished = "做完的部分" if done is None else f"做完的 {done} 步"
     if kind == "resource":
         if option == "topup":
-            return "追加的金额计入预算上限，专家接着做"
+            return "仅提高本单上限。重新核对进度、权限和费用条件后才能继续。"
+        if option == "adjust":
+            return "保存后续做法要求，保留原预算，等待你决定是否继续。"
+        if option == "resume_budget":
+            return "原额度足够时才可继续，重新核对本步条件。"
         return f"专家停下，把{finished}交回给你。已花的不退"
     if kind == "tool_approval":
         return {
@@ -81,7 +84,7 @@ def why(
     if out_of_scope:
         return "专家看这个问题不归它，还没开始做，先停下来问你"
     if kind == "resource":
-        return "预算不够做下一步了。专家不会超出你给的上限"
+        return "下一步已暂停计费操作。请先核对已用金额和仍在占用的额度。"
     if kind == "tool_approval":
         return "这个动作超出了当前允许的范围，要你点头才做"
     if kind == "question":
@@ -235,7 +238,6 @@ def review_view(
                 "id": option.get("id") or option.get("value"),
                 "label": option.get("label"),
                 "consequence": impact(option),
-                "needs_amount": kind == "resource" and option.get("id") == "topup",
             }
             for option in prompt.get("options") or []
         ],
@@ -273,7 +275,6 @@ def review_view(
         ),
         "cwd": subject.get("cwd"),
         "returned": subject.get("last_output"),
-        "budget": budget_view(subject["budget"]) if subject.get("budget") else None,
         # 工具级审批与提问卡多带的（approval.md「问人怎么问」第 2 条）
         "after_decline": bool(subject.get("after_decline")),
         "dependents": list(subject.get("dependents") or []),

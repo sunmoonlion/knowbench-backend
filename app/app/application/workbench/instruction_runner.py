@@ -14,6 +14,7 @@ from app.application.ports.workbench import (
     WorkbenchStore,
     WorkbenchStores,
 )
+from app.application.workbench.budget_decisions import wait_for_budget
 from app.application.workbench.default_agent import verify_instruction_duty
 from app.application.workbench.instruction_requests import (
     InstructionRequests,
@@ -46,7 +47,6 @@ from app.domain.workbench.formal_execution import (
     validate_values,
 )
 from app.domain.workbench.instruction_requests import InstructionRoute
-from app.domain.workbench.models import InteractionPrompt
 from app.domain.workbench.ordinary_expert import ORDINARY_SOURCE
 from app.domain.workbench.pricing import PriceSource
 from app.domain.workbench.states import (
@@ -54,7 +54,6 @@ from app.domain.workbench.states import (
     TASK_TERMINAL,
     AttemptState,
     TaskState,
-    WaitingReason,
 )
 
 if TYPE_CHECKING:
@@ -700,25 +699,14 @@ class InstructionRunner:
                 if not isinstance(outputs, dict):
                     raise CapabilityError("Instruction returned no output slots")
                 await self.finish(task_id, attempt_id, thread=thread, outputs=outputs)
-        except BudgetExhausted:
+        except BudgetExhausted as exc:
             async with self.stores() as repo, repo.transaction():
                 task = await repo.get_task(task_id, for_update=True)
                 if task["state"] == TaskState.QUEUED and not task.get(
                     "active_attempt_id"
                 ):
-                    await Ledger(repo).open_interaction(
-                        task_id,
-                        kind="resource",
-                        prompt=InteractionPrompt(
-                            title="本次指令试跑预算不足",
-                            question="是否追加预算继续？",
-                            options=[
-                                {"id": "topup", "label": "追加"},
-                                {"id": "stop", "label": "停止"},
-                            ],
-                            subject={"budget": task["budget"]},
-                        ),
-                        waiting_reason=WaitingReason.RESOURCE,
+                    await wait_for_budget(
+                        Ledger(repo), task_id, required=exc.details.get("required")
                     )
         except IdempotencyConflict:
             # A concurrent drive or cancellation can win the ledger lock.

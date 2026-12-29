@@ -11,6 +11,7 @@ from decimal import Decimal
 from typing import Any
 
 from app.application.ports.workbench import WorkbenchStores
+from app.application.workbench.budget_decisions import wait_for_budget
 from app.application.workbench.execution_plan import (
     accepted_results,
     execution_for_task,
@@ -32,7 +33,6 @@ from app.domain.workbench.method_plan import (
     MethodPlan,
     parse_plan,
 )
-from app.domain.workbench.models import InteractionPrompt
 from app.domain.workbench.states import (
     ATTEMPT_TERMINAL,
     AttemptState,
@@ -161,27 +161,25 @@ class MethodPlanner:
                 if rejected
                 else None,
             }
+            for item in await repo.list_interactions(
+                session_id=str(task["session_id"]), status="consumed"
+            ):
+                if (
+                    str(item.get("task_id")) == task_id
+                    and item["kind"] == "resource"
+                    and item["prompt"]["subject"].get("planning")
+                    and item["response"].get("decision") == "adjust"
+                ):
+                    context["owner_preference"] = item["response"]["answer"]["text"]
             text = compose_plan(catalog, context)
             try:
                 opened = await led.open_method_plan(
                     task_id, expected_version=task["state_version"]
                 )
-            except BudgetExhausted:
-                await led.open_interaction(
-                    task_id,
-                    kind="resource",
-                    waiting_reason=WaitingReason.RESOURCE,
-                    prompt=InteractionPrompt(
-                        title="预算不足以规划任务",
-                        question="是否追加预算继续？",
-                        options=[
-                            {"id": "topup", "label": "追加"},
-                            {"id": "stop", "label": "停止"},
-                        ],
-                        subject={"budget": task["budget"]},
-                    ),
+            except BudgetExhausted as exc:
+                return await wait_for_budget(
+                    led, task_id, required=exc.details.get("required"), planning=True
                 )
-                return TaskState.WAITING
             attempt_id = opened["attempt_id"]
 
         result = await self.driver.run_turn(

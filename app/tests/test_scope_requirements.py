@@ -15,6 +15,17 @@ def test_declared_scope_precedes_data_discovery_and_partial_fit_is_not_permissio
     pack = SMOKE.model_copy(
         update={"internal": False, "scope": Scope(does="季度同比", does_not="DCF")}
     )
+    limited = compose_data_plan(
+        pack,
+        {"text": "用DCF估值"},
+        "task-1",
+        0,
+        budget_preference="优先使用已交付的清单",
+    )
+    assert (
+        "优先使用已交付的清单" in limited
+        and "Explicitly accepted scope change" not in limited
+    )
     prompt = compose_data_plan(pack, {"text": "用DCF估值"}, "task-1", 0)
     assert prompt.index("First: is this question") < prompt.index(
         "## Later steps (reference only"

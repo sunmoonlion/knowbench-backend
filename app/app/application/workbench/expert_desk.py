@@ -496,7 +496,7 @@ class ExpertDesk:
                     )
                 if 1 <= index <= len(pack.workflow):
                     (step,) = await self._steps(task, pack, attempts, only=index)
-        return review_view(
+        view = review_view(
             interaction,
             now=datetime.now(UTC),
             project=project,
@@ -514,6 +514,19 @@ class ExpertDesk:
             ),
             summary=summary,
         )
+        if not summary and task and interaction["kind"] == "resource":
+            from app.application.workbench.budget_decisions import budget_review
+
+            if view["status"] == "pending":
+                budget, key = await budget_review(self.repo, task, interaction)
+                view["subject"].update(budget=budget, digest=key)
+            elif view["status"] == "consumed" and (
+                interaction.get("response") or {}
+            ).get("budget_receipt"):
+                view["decision"]["budget_receipt"] = interaction["response"][
+                    "budget_receipt"
+                ]
+        return view
 
     async def waiting_page(
         self,

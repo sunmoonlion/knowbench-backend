@@ -20,6 +20,7 @@ from app.application.ports.workbench import WorkbenchStore, WorkbenchStores
 from app.application.workbench import collaboration_runtime
 from app.application.workbench.acceptance import Verdict, judge, out_of_scope, timed_out
 from app.application.workbench.acceptance_numbers import judge_numbers
+from app.application.workbench.budget_decisions import wait_for_budget
 from app.application.workbench.catalog import (
     SNAPSHOT_SOURCES,
     pack_for_task,
@@ -518,7 +519,12 @@ class TaskRuntime:
                     )
             except BudgetExhausted as exc:
                 log.info("budget exhausted before step %s: %s", step.step_id, exc)
-                return await self._hard_stop(led, repo, task_id)
+                return await wait_for_budget(
+                    led,
+                    task_id,
+                    required=exc.details.get("required"),
+                    step_id=None if pack.profile_id in SEALED_INPUT else step.step_id,
+                )
             bound_step = step
             if planner is not None:
                 # Bind the durable step first. The planner owns the turn's response
@@ -650,6 +656,7 @@ class TaskRuntime:
                 ),
                 ask_before_answers=answered["ask_before"],
                 change_request=answered["change_request"],
+                budget_preference=answered["budget_preference"] if not sealed else None,
                 user_facts=None
                 if sealed
                 else memory_note(
@@ -1518,7 +1525,12 @@ class TaskRuntime:
                 )
             except BudgetExhausted as exc:
                 log.info("budget exhausted before the data step: %s", exc)
-                return await self._hard_stop(led, repo, task_id)
+                return await wait_for_budget(
+                    led,
+                    task_id,
+                    required=exc.details.get("required"),
+                    step_id=None if pack.profile_id in SEALED_INPUT else DATA_STEP_ID,
+                )
             attempt_id = opened["attempt_id"]
             await repo.append_event(
                 session_id=str(task["session_id"]),
@@ -1545,6 +1557,9 @@ class TaskRuntime:
                 task["original_input"].get("input", {}),
                 task_id,
                 bound,
+                budget_preference=answered["budget_preference"]
+                if pack.profile_id not in SEALED_INPUT
+                else None,
                 scope_change=answered["change_request"]
                 if answered["proceed"]
                 else None,
@@ -1745,6 +1760,7 @@ class TaskRuntime:
         out: dict[str, Any] = {
             "ask_before": None,
             "change_request": None,
+            "budget_preference": None,
             "proceed": False,
         }
         consumed = [
@@ -1777,6 +1793,8 @@ class TaskRuntime:
                     q["id"]: answers.get(q["id"])
                     for q in subject.get("questions") or []
                 }
+            if it["kind"] == "resource" and response.get("decision") == "adjust":
+                out["budget_preference"] = response["answer"]["text"]
             if it["kind"] == "input":
                 answer = response.get("answer")
                 note = None
@@ -1916,25 +1934,6 @@ class TaskRuntime:
             await led.transition(task_id, TaskState.QUEUED)
             return True
         return task["state"] == TaskState.QUEUED
-
-    async def _hard_stop(self, led: Ledger, repo: WorkbenchStore, task_id: str) -> str:
-        task = await repo.get_task(task_id)
-        # 没有 Attempt 可开：直接进 WAITING(RESOURCE)，让用户追加
-        await led.open_interaction(
-            task_id,
-            kind="resource",
-            prompt=InteractionPrompt(
-                title="预算不足以开始下一步",
-                question="是否追加预算继续？",
-                options=[
-                    {"id": "topup", "label": "追加"},
-                    {"id": "stop", "label": "停止"},
-                ],
-                subject={"budget": task["budget"]},
-            ),
-            waiting_reason=WaitingReason.RESOURCE,
-        )
-        return TaskState.WAITING
 
     async def _finish(
         self,
@@ -2080,6 +2079,7 @@ class TaskRuntime:
         listed_data_task: str | None = None,
         ask_before_answers: dict[str, Any] | None = None,
         change_request: str | None = None,
+        budget_preference: str | None = None,
         user_facts: str | None = None,
         last_step: bool = False,
         folder: str | None = None,
@@ -2094,6 +2094,7 @@ class TaskRuntime:
             json.dumps(question, ensure_ascii=False, separators=separators),
             "",
         ]
+        parts += cost_preference(budget_preference)
         if intake:
             parts += scope_instructions(intake)
         parts += [
@@ -2290,6 +2291,16 @@ def scope_instructions(scope: Scope) -> list[str]:
     ]
 
 
+def cost_preference(text: str | None) -> list[str]:
+    if not text:
+        return []
+    return [
+        "## Preferred approach for the pending step only",
+        json.dumps(text, ensure_ascii=False),
+        "Keep the agreed scope, completed results, permissions, budget and acceptance criteria. This is not a retry or spending approval.",
+    ]
+
+
 def compose_data_plan(
     pack: ExpertPack,
     question: Any,
@@ -2297,6 +2308,7 @@ def compose_data_plan(
     bound: int,
     *,
     scope_change: str | None = None,
+    budget_preference: str | None = None,
 ) -> str:
     """第 0 步「定数据」给模型的说明（decisions ⑭）：专家的做法、用户的问题、专家自带
     几份；用查主体、提出数据两个工具提要哪些，不开始做第 1 步。"""
@@ -2316,6 +2328,7 @@ def compose_data_plan(
         "## The user's question",
         str(asked or "").strip()[:4000],
         "",
+        *cost_preference(budget_preference),
         *(scope_instructions(scope) if scope and not scope_change else []),
         *(
             ["## Explicitly accepted scope change", scope_change]

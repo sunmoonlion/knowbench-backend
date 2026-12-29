@@ -225,7 +225,10 @@ async def test_restart_continues_accepted_plan_and_ignores_unaccepted_latest(db)
         assert attempts[-1]["input_artifact_versions"][0]["version"] == 1
 
 
-async def test_cancel_during_remote_validation_is_not_blocked_and_accepts_no_result(db):
+@pytest.mark.parametrize("final", [False, True])
+async def test_cancel_during_remote_validation_is_not_blocked_and_accepts_no_result(
+    db, final
+):
     tid, _ = await task(db)
 
     def with_file(d):
@@ -246,7 +249,25 @@ async def test_cancel_during_remote_validation_is_not_blocked_and_accepts_no_res
                 )
             return True
 
-    driver = Driver([proposal().model_dump_json(), ROWS])
+    class AdmittedDriver(Driver):
+        async def run_turn(self, thread_id, text, *, timeout=STEP_TIMEOUT_SECONDS):  # noqa: ASYNC109
+            from app.application.workbench.commission_control import admit_turn
+
+            async with db() as session:
+                repo = WorkbenchRepository(session)
+                row = await repo.get_task(tid)
+                assert await admit_turn(
+                    repo,
+                    (tid, str(row["active_attempt_id"])),
+                    thread_id,
+                    assignment=None,
+                    linked=None,
+                )
+            result = await super().run_turn(thread_id, text, timeout=timeout)
+            result.usage_final = final
+            return result
+
+    driver = AdmittedDriver([proposal().model_dump_json(), ROWS])
     assert (
         await TaskRuntime(SqlWorkbenchStores(db), driver, deliverables=Files()).drive(
             tid
@@ -256,9 +277,13 @@ async def test_cancel_during_remote_validation_is_not_blocked_and_accepts_no_res
     async with db() as session:
         repo = WorkbenchRepository(session)
         row = await repo.get_task(tid)
-        assert row["current_step"] == 0 and Decimal(row["budget"]["used"]) == Decimal(
-            "0.02"
-        )
+        assert row["current_step"] == 0 and len(driver.prompts) == 2
+        assert Decimal(row["budget"]["used"]) == Decimal("0.02" if final else "0.01")
+        assert (Decimal(row["budget"]["reserved"]) > 0) is not final
+        pending = (await repo.list_attempts(tid))[-1]["refs"].get("usage_pending")
+        assert (pending is None) is final
+        if pending:
+            assert pending["turn_id"] == "turn-2"
         assert not await repo.get_artifact(task_id=tid, name=output_name("inspect_1"))
         assert not await repo.get_artifact(task_id=tid, name="handback")
 

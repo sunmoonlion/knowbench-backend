@@ -465,8 +465,29 @@ async def test_budget_hard_stop_enters_waiting_resource_and_topup_resumes(db):
             for e in await repo.list_events(session_id=sid)
             if e["type"] == "interaction/opened"
         )
+        from app.application.workbench.expert_desk import ExpertDesk
+
+        iid = str(pending[0]["id"])
+        review = await ExpertDesk(repo).review(iid, owner_actor_id=OWNER)
+        assert review["subject"]["budget"]["left"] == "0.00"
+        confirmation = {"limit": "3.00", "segment_limit": "3.00"}
+        snapshot = review["subject"]["digest"]
         for invalid in (
             {},
+            {
+                "decision": "topup",
+                "amount": "2",
+                "answer": {"limit": "33.00", "segment_limit": "3.00"},
+            },
+            {"decision": "topup", "amount": "2"},
+            {
+                "decision": "topup",
+                "amount": "2",
+                "answer": confirmation,
+                "extra": False,
+            },
+            {"decision": "resume_budget"},
+            {"decision": "adjust", "answer": {"text": "别改已签署指令"}},
             {"decision": "topup"},
             {"decision": "topup", "amount": "0"},
             {"decision": "topup", "amount": "abc"},
@@ -477,6 +498,7 @@ async def test_budget_hard_stop_enters_waiting_resource_and_topup_resumes(db):
                     str(pending[0]["id"]),
                     token=token,
                     response=invalid,
+                    subject_digest=snapshot,
                     owner_actor_id=OWNER,
                 )
             assert (await repo.get_task(t))["state"] == TaskState.WAITING
@@ -486,12 +508,18 @@ async def test_budget_hard_stop_enters_waiting_resource_and_topup_resumes(db):
         r = await led.respond_interaction(
             str(pending[0]["id"]),
             token=token,
-            response={"decision": "topup", "amount": "2"},
+            response={"decision": "topup", "amount": "2", "answer": confirmation},
+            subject_digest=snapshot,
             owner_actor_id=OWNER,
         )
         assert r["state"] == TaskState.QUEUED
         task = await repo.get_task(t)
-        assert task["budget"]["limit"] == "3.0" or task["budget"]["limit"] == "3"
+        assert Decimal(task["budget"]["limit"]) == 3
+        receipt = await ExpertDesk(repo).review(iid, owner_actor_id=OWNER)
+        assert receipt["decision"]["budget_receipt"] == {
+            "amount": "2.00",
+            **confirmation,
+        }
         entries = [e["entry"] for e in await repo.ledger_list(t)]
         assert entries == ["topup", "reserve", "consume", "topup"]
 
