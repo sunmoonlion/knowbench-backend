@@ -27,13 +27,16 @@ from app.application.workbench.environment_checks import (
 from app.domain.workbench.capabilities import ScriptNotProvisioned, digest
 from app.domain.workbench.environment_checks import BuildGrant
 from app.domain.workbench.environment_review import BASELINE, REVIEWER
+from app.domain.workbench.execution_receipts import Delivery, ExecutionTarget
 from app.domain.workbench.script_contract_generated import (
+    SCRIPT_REVISION,
     ProgramImage,
     ScriptContainerMeter,
 )
 from app.domain.workbench.script_io import arguments_file, input_manifest
 from app.infrastructure.workbench.environment_checks import EnvironmentChecks
 from app.infrastructure.workbench.repository import WorkbenchRepository
+from app.infrastructure.workbench.skill_executor import usage_receipt
 
 
 async def arrange(db, monkeypatch):
@@ -61,8 +64,12 @@ async def arrange(db, monkeypatch):
     cmd = dto.Check(
         operation_id=uuid4(), action="check", revision=1, grant_digest=grant.key()
     )
-    executor = AsyncMock(url="https://executor.invalid")
-    executor.prepare.return_value = {"state": "running"}
+    executor = AsyncMock(
+        target=ExecutionTarget(
+            endpoint="https://executor.invalid", revision=SCRIPT_REVISION
+        )
+    )
+    executor.prepare.return_value = None
     return staff, ops, request, grant, cmd, executor
 
 
@@ -84,7 +91,15 @@ async def poll_check(db, executor, *, claim_due=False):
                         "UPDATE workbench_environment_checks SET poll_after=now() WHERE completed_at IS NULL"
                     )
                 )
+            changed = AsyncMock(
+                target=ExecutionTarget(
+                    endpoint=executor.target.endpoint, revision="replacement"
+                )
+            )
+            assert not await repo.due(executor_key(changed))
             check = await repo.due(executor_key(executor))
+            await reconcile(repo, changed, check)
+            assert not changed.mock_calls
             assert check and not await repo.due(executor_key(executor))
         else:
             async with repo.transaction():
@@ -116,7 +131,9 @@ def completed(executor, check_id, image, *, override=None):
     )
     artifact["path"] = "result.json"
     executor.status.side_effect = [
-        dict(
+        Delivery(
+            run_id=check_id,
+            executor_digest=executor.target.key,
             state="finished",
             result=dict(
                 exit_code=0,
@@ -129,17 +146,26 @@ def completed(executor, check_id, image, *, override=None):
                 environment={**image.model_dump(), "fingerprint": image.fingerprint()},
             ),
         ),
-        dict(state="finished"),
-        dict(state="absent"),
+        Delivery(
+            run_id=check_id,
+            executor_digest=executor.target.key,
+            state="finished",
+            result={},
+        ),
+        Delivery(run_id=check_id, executor_digest=executor.target.key, state="absent"),
     ]
     now = datetime.now(UTC)
-    executor.container_meter.return_value = ScriptContainerMeter(
-        run_id=check_id,
-        job_uid=uuid4(),
-        pod_uid=uuid4(),
-        container_id="fake",
-        started_at=now,
-        finished_at=now + timedelta(seconds=1),
+    executor.usage.return_value = usage_receipt(
+        executor.target,
+        check_id,
+        ScriptContainerMeter(
+            run_id=check_id,
+            job_uid=uuid4(),
+            pod_uid=uuid4(),
+            container_id="fake",
+            started_at=now,
+            finished_at=now + timedelta(seconds=1),
+        ),
     )
 
 
@@ -254,11 +280,15 @@ async def test_unknown_never_starts_again(empty_db, monkeypatch, lost):
         getattr(executor, lost).side_effect = TimeoutError()
     receipt = await run(db, ops, grant, executor, request, cmd)
     if lost in ("prepare", "start"):
-        executor.status.return_value = {"state": "absent"}
+        executor.status.return_value = Delivery(
+            run_id=receipt.check_id, executor_digest=executor.target.key, state="absent"
+        )
     else:
         completed(executor, receipt.check_id, grant.image)
         if lost == "meter":
-            executor.container_meter.return_value.run_id = uuid4()
+            executor.usage.return_value = executor.usage.return_value.model_copy(
+                update={"run_id": uuid4()}
+            )
         else:
             executor.cancel.side_effect = TimeoutError()
             with pytest.raises(TimeoutError):

@@ -149,7 +149,7 @@ def script_quote(svc: Capabilities) -> ScriptQuote:
     if (
         svc.script_executor is None
         or tariff is None
-        or svc.script_executor.url.rstrip("/") != tariff.provisioner_url.rstrip("/")
+        or svc.script_executor.target != tariff.target
     ):
         raise CapabilityError("The priced isolated script executor is unavailable")
     return tariff.quote()
@@ -626,8 +626,7 @@ async def dispatch_script(svc: Capabilities, owner: str, peek: dict[str, Any]) -
             "payment"
         ] == "simulation" and not await repo.funding_ready(cid):
             return
-        await record_dispatch(repo, owner, call, "dispatching")
-        call["status"] = "dispatching"
+        call = await record_dispatch(repo, owner, call, "dispatching")
 
     # Only this committed claim may prepare the container.
     async def build() -> dict[str, Any]:

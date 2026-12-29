@@ -7,6 +7,7 @@ import httpx
 import pytest
 
 from app.domain.workbench.capabilities import CapabilityError
+from app.domain.workbench.script_contract_generated import SCRIPT_API
 from app.infrastructure.workbench.skill_executor import SkillExecutor
 
 
@@ -32,7 +33,7 @@ async def test_executor_authentication_strict_result_and_no_redirects():
     def handler(request):
         calls.append(request)
         assert request.headers["authorization"] == "Bearer private-provider-token"
-        assert request.url.path == f"/v1/script-executions/{owner}/{run}"
+        assert request.url.path == f"{SCRIPT_API}/script-executions/{owner}/{run}"
         return httpx.Response(200, json={"state": "finished"})
 
     executor = SkillExecutor(
@@ -115,7 +116,10 @@ async def test_lost_upload_response_recovers_through_status_without_sending_agai
         "http://test", "test-only", transport=httpx.MockTransport(handler)
     )
     await executor.prepare(owner, run, payload)
-    assert (await executor.start(owner, run, payload))["state"] == "running"
+    from app.domain.workbench.capabilities import ScriptInputUnconfirmed
+
+    with pytest.raises(ScriptInputUnconfirmed):
+        await executor.start(owner, run, payload)
     await executor.status(owner, run)
     assert calls == [("POST", "prepare"), ("PUT", "input"), ("GET", run)]
 
@@ -234,9 +238,7 @@ def test_unfinished_receipt_must_not_carry_output(state):
         )
 
 
-@pytest.mark.parametrize(
-    "method", ["prepare", "status", "container_meter", "stop_metered"]
-)
+@pytest.mark.parametrize("method", ["prepare", "status", "usage", "request_stop"])
 async def test_missing_executor_reply_is_not_no_usage_or_permission_to_retry(method):
     calls = []
 
@@ -261,4 +263,4 @@ async def test_missing_executor_reply_is_not_no_usage_or_permission_to_retry(met
         else:
             await getattr(executor, method)(*args)
     assert "fixture-private-reply" not in str(error.value)
-    assert calls == ["POST" if method in ("prepare", "stop_metered") else "GET"]
+    assert calls == ["POST" if method in ("prepare", "request_stop") else "GET"]

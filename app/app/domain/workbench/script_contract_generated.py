@@ -1,5 +1,5 @@
 # Generated from sandbox-platform/provisioner/script_contract.py; do not edit.
-"""Provider-owned v1 contract for isolated, credential-free package execution."""
+"""Provider-owned v2 contract for isolated, credential-free package execution."""
 
 from __future__ import annotations
 
@@ -14,6 +14,10 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+# An incompatible adapter or receipt revision must use a new route and Job binding.
+SCRIPT_REVISION = "kube-script-2"
+SCRIPT_API = "/v2/" + SCRIPT_REVISION
 
 
 class Strict(BaseModel):

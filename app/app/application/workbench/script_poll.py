@@ -19,8 +19,9 @@ async def poll[T](
         result = await observation
     except (WorkbenchError, ValueError) as exc:
         if metered:
+            # Retry observation inside the worker retention window. Never resend input.
             await repo.record_call_poll(
-                call, "receipt_conflict:" + type(exc).__name__[:80], 3600
+                call, "receipt_conflict:" + type(exc).__name__[:80], 60
             )
             return None
         problem = type(exc).__name__

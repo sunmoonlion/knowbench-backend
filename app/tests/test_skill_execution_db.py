@@ -20,26 +20,29 @@ from app.domain.workbench.capabilities import (
     CapabilityError,
     tool_key,
 )
+from app.domain.workbench.execution_receipts import Delivery, ExecutionTarget
+from app.domain.workbench.script_contract_generated import SCRIPT_REVISION
 from app.domain.workbench.skill_installation import ArchiveInput
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
 
 class Executor:
+    target = ExecutionTarget(endpoint="http://localhost", revision=SCRIPT_REVISION)
+
     def __init__(self):
         self.started, self.cancelled, self.signals = [], [], []
         self.receipt = {"state": "running"}
 
     async def prepare(self, owner, run, body):
-        return {"state": "running"}
+        return None
 
     async def start(self, owner, run, body):
         self.started.append((owner, run, body))
-        return self.receipt
 
     async def status(self, owner, run):
-        return self.receipt
+        return Delivery(run_id=run, executor_digest=self.target.key, **self.receipt)
 
-    async def stop_metered(self, owner, run):
+    async def request_stop(self, owner, run):
         self.signals.append((owner, run))
 
     async def cancel(self, owner, run):
@@ -160,6 +163,33 @@ async def test_script_approval_receipt_and_artifact_redaction(db):
             "/artifacts/0"
         )
         assert executor.cancelled == [(OWNER, call["id"])]
+
+
+async def test_changed_skill_executor_cannot_collect_or_cancel_started_call(db):
+    from unittest.mock import AsyncMock
+
+    from app.application.workbench.script_stops import signal_stop
+
+    sid, executor, asset, key, token = await setup(db)
+    async with db() as s:
+        svc = service(WorkbenchRepository(s))
+        svc.script_executor = executor
+        call, _ = await approve(svc, sid, key, token)
+        assert len(executor.started) == 1
+        assert "script_executor_digest" not in json.dumps(
+            await svc.calls(OWNER, sid), default=str
+        )
+        other = AsyncMock(
+            target=ExecutionTarget(
+                endpoint=executor.target.endpoint, revision="different"
+            )
+        )
+        svc.script_executor = other
+        await svc.reconcile_scripts()
+        original = await svc.repo.capability_call(OWNER, call["id"])
+        assert original["status"] == "dispatching" and original["receipt_problem"]
+        await signal_stop(svc, OWNER, original)
+        assert not other.mock_calls
 
 
 @pytest.mark.parametrize("reenable", [False, True])
@@ -388,7 +418,7 @@ async def test_user_can_stop_script_without_relaunch(db):
             executor.signals.append((owner, run))
             raise TimeoutError
 
-        executor.stop_metered = delayed
+        executor.request_stop = delayed
         for _ in range(2):
             stopped = await svc.cancel_script(OWNER, call["id"])
             assert stopped["status"] == "dispatching"
@@ -421,7 +451,9 @@ async def test_stop_during_status_lookup_preserves_completion_and_does_not_submi
                 second = service(WorkbenchRepository(other))
                 second.script_executor = executor
                 await second.cancel_script(owner, run)
-            return finished_receipt()
+            return Delivery(
+                run_id=run, executor_digest=executor.target.key, **finished_receipt()
+            )
 
         executor.status = race
         await svc.reconcile_scripts()
@@ -455,6 +487,8 @@ async def test_input_ack_lost_check_only_the_original_job(db, fault):
         svc.script_executor = executor
         call, _ = await approve(svc, sid, key, token)
         assert call["status"] == "dispatching"
+        saved = await svc.repo.capability_call(OWNER, call["id"])
+        assert saved["receipt_problem"] == f"input_unconfirmed:{fault.__name__}"
         executor.receipt = finished_receipt()
         await svc.reconcile_scripts()
         assert (await svc.repo.capability_call(OWNER, call["id"]))[
@@ -542,18 +576,22 @@ async def test_twenty_unavailable_script_receipts_do_not_starve_the_next_one(
         async def status(owner, run):
             if str(run) != str(call["id"]):
                 raise RuntimeError("provider unavailable")
-            return {
-                "state": "finished",
-                "result": {
-                    "exit_code": 0,
-                    "stdout": "42",
-                    "stderr": "",
-                    "timed_out": False,
-                    "received_inputs": [],
-                    "capture": {"stdout": "complete", "stderr": "complete"},
-                    "artifacts": [],
+            return Delivery(
+                run_id=run,
+                executor_digest=executor.target.key,
+                **{
+                    "state": "finished",
+                    "result": {
+                        "exit_code": 0,
+                        "stdout": "42",
+                        "stderr": "",
+                        "timed_out": False,
+                        "received_inputs": [],
+                        "capture": {"stdout": "complete", "stderr": "complete"},
+                        "artifacts": [],
+                    },
                 },
-            }
+            )
 
         monkeypatch.setattr(executor, "status", status)
         await svc.reconcile_scripts()

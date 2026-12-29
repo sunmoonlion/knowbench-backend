@@ -31,6 +31,7 @@ from app.domain.workbench.resource_delegation import (
     ResourceDelegationCatalog,
 )
 from app.domain.workbench.review_routes import ReviewGrant, ReviewRoute
+from app.domain.workbench.script_contract_generated import SCRIPT_REVISION
 from app.domain.workbench.script_pricing import ScriptTariff
 from app.domain.workbench.source_licenses import (
     BusinessCoverageReview,
@@ -562,10 +563,10 @@ class Settings(BaseSettings):
             raise ValueError(
                 "Script payment simulation is restricted to isolated tests"
             )
-        if (
-            self.workbench_script_tariff
-            and self.workbench_script_tariff.provisioner_url
+        if self.workbench_script_tariff and (
+            self.workbench_script_tariff.provisioner_url
             != self.workbench_provisioner_url
+            or self.workbench_script_tariff.executor_revision != SCRIPT_REVISION
         ):
             raise ValueError(
                 "The script tariff must identify the configured provisioner"

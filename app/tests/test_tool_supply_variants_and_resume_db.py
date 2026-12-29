@@ -49,6 +49,7 @@ from app.application.workbench.tokens import TokenIssuer, generate_private_key_p
 from app.bootstrap.workbench import workbench_stores
 from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.data_function import descriptor, destination
+from app.domain.workbench.execution_receipts import Delivery
 from app.domain.workbench.formal_execution import FORMAL_RUNTIME
 from app.domain.workbench.formal_method_admission_generated import (
     FormalMethodDraft,
@@ -79,6 +80,7 @@ from app.domain.workbench.tool_operations import ResourceBinding
 from app.domain.workbench.tool_registry import ToolRegistration
 from app.infrastructure.workbench.repository import WorkbenchRepository
 from app.infrastructure.workbench.service_functions import register_revision
+from app.infrastructure.workbench.skill_executor import usage_receipt
 from app.interfaces.endpoints import capability_routes
 from app.interfaces.endpoints.capability_routes import (
     PinnedParentApproval,
@@ -194,6 +196,8 @@ class SupplyLibrary:
 
 
 class SupplyScriptExecutor:
+    target = TARIFF.target
+
     def __init__(self):
         self.calls: list[str] = []
         self.owners: list[str] = []
@@ -250,15 +254,19 @@ class SupplyScriptExecutor:
         )
 
     async def status(self, owner, run):
-        return self.receipts.get(run, {"state": "absent"})
+        return Delivery(
+            run_id=run,
+            executor_digest=self.target.key,
+            **self.receipts.get(run, {"state": "absent"}),
+        )
 
-    async def container_meter(self, owner, run):
-        return self.meters[run]
+    async def usage(self, owner, run):
+        return usage_receipt(self.target, run, self.meters[run])
 
     async def cancel(self, owner, run):
         pass
 
-    async def stop_metered(self, owner, run):
+    async def request_stop(self, owner, run):
         pass
 
 

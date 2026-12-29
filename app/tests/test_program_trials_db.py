@@ -16,6 +16,7 @@ from app.application.workbench.source_tasks import drive_script
 from app.domain.workbench.errors import NotFound
 from app.domain.workbench.script_io import arguments_file, input_manifest
 from app.infrastructure.workbench.repository import WorkbenchRepository
+from app.infrastructure.workbench.skill_executor import usage_receipt
 from app.interfaces.http.middleware import auth
 
 PATH = "/api/workbench/method-skill-center/program-trials"
@@ -369,7 +370,7 @@ async def test_stop_stays_pending_until_original_meter_and_cannot_publish_late_r
         [call] = executor.calls
         saved = executor.receipts[call]
         executor.receipts[call] = {"state": "running"}
-        executor.stop_metered = AsyncMock()
+        executor.request_stop = AsyncMock()
         active = (await web.get(PATH, params=key)).json()
         stop = PATH + "/" + body["trial_id"] + "/stop"
         for _ in range(2):
@@ -384,7 +385,7 @@ async def test_stop_stays_pending_until_original_meter_and_cannot_publish_late_r
             )
         async with db() as s:
             await service(WorkbenchRepository(s)).reconcile_scripts()
-        executor.stop_metered.assert_awaited_once_with(OWNER, call)
+        executor.request_stop.assert_awaited_once_with(OWNER, call)
         assert (await web.get(PATH, params=key)).json()["state"] == "stopping"
         executor.receipts[call] = saved
         async with db() as s:
@@ -445,8 +446,11 @@ async def test_trial_retains_checked_result_until_original_meter_arrives(db):
         [cid] = executor.calls
         executor.status = AsyncMock(wraps=executor.status)
         executor.cancel = AsyncMock()
-        executor.container_meter = AsyncMock(
-            side_effect=[TimeoutError(), executor.meters[cid]]
+        executor.usage = AsyncMock(
+            side_effect=[
+                TimeoutError(),
+                usage_receipt(executor.target, cid, executor.meters[cid]),
+            ]
         )
         async with db() as session:
             repo = WorkbenchRepository(session)
@@ -498,3 +502,108 @@ async def test_trial_retains_checked_result_until_original_meter_arrives(db):
         executor.status.assert_awaited_once_with(OWNER, cid)
         executor.cancel.assert_awaited_once_with(OWNER, cid)
         assert executor.calls == [cid]
+
+
+async def test_revision_change_at_the_same_url_never_reads_stops_or_settles_a_foreign_run(
+    db,
+):
+    from unittest.mock import AsyncMock
+
+    from app.domain.workbench.execution_receipts import ExecutionTarget
+
+    _, req, service, executor = await setup(db, "script")
+    async with AsyncClient(
+        transport=ASGITransport(app=application(db, service)),
+        base_url="http://testserver",
+    ) as web:
+        trial = (
+            await web.post(PATH, json=await review(web, req.model_dump(mode="json")))
+        ).json()
+        async with db() as session:
+            await drive_script(service(WorkbenchRepository(session)), trial["task_id"])
+        [cid] = executor.calls
+        other = AsyncMock(
+            target=ExecutionTarget(endpoint=executor.url, revision="different")
+        )
+        async with db() as session:
+            repo = WorkbenchRepository(session)
+            alternate = service(repo)
+            alternate.script_executor = other
+            await alternate.reconcile_scripts()
+            assert set(await repo.script_budget_entries(cid)) == {"reserve"}
+            original = await repo.capability_call(OWNER, cid)
+            assert original["status"] == "dispatching" and original["receipt_problem"]
+            from app.application.workbench.script_stops import signal_stop
+
+            await signal_stop(alternate, OWNER, original)
+        assert not other.mock_calls
+        from datetime import UTC, datetime, timedelta
+
+        assert original["receipt_retry_at"] <= datetime.now(UTC) + timedelta(seconds=60)
+        pin = dict(trial["source"], trial_id=trial["trial_id"])
+        blocked = (await web.get(PATH, params=pin)).json()
+        assert blocked["state"] == "unknown" and not blocked["can_stop"]
+        assert blocked["failure"] == "unconfirmed" and blocked["amount"] is None
+        stale = await web.post(
+            f"{PATH}/{trial['trial_id']}/stop",
+            params=trial["source"],
+            json={"attempt_id": blocked["attempt_id"]},
+        )
+        assert stale.status_code == 409 and not other.mock_calls
+        async with db.begin() as session:
+            await session.execute(
+                text("UPDATE workbench_calls SET receipt_retry_at=NULL WHERE id=:id"),
+                {"id": cid},
+            )
+        async with db() as session:
+            repo = WorkbenchRepository(session)
+            await service(repo).reconcile_scripts()
+            assert (await repo.capability_call(OWNER, cid))["status"] == "succeeded"
+            assert set(await repo.script_budget_entries(cid)) == {
+                "reserve",
+                "consume",
+                "release",
+            }
+        assert executor.calls == [cid]
+
+
+async def test_lost_input_ack_waits_for_original_and_never_launches_again(db):
+    from unittest.mock import AsyncMock
+
+    from app.domain.workbench.capabilities import ScriptInputUnconfirmed
+
+    _, req, service, executor = await setup(db, "script")
+    send = executor.start
+    executor.request_stop = AsyncMock()
+
+    async def lose_reply(*args):
+        await send(*args)
+        raise ScriptInputUnconfirmed()
+
+    executor.start = lose_reply
+    async with AsyncClient(
+        transport=ASGITransport(app=application(db, service)),
+        base_url="http://testserver",
+    ) as web:
+        trial = (
+            await web.post(PATH, json=await review(web, req.model_dump(mode="json")))
+        ).json()
+        tid = trial["task_id"]
+        pin = dict(trial["source"], trial_id=trial["trial_id"])
+        async with db() as session:
+            await drive_script(service(WorkbenchRepository(session)), tid)
+        [cid] = executor.calls
+        pending = (await web.get(PATH, params=pin)).json()
+        assert pending["state"] == "unknown" and not pending["can_stop"]
+        assert not pending["amount"] and pending["actual"] is None
+        async with db() as session:
+            svc = service(WorkbenchRepository(session))
+            await svc.reconcile_scripts()
+            await drive_script(svc, tid)
+        received = (await web.get(PATH, params=pin)).json()
+        assert (
+            received["state"] == "succeeded"
+            and received["trial_id"] == trial["trial_id"]
+        )
+        assert executor.calls == [cid]
+        executor.request_stop.assert_not_awaited()

@@ -1,22 +1,25 @@
 """Operator-owned container-second prices for a single isolated execution environment."""
 
+from collections.abc import Mapping
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Annotated, Literal, TypedDict
+from typing import Annotated, Any, Literal, TypedDict
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.domain.workbench.capabilities import CapabilityError, digest
+from app.domain.workbench.execution_receipts import (
+    BilledUsage,
+    ExecutionTarget,
+    Revision,
+    Usage,
+)
 from app.domain.workbench.method_capabilities import (
     AccessRequirement,
     DataTransfer,
     McpRequirement,
 )
 from app.domain.workbench.registry_sources import ProgramContract
-from app.domain.workbench.script_contract_generated import (
-    ScriptContainerMeter,
-    ScriptNotStarted,
-)
 
 SCRIPT_MAXIMUM_SECONDS = 91
 
@@ -33,6 +36,7 @@ class ScriptQuote(TypedDict):
     per_container_second: str
     maximum: str
     maximum_seconds: int
+    executor_digest: str
     tariff_digest: str
     evidence_reference: str
     evidence_digest: str
@@ -45,6 +49,7 @@ class ScriptTariff(BaseModel):
     revision: int = Field(ge=1, strict=True)
     destination: str
     provisioner_url: str = Field(min_length=1)
+    executor_revision: Revision
     currency: Literal["CNY"]
     per_container_second: Money
     evidence_reference: str = Field(min_length=1, max_length=512)
@@ -54,6 +59,12 @@ class ScriptTariff(BaseModel):
     def validate_destination(self):
         McpRequirement(url=self.destination, name="script")
         return self
+
+    @property
+    def target(self) -> ExecutionTarget:
+        return ExecutionTarget(
+            endpoint=self.provisioner_url, revision=self.executor_revision
+        )
 
     def quote(self) -> ScriptQuote:
         # 90 s Job deadline plus 1 s termination grace. In excess, settlement needs reconciliation.
@@ -65,6 +76,7 @@ class ScriptTariff(BaseModel):
             "per_container_second": str(self.per_container_second),
             "maximum": str(self.per_container_second * SCRIPT_MAXIMUM_SECONDS),
             "maximum_seconds": SCRIPT_MAXIMUM_SECONDS,
+            "executor_digest": self.target.key,
             "tariff_digest": digest(self.model_dump(mode="json")),
             "evidence_reference": self.evidence_reference,
             "evidence_digest": self.evidence_digest,
@@ -90,21 +102,28 @@ def script_preview_matches(subject: dict, intent: dict) -> bool:
     )
 
 
-def rated_usage(quote, run_id, meter: ScriptContainerMeter | ScriptNotStarted):
-    if isinstance(meter, ScriptNotStarted) and meter.run_id == UUID(str(run_id)):
+def rated_usage(quote: Mapping[str, Any], run_id: UUID | str, meter: Usage):
+    if not isinstance(meter, Usage) or meter.unit != "container_second":
+        raise CapabilityError("The recorded usage unit differs from the approved price")
+    checked = meter.for_run(run_id, quote.get("executor_digest", ""))
+    return price_record(quote, run_id, BilledUsage.record(checked, quote))
+
+
+def price_record(quote: Mapping[str, Any], run_id: UUID | str, meter: BilledUsage):
+    if (
+        meter.run_id != UUID(str(run_id))
+        or meter.unit != "container_second"
+        or meter.quote_digest != digest(quote)
+    ):
+        raise CapabilityError("Measurement differs from the authorized call or rate")
+    if meter.state == "not_started":
         return Decimal("0"), {
             "meter": meter.model_dump(mode="json"),
             "seconds": "0",
             "tariff_digest": quote["tariff_digest"],
         }
-    if (
-        not isinstance(meter, ScriptContainerMeter)
-        or meter.run_id != UUID(str(run_id))
-        or meter.finished_at is None
-    ):
-        raise CapabilityError(
-            "A final container meter for the original call is required"
-        )
+    if meter.state != "ended" or not meter.finished_at or not meter.started_at:
+        raise CapabilityError("Final usage for the original execution is required")
     delta = meter.finished_at - meter.started_at
     seconds = (
         Decimal(delta.days * 86400 + delta.seconds)

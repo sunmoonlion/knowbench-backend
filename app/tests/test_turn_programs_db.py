@@ -331,7 +331,7 @@ async def test_program_does_not_send_input_after_preparation(
                 assert result["detail"]["result"]["stop_requested"]
 
     monkeypatch.setattr(executor, "prepare", prepare)
-    monkeypatch.setattr(executor, "stop_metered", stop)
+    monkeypatch.setattr(executor, "request_stop", stop)
     async with db() as s:
         svc = factory(s)
         await svc.decide(OWNER, cid, approval(call))

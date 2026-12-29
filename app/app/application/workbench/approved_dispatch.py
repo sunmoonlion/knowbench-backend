@@ -133,7 +133,7 @@ async def _verify(
 
 async def record_dispatch(
     repo: WorkbenchStore, owner: str, call: dict[str, Any], status: str
-) -> None:
+) -> dict[str, Any]:
     await repo.update_call(owner, call["id"], status, call["detail"])
     if call["detail"].get("execution_kind") == "formal_method_model":
         await repo.update_call_status(owner, call["parent_call_id"], call["id"], status)
@@ -149,6 +149,8 @@ async def record_dispatch(
             "subject_digest": call["digest"],
         },
     )
+    # A collector may only mark the exact committed dispatch it observed.
+    return await repo.capability_call(owner, call["id"])
 
 
 async def dispatch(svc: Capabilities, owner: str, call_id: str) -> dict[str, Any]:
@@ -206,11 +208,10 @@ async def dispatch(svc: Capabilities, owner: str, call_id: str) -> dict[str, Any
                     amount=Decimal(0),
                     evidence={"run_id": call_id, "stage": "before_provisioning"},
                 )
-            await record_dispatch(repo, owner, call, "not_dispatched")
-            return public_call(await repo.capability_call(owner, call_id))
-        await record_dispatch(repo, owner, call, "dispatching")
-    # Only the live adapter can prove it never sent input or reserved a Job.
-    call["status"] = "dispatching"
+            return public_call(
+                await record_dispatch(repo, owner, call, "not_dispatched")
+            )
+        call = await record_dispatch(repo, owner, call, "dispatching")
     if script_input is not None:
         return await svc._dispatch_call(
             owner, call, asset, call["detail"], script_input=script_input

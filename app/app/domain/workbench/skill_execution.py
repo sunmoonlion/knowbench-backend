@@ -130,7 +130,8 @@ def public_call(call: dict) -> dict:
         }
     if copy["detail"].get("execution_kind") in ("formal_script", "registry_script"):
         quote = copy["detail"]["script_quote"]
-        if "payment" not in quote:
+        executor = quote.pop("executor_digest", None)
+        if "payment" not in quote or not executor:
             # A signed historical snapshot cannot authorize a new funding choice.
             quote["payment"] = "recorded"
             if decision := copy.get("business_decision"):
@@ -154,6 +155,7 @@ def public_call(call: dict) -> dict:
         copy.pop(key, None)
     for key in (
         "skill_basis",
+        "script_executor_digest",
         "program_image",
         "business_approval_ref",
         "script_cleanup_pending",

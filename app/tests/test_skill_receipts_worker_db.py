@@ -81,10 +81,10 @@ async def test_worker_receipt_survives_stop_until_recorded(db, action):
             async with asyncio.timeout(25):
                 while True:
                     receipt = await executor.status(OWNER, cid)
-                    if receipt["state"] != "running":
+                    if receipt.state != "running":
                         break
                     await asyncio.sleep(0.15)
-            assert receipt["state"] == "finished"
+            assert receipt.state == "finished"
         if action in ("stop", "running"):
             pending = await svc.cancel_script(OWNER, cid)
             assert (
@@ -93,7 +93,7 @@ async def test_worker_receipt_survives_stop_until_recorded(db, action):
             )
         else:
             await decide_example(svc, OWNER, asset["id"], action)
-        assert (await executor.status(OWNER, cid))["state"] != "absent"
+        assert (await executor.status(OWNER, cid)).state != "absent"
         async with asyncio.timeout(50):
             while True:
                 await svc.reconcile_scripts()
@@ -111,5 +111,5 @@ async def test_worker_receipt_survives_stop_until_recorded(db, action):
             assert json.loads(base64.b64decode(artifact["data_base64"])) == document(
                 "expected"
             )
-        assert (await executor.status(OWNER, cid))["state"] == "absent"
+        assert (await executor.status(OWNER, cid)).state == "absent"
         assert list(map(str, executor.calls)) == [str(cid)]

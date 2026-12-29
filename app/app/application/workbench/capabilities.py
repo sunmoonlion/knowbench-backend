@@ -1719,6 +1719,8 @@ class Capabilities:
             raise CapabilityError("Connection changed or was disabled")
         if len(json.dumps(arguments).encode()) > 64000:
             raise CapabilityError("Arguments exceed the limit")
+        if spec.get("execution_kind") == "skill_script" and not self.script_executor:
+            raise CapabilityError("Skill script executor is unavailable")
         observed = arguments
         arguments, skill_id = skill_use.separate(spec, selected["runtime"], observed)
         registered = registered_call(connection, spec)
@@ -1763,8 +1765,11 @@ class Capabilities:
                 else {}
             ),
             **(
-                {"execution_kind": "skill_script"}
-                if spec.get("execution_kind") == "skill_script"
+                {
+                    "execution_kind": "skill_script",
+                    "script_executor_digest": self.script_executor.target.key,
+                }
+                if spec.get("execution_kind") == "skill_script" and self.script_executor
                 else {}
             ),
         }

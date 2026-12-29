@@ -12,8 +12,13 @@ from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 
 from app.application.workbench import script_stops
 from app.application.workbench.script_budget import settle
-from app.domain.workbench.capabilities import ScriptNotProvisioned, digest
+from app.domain.workbench.capabilities import (
+    ScriptInputUnconfirmed,
+    ScriptNotProvisioned,
+    digest,
+)
 from app.domain.workbench.errors import WorkbenchError
+from app.domain.workbench.execution_receipts import check_target
 
 if TYPE_CHECKING:
     from app.application.workbench.capabilities import Capabilities
@@ -54,6 +59,7 @@ async def launch(
         await _unstarted(svc, owner, call)
         return
     try:
+        check_target(executor.target, call["detail"])
         payload = await build()
     except DeferredBeforeSend:
         raise
@@ -74,7 +80,11 @@ async def launch(
             await _unstarted(svc, owner, call, exc.stage)
             return
         await recheck()
-        await executor.start(owner, call["id"], payload)
+        check_target(executor.target, call["detail"])
+        try:
+            await executor.start(owner, call["id"], payload)
+        except ScriptInputUnconfirmed:
+            await svc.repo.record_call_poll(call, "input_unconfirmed")
     except WorkbenchError:
         await script_stops.request_stop(svc, owner, call)
     except (OSError, ValueError):
@@ -113,8 +123,7 @@ async def _unstarted(
             ) == str(current["attempt_id"]):
                 # Pending approvals already have a five-second recovery interval.
                 # Recovery revalidates the original authorization and reservation.
-                await record_dispatch(repo, owner, current, "pending_dispatch")
-                queued = await repo.capability_call(owner, cid)
+                queued = await record_dispatch(repo, owner, current, "pending_dispatch")
                 await repo.record_call_poll(queued, OCCUPIED, 5)
                 return
         await settle(

@@ -110,7 +110,7 @@ async def dispatch(
 
     async def uncertain() -> None:
         if await missing_receipt(svc, call, stopping=True):
-            await script_stops.signal_stop(svc, owner, call["id"])
+            await script_stops.signal_stop(svc, owner, call)
 
     await script_preparation.launch(
         svc, owner, call, build=build, recheck=recheck, uncertain=uncertain

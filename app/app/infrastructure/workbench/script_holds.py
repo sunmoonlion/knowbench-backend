@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.domain.script_holds import ScriptHold
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import IdempotencyConflict
+from app.domain.workbench.execution_receipts import funding_proof, unstarted
 
 
 async def request_hold(db, reference, quote):
@@ -66,7 +67,7 @@ async def request_hold(db, reference, quote):
 
 async def outcome(db, reference, evidence, amount):
     meter = evidence.get("meter") or {}
-    before = ("stage" in evidence or "reason" in meter) and "started_at" not in meter
+    before = unstarted(evidence)
     if before and (
         amount or str(evidence.get("run_id") or meter.get("run_id")) != str(reference)
     ):
@@ -79,7 +80,7 @@ async def outcome(db, reference, evidence, amount):
     """),
         dict(
             step="not_started" if before else "settle",
-            proof=digest(evidence),
+            proof=funding_proof(evidence),
             ref=reference,
         ),
     )

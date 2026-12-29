@@ -19,6 +19,7 @@ from app.domain.workbench.call_approval import read_offer
 from app.domain.workbench.capabilities import (
     CapabilityError,
 )
+from app.domain.workbench.execution_receipts import check_target
 from app.domain.workbench.states import (
     Wheel,
 )
@@ -129,6 +130,10 @@ async def verified_adapter(
         raise CapabilityError(
             "Metered script execution requires an approved root budget"
         )
+    if intent.get("execution_kind") in ("skill_script", "formal_script"):
+        if not svc.script_executor:
+            raise CapabilityError("The approved executor is unavailable")
+        check_target(svc.script_executor.target, intent)
     if current["detail"] != intent or (
         intent.get("execution_kind") in ("formal_script", "skill_script")
         and script_stops.stop_marker(intent)

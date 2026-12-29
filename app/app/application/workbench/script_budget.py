@@ -101,6 +101,7 @@ async def reserve(
             or call["detail"].get("execution_kind")
             not in ("formal_script", "registry_script")
             or call["detail"].get("script_quote") != quote
+            or not quote.get("executor_digest")
             or quote.get("payment") not in ("budget", "simulation")
         ):
             raise IdempotencyConflict(
@@ -181,11 +182,8 @@ def verify_proof(
     *,
     allow_unstarted: bool = False,
 ) -> Decimal:
-    from app.domain.workbench.script_contract_generated import (
-        ScriptContainerMeter,
-        ScriptNotStarted,
-    )
-    from app.domain.workbench.script_pricing import rated_usage
+    from app.domain.workbench.execution_receipts import BilledUsage
+    from app.domain.workbench.script_pricing import price_record
 
     if not proof or proof["quote"] != quote:
         raise ValueError("Approved tariff and metering proof differ")
@@ -207,13 +205,10 @@ def verify_proof(
         ):
             raise ValueError("Invalid receipt for a script that never started")
         return Decimal(0)
-    payload = usage["meter"]
-    meter = (
-        ScriptNotStarted.model_validate(payload)
-        if allow_unstarted and "reason" in payload
-        else ScriptContainerMeter.model_validate(payload)
-    )
-    amount, usage = rated_usage(quote, call_id, meter)
+    meter = BilledUsage.model_validate(usage["meter"])
+    if not allow_unstarted and meter.state == "not_started":
+        raise ValueError("A completed delivery requires execution evidence")
+    amount, usage = price_record(quote, call_id, meter)
     if proof["usage"] != usage or amount != Decimal(proof["amount"]):
         raise ValueError(
             "Retained script consumption differs from the measured interval"

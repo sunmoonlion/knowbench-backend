@@ -776,9 +776,9 @@ async def test_date_program_with_provisioner(db, entry):
             value in record.model_dump_json()
             for value in ("result.json", "2026-12-01", "start_date")
         )
-        assert (await executor.status(OWNER, cid))["state"] == "absent"
+        assert (await executor.status(OWNER, cid)).state == "absent"
         print(
-            f"{entry} {str(cid)[:8]} {usage['meter']['job_uid'][:8]} {usage['seconds']}s {charge['amount']} CNY"
+            f"{entry} {str(cid)[:8]} {usage['meter']['evidence_digest'][:8]} {usage['seconds']}s {charge['amount']} CNY"
         )
 
 
@@ -888,7 +888,7 @@ async def test_stop_outage_after_prepare_preserves_request_until_metered(db):
         if len(releases) == 1:
             raise RuntimeError("Job deletion temporarily unavailable")
 
-    executor.prepare, executor.stop_metered, executor.cancel = prepare, stop, release
+    executor.prepare, executor.request_stop, executor.cancel = prepare, stop, release
     async with db() as session:
         repo = WorkbenchRepository(session)
         svc = service(repo)

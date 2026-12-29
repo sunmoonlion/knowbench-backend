@@ -36,6 +36,7 @@ from app.application.workbench.resource_permissions import (
 )
 from app.application.workbench.test_runs import KnowbotTestConductor
 from app.bootstrap.workbench import workbench_stores
+from app.domain.workbench.execution_receipts import Delivery, ExecutionTarget
 from app.domain.workbench.formal_host import host_intent_digest
 from app.domain.workbench.formal_method_execution_generated import (
     FormalMethodExecutionRequest,
@@ -43,17 +44,24 @@ from app.domain.workbench.formal_method_execution_generated import (
 )
 from app.domain.workbench.mcp_refresh import RefreshRequest
 from app.domain.workbench.resource_permissions import ResourceDecision
-from app.domain.workbench.script_contract_generated import ScriptContainerMeter
+from app.domain.workbench.script_contract_generated import (
+    SCRIPT_REVISION,
+    ScriptContainerMeter,
+)
 from app.domain.workbench.script_io import input_manifest
 from app.domain.workbench.script_pricing import ScriptTariff, rated_usage
 from app.infrastructure.workbench.repository import WorkbenchRepository
-from app.infrastructure.workbench.skill_executor import SkillExecutor
+from app.infrastructure.workbench.skill_executor import (
+    SkillExecutor,
+    usage_receipt,
+)
 
 TARIFF = ScriptTariff(
     environment="isolated-test",
     revision=1,
     destination="https://isolated.example.test",
     provisioner_url="http://localhost",
+    executor_revision=SCRIPT_REVISION,
     currency="CNY",
     per_container_second=Decimal("0.01"),
     evidence_reference="test-local",
@@ -70,7 +78,7 @@ value = json.loads((Path(os.environ["SUNMOON_INPUT_DIR"])/"arguments.json").read
 def check_script_charge(entry):
     # At one cent per second, each 100 µs costs one millionth of a yuan.
     usage = entry["script_evidence"]
-    meter = ScriptContainerMeter.model_validate(usage["meter"])
+    meter = ScriptContainerMeter.model_validate(usage["meter"]["evidence"])
     assert meter.finished_at is not None
     micros = (meter.finished_at - meter.started_at) // timedelta(microseconds=1)
     assert Decimal(usage["seconds"]) == Decimal(micros) / 1_000_000
@@ -97,13 +105,21 @@ def test_script_cost_rounds_once_at_six_places(micros, expected):
         started_at=begin,
         finished_at=begin + timedelta(microseconds=micros),
     )
-    amount, evidence = rated_usage(TARIFF.quote(), meter.run_id, meter)
+    amount, evidence = rated_usage(
+        TARIFF.quote(),
+        meter.run_id,
+        usage_receipt(TARIFF.target, str(meter.run_id), meter),
+    )
     assert amount == Decimal(expected)
     check_script_charge({"amount": amount, "script_evidence": evidence})
 
 
 class Executor:
     url = TARIFF.provisioner_url
+
+    @property
+    def target(self):
+        return ExecutionTarget(endpoint=self.url, revision=SCRIPT_REVISION)
 
     def __init__(self):
         self.calls = []
@@ -167,15 +183,19 @@ class Executor:
         )
 
     async def status(self, owner, run):
-        return self.receipts.get(run, {"state": "absent"})
+        return Delivery(
+            run_id=run,
+            executor_digest=self.target.key,
+            **self.receipts.get(run, {"state": "absent"}),
+        )
 
-    async def container_meter(self, owner, run):
-        return self.meters[run]
+    async def usage(self, owner, run):
+        return usage_receipt(self.target, run, self.meters[run])
 
     async def cancel(self, owner, run):
         pass
 
-    async def stop_metered(self, owner, run):
+    async def request_stop(self, owner, run):
         pass
 
 
@@ -1182,7 +1202,7 @@ async def test_real_container_settlement_after_start(db, monkeypatch, terminate)
             entries["release"]["amount"] + charged["amount"]
             == entries["reserve"]["amount"]
         )
-        assert (await executor.status(OWNER, cid))["state"] == "absent"
+        assert (await executor.status(OWNER, cid)).state == "absent"
         print(
             f"{terminate}: {seconds} container seconds, {charged['amount']} CNY on the root task"
         )
@@ -1206,13 +1226,13 @@ async def test_stop_waits_for_usage_and_recovers_job_cleanup(db, missing):
     await approve(db, req, factory, action)
     final = executor.receipts[cid]
     executor.receipts[cid] = {"state": "running"}
-    executor.stop_metered = AsyncMock()
+    executor.request_stop = AsyncMock()
     async with db() as session:
         repo = WorkbenchRepository(session)
         svc = factory(repo)
         await svc.cancel_script(OWNER, cid)
         await svc.cancel_script(OWNER, cid)
-        executor.stop_metered.assert_awaited_once_with(OWNER, cid)
+        executor.request_stop.assert_awaited_once_with(OWNER, cid)
         await svc.reconcile_scripts()
         assert (await repo.capability_call(OWNER, cid))["status"] == "dispatching"
         if missing:
@@ -1464,8 +1484,13 @@ async def test_validation_waits_for_original_meter_before_sealing_evidence(
     disputed = ScriptNotStarted(
         run_id=cid, job_uid=uuid4(), pod_uid=uuid4(), reason="unscheduled"
     )
-    executor.container_meter = AsyncMock(
-        side_effect=[disputed if conflict else TimeoutError(), executor.meters[cid]]
+    executor.usage = AsyncMock(
+        side_effect=[
+            usage_receipt(executor.target, cid, disputed)
+            if conflict
+            else TimeoutError(),
+            usage_receipt(executor.target, cid, executor.meters[cid]),
+        ]
     )
     executor.cancel = AsyncMock()
     async with db() as session:

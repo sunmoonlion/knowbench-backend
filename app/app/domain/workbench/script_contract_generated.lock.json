@@ -1,5 +1,5 @@
 {
   "provider": "sandbox-platform/provisioner/script_contract.py",
-  "version": 1,
-  "sha256": "30d7277a287b3e2d695346410425538a2d902a145af3247fdb6eef4b854af972"
+  "version": 2,
+  "sha256": "ef1e2a965a1280b22de33f647074cabf23eb9a8eca0b5b9bc87db180e1352560"
 }

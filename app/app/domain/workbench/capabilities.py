@@ -36,6 +36,10 @@ class CapabilityError(WorkbenchError):
     http_status = 409
 
 
+class ScriptInputUnconfirmed(ConnectionError):
+    """Input may already be in use. Only poll this execution."""
+
+
 class ScriptInputNotSent(CapabilityError):
     """The input connection failed before any script bytes were sent."""
 

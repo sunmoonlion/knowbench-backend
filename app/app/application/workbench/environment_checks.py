@@ -35,16 +35,14 @@ from app.domain.workbench.environment_review import staff_id
 from app.domain.workbench.registry_sources import ProgramEnvironment
 from app.domain.workbench.script_contract_generated import (
     ProgramImage,
-    ScriptContainerMeter,
-    ScriptNotStarted,
-    ScriptStatus,
+    ScriptResult,
 )
 
 logger = logging.getLogger(__name__)
 
 
 def executor_key(executor: CheckExecutor) -> str:
-    return digest(executor.url.rstrip("/"))
+    return executor.target.key
 
 
 class BuildDesk:
@@ -140,7 +138,7 @@ class BuildDesk:
             await self.repo.finish(check, not_created="authorization_changed")
             raise
         try:
-            response = await self.executor.prepare(str(job.id), str(check.id), package)
+            await self.executor.prepare(str(job.id), str(check.id), package)
         except ScriptNotProvisioned as exc:
             await self.repo.finish(check, not_created=exc.stage)
         except (OSError, CapabilityError, ValueError):
@@ -148,9 +146,10 @@ class BuildDesk:
             await self.repo.defer(check.id, 5)
         else:
             try:
-                if response.get("state") == "running":
-                    await self.authorize(current, grant)
-                    await self.executor.start(str(job.id), str(check.id), package)
+                await self.authorize(current, grant)
+                if executor_key(self.executor) != check.executor_digest:
+                    raise CapabilityError("Environment check executor changed")
+                await self.executor.start(str(job.id), str(check.id), package)
             except ForbiddenError:
                 raise
             except (OSError, CapabilityError, ValueError):
@@ -164,47 +163,54 @@ async def reconcile(
     repo: BuildStore, executor: CheckExecutor | None, check: BuildCheck
 ) -> None:
     """An absent Job before a terminal receipt does not prove failure."""
-    if not executor or check.executor_digest != executor_key(executor):
+    if executor is None or check.executor_digest != executor_key(executor):
         return
     key = (str(check.preparation_id), str(check.id))
     if check.state == "checking":
-        status = ScriptStatus.model_validate(await executor.status(*key))
+        status = (await executor.status(*key)).for_run(check.id, check.executor_digest)
         if status.state in ("running", "absent"):
             await repo.defer(check.id, 3 if status.state == "running" else 60)
             return
-        meter = await executor.container_meter(*key)
-        if meter.run_id != check.id:
+        meter = await executor.usage(*key)
+        if (
+            meter.run_id != check.id
+            or meter.executor_digest != check.executor_digest
+            or meter.unit != "container_second"
+        ):
             return
-        if isinstance(meter, ScriptContainerMeter) and meter.finished_at:
+        result = ScriptResult.model_validate(status.result) if status.result else None
+        if meter.state == "ended":
             reason = (
                 failure(
-                    status.result,
+                    result,
                     ProgramImage.model_validate(check.image),
                     check.challenge,
                 )
-                if status.result
+                if result
                 else "worker_failed"
             )
-        elif isinstance(meter, ScriptNotStarted) and status.state == "failed":
+        elif meter.state == "not_started" and status.state == "failed":
             reason = "container_not_started"
         else:
             return
         evidence: dict[str, object] = {"meter": meter.model_dump(mode="json")}
-        if status.result:
-            evidence["result_digest"] = digest(status.result.model_dump(mode="json"))
-            if status.result.environment:
-                evidence["environment"] = status.result.environment.model_dump(
-                    mode="json"
-                )
+        if result:
+            evidence["result_digest"] = digest(result.model_dump(mode="json"))
+            if result.environment:
+                evidence["environment"] = result.environment.model_dump(mode="json")
         measured = await repo.measured(check.id, evidence, reason)
         if measured is None:
             return
         check = measured
     if check.state == "cleaning":
         # The evidence is durable before the first attempt to release the slot.
-        if (await executor.status(*key))["state"] != "absent":
+        if (await executor.status(*key)).for_run(
+            check.id, check.executor_digest
+        ).state != "absent":
             await executor.cancel(*key)
-            if (await executor.status(*key))["state"] != "absent":
+            if (await executor.status(*key)).for_run(
+                check.id, check.executor_digest
+            ).state != "absent":
                 await repo.defer(check.id, 5)
                 return
         await repo.finish(check)

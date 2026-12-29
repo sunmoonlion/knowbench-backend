@@ -12,6 +12,7 @@ from app.domain.workbench.capabilities import (
     CapabilityError,
 )
 from app.domain.workbench.errors import WorkbenchError
+from app.domain.workbench.execution_receipts import check_target
 
 if TYPE_CHECKING:
     from app.application.workbench.capabilities import Capabilities
@@ -32,6 +33,7 @@ async def start(
     executor = svc.script_executor
     if executor is None:
         raise CapabilityError("Script execution is unavailable")
+    check_target(executor.target, intent)
     call_id = call["id"]
     await svc._initial_send(owner, call, intent)
     try:
@@ -42,6 +44,7 @@ async def start(
         raise CapabilityError("Authorized script inputs could not be read") from exc
     script_input["inputs"] = inputs
     try:
+        check_target(executor.target, intent)
         await executor.prepare(owner, call_id, script_input)
         await svc._check_before_send(owner, call, intent)
         if inputs:
@@ -67,8 +70,9 @@ async def start(
                         "files": input_manifest(inputs),
                     },
                 )
+        check_target(executor.target, intent)
     except (WorkbenchError, OSError, ValueError) as exc:
-        await _release_empty(executor, owner, call_id)
+        await _release_empty(executor, owner, call_id, intent)
         if isinstance(exc, WorkbenchError):
             raise
         raise CapabilityError(
@@ -79,7 +83,7 @@ async def start(
     try:
         await executor.start(owner, call_id, script_input)
     except ScriptInputNotSent:
-        await _release_empty(executor, owner, call_id)
+        await _release_empty(executor, owner, call_id, intent)
         raise
     except Exception as exc:
         # The worker may already have the bytes. Collect this Job by call ID only.
@@ -88,9 +92,12 @@ async def start(
         )
 
 
-async def _release_empty(executor: ScriptExecutor, owner: str, call_id: str) -> None:
+async def _release_empty(
+    executor: ScriptExecutor, owner: str, call_id: str, intent: dict[str, Any]
+) -> None:
     """Only before delivery. A lost cancellation still leaves the worker deadline and TTL."""
     try:
+        check_target(executor.target, intent)
         await executor.cancel(owner, call_id)
     except (OSError, WorkbenchError, ValueError) as exc:
         log.warning(

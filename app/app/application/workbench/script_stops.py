@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import WorkbenchError
+from app.domain.workbench.execution_receipts import check_target
 
 if TYPE_CHECKING:
     from app.application.workbench.capabilities import Capabilities
@@ -72,15 +73,16 @@ async def request_stop(
             )
         elif not observed:
             return
-    await signal_stop(svc, owner, call["id"], observed=observed)
+    await signal_stop(svc, owner, current, observed=observed)
 
 
 async def signal_stop(
-    svc: Capabilities, owner: str, cid: str, *, observed: bool = False
+    svc: Capabilities, owner: str, call: dict[str, Any], *, observed: bool = False
 ) -> None:
-    if svc.script_executor:
+    if svc.script_executor is not None:
         try:
-            await svc.script_executor.stop_metered(owner, cid)
+            check_target(svc.script_executor.target, call["detail"])
+            await svc.script_executor.request_stop(owner, call["id"])
         except (OSError, WorkbenchError, ValueError):
             if observed:
                 raise

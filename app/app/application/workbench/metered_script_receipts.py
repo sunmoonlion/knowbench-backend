@@ -16,6 +16,11 @@ from app.application.workbench.script_budget import settle
 from app.application.workbench.script_poll import poll
 from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.errors import WorkbenchError
+from app.domain.workbench.execution_receipts import (
+    Delivery,
+    check_target,
+    execution_key,
+)
 from app.domain.workbench.program_execution import (
     ProgramJob,
     approved_program_image,
@@ -23,7 +28,6 @@ from app.domain.workbench.program_execution import (
 )
 from app.domain.workbench.script_contract_generated import (
     ScriptCapture,
-    ScriptNotStarted,
 )
 from app.domain.workbench.script_io import (
     OutputError,
@@ -52,7 +56,7 @@ async def reconcile(svc: Capabilities) -> None:
             await poll(
                 svc.repo,
                 call,
-                _release_job(svc, call["owner_actor_id"], call["id"]),
+                _release_job(svc, call),
                 metered=True,
             )
             continue
@@ -147,15 +151,15 @@ def _failed_delivery(reason: ProgramFailure, result: dict[str, Any]) -> dict[str
 
 def _delivery(
     intent: dict[str, Any],
-    receipt: dict[str, Any],
+    receipt: Delivery,
     authorized: bool,
     contract_error: ProgramFailure | None,
 ) -> dict[str, Any]:
     stopped = script_stops.stop_marker(intent)
-    finished = receipt["state"] == "finished"
-    raw = receipt.get("result") if finished and authorized and not stopped else None
+    finished = receipt.state == "finished"
+    raw = receipt.result if finished and authorized and not stopped else None
     if raw is None:
-        error = receipt.get("error") if authorized and not stopped else None
+        error = receipt.error if authorized and not stopped else None
         result = {
             **stopped,
             "isError": True,
@@ -183,7 +187,10 @@ async def _collect(svc: Capabilities, call: dict[str, Any]) -> dict[str, Any] | 
         raise CapabilityError("Cannot observe the original script execution")
     delayed = datetime.now(UTC) - call["updated_at"] > timedelta(minutes=2)
     try:
-        receipt = await executor.status(owner, cid)
+        check_target(executor.target, intent)
+        receipt = (await executor.status(owner, cid)).for_run(
+            cid, execution_key(intent)
+        )
     except (OSError, WorkbenchError, ValueError):
         if delayed:
             await missing_receipt(svc, call)
@@ -194,13 +201,13 @@ async def _collect(svc: Capabilities, call: dict[str, Any]) -> dict[str, Any] | 
             await svc._check_before_send(owner, call, intent, collecting=True)
         except WorkbenchError:
             authorized = False
-    if receipt["state"] in ("running", "absent"):
-        if delayed or (receipt["state"] == "absent" and not authorized):
-            await missing_receipt(svc, call, stopping=receipt["state"] == "running")
-        if receipt["state"] == "running" and (not authorized or delayed):
+    if receipt.state in ("running", "absent"):
+        if delayed or (receipt.state == "absent" and not authorized):
+            await missing_receipt(svc, call, stopping=receipt.state == "running")
+        if receipt.state == "running" and (not authorized or delayed):
             await script_stops.request_stop(svc, owner, call, observed=True)
         return
-    if receipt["state"] not in ("finished", "failed"):
+    if receipt.state not in ("finished", "failed"):
         raise CapabilityError("Unrecognized execution receipt")
     grants = {}
     if authorized:
@@ -214,8 +221,8 @@ async def _collect(svc: Capabilities, call: dict[str, Any]) -> dict[str, Any] | 
     tracks_files = intent.get("execution_kind") == "registry_script" or bool(
         intent.get("program_files")
     )
-    finished = receipt.get("result") if receipt["state"] == "finished" else None
-    if (authorized or tracks_files) and receipt["state"] == "finished":
+    finished = receipt.result if receipt.state == "finished" else None
+    if (authorized or tracks_files) and receipt.state == "finished":
         try:
             job = await _program_job(svc.repo, call)
             if job and authorized:
@@ -275,7 +282,7 @@ async def _collect(svc: Capabilities, call: dict[str, Any]) -> dict[str, Any] | 
         else:
             status = current["status"]
             result = dict(intent.get("result") or {})
-            result["observed_terminal"] = receipt["state"]
+            result["observed_terminal"] = receipt.state
             intent = {**intent, "result": result}
         await svc.repo.update_call(owner, cid, status, intent)
         return await svc.repo.capability_call(owner, cid)
@@ -287,7 +294,8 @@ async def _collect_meter(svc: Capabilities, call: dict[str, Any]) -> None:
     executor = svc.script_executor
     if executor is None:
         raise CapabilityError("Cannot observe the original container meter")
-    meter = await executor.container_meter(owner, cid)
+    check_target(executor.target, call["detail"])
+    meter = await executor.usage(owner, cid)
     intent = call["detail"]
     amount, evidence = rated_usage(intent["script_quote"], cid, meter)
     async with svc.repo.transaction(independent=True):
@@ -310,7 +318,7 @@ async def _collect_meter(svc: Capabilities, call: dict[str, Any]) -> None:
             )
         ):
             raise CapabilityError("Meter does not match the recorded execution")
-        if isinstance(meter, ScriptNotStarted) and (
+        if meter.state == "not_started" and (
             current["status"] == "succeeded"
             or intent["result"].get("observed_terminal") == "finished"
             or "exit_code" in intent["result"]
@@ -332,7 +340,7 @@ async def _collect_meter(svc: Capabilities, call: dict[str, Any]) -> None:
         await svc.repo.update_call(
             owner, cid, current["status"], {**intent, "script_cleanup_pending": True}
         )
-    await _release_job(svc, owner, cid)
+    await _release_job(svc, call)
 
 
 async def missing_receipt(
@@ -374,9 +382,11 @@ async def missing_receipt(
         return stopping and not script_stops.stop_marker(current["detail"])
 
 
-async def _release_job(svc: Capabilities, owner: str, cid: str) -> None:
+async def _release_job(svc: Capabilities, call: dict[str, Any]) -> None:
+    owner, cid = call["owner_actor_id"], call["id"]
     if svc.script_executor is None:
         raise CapabilityError("Cannot release the original script execution")
+    check_target(svc.script_executor.target, call["detail"])
     await svc.script_executor.cancel(owner, cid)
     async with svc.repo.transaction():
         current = await svc.repo.capability_call(owner, cid, lock=True)

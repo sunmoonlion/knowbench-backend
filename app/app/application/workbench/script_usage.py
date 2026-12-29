@@ -14,6 +14,7 @@ from app.application.workbench.script_budget import cost_proof, verify_proof
 from app.domain.workbench.billing_receipt import verified_receipt
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import WorkbenchError
+from app.domain.workbench.execution_receipts import funding_proof, unstarted
 from app.domain.workbench.source_tasks import PROGRAM_TASKS, SourceTask
 
 
@@ -31,21 +32,21 @@ def meter_matches(
         amount = verify_proof(
             proof, row["id"], tariff, allow_unstarted=row["status"] == "failed"
         )
-        unstarted = "stage" in row["usage"] or "reason" in row["usage"]["meter"]
+        before_start = unstarted(row["usage"])
         if tariff["payment"] == "simulation":
             if (
                 row["authorization"] != digest([str(row["id"]), row["digest"], tariff])
-                or row["proof"] != digest(row["usage"])
-                or (not unstarted and not row["reservation"])
+                or row["proof"] != funding_proof(row["usage"])
+                or (not before_start and not row["reservation"])
             ):
                 return False
             if purpose in ("settle", "lookup"):
-                if unstarted or row["funding"] != "settle":
+                if before_start or row["funding"] != "settle":
                     return False
             elif (
                 row["funding_issue"]
-                or row["funding"] != ("released" if unstarted else "spent")
-                or (not unstarted and row["settled"] != amount)
+                or row["funding"] != ("released" if before_start else "spent")
+                or (not before_start and row["settled"] != amount)
             ):
                 return False
         elif (
@@ -54,7 +55,7 @@ def meter_matches(
             or row["funding"] is not None
         ):
             return False
-        if unstarted:
+        if before_start:
             return purpose == "confirmed" and amount == 0 and row["ref"] is None
         if not row["original"] or row["ref"] != row["id"]:
             return False
@@ -170,7 +171,7 @@ async def script_reading(
         if proof["quote"]["currency"] != task["budget"]["currency"]:
             raise ValueError("Script meter and task currencies differ")
         evidence = proof["usage"]
-        started = "stage" not in evidence and "reason" not in evidence["meter"]
+        started = not unstarted(evidence)
         usage = ScriptUsage(
             stop_requested=stop,
             container="ended" if started else "not_started",

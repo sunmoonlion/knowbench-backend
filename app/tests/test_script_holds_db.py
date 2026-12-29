@@ -227,7 +227,7 @@ async def test_program_reconciles_original_hold_before_real_delivery(db):
             task_id=tid, name="registry-result", version=1
         )
         assert artifact is not None and artifact["content"] == expected
-        assert (await executor.status(scripts.OWNER, cid))["state"] == "absent"
+        assert (await executor.status(scripts.OWNER, cid)).state == "absent"
 
 
 async def execute_after_lost_hold(db, factory, executor, cid):
@@ -373,7 +373,9 @@ async def test_original_quote_can_be_read_and_rated_but_cannot_make_another_hold
             started_at=begin,
             finished_at=begin + timedelta(seconds=2),
         )
-        assert scripts.rated_usage(original, cid, meter)[0] == Decimal("0.020000")
+        assert scripts.rated_usage(
+            original, cid, scripts.usage_receipt(scripts.TARIFF.target, cid, meter)
+        )[0] == Decimal("0.020000")
     async with db() as s, s.begin():
         await s.execute(
             text("""

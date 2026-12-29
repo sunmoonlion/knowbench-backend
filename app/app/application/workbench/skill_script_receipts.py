@@ -9,6 +9,7 @@ from app.application.workbench.method_capabilities import check_runtime_method
 from app.application.workbench.script_poll import poll
 from app.application.workbench.script_stops import request_stop, stop_marker
 from app.domain.workbench.capabilities import CapabilityError, digest
+from app.domain.workbench.execution_receipts import check_target, execution_key
 
 if TYPE_CHECKING:
     from app.application.workbench.capabilities import Capabilities
@@ -53,22 +54,25 @@ async def _collect(svc: Capabilities, call: dict[str, Any]) -> None:
     executor = svc.script_executor
     if executor is None:
         raise CapabilityError("Cannot observe the original script execution")
+    check_target(executor.target, intent)
     elapsed = datetime.now(UTC) - call["updated_at"]
     stopping = bool(stop_marker(intent)) or elapsed > timedelta(minutes=2)
     try:
-        receipt = await executor.status(owner, cid)
+        receipt = (await executor.status(owner, cid)).for_run(
+            cid, execution_key(intent)
+        )
     except Exception:
         # Lost observation must not prevent revocation from reaching the worker.
         if stopping or not await _authorized(svc, call):
             await request_stop(svc, owner, call, observed=True)
         raise
-    state = receipt["state"]
+    state = receipt.state
     if state == "finished":
-        result = dict(receipt["result"])
+        result = dict(receipt.result or {})
         result["isError"] = result["exit_code"] != 0 or result["timed_out"]
         status = "failed" if result["isError"] else "succeeded"
     elif state == "failed":
-        status, result = "failed", {"isError": True, "message": receipt.get("error")}
+        status, result = "failed", {"isError": True, "message": receipt.error}
     elif state == "absent" and elapsed > timedelta(seconds=30):
         status, result = (
             "unknown",

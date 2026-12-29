@@ -68,6 +68,12 @@ class _Result:
     capture: ScriptCapture | None = None
 
 
+def _awaiting_original(call: dict[str, Any]) -> bool:
+    return call["status"] == "unknown" or (
+        call["status"] == "dispatching" and bool(call.get("receipt_problem"))
+    )
+
+
 async def _outcome(
     repo: WorkbenchStore,
     task: dict[str, Any],
@@ -85,7 +91,7 @@ async def _outcome(
         return _Result("queued")
     # An automatic stop signal after a lost delivery reply proves neither
     # that the job stopped nor that the original action did not execute.
-    if not attempt or not call or call["status"] == "unknown":
+    if not attempt or not call or _awaiting_original(call):
         return unknown
     usage = record.script_usage
     if task["cancel_requested_at"] or (usage and usage.stop_requested):
@@ -305,6 +311,14 @@ async def stop(
             if str(task["active_attempt_id"]) != str(body.attempt_id):
                 raise StaleStateVersion(
                     "Check the current trial attempt before stopping"
+                )
+            if body.attempt_id and any(
+                str(call["attempt_id"]) == str(body.attempt_id)
+                and _awaiting_original(call)
+                for call in await repo.list_task_calls(owner, tid)
+            ):
+                raise StaleStateVersion(
+                    "Check the original trial receipt before stopping"
                 )
             await Ledger(repo).request_cancel(
                 tid, control="runtime", owner_actor_id=owner
