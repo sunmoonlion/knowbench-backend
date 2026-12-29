@@ -437,7 +437,7 @@ class FormalHostCalls:
                 "A personal Link device cannot be delegated to another user"
             )
         registration = live_registration(draft, asset)
-        policy = self.capabilities.operations.formal_policy(registration)
+        policy = self.capabilities.operations.formal_policy(registration, caller=caller)
         if (
             source.kind in ("skill_script", "registered_script")
             and self.capabilities.script_executor is None
@@ -493,6 +493,7 @@ class FormalHostCalls:
             paired=asset.get("detail", {}).get("paired"),
             operations=self.capabilities.operations,
             method=True,
+            direct=caller == "host",
             access=access,
             operation_digest=policy.policy_digest,
         )

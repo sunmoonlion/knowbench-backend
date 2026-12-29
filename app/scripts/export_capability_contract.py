@@ -160,13 +160,22 @@ public_operations = {
     "service_id": asset["detail"]["service_id"],
     "revision": 1,
     "listing": listing,
+    "approved_count": 1,
+    "agent_count": 1,
+    "direct_count": 0,
     "total": 1,
     "offset": 0,
     "items": [
         {
             **tool,
             "descriptor_digest": digest(tool),
-            "reviewed": {"effect": "send", "operation": "send_mail", "version": "1"},
+            "reviewed": {
+                "agent_approved": True,
+                "direct_approved": False,
+                "effect": "send",
+                "operation": "send_mail",
+                "version": "1",
+            },
         }
     ],
 }
@@ -226,6 +235,8 @@ selection = {
                     "effect": "send",
                     "eligibility": "active",
                     "operation_version": "1",
+                    "agent_approved": True,
+                    "direct_approved": False,
                     "verified_zero_cost": False,
                     "selection_proof": digest([key, "reviewed fixture"]),
                     "resource_fields": [{"role": "recipient", "path": ["to"]}],

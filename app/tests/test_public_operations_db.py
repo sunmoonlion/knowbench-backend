@@ -110,7 +110,11 @@ async def test_anonymous_catalog_is_pinned_and_does_not_count_private_variants(
         assert first["listing"] == listing
         assert first["total"] == 21 and len(first["items"]) == 10
         assert first["items"][0]["reviewed"] == dict(
-            effect="send", operation="send", version="1"
+            effect="send",
+            operation="send",
+            version="1",
+            agent_approved=True,
+            direct_approved=False,
         )
         assert first["items"][1]["reviewed"] is None
         found = (

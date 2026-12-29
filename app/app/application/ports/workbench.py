@@ -35,6 +35,7 @@ from app.domain.workbench.registry_sources import RegisteredSource
 from app.domain.workbench.scheduling import ProjectLane
 from app.domain.workbench.service_functions import FunctionRevision
 from app.domain.workbench.source_licenses import SourceIdentity
+from app.domain.workbench.tool_operations import OperationCatalog
 from app.domain.workbench.wording_turn import MaintenanceGrant
 
 NotificationHandler = Callable[[str, dict[str, Any]], Awaitable[None]]
@@ -178,6 +179,8 @@ class WorkbenchStore(
     ProgramStore,
     Protocol,
 ):
+    default_catalog: OperationCatalog
+
     async def incubation_function_revisions(
         self, identities: list[SourceIdentity]
     ) -> list[FunctionRevision]: ...

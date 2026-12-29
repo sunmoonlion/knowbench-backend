@@ -86,6 +86,9 @@
     },
     "total": 1,
     "offset": 0,
+    "approved_count": 1,
+    "agent_count": 1,
+    "direct_count": 0,
     "items": [
       {
         "name": "send",
@@ -112,6 +115,8 @@
         },
         "descriptor_digest": "a4b4973975cd8f73a7bfc396672b6c3506fe5a69c2fcf15aca80cf9a131ea778",
         "reviewed": {
+          "agent_approved": true,
+          "direct_approved": false,
           "operation": "send_mail",
           "version": "1",
           "effect": "send"
@@ -163,6 +168,8 @@
             ],
             "attachment_field": null,
             "descriptor_digest": "a4b4973975cd8f73a7bfc396672b6c3506fe5a69c2fcf15aca80cf9a131ea778",
+            "agent_approved": true,
+            "direct_approved": false,
             "operation_version": "1",
             "verified_zero_cost": false,
             "effect": "send",
@@ -1817,6 +1824,8 @@
             "browser": null,
             "local": null,
             "descriptor_digest": "a4b4973975cd8f73a7bfc396672b6c3506fe5a69c2fcf15aca80cf9a131ea778",
+            "agent_approved": true,
+            "direct_approved": false,
             "label": null,
             "operation_version": "1",
             "verified_zero_cost": false,
@@ -2217,6 +2226,8 @@
             "browser": null,
             "local": null,
             "descriptor_digest": "a4b4973975cd8f73a7bfc396672b6c3506fe5a69c2fcf15aca80cf9a131ea778",
+            "agent_approved": true,
+            "direct_approved": false,
             "label": null,
             "operation_version": "1",
             "verified_zero_cost": false,

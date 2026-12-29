@@ -8,9 +8,13 @@ from pydantic import AwareDatetime
 
 from app.application.dto import mcp_intake as dto
 from app.application.errors.exceptions import NotFoundError
-from app.domain.workbench.capability_contract import PublicOperations
+from app.domain.workbench.capability_contract import AdminOperations
+from app.domain.workbench.mcp_refresh import MAX_LISTING_TOOLS
+from app.domain.workbench.mcp_reviews import Receipt as ReviewReceipt
+from app.domain.workbench.mcp_reviews import ReviewRequest
 from app.domain.workbench.operation_labels import Label, PublicCorrection
 from app.infrastructure.external.relationship import independent
+from app.infrastructure.workbench import mcp_decisions
 from app.infrastructure.workbench import (
     mcp_deployments as deployment,
 )
@@ -126,7 +130,7 @@ async def intake_deployment_receipt(
 
 @router.get(
     "/registry/{service_id}/operations",
-    response_model=PublicOperations,
+    response_model=AdminOperations,
     response_model_exclude_unset=True,
 )
 async def reviewed_operations(
@@ -135,7 +139,7 @@ async def reviewed_operations(
     db: DB,
     revision: int = Query(ge=1),
     q: str = Query("", max_length=110),
-    offset: int = Query(0, ge=0, le=100),
+    offset: int = Query(0, ge=0, le=MAX_LISTING_TOOLS),
 ):
     """The integration desk searches a deployed service's anonymous list."""
     return await deployment.reviewed_operations(
@@ -162,3 +166,33 @@ async def amend_public_operation(
         body=body,
         check_staff=lambda: check_current(sid, staff, login),
     )
+
+
+@router.post("/registry/{service_id}/operations/reviews")
+async def decide_operation_modes(
+    service_id: UUID, body: ReviewRequest, db: DB, staff: Staff, sid: SID, login: Login
+) -> ReviewReceipt:
+    """Integration desk confirms mode changes on the ten visible public rows at most."""
+    return await mcp_decisions.decide(
+        db,
+        staff,
+        get_settings(),
+        service_id,
+        body,
+        check_staff=lambda: check_current(sid, staff, login),
+    )
+
+
+@router.get("/operation-receipts/{operation}")
+async def mcp_review_receipt(operation: UUID, db: DB, staff: Staff) -> ReviewReceipt:
+    """Recover the reviewer's original decision without applying it again."""
+    record = await mcp_decisions.receipt(db, staff, operation)
+    if not record:
+        raise NotFoundError()
+    return record
+
+
+@router.get("/operation-receipts")
+async def recent_mcp_review_receipts(db: DB, staff: Staff) -> list[ReviewReceipt]:
+    """Recover the operator's last ten decisions from another browser."""
+    return await mcp_decisions.recent(db, staff)

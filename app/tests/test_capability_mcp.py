@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
+from app.application.workbench.call_policy import send_mcp
 from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.tool_schema import schema_validator
 from app.infrastructure.workbench import capability_mcp as mcp
@@ -105,9 +106,14 @@ async def test_streaming_reply_returns_before_connection_closes_and_pins_dns(
         lambda **kwargs: original(transport=httpx.MockTransport(handler), **kwargs),
     )
     remote = mcp.RemoteMcp(("https://tools.example/mcp",))
-    assert await remote.call("https://tools.example/mcp", "test-token", "send", {}) == {
-        "content": []
-    }
+    assert await send_mcp(
+        remote,
+        "https://tools.example/mcp",
+        "test-token",
+        "send",
+        {},
+        before_send=AsyncMock(),
+    ) == {"content": []}
     assert all(str(r.url) == "https://93.184.216.34/mcp" for r in seen)
     assert all(
         r.headers["Host"] == "tools.example"
@@ -170,8 +176,13 @@ async def test_dispatch_rechecks_after_handshake_and_never_replays(
 
     error = CapabilityError if revoked else CapabilityAuthOutcomeUnknown
     with pytest.raises(error):
-        await mcp.RemoteMcp(("https://tools.example/mcp",)).call_checked(
-            "https://tools.example/mcp", "test", "send", {}, before_send=before_send
+        await send_mcp(
+            mcp.RemoteMcp(("https://tools.example/mcp",)),
+            "https://tools.example/mcp",
+            "test",
+            "send",
+            {},
+            before_send=before_send,
         )
     assert calls.count("tools/call") == (0 if revoked else 1)
 
@@ -252,7 +263,7 @@ async def test_complete_listing_preserves_source_and_return_contract(monkeypatch
                 }
             ]
         },
-        {"tools": [native(str(i)) for i in range(100)]},
+        {"tools": [native()] * mcp.MAX_LISTING_TOOLS},
         TimeoutError(),
     ],
 )
@@ -263,3 +274,82 @@ async def test_bad_page_never_publishes_a_prefix(monkeypatch, last):
     with pytest.raises(CapabilityError):
         await remote.discover("https://tools.example/mcp", None)
     assert rpc.await_count == 2
+
+
+async def test_listing_budget_is_not_the_turn_limit(monkeypatch):
+    pages = [
+        {
+            "tools": [
+                dict(native(f"item_{n}_{i}"), description="receipt") for i in range(20)
+            ],
+            "nextCursor": str(n),
+        }
+        for n in range(14)
+    ]
+    pages[-1].pop("nextCursor")
+    remote, rpc = listing(monkeypatch, pages)
+    record = AsyncMock()
+    result = await remote.discover(
+        "https://tools.example/mcp", None, record_page=record
+    )
+    assert len(result) == 280 and result[-1]["name"] == "item_13_19"
+    assert rpc.await_count == record.await_count == 14
+    assert record.await_args.args == (14, pages[-1]["tools"], None)
+
+
+@pytest.mark.parametrize(
+    "limit,budget",
+    [("MAX_LISTING_PAGES", 1), ("MAX_LISTING_BYTES", 5500), ("MAX_LISTING_TOOLS", 1)],
+)
+async def test_whole_listing_bounds_never_seal_a_prefix(monkeypatch, limit, budget):
+    pages = [
+        {"tools": [native("first")], "nextCursor": "next"},
+        {"tools": [native("last")]},
+    ]
+    monkeypatch.setattr(mcp, limit, budget)
+    remote, _ = listing(monkeypatch, pages)
+    record = AsyncMock()
+    with pytest.raises(CapabilityError, match="limit"):
+        await remote.discover("https://tools.example/mcp", None, record_page=record)
+    record.assert_awaited_once_with(1, pages[0]["tools"], "next")
+
+
+@pytest.mark.parametrize("phase", ["negotiation", "revoked", "sent"])
+async def test_non_http_adapter_can_only_receive_the_tool_after_the_check(phase):
+    from contextlib import asynccontextmanager
+
+    from app.domain.workbench.capabilities import CapabilityOutcomeUnknown
+
+    events = []
+
+    class InProcess:
+        @asynccontextmanager
+        async def open_call(self, url, token):
+            events.append("negotiated")
+            if phase == "negotiation":
+                raise TimeoutError
+
+            async def send(name, arguments):
+                events.append((name, arguments))
+                raise TimeoutError
+
+            yield send
+
+    async def fence():
+        events.append("checked")
+        if phase == "revoked":
+            raise CapabilityError("revoked")
+
+    with pytest.raises((CapabilityError, CapabilityOutcomeUnknown)) as caught:
+        await send_mcp(
+            InProcess(), "fixture", None, "send", {"id": 7}, before_send=fence
+        )
+    assert type(caught.value) is (
+        CapabilityOutcomeUnknown if phase == "sent" else CapabilityError
+    )
+    assert (
+        events
+        == ["negotiated", "checked", ("send", {"id": 7})][
+            : {"negotiation": 1, "revoked": 2, "sent": 3}[phase]
+        ]
+    )

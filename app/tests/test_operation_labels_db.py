@@ -49,7 +49,6 @@ async def test_reviewer_cannot_promote_private_variant_or_edit_permissions(
 ):
     await publish(db, monkeypatch, TOOLS)
     settings = SimpleNamespace(
-        workbench_capability_operations=(OPERATION,),
         workbench_mcp_services=(SPEC,),
         env=SPEC.environment,
     )
@@ -98,7 +97,16 @@ async def test_reviewer_cannot_promote_private_variant_or_edit_permissions(
     async with db() as s:
         repo = WorkbenchRepository(s)
         svc = service(repo)
-        public = await personal_page(svc, OWNER, SPEC.service_id, 1, basis, "查收据", 0)
+        public = await personal_page(
+            service(repo, operations=repo.default_catalog),
+            OWNER,
+            SPEC.service_id,
+            1,
+            basis,
+            "查收据",
+            0,
+        )
+        assert first.pop("proposal") is None
         assert public["items"] == [dict(first, label=saved)]
         same = await svc.create_connection(OWNER, body())
         labels = await account_labels(repo, OWNER, [same])

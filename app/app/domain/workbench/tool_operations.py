@@ -93,7 +93,7 @@ def reviewed_zero_cost(terms: object) -> bool:
 
 
 class McpOperation(BaseModel):
-    """A reviewed adapter definition, supplied only through operator settings.
+    """A reviewed adapter definition, bounded by technical evidence and exact deployment identity.
 
     Exact resource sets are the first supported constraint. Provider-specific
     semantics (aliases, folder hierarchies, queries) need a reviewed adapter;
@@ -115,6 +115,18 @@ class McpOperation(BaseModel):
         default=None, exclude_if=lambda val: val is None
     )
     local: LinkBinding | None = Field(default=None, exclude_if=lambda val: val is None)
+
+    @property
+    def agent_approved(self) -> bool:
+        return True
+
+    @property
+    def direct_approved(self) -> bool:
+        return self.formal_execution_cost is not None
+
+    @property
+    def current(self) -> bool:
+        return True
 
     @property
     def lookup(self):
@@ -371,14 +383,28 @@ class OperationCatalog:
                 raise ValueError("Duplicate MCP operation binding")
             self._operations[key] = operation
 
+    @classmethod
+    def for_service(cls, catalog, tariff):
+        if not isinstance(catalog, cls):
+            return cls(tuple(catalog), script_tariff=tariff)
+        # Request-local views share only the repository's current operation map.
+        service = cls(script_tariff=tariff)
+        service._operations = catalog._operations
+        return service
+
+    def replace(self, operations):
+        current = OperationCatalog(operations)
+        self._operations.clear()
+        self._operations.update(current._operations)
+
     def lookup_operations(self, url):
         return tuple(
             p
             for (address, _), p in self._operations.items()
-            if address == url and p.lookup
+            if address == url and p.lookup and p.current
         )
 
-    def formal_policy(self, registration):
+    def formal_policy(self, registration, *, caller: Literal["model", "host"] = "host"):
         if registration.source in ("skill_script", "registered_script"):
             from app.domain.workbench.script_pricing import ScriptOperation
 
@@ -387,14 +413,26 @@ class OperationCatalog:
                     "No reviewed container tariff for this execution environment"
                 )
             return ScriptOperation(self.script_tariff, registration)
-        policy = self.require(registration)
+        policy = (
+            self.require(registration)
+            if caller == "model"
+            else self.reviewed(registration)
+        )
         if policy.formal_execution_cost is None:
             raise CapabilityError(
                 "The zero incremental cost policy must confirm that the provider charges no incremental fees"
             )
+        if caller != "model" and not policy.direct_approved:
+            raise CapabilityError("Direct calls are not approved for this operation")
         return policy
 
     def require(self, tool: ToolRegistration) -> McpOperation:
+        policy = self.reviewed(tool)
+        if not policy.agent_approved:
+            raise CapabilityError("Agent calls are not approved for this operation")
+        return policy
+
+    def reviewed(self, tool: ToolRegistration) -> McpOperation:
         require_open_protocol(tool.source, tool.name)
         if tool.source not in ("mcp", "service_function"):
             raise CapabilityError(
@@ -435,7 +473,11 @@ class OperationCatalog:
         self, service_url: str, tool_name: str, descriptor_digest: str
     ) -> McpOperation:
         policy = self._operations.get((service_url, tool_name))
-        if policy is None or policy.descriptor_digest != descriptor_digest:
+        if (
+            policy is None
+            or not policy.current
+            or policy.descriptor_digest != descriptor_digest
+        ):
             raise CapabilityError(
                 "Tool has no matching reviewed operation; contact the administrator"
             )

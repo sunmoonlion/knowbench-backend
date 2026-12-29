@@ -110,7 +110,7 @@ def lookup_digest(operations):
     return digest(sorted(op.policy_digest for op in operations))
 
 
-def verify_registry(services, environment, providers, operations):
+def verify_services(services, environment, providers):
     by_id = {s.service_id: s for s in services}
     by_url = {s.url: s for s in services}
     if len(by_id) != len(services) or len(by_url) != len(services):
@@ -123,6 +123,10 @@ def verify_registry(services, environment, providers, operations):
         p.service_url in by_url for p in providers if p.protocol != "mcp"
     ):
         raise ValueError("OAuth providers and reviewed MCP services must match")
+
+
+def verify_operations(services, operations):
+    by_url = {s.url: s for s in services}
     for spec in services:
         ops = [op for op in operations if op.service_url == spec.url]
         if set(spec.locations) != {op.location for op in ops if op.location} or any(

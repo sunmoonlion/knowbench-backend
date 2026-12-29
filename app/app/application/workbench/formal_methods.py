@@ -72,9 +72,7 @@ class FormalMethods:
         self.repo = repo
         self.registry = SceneRegistry(self, repo)
         self.market = market
-        self.operations = OperationCatalog(
-            tuple(operations), script_tariff=script_tariff
-        )
+        self.operations = OperationCatalog.for_service(operations, script_tariff)
         self.source_licenses = SourceLicenseCatalog(tuple(source_licenses))
         self.business_reviews = tuple(business_reviews)
         self.now = now or (lambda: datetime.now(UTC))
@@ -150,7 +148,7 @@ class FormalMethods:
                 if operation_held(asset, registered.name):
                     continue
                 try:
-                    policy = self.operations.require(registered)
+                    policy = self.operations.reviewed(registered)
                     policy.require_location(detail)
                 except CapabilityError:
                     continue

@@ -6,22 +6,28 @@ import asyncio
 import ipaddress
 import json
 import socket
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
 
+from app.application.ports.mcp import McpSend
 from app.domain.workbench.capabilities import (
     CapabilityAuthOutcomeUnknown,
     CapabilityError,
     CapabilityOutcomeUnknown,
     CapabilityReauthRequired,
 )
+from app.domain.workbench.mcp_refresh import (
+    MAX_LISTING_BYTES,
+    MAX_LISTING_PAGES,
+    MAX_LISTING_TOOLS,
+)
 from app.domain.workbench.tool_registry import ToolRegistration
 
 MAX_BYTES = 1024 * 1024
-MAX_PAGES = 10
-MAX_TOOLS = 100
 MAX_CURSOR = 4096
 
 
@@ -226,28 +232,28 @@ class RemoteMcp:
         cursors: set[str] = set()
         try:
             async with asyncio.timeout(45), self.connect(url, token) as rpc:
-                for number in range(1, MAX_PAGES + 1):
+                remaining = MAX_LISTING_BYTES
+                for number in range(1, MAX_LISTING_PAGES + 1):
                     page = await rpc("tools/list", {"cursor": cursor} if cursor else {})
                     if not isinstance(page.get("tools"), list):
                         raise CapabilityError("MCP tool list is missing")
+                    if len(names) + len(page["tools"]) > MAX_LISTING_TOOLS:
+                        raise CapabilityError(
+                            "MCP tool count exceeds the listing limit"
+                        )
                     batch = []
                     for item in page["tools"]:
-                        if len(names) >= MAX_TOOLS:
-                            raise CapabilityError("MCP has more than 100 tools")
                         registered = ToolRegistration.discover("mcp", url, item)
                         if registered.name in names:
                             raise CapabilityError("Duplicate MCP tool name")
+                        remaining -= len(registered.descriptor_json.encode("utf-8"))
+                        if remaining < 0:
+                            raise CapabilityError(
+                                "MCP definitions exceed the listing size limit"
+                            )
                         names.add(registered.name)
                         batch.append(registered.descriptor())
                     cursor = page.get("nextCursor")
-                    if record_page:
-                        await record_page(
-                            number,
-                            batch,
-                            cursor
-                            if isinstance(cursor, str) and len(cursor) <= MAX_CURSOR
-                            else None,
-                        )
                     if "nextCursor" in page:
                         if (
                             not isinstance(cursor, str)
@@ -259,6 +265,8 @@ class RemoteMcp:
                                 "Invalid or repeated MCP pagination cursor"
                             )
                         cursors.add(cursor)
+                    if record_page:
+                        await record_page(number, batch, cursor)
                     tools.extend(batch)
                     if cursor is None:
                         return tools
@@ -266,18 +274,11 @@ class RemoteMcp:
         except TimeoutError as exc:
             raise CapabilityError("MCP discovery timed out") from exc
 
-    async def call(self, url, token, name, arguments):
-        return await self.call_checked(url, token, name, arguments, before_send=None)
+    @asynccontextmanager
+    async def open_call(self, url: str, token: str | None) -> AsyncIterator[McpSend]:
+        async with self.connect(url, token) as rpc:
 
-    async def call_checked(self, url, token, name, arguments, *, before_send):
-        # Never retry tools/call: transport failure after dispatch is an unknown outcome.
-        dispatching = False
-        try:
-            async with asyncio.timeout(45), self.connect(url, token) as rpc:
-                if before_send is not None:
-                    await before_send()
-                dispatching = True
+            async def send(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
                 return await rpc("tools/call", {"name": name, "arguments": arguments})
-        except TimeoutError as exc:
-            error_type = CapabilityOutcomeUnknown if dispatching else CapabilityError
-            raise error_type("MCP operation timed out") from exc
+
+            yield send

@@ -164,9 +164,7 @@ def verify_leaf_authority(
         policy = operations.require_source(
             source.source, source.entry, source.digest.removeprefix("sha256:")
         )
-        require(
-            policy.formal_execution_cost is not None, "Leaf cost policy is unavailable"
-        )
+        require(policy.direct_approved, "Leaf cost policy is unavailable")
         registration_id, descriptor_digest = (
             digest(["mcp", source.source, source.entry]),
             source.digest.removeprefix("sha256:"),

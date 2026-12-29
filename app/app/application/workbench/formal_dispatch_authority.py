@@ -149,6 +149,8 @@ async def check_formal_dispatch(
         paired=asset.get("detail", {}).get("paired"),
         operations=svc.operations,
         method=True,
+        direct=intent.get("execution_kind") != "formal_method_model"
+        and not is_probe_call(intent),
         access=intent["access"],
         operation_digest=grant.operation_digest,
     )

@@ -99,7 +99,7 @@ async def invoke(
         result = await read_approved(svc.repo, owner, call, intent)
     elif connection["detail"].get("auth") == "oauth":
         result = await svc.oauth.call(
-            owner, connection, intent, call=call, before_send=before_send
+            owner, connection, intent, before_send=before_send
         )
     else:
         if connection["detail"]["url"] in svc.oauth.urls:

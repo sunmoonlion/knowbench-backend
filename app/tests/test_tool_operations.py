@@ -6,6 +6,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.domain.workbench.capabilities import CapabilityError
+from app.domain.workbench.mcp_services import verify_operations
 from app.domain.workbench.tool_operations import (
     McpOperation,
     OperationCatalog,
@@ -129,12 +130,9 @@ def test_settings_reject_ambiguous_or_unapproved_bindings_and_unknown_conditions
 ):
     policy = definition()
     with pytest.raises(ValueError, match="not in the reviewed"):
-        Settings(_env_file=None, workbench_capability_operations=(policy,))
+        verify_operations([], (policy,))
     with pytest.raises(ValueError, match="Duplicate"):
-        Settings(
-            _env_file=None,
-            workbench_capability_operations=(policy, policy),
-        )
+        OperationCatalog((policy, policy))
     for changes in [
         {"effect": "unknown"},
         {"approval": "none"},
@@ -174,10 +172,7 @@ def test_settings_reject_ambiguous_or_unapproved_bindings_and_unknown_conditions
             ]
         ),
     )
-    monkeypatch.setenv(
-        "WORKBENCH_CAPABILITY_OPERATIONS", "[" + policy.model_dump_json() + "]"
-    )
-    assert Settings(_env_file=None).workbench_capability_operations == (policy,)
+    verify_operations(Settings(_env_file=None).workbench_mcp_services, (policy,))
 
 
 def test_optional_reviewed_attachment_can_be_omitted():

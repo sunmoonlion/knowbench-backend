@@ -91,15 +91,23 @@ async def page(
     matches_list = sorted(
         filter(matches, tools), key=lambda tool: (tool["name"].casefold(), tool["name"])
     )
+    allowed = {}
+    for tool in tools:
+        try:
+            allowed[tool["name"]] = operations.require_source(
+                spec.url, tool["name"], digest(tool)
+            )
+        except CapabilityError:
+            continue
     items = []
     for tool in matches_list[offset : offset + 10]:
         proof = digest(tool)
-        try:
-            policy = operations.require_source(spec.url, tool["name"], proof)
-        except CapabilityError:
-            reviewed = None
-        else:
+        policy = allowed.get(tool["name"])
+        reviewed = None
+        if policy:
             reviewed = dict(
+                agent_approved=policy.agent_approved,
+                direct_approved=policy.direct_approved,
                 **policy.lookup_terms(),
                 operation=policy.operation,
                 version=policy.version,
@@ -118,6 +126,9 @@ async def page(
         revision=revision,
         listing=listing_summary(row),
         items=items,
+        approved_count=len(allowed),
+        agent_count=sum(op.agent_approved for op in allowed.values()),
+        direct_count=sum(op.direct_approved for op in allowed.values()),
         total=len(matches_list),
         offset=offset,
     )

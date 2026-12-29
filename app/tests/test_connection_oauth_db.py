@@ -6,6 +6,7 @@ import hashlib
 import json
 from datetime import UTC, datetime, timedelta
 from typing import Literal
+from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlsplit
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
@@ -526,8 +527,6 @@ async def test_expired_or_revoked_grant_cannot_authorize_next_call(
         p.expire()
     p.deny_refresh = mode == "revoked"
     if mode == "remote_401":
-        from unittest.mock import AsyncMock
-
         p.remote.call = AsyncMock(side_effect=CapabilityReauthRequired("401"))
     if mode == "account_change":
         p.account = "external-two"
@@ -538,12 +537,15 @@ async def test_expired_or_revoked_grant_cannot_authorize_next_call(
         from operation_defaults_fixture import choose_defaults
 
         await choose_defaults(svc, OWNER, asset)
+        fence = AsyncMock()
         with pytest.raises(CapabilityReauthRequired):
             await svc.oauth.call(
                 OWNER,
                 asset,
                 {"revision": 1, "tool": TOOLS[0], "arguments": {"to": "one"}},
+                before_send=fence,
             )
+        assert fence.await_count == int(mode == "remote_401")
         current = await svc.repo.capability_asset(OWNER, asset["id"])
         assert (
             current["status"] == "reauth_required" and current["credential_ref"] is None
@@ -1136,9 +1138,13 @@ async def test_closed_a2a_rejects_new_and_queued_actions(db, monkeypatch):
                         purpose="closed",
                     ),
                 )
+
             with pytest.raises(CapabilityError):
                 await oauth.call(
-                    OWNER, asset, {**sent["detail"], "tool": tool}, call=sent
+                    OWNER,
+                    asset,
+                    {**sent["detail"], "tool": tool},
+                    before_send=AsyncMock(),
                 )
             source = FormalMethodSource(
                 asset_id=asset["id"],
@@ -1172,7 +1178,6 @@ async def test_closed_a2a_rejects_new_and_queued_actions(db, monkeypatch):
 async def test_first_connection_returns_issued_tokens_after_local_failure(
     db, monkeypatch, stage
 ):
-    from unittest.mock import AsyncMock
 
     provider = Provider(db, monkeypatch)
     async with db() as session:
@@ -1553,7 +1558,6 @@ async def test_disconnect_or_repeated_callback_during_verification(db, monkeypat
 async def test_exchange_failure_never_claims_an_unknown_grant_twice(
     db, monkeypatch, cause
 ):
-    from unittest.mock import AsyncMock
 
     provider = Provider(db, monkeypatch)
     async with db() as s:

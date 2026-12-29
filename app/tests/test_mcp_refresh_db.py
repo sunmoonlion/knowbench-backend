@@ -246,3 +246,17 @@ async def test_worker_loss_only_recovers_the_inflight_listing(db):
         assert all(
             f["eligibility"] == "held" for f in check["operation_evidence"].values()
         )
+
+
+async def test_large_catalog_published_once_without_activating_new_tools(db):
+    sid, asset, key, _, remote = await prepared(db)
+    async with db() as session:
+        svc = service(WorkbenchRepository(session), remote)
+        remote.tools.extend(dict(TOOLS[0], name=f"addition_{i}") for i in range(145))
+        request = command()
+        result = await refresh(svc, OWNER, asset["id"], request)
+        assert result.status == "complete" and len(result.changes) == 145
+        assert result == await refresh(svc, OWNER, asset["id"], request)
+        view = await svc.selection(OWNER, sid)
+        assert view["tools"] == [key] and not view["issues"]
+        assert not remote.calls

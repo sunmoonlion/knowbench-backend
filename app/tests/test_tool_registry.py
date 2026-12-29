@@ -8,7 +8,8 @@ import mcp_services_fixture as mcp_fixture
 import pytest
 from test_workbench_ledger_db import db as db
 
-from app.application.workbench.capabilities import Capabilities, McpPort
+from app.application.ports.mcp import McpPort
+from app.application.workbench.capabilities import Capabilities
 from app.application.workbench.records import ProjectRecords
 from app.application.workbench.scoped_data_functions import ScopedDataFunctions
 from app.application.workbench.tool_registry import (

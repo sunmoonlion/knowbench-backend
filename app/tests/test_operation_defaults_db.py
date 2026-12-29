@@ -215,7 +215,9 @@ async def test_limit_never_truncates_a_new_scope_and_policy_change_cannot_expand
 async def test_internal_answers_and_lab_runs_never_inherit_personal_defaults(db):
     env, sandbox, original = await seed(db, kind="work")
     async with db() as session:
-        repo = WorkbenchRepository(session, operations=(OPERATION,))
+        from test_workbench_ledger_db import FixtureOperations
+
+        repo = FixtureOperations(session, (OPERATION,))
         svc = service(repo)
         asset = await svc.create_connection(OWNER, body())
         key = tool_key(asset["id"], "send")

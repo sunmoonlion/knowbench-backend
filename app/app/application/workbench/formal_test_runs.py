@@ -149,7 +149,13 @@ class FormalExecutions:
             and self.capabilities.script_executor is None
         ):
             raise CapabilityError("Isolated script execution is unavailable")
-        return self.capabilities.operations.formal_policy(registration)
+        catalog = self.capabilities.operations
+        callers = request.draft.allowed_callers
+        if "model" in callers:
+            model_policy = catalog.formal_policy(registration, caller="model")
+            if "host" not in callers:
+                return model_policy
+        return catalog.formal_policy(registration)
 
     async def load(self, subject, run_id, caller, *, lock=False):
         owner = await self.formal._owner(subject)

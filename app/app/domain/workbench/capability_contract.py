@@ -23,6 +23,7 @@ from app.domain.workbench.mcp_refresh import (
     RefreshReceipt,
     RefreshStatus,
 )
+from app.domain.workbench.mcp_reviews import ReviewOption
 from app.domain.workbench.method_capabilities import (
     AccessRequirement,
     MethodCapabilities,
@@ -175,6 +176,8 @@ class BrowserStep(Strict):
 
 
 class ReviewedOperation(Strict):
+    agent_approved: bool
+    direct_approved: bool
     browser: BrowserScope | None = None
     local: LocalScope | None = None
     operation: str
@@ -194,7 +197,18 @@ class PublicOperations(Strict):
     listing: PublicListing
     total: int
     offset: int
+    approved_count: int
+    agent_count: int
+    direct_count: int
     items: list[PublicOperation]
+
+
+class AdminOperation(PublicOperation):
+    proposal: ReviewOption | None
+
+
+class AdminOperations(PublicOperations):
+    items: list[AdminOperation]
 
 
 class Service(Strict):
@@ -237,6 +251,8 @@ class DependencyOption(OperationTerms):
 
 
 class OperationReview(OperationTerms):
+    agent_approved: bool
+    direct_approved: bool
     label: Label | None = None
     operation_version: str | None
     verified_zero_cost: bool
@@ -249,6 +265,7 @@ class OperationEvidence(OperationReview):
 
 
 class InstallationView(Strict):
+    published_count: int | None = None
     platform_offers: list[PlatformOffer] = Field(default_factory=list)
     history: SkillHistory | None = None
     authorization: AuthorizationTerms | None

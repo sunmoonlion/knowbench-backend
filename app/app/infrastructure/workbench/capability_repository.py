@@ -256,8 +256,11 @@ class CapabilityRepositoryMixin(
 
     async def personal_mcp_services(self, owner, *, lock=False):
         from app.infrastructure.workbench.mcp_deployments import personal_services
+        from app.infrastructure.workbench.mcp_rules import admitted
 
-        return await personal_services(self.session, owner, lock=lock)
+        directory = await personal_services(self.session, owner, lock=lock)
+        self.default_catalog.replace(await admitted(self.session, directory))
+        return directory
 
     async def capability_assets(
         self, owner, *, lock=False, current_only=False, asset_ids=None

@@ -28,7 +28,7 @@ from app.domain.workbench.capabilities import (
 )
 from app.domain.workbench.capability_contract import Call
 from app.domain.workbench.errors import NotFound
-from app.domain.workbench.mcp_services import lookup_digest, verify_registry
+from app.domain.workbench.mcp_services import lookup_digest, verify_operations
 from app.domain.workbench.operation_defaults import options
 from app.domain.workbench.skill_execution import public_call
 from app.domain.workbench.tool_operations import McpOperation
@@ -239,12 +239,10 @@ async def test_sealed_response_only_valid_once():
 
 
 def test_no_network_fallback_mixed_site_or_extra_input():
-    verify_registry([SPEC], "test", [], [ORDER])
+    verify_operations([SPEC], [ORDER])
     with pytest.raises(ValueError, match="without service review"):
-        verify_registry(
+        verify_operations(
             [SPEC],
-            "test",
-            [],
             [
                 ORDER.model_copy(
                     update={
@@ -258,9 +256,9 @@ def test_no_network_fallback_mixed_site_or_extra_input():
             ],
         )
     with pytest.raises(ValueError):
-        verify_registry([registered_service(MAIL)], "test", [], [ORDER])
+        verify_operations([registered_service(MAIL)], [ORDER])
     with pytest.raises(ValueError):
-        verify_registry([SPEC], "test", [], [])
+        verify_operations([SPEC], [])
     for payload in [
         dict(order="abc", url=MAIL),
         dict(order="../a"),
@@ -343,7 +341,7 @@ def test_listing_pins_the_exact_read_and_never_accepts_a_destination():
         == MANIFEST.preview()["format"]
     )
     with pytest.raises(ValueError):
-        verify_registry([SPEC], "test", [], [SHIPMENTS])
+        verify_operations([SPEC], [SHIPMENTS])
     for extra in [
         dict(url=MAIL),
         dict(path="/tmp/name"),

@@ -13,6 +13,7 @@ from app.application.errors.exceptions import (
 from app.domain.security.staff_policy import VERSION
 from app.domain.workbench.capabilities import digest
 from app.infrastructure.external.relationship import independent
+from app.infrastructure.workbench import mcp_rules
 from app.infrastructure.workbench.mcp_discovery import stage_page, staged_operations
 from app.infrastructure.workbench.mcp_intake import OPS, REVIEW, actor, one
 from core.config import get_settings
@@ -96,14 +97,16 @@ async def choices(db, settings):
         items.append(
             dto.ServiceChoice(
                 lookup_operations=[
-                    (dto.LocalReview if op.local else dto.BrowserReview)(
-                        **op.lookup.preview(),
-                        operation=op.operation,
-                        revision=op.version,
-                        policy_digest=op.policy_digest,
+                    (dto.LocalReview if op.local else dto.BrowserReview).model_validate(
+                        {
+                            **op.lookup.preview(),
+                            "operation": op.operation,
+                            "revision": op.version,
+                            "policy_digest": op.policy_digest,
+                        }
                     )
-                    for op in settings.workbench_capability_operations
-                    if op.service_url == spec.url and op.lookup
+                    for op in await mcp_rules.interactive_policies(db, spec)
+                    if op.lookup
                 ]
                 if spec.locations
                 else [],
@@ -318,11 +321,8 @@ async def verify(db, settings, ack):
             from app.application.workbench.browser_lookup import discover
             from app.infrastructure.workbench.browser_executor import configured_browser
 
-            ops = [
-                op
-                for op in settings.workbench_capability_operations
-                if op.service_url == spec.url
-            ]
+            async with db.begin():
+                ops = await mcp_rules.interactive_policies(db, spec)
             # Public review can publish local requirements, never inspect or
             # impersonate a user's device. Connection setup checks that device.
             cloud = [op for op in ops if op.browser]
@@ -431,13 +431,29 @@ async def reviewed_operations(
     spec = registry(settings).get(service_id)
     if not spec:
         raise NotFoundError()
-    repo = WorkbenchRepository(db, operations=settings.workbench_capability_operations)
+    repo = WorkbenchRepository(db)
     try:
         async with repo.transaction(independent=True):
             if not body:
-                return await page(
+                if state(spec, await latest(db, spec)) != "ready":
+                    raise NotFoundError()
+                entries = await mcp_rules.rules(db, [spec])
+                repo.default_catalog.replace(
+                    await mcp_rules.admitted(db, {service_id: spec}, rows=entries)
+                )
+                result = await page(
                     repo, repo.default_catalog, spec, revision, None, q, offset
                 )
+                index = {entry.native_name: entry for entry in entries}
+                attempt = (await latest(db, spec)).attempt
+                for item in result["items"]:
+                    row = index.get(item["name"])
+                    item["proposal"] = (
+                        mcp_rules.option(row, spec, item["descriptor_digest"], attempt)
+                        if row
+                        else None
+                    )
+                return result
             if state(spec, await latest(db, spec, lock=True)) != "ready":
                 raise NotFoundError()
             _, tools = await complete_public(repo, spec, revision, body.basis)

@@ -96,6 +96,15 @@ ACTIONS = {
     "amend_public_operation": [
         "knowbench.integration"
     ],
+    "decide_operation_modes": [
+        "knowbench.integration"
+    ],
+    "mcp_review_receipt": [
+        "knowbench.integration"
+    ],
+    "recent_mcp_review_receipts": [
+        "knowbench.integration"
+    ],
     "intake_deploy": [
         "knowbench.operations"
     ],
@@ -193,4 +202,4 @@ PAGES = {
         "knowbench.operations"
     ]
 }
-VERSION = "837cabfa1010457f8b3a263baaac0193ed8d971028d9e556b1f3bf50616c779e"
+VERSION = "ca38a15153b58c7b0b5c54f4c59ed3640bad7396f8deae09332eb7ab32490b6d"

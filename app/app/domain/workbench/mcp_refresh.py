@@ -9,6 +9,11 @@ from pydantic import Field
 from app.domain.workbench.capabilities import CapabilityError, Strict, digest
 from app.domain.workbench.tool_registry import ToolRegistration
 
+# One authenticated listing. These are discovery budgets, never a prompt budget.
+MAX_LISTING_TOOLS = 2048
+MAX_LISTING_PAGES = 128
+MAX_LISTING_BYTES = 8 * 1024 * 1024
+
 
 class RefreshRequest(Strict):
     operation_id: UUID

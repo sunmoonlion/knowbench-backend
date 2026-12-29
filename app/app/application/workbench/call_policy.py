@@ -7,11 +7,18 @@ returned decision is evidence for the existing Interaction, not an approval.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from typing import Any
 
+from app.application.ports.mcp import McpPort
+from app.application.ports.oauth import BeforeSend
 from app.application.workbench.method_access import check_access
-from app.domain.workbench.capabilities import CapabilityError, digest
+from app.domain.workbench.capabilities import (
+    CapabilityError,
+    CapabilityOutcomeUnknown,
+    digest,
+)
 from app.domain.workbench.service_functions import FunctionRevision
 from app.domain.workbench.tool_operations import OperationCatalog
 from app.domain.workbench.tool_registry import ToolRegistration
@@ -29,6 +36,7 @@ def authorize_operation(
     *,
     operations: OperationCatalog | None = None,
     method: bool = False,
+    direct: bool = False,
     native_function: FunctionRevision | None = None,
     access: dict | None = None,
     operation_digest: str | None = None,
@@ -75,7 +83,11 @@ def authorize_operation(
     if registration.source in ("mcp", "service_function"):
         if operations is None:
             raise CapabilityError("External operation policy is unavailable")
-        policy = operations.require(registration)
+        policy = (
+            operations.formal_policy(registration)
+            if method and direct
+            else operations.require(registration)
+        )
         if operation_digest != policy.policy_digest:
             raise CapabilityError("Operation policy changed; prepare a new turn")
         operation = policy.resolve(arguments)
@@ -133,13 +145,22 @@ def verify_managed_operation(
         raise CapabilityError("Operation policy changed; request approval again")
 
 
-async def send_mcp(remote, url, token, name, arguments, *, before_send=None):
-    """HTTP adapters recheck after session negotiation. Simple in-process adapters send immediately."""
-    if before_send:
-        negotiated = getattr(remote, "call_checked", None)
-        if negotiated:
-            return await negotiated(
-                url, token, name, arguments, before_send=before_send
-            )
-        await before_send()
-    return await remote.call(url, token, name, arguments)
+async def send_mcp(
+    remote: McpPort,
+    url: str,
+    token: str | None,
+    name: str,
+    arguments: dict[str, Any],
+    *,
+    before_send: BeforeSend,
+) -> dict[str, Any]:
+    """Check the original authorization after negotiation, once per dispatch."""
+    dispatching = False
+    try:
+        async with asyncio.timeout(45), remote.open_call(url, token) as send:
+            await before_send()
+            dispatching = True
+            return await send(name, arguments)
+    except TimeoutError as exc:
+        error_type = CapabilityOutcomeUnknown if dispatching else CapabilityError
+        raise error_type("MCP operation timed out") from exc

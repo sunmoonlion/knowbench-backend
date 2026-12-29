@@ -4,6 +4,7 @@ import asyncio
 import base64
 import hashlib
 from collections.abc import Awaitable, Callable
+from contextlib import asynccontextmanager
 from copy import deepcopy
 from uuid import uuid4
 
@@ -92,11 +93,14 @@ class Records(Remote):
         self.after_dispatch: Callable[[], Awaitable[None]] | None = None
         self.wrong_result = False
 
-    async def call_checked(self, url, token, name, arguments, *, before_send):
+    @asynccontextmanager
+    async def open_call(self, url, token):
         if self.before_dispatch:
             await self.before_dispatch()
-        if before_send:
-            await before_send()
+        async with super().open_call(url, token) as send:
+            yield send
+
+    async def call(self, url, token, name, arguments):
         self.calls.append((name, deepcopy(arguments)))
         if self.after_dispatch:
             await self.after_dispatch()
@@ -544,8 +548,7 @@ async def test_set_scope_covers_subsets_without_combining_approvals_and_filters_
     )
 
     class Batch(Records):
-        async def call_checked(self, url, token, name, arguments, *, before_send):
-            await before_send()
+        async def call(self, url, token, name, arguments):
             self.calls.append(arguments)
             ids = list(arguments["filter"]["ids"])
             if self.wrong_result:

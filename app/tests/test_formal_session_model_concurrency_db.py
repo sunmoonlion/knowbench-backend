@@ -1,6 +1,7 @@
 """Revocation and approval serialize against the same persisted conversation."""
 
 import asyncio
+from contextlib import asynccontextmanager
 
 import pytest
 from formal_session_model_support import setup, shutdown, start_turn, wait_call
@@ -68,12 +69,15 @@ async def test_deselect_waits_for_approval_then_blocks_a_dispatch_still_negotiat
 
         monkeypatch.setattr(FormalSessionTools, "resolve", pause_resolve)
 
-        async def call_checked(url, token, name, arguments, *, before_send):
-            await asyncio.wait_for(saved.wait(), 5)
-            await before_send()
-            return await remote.call(url, token, name, arguments)
+        opening = remote.open_call
 
-        monkeypatch.setattr(remote, "call_checked", call_checked, raising=False)
+        @asynccontextmanager
+        async def open_call(url, token):
+            await asyncio.wait_for(saved.wait(), 5)
+            async with opening(url, token) as send:
+                yield send
+
+        monkeypatch.setattr(remote, "open_call", open_call)
 
         async def deselect():
             async with db() as session:

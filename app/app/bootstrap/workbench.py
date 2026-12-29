@@ -204,9 +204,7 @@ def build_output_writer(session_factory: async_sessionmaker[AsyncSession], setti
 
 def workbench_store(session: AsyncSession) -> WorkbenchStore:
     """用调用方已有的数据库会话开一本账（网页接口的每个请求一个会话）。"""
-    return WorkbenchRepository(
-        session, operations=get_settings().workbench_capability_operations
-    )
+    return WorkbenchRepository(session)
 
 
 def web_workbench_store(session: AsyncSession) -> WorkbenchStore:
@@ -214,16 +212,13 @@ def web_workbench_store(session: AsyncSession) -> WorkbenchStore:
     return WorkbenchRepository(
         session,
         browser_view=True,
-        operations=get_settings().workbench_capability_operations,
     )
 
 
 def workbench_stores(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> WorkbenchStores:
-    return SqlWorkbenchStores(
-        session_factory, operations=get_settings().workbench_capability_operations
-    )
+    return SqlWorkbenchStores(session_factory)
 
 
 def app_server_connector() -> AppServerConnector:
@@ -585,17 +580,10 @@ def capability_service(repo, *, maintenance=False):
         web_origin=settings.web_frontend_base_url,
         runtime_url=settings.workbench_capability_mcp_url,
         data_function=data_function,
-        task_outputs_url=(
-            records_endpoint
-            if settings.workbench_records_mcp_enabled
-            and any(
-                op.service_url == records_endpoint
-                and op.tool_name == "read_task_output"
-                for op in settings.workbench_capability_operations
-            )
-            else ""
-        ),
-        operations=settings.workbench_capability_operations,
+        task_outputs_url=records_endpoint
+        if settings.workbench_records_mcp_enabled
+        else "",
+        operations=repo.default_catalog,
         script_tariff=settings.workbench_script_tariff,
         source_licenses=settings.workbench_source_licenses,
         program_access=settings.workbench_program_access,

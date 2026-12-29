@@ -43,7 +43,8 @@ from app.domain.workbench.errors import StaleStateVersion, WorkbenchError
 from app.domain.workbench.mcp_services import McpService
 
 if TYPE_CHECKING:
-    from app.application.workbench.capabilities import Capabilities, McpPort
+    from app.application.ports.mcp import McpPort
+    from app.application.workbench.capabilities import Capabilities
 
 
 class ConnectionOAuth:
@@ -750,8 +751,7 @@ class ConnectionOAuth:
         connection: dict[str, Any],
         intent: dict[str, Any],
         *,
-        call: dict[str, Any] | None = None,
-        before_send: BeforeSend | None = None,
+        before_send: BeforeSend,
     ) -> dict[str, Any]:
         name = intent["tool"]["name"]
         require_open_protocol(

@@ -396,7 +396,6 @@ async def test_changed_service_cannot_borrow_public_inventory_or_check(db, monke
         directory(monkeypatch, spec)
         settings = SimpleNamespace(
             workbench_mcp_services=(spec,),
-            workbench_capability_operations=(),
             env="test",
         )
         async with db() as session:
@@ -428,7 +427,7 @@ async def test_moving_a_manifest_to_browser_requires_new_review_and_connection(
     from test_workbench_ledger_db import OWNER, seed
 
     from app.domain.workbench.capabilities import ConnectionCreate, PairedTarget
-    from app.domain.workbench.mcp_services import lookup_digest, verify_registry
+    from app.domain.workbench.mcp_services import lookup_digest, verify_operations
     from app.domain.workbench.operation_needs import MissingOperation, choices
     from app.domain.workbench.tool_operations import OperationCatalog
     from app.infrastructure.workbench.repository import WorkbenchRepository
@@ -447,6 +446,10 @@ async def test_moving_a_manifest_to_browser_requires_new_review_and_connection(
     link = Link("manifest_web")
     assert APP.local and WEB.local
 
+    import mcp_review_fixture as evidence
+
+    filings = {}
+
     def register(revision, target):
         operations = (WEB, APP, operation("inventory", target, listing=True))
         spec = SITE.model_copy(
@@ -456,16 +459,17 @@ async def test_moving_a_manifest_to_browser_requires_new_review_and_connection(
                 lookup_digest=lookup_digest(operations),
             )
         )
-        verify_registry([spec], "test", [], operations)
+        verify_operations([spec], operations)
         directory(monkeypatch, spec)
+        filings[spec.fingerprint] = evidence.dossier(spec, operations)
         return SimpleNamespace(
             workbench_mcp_services=(spec,),
-            workbench_capability_operations=operations,
             env="test",
         )
 
     async def review(settings):
         [spec] = settings.workbench_mcp_services
+        await evidence.file(db, spec, filings[spec.fingerprint])
         request_id = await reviewed_request(
             db, user, reviewer, ops, spec, deployments.registry(settings)
         )
@@ -488,14 +492,13 @@ async def test_moving_a_manifest_to_browser_requires_new_review_and_connection(
         await run(db, deployments.verify, settings, ack)
         [item] = await run(db, deployments.choices, settings)
         assert item.status == "ready" and item.public_count == 3
+        await evidence.review(db, reviewer, settings)
 
     async def connect(settings):
         [spec] = settings.workbench_mcp_services
         async with db() as session:
-            svc = service(
-                WorkbenchRepository(session),
-                operations=settings.workbench_capability_operations,
-            )
+            repo = WorkbenchRepository(session)
+            svc = service(repo, operations=repo.default_catalog)
             svc.link_service = link
             return await svc.create_connection(
                 OWNER,
@@ -516,8 +519,12 @@ async def test_moving_a_manifest_to_browser_requires_new_review_and_connection(
 
     async def candidates(settings, *assets):
         available = await run(db, deployments.personal_services, OWNER)
+        async with db() as session:
+            catalog = OperationCatalog(
+                await evidence.mcp_rules.admitted(session, available)
+            )
         return choices(
-            OperationCatalog(settings.workbench_capability_operations),
+            catalog,
             assets,
             available,
             MissingOperation(operation="inventory", reason="Check the stock file"),

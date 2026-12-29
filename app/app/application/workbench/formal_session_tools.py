@@ -93,6 +93,8 @@ class FormalSessionTools:
         self, owner: str, runtime: dict[str, Any]
     ) -> dict[str, dict[str, Any]]:
         """Current rights must still match the prepared snapshot at discovery."""
+        if runtime.get("tools"):
+            await self.repo.personal_mcp_services(owner)
         tools = self.capabilities.runtime_tools(runtime)
         for key, spec in list(tools.items()):
             try:

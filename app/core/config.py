@@ -22,7 +22,7 @@ from app.domain.cross_app import APP, Source, Target, parse_sources, parse_targe
 from app.domain.workbench.connection_oauth import OAuthProvider
 from app.domain.workbench.environment_checks import BuildGrant, EnvironmentAccess
 from app.domain.workbench.instruction_requests import InstructionRoute
-from app.domain.workbench.mcp_services import McpService, verify_registry
+from app.domain.workbench.mcp_services import McpService, verify_services
 from app.domain.workbench.program_controls import EnvironmentGrant, InterventionGrant
 from app.domain.workbench.provider_url import validate_provider_base_url
 from app.domain.workbench.resource_context import ResourceWindow
@@ -37,7 +37,6 @@ from app.domain.workbench.source_licenses import (
     SourceLicense,
     SourceLicenseCatalog,
 )
-from app.domain.workbench.tool_operations import McpOperation, OperationCatalog
 from app.domain.workbench.wording_turn import MaintenanceGrant
 
 
@@ -438,11 +437,6 @@ class Settings(BaseSettings):
     workbench_program_interventions: tuple[
         InterventionGrant | EnvironmentGrant, ...
     ] = Field(default=(), max_length=256)
-    workbench_capability_operations: tuple[McpOperation, ...] = Field(
-        default=(),
-        max_length=1000,
-        description="Operator-reviewed MCP operation/resource mappings; empty permits discovery only",
-    )
     workbench_business_coverage_reviews: tuple[BusinessCoverageReview, ...] = ()
     workbench_source_licenses: tuple[SourceLicense, ...] = Field(
         default=(),
@@ -576,7 +570,6 @@ class Settings(BaseSettings):
             raise ValueError(
                 "The script tariff must identify the configured provisioner"
             )
-        OperationCatalog(self.workbench_capability_operations)
         SourceLicenseCatalog(self.workbench_source_licenses)
         ResourceDelegationCatalog(self.workbench_resource_delegations)
         providers = self.workbench_connection_oauth_providers
@@ -585,11 +578,10 @@ class Settings(BaseSettings):
             {p.provider_id for p in providers}
         ) != len(providers):
             raise ValueError("Duplicate OAuth provider identity or resource")
-        verify_registry(
+        verify_services(
             self.workbench_mcp_services,
             self.env,
             providers,
-            self.workbench_capability_operations,
         )
         release = self.workbench_agent_download
         if release and release.mode == "object-storage":

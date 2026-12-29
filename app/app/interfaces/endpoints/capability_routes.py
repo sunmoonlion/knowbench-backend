@@ -99,7 +99,12 @@ from app.domain.workbench.formal_method_calls import (
     FormalMethodInvocations,
 )
 from app.domain.workbench.formal_method_generated import MethodRef
-from app.domain.workbench.mcp_refresh import RefreshPage, RefreshReceipt, RefreshRequest
+from app.domain.workbench.mcp_refresh import (
+    MAX_LISTING_TOOLS,
+    RefreshPage,
+    RefreshReceipt,
+    RefreshRequest,
+)
 from app.domain.workbench.method_search import DirectoryBrowse, PlanningQuery
 from app.domain.workbench.operation_defaults import (
     DefaultChange,
@@ -512,7 +517,7 @@ async def public_operations(
     revision: int = Query(ge=1),
     basis: str = Query(pattern=r"^[a-f0-9]{64}$"),
     q: str = Query("", max_length=110),
-    offset: int = Query(0, ge=0, le=100),
+    offset: int = Query(0, ge=0, le=MAX_LISTING_TOOLS),
     user: Principal = Depends(get_web_current_user),
     svc=Depends(service),
 ):

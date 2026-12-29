@@ -64,13 +64,15 @@ def _review(
         )
         digest = reg.descriptor_digest
         try:
-            policy = catalog.require(reg)
+            policy = catalog.reviewed(reg)
             policy.require_location(asset["detail"])
         except CapabilityError:
             policy = None
     return {
         "descriptor_digest": digest,
         "operation_version": policy.version if policy else None,
+        "agent_approved": bool(policy and policy.agent_approved),
+        "direct_approved": bool(policy and policy.direct_approved),
         "verified_zero_cost": policy is not None
         and policy.formal_execution_cost is not None,
         "effect": policy.effect if policy else None,

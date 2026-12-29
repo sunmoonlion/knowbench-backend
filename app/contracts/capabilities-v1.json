@@ -2091,6 +2091,14 @@
           "title": "Descriptor Digest",
           "type": "string"
         },
+        "agent_approved": {
+          "title": "Agent Approved",
+          "type": "boolean"
+        },
+        "direct_approved": {
+          "title": "Direct Approved",
+          "type": "boolean"
+        },
         "label": {
           "anyOf": [
             {
@@ -2190,6 +2198,8 @@
         "resource_fields",
         "attachment_field",
         "descriptor_digest",
+        "agent_approved",
+        "direct_approved",
         "operation_version",
         "verified_zero_cost",
         "effect",
@@ -6765,6 +6775,18 @@
     "InstallationView": {
       "additionalProperties": false,
       "properties": {
+        "published_count": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Published Count"
+        },
         "platform_offers": {
           "items": {
             "$ref": "#/$defs/PlatformOffer"
@@ -8349,6 +8371,14 @@
           "title": "Descriptor Digest",
           "type": "string"
         },
+        "agent_approved": {
+          "title": "Agent Approved",
+          "type": "boolean"
+        },
+        "direct_approved": {
+          "title": "Direct Approved",
+          "type": "boolean"
+        },
         "label": {
           "anyOf": [
             {
@@ -8411,6 +8441,8 @@
         "resource_fields",
         "attachment_field",
         "descriptor_digest",
+        "agent_approved",
+        "direct_approved",
         "operation_version",
         "verified_zero_cost",
         "effect",
@@ -11764,6 +11796,18 @@
           "title": "Offset",
           "type": "integer"
         },
+        "approved_count": {
+          "title": "Approved Count",
+          "type": "integer"
+        },
+        "agent_count": {
+          "title": "Agent Count",
+          "type": "integer"
+        },
+        "direct_count": {
+          "title": "Direct Count",
+          "type": "integer"
+        },
         "items": {
           "items": {
             "$ref": "#/$defs/PublicOperation"
@@ -11778,6 +11822,9 @@
         "listing",
         "total",
         "offset",
+        "approved_count",
+        "agent_count",
+        "direct_count",
         "items"
       ],
       "title": "PublicOperations",
@@ -13357,6 +13404,14 @@
     "ReviewedOperation": {
       "additionalProperties": false,
       "properties": {
+        "agent_approved": {
+          "title": "Agent Approved",
+          "type": "boolean"
+        },
+        "direct_approved": {
+          "title": "Direct Approved",
+          "type": "boolean"
+        },
         "browser": {
           "anyOf": [
             {
@@ -13398,6 +13453,8 @@
         }
       },
       "required": [
+        "agent_approved",
+        "direct_approved",
         "operation",
         "version",
         "effect"

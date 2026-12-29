@@ -800,7 +800,7 @@ class FormalMethodCatalog:
         )
         asset = await self.formal_sources.registry.execution_asset(owner, source)
         registration = live_registration(frozen.draft, asset)
-        policy = self.operations.formal_policy(registration)
+        policy = self.operations.formal_policy(registration, caller=caller)
         self._verify_cases(owner, frozen, request, evidence, registration, policy)
         return ResolvedOwnedMethod(
             frozen, asset, registration, policy, frozen.validation.uncovered

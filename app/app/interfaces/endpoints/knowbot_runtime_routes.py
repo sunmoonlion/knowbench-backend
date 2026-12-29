@@ -108,10 +108,11 @@ Incubations = Annotated[IncubationService, Depends(incubations)]
 def formal_methods(
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> FormalMethods:
+    repo = WorkbenchRepository(session)
     return FormalMethods(
-        WorkbenchRepository(session),
+        repo,
         market=knowmart_summoner(),
-        operations=get_settings().workbench_capability_operations,
+        operations=repo.default_catalog,
         script_tariff=get_settings().workbench_script_tariff,
         source_licenses=get_settings().workbench_source_licenses,
         business_reviews=get_settings().workbench_business_coverage_reviews,

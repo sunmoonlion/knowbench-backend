@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 from copy import deepcopy
 from typing import Literal
 from uuid import NAMESPACE_URL, uuid4, uuid5
@@ -78,6 +79,13 @@ class Remote:
         if record_page:
             await record_page(1, deepcopy(self.tools), None)
         return deepcopy(self.tools)
+
+    @asynccontextmanager
+    async def open_call(self, url, token):
+        async def send(name, arguments):
+            return await self.call(url, token, name, arguments)
+
+        yield send
 
     async def call(self, url, token, name, arguments):
         self.calls.append((url, token, name, arguments))

@@ -32,7 +32,7 @@ from app.domain.workbench.capability_contract import Call
 from app.domain.workbench.errors import WorkbenchError
 from app.domain.workbench.link_inventory import DRIVER, FILES
 from app.domain.workbench.link_operations import Begin, LinkBinding
-from app.domain.workbench.mcp_services import lookup_digest, verify_registry
+from app.domain.workbench.mcp_services import lookup_digest, verify_operations
 from app.domain.workbench.skill_execution import public_call
 from app.domain.workbench.tool_operations import McpOperation
 from app.infrastructure.workbench.repository import WorkbenchRepository
@@ -223,7 +223,7 @@ async def paired_call(db, monkeypatch, mode):
         )
         choices.append("forecast")
     site = SITE.model_copy(update={"lookup_digest": lookup_digest(operations)})
-    verify_registry([site], "test", [], operations)
+    verify_operations([site], operations)
     directory(monkeypatch, site)
     device = uuid4()
     env, _, sid = await seed(db, operations=operations, device_id=str(device))
@@ -517,9 +517,9 @@ def test_driver_change_preserves_only_the_portable_lookup(monkeypatch, policy, v
         update=dict(locations=(policy.location,), lookup_digest=lookup_digest([policy]))
     )
     with pytest.raises(ValueError, match="without service review"):
-        verify_registry([previous], "test", [], ops)
+        verify_operations([previous], ops)
     reviewed = previous.model_copy(update=dict(lookup_digest=lookup_digest(ops)))
-    verify_registry([reviewed], "test", [], ops)
+    verify_operations([reviewed], ops)
 
 
 @pytest.mark.parametrize("policy", [WEB, APP])

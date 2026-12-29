@@ -15,7 +15,7 @@ from collections.abc import (
 )
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
 from app.application.ports.capability_services import (
@@ -23,6 +23,7 @@ from app.application.ports.capability_services import (
     ScriptExecutor,
     SkillSource,
 )
+from app.application.ports.mcp import McpPort
 from app.application.ports.oauth import AccountTransport, PageRecorder
 from app.application.ports.workbench import Cipher, WorkbenchStore
 from app.application.workbench import (
@@ -154,15 +155,6 @@ if TYPE_CHECKING:
     from app.application.workbench.instruction_requests import InstructionRequests
 
 
-class McpPort(Protocol):
-    async def discover(
-        self, url: str, token: str | None, *, record_page: PageRecorder | None = None
-    ) -> list[dict]: ...
-    async def call(
-        self, url: str, token: str | None, name: str, arguments: dict
-    ) -> dict: ...
-
-
 class Capabilities:
     def __init__(
         self,
@@ -186,7 +178,7 @@ class Capabilities:
             [FormalMethods, str], Awaitable[InstructionRequests]
         ]
         | None = None,
-        operations: tuple[McpOperation, ...] = (),
+        operations: tuple[McpOperation, ...] | OperationCatalog = (),
         script_tariff: ScriptTariff | None = None,
         source_licenses: tuple[SourceLicense, ...] = (),
         business_reviews: tuple[BusinessCoverageReview, ...] = (),
@@ -221,7 +213,7 @@ class Capabilities:
         self.browser_executor = browser_executor
         self.link_service = link_service
         self.script_material_source = script_material_source
-        self.operations = OperationCatalog(operations, script_tariff=script_tariff)
+        self.operations = OperationCatalog.for_service(operations, script_tariff)
         from app.domain.workbench.resource_delegation import ResourceDelegationCatalog
 
         self.resource_delegations = ResourceDelegationCatalog(resource_delegations)
@@ -440,6 +432,16 @@ class Capabilities:
             )
             if history["pin"]["asset_id"] != selected["id"]:
                 raise StaleStateVersion("Review the current installation")
+        published_count = None
+        if selected and kind == "connection" and selected["detail"].get("service_id"):
+            directory = await self.repo.personal_mcp_services(owner)
+            spec = directory.get(uuid.UUID(str(selected["detail"]["service_id"])))
+            if spec and spec.revision == selected["detail"].get("service_revision"):
+                published = (await self.repo.public_mcp_listings([spec])).get(
+                    spec.service_id
+                )
+                if published and published["status"] == "complete":
+                    published_count = published["count"]
         evidence = operation_evidence(self.operations, asset, selected)
         if evidence and selected:
             labels = await account_labels(self.repo, owner, [selected])
@@ -481,6 +483,7 @@ class Capabilities:
             else None,
             "affected_sessions": affected,
             "operation_evidence": evidence,
+            "published_count": published_count,
             "refresh": summary(selected),
             "connection_change": await self.repo.mcp_connection_receipt(
                 owner, str(asset_id)
@@ -1499,10 +1502,9 @@ class Capabilities:
             data = await self.repo.skill_file(owner, asset["id"], file["path"])
             result = resource_result(asset["detail"]["version"], file, data, request)
             if result["path"] == "SKILL.md" and request.offset == 0:
+                assets = await self.repo.capability_assets(owner)
                 available = self.runtime_tools(runtime)
-                dependencies = SkillOperations(
-                    self.operations, await self.repo.capability_assets(owner)
-                ).dependencies(
+                dependencies = SkillOperations(self.operations, assets).dependencies(
                     asset, available, allowed=skill_use.step_operations(runtime)
                 )
                 programs = await programs_for(self.repo, owner, [asset])

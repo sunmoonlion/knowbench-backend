@@ -441,12 +441,10 @@ class WorkbenchRepository(
     FormalMethodRepositoryMixin,
     ProgramRepositoryMixin,
 ):
-    def __init__(
-        self, session: AsyncSession, *, browser_view: bool = False, operations=()
-    ):
+    def __init__(self, session: AsyncSession, *, browser_view: bool = False):
         from app.domain.workbench.tool_operations import OperationCatalog
 
-        self.default_catalog = OperationCatalog(operations)
+        self.default_catalog = OperationCatalog()
         self.session = session
         self.browser_view = browser_view
         self._depth = 0
@@ -4984,13 +4982,10 @@ class WorkbenchRepository(
 class SqlWorkbenchStores:
     """端口 `WorkbenchStores` 的实现：每个工作单元一个数据库会话、一个仓储。"""
 
-    def __init__(
-        self, session_factory: async_sessionmaker[AsyncSession], *, operations=()
-    ):
+    def __init__(self, session_factory: async_sessionmaker[AsyncSession]):
         self._sessions = session_factory
-        self._operations = operations
 
     @asynccontextmanager
     async def __call__(self):
         async with self._sessions() as session:
-            yield WorkbenchRepository(session, operations=self._operations)
+            yield WorkbenchRepository(session)

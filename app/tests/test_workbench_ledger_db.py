@@ -117,6 +117,19 @@ OWNER = str(uuid.uuid4())
 OTHER = str(uuid.uuid4())
 
 
+class FixtureOperations(WorkbenchRepository):
+    """Test-only reviewer for synthetic services which have no deployment."""
+
+    def __init__(self, session, operations):
+        super().__init__(session)
+        self.operations = operations
+
+    async def personal_mcp_services(self, owner, *, lock=False):
+        directory = await super().personal_mcp_services(owner, lock=lock)
+        self.default_catalog.replace(self.operations)
+        return directory
+
+
 async def seed(
     factory,
     *,
@@ -127,7 +140,9 @@ async def seed(
     operations=(),
 ):
     async with factory() as s:
-        repo = WorkbenchRepository(s, operations=operations)
+        repo = (
+            FixtureOperations(s, operations) if operations else WorkbenchRepository(s)
+        )
         async with repo.transaction():
             env = await repo.register_environment(
                 owner_actor_id=owner,
