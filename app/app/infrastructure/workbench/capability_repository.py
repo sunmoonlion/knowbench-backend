@@ -602,6 +602,20 @@ class CapabilityRepositoryMixin(
             raise StaleStateVersion("selection changed; reload before saving")
         return row(result)
 
+    async def thread_context_report(self, owner, session_id, thread_id):
+        return await self.session.scalar(
+            text("""
+                SELECT coalesce(e.payload->'tokenUsage',e.payload->'usage')
+                  FROM workbench_session_events e
+                  JOIN workbench_sessions s ON s.id=e.session_id
+                 WHERE s.owner_actor_id=:owner AND s.id=:sid AND s.thread_id=:thread
+                   AND e.event_type='thread/tokenUsage/updated'
+                   AND e.payload->>'threadId'=:thread
+                 ORDER BY e.cursor DESC LIMIT 1
+            """),
+            {"owner": owner, "sid": session_id, "thread": thread_id},
+        )
+
     async def capability_runtime(self, owner, session_id, runtime):
         await self.session.execute(
             text(

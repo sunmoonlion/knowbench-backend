@@ -12,6 +12,7 @@ from app.application.ports.operation_requests import (
 )
 from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench.gateway_helpers import check_output
+from app.application.workbench.turn_search import operation_ref
 from app.domain.workbench.capabilities import SESSION_TOOL_LIMIT, digest
 from app.domain.workbench.errors import (
     Forbidden,
@@ -19,6 +20,7 @@ from app.domain.workbench.errors import (
     NotFound,
     StaleStateVersion,
 )
+from app.domain.workbench.message_resources import check_binding
 from app.domain.workbench.operation_needs import (
     HELPER,
     MissingOperation,
@@ -57,6 +59,24 @@ async def _session(
     return session
 
 
+def _from_page(
+    options: list[OperationOption], reference: str, scope: str, selected: dict[str, Any]
+) -> list[OperationOption]:
+    return [
+        v
+        for v in options
+        if v.selected
+        and operation_ref(
+            scope,
+            selected["revision"],
+            v.key,
+            v.revision,
+            selected["detail"]["operation_pins"][v.key],
+        )
+        == reference
+    ]
+
+
 async def propose(
     svc: Capabilities,
     sid: str,
@@ -93,6 +113,8 @@ async def propose(
             or origin["capability_scope"] != runtime["scope_id"]
             or question.session_revision != session["state_version"]
             or question.parent
+            or (question.resources or {}).get("mode") == "none"
+            or (question.temporary and question.resources != runtime.get("message"))
         ):
             raise Forbidden("Verify the current question and its original turn")
         assets = await repo.capability_assets(owner)
@@ -105,6 +127,20 @@ async def propose(
             targets,
             selection["detail"],
         )
+        if runtime.get("discovery"):
+            ref = demand.reference
+            if (
+                not ref
+                or not any(
+                    ref in p["operations"] for p in runtime.get("searches", {}).values()
+                )
+                or not _from_page(options, ref, runtime["scope_id"], selection)
+            ):
+                raise Forbidden(
+                    "Select an operation from this question's search results"
+                )
+        elif demand.reference:
+            raise Forbidden("This is not a search turn")
         live = svc.runtime_tools(runtime)
         if any(v.key in live and v.selected for v in options):
             result = {"status": "already_available"}
@@ -112,7 +148,12 @@ async def propose(
             fingerprint = digest(
                 [
                     normalized(v or "")
-                    for v in (demand.operation, demand.service, demand.account)
+                    for v in (
+                        demand.operation,
+                        demand.service,
+                        demand.account,
+                        demand.reference,
+                    )
                 ]
             )
             uid = await repo.register_need(
@@ -180,6 +221,14 @@ async def origin_hold(
             return "replaced"
     elif not question.latest:
         return "replaced"
+    if (question.resources or {}).get("mode") == "none":
+        return "selection"
+    if question.temporary and question.resources:
+        selected = await repo.capability_selection(owner, str(row.session_id))
+        try:
+            check_binding(question.resources, selected)
+        except (ValueError, StaleStateVersion):
+            return "selection"
     if parent["finished"]:
         return await repo.continuation_hold(row)
     if continuing:
@@ -202,6 +251,9 @@ async def matches(
         row.named_ids,
         selected["detail"],
     )
+    if reference := row.demand.get("reference"):
+        options = _from_page(options, reference, row.scope_id, selected)
+        reason = None if options else "selection"
     return options, reason, assets
 
 
@@ -240,9 +292,11 @@ async def _view(
             status, reason = "blocked", "runtime"
         elif row.state == "open":
             options, reason, _ = await matches(svc, row, selected)
-            if len(
-                selected["detail"].get("tools", [])
-            ) >= SESSION_TOOL_LIMIT and not any(o.selected for o in options):
+            if (
+                not (question and question.temporary)
+                and len(selected["detail"].get("tools", [])) >= SESSION_TOOL_LIMIT
+                and not any(o.selected for o in options)
+            ):
                 options, reason = [], "capacity"
     elif row.state == "queued":
         from app.application.workbench.session_service import SessionService
@@ -288,6 +342,7 @@ async def _view(
             turn_id=row.turn_id,
             raised_at=row.raised_at,
             demand=row.demand,
+            temporary=bool(question and question.temporary),
             status=status,
             reason=reason,
             revision=selected["revision"] if selected else 0,
@@ -350,6 +405,10 @@ async def decide(
                 )
             ):
                 raise StaleStateVersion("Confirm the next round and its spending limit")
+            if question.temporary != (body.action == "enable_once"):
+                raise StaleStateVersion(
+                    "Review whether this addition is for the original question or the session"
+                )
             selected = await repo.capability_selection(owner, sid, lock=True)
             if selected["revision"] != body.revision:
                 raise StaleStateVersion(
@@ -360,7 +419,7 @@ async def decide(
             if not choice:
                 raise StaleStateVersion("The account, permissions or operation changed")
             asset = next(a for a in assets if a["id"] == str(choice.connection_id))
-            if not choice.selected:
+            if not question.temporary and not choice.selected:
                 detail = append_operation(
                     selected["detail"], choice, asset, svc.operations
                 )
@@ -398,7 +457,10 @@ class ContinuationWithheld(Exception):
 
 
 async def _pin(
-    svc: Capabilities, row: NeedEntry, selected: dict[str, Any] | None
+    svc: Capabilities,
+    row: NeedEntry,
+    selected: dict[str, Any] | None,
+    question: OriginalQuestion,
 ) -> OperationOption:
     if not svc.runtime_url:
         raise ContinuationWithheld("runtime")
@@ -406,9 +468,35 @@ async def _pin(
         raise ContinuationWithheld("selection")
     choice = OperationOption.model_validate(row.choice)
     options, reason, _ = await matches(svc, row, selected, lock=True)
-    if not any(v.proof == choice.proof and v.selected for v in options):
+    if not any(
+        v.proof == choice.proof
+        and v.key == choice.key
+        and (v.selected or question.temporary)
+        for v in options
+    ):
         raise ContinuationWithheld(reason or "operation")
     return choice
+
+
+async def continuation_selection(
+    svc: Capabilities, owner: str, sid: str, selected: dict[str, Any], continuation: str
+) -> tuple[dict[str, Any], str | None]:
+    """Recreate just the confirmed operation under the session and selection locks."""
+    need = await svc.repo.operation_need(owner, sid, continuation)
+    question = await svc.repo.need_question(owner, sid, need.request_id)
+    if not question or need.state != "queued" or need.blocked_reason or not need.choice:
+        raise ContinuationWithheld("not_loaded")
+    choice = await _pin(svc, need, selected, question)
+    if question.temporary and question.resources:
+        check_binding(question.resources, selected)
+    asset = await svc.repo.capability_asset(owner, str(choice.connection_id), lock=True)
+    detail = append_operation(
+        {"skills": [], "purpose": need.demand["reason"], "skill_mode": "explicit"},
+        choice,
+        asset,
+        svc.operations,
+    )
+    return {**selected, "detail": detail}, choice.key if question.temporary else None
 
 
 async def _enqueue(
@@ -469,10 +557,10 @@ async def _enqueue(
     except (RouteWithheld, WorkbenchError, ValueError) as exc:
         raise ContinuationWithheld("model") from exc
     selected = await repo.capability_selection(owner, sid, lock=True)
-    choice = await _pin(svc, row, selected)
+    choice = await _pin(svc, row, selected, question)
     # Never copy the user's message or replay the first model response as a prompt.
     text = (
-        "The user enabled the missing operation for this session. Continue only the unfinished "
+        "The user enabled the missing operation for the original question. Continue only the unfinished "
         "part of the previous question. If its inputs are known and the action has not already "
         "been attempted, call the newly available tool "
         + choice.key
@@ -534,10 +622,10 @@ async def require_prepared(
         raise ContinuationWithheld("replaced")
     question = await repo.need_question(owner, sid, row.request_id)
     reason = await origin_hold(repo, session, row, question, continuing=True)
-    if reason:
-        raise ContinuationWithheld(reason)
+    if reason or not question:
+        raise ContinuationWithheld(reason or "replaced")
     selected = await repo.capability_selection(owner, sid, lock=True)
-    choice = await _pin(svc, row, selected)
+    choice = await _pin(svc, row, selected, question)
     runtime = selected["runtime"]
     if (
         not scope
@@ -545,6 +633,8 @@ async def require_prepared(
         or runtime.get("status") != "prepared"
         or runtime.get("selection_revision") != row.selected_revision
         or set(svc.runtime_tools(runtime)) != {choice.key}
+        or runtime.get("temporary_operation")
+        != (choice.key if question.temporary else None)
         or runtime.get("packages")
         or runtime.get("method")
         or runtime["tools"][choice.key].get("revision") != choice.revision

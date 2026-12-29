@@ -304,8 +304,17 @@ class TurnOperation(Strict):
     latest: UUID | None
 
 
+class ResourceLoad(Strict):
+    candidates: int = Field(ge=0)
+    declarations: int = Field(ge=0)
+    declaration_bytes: int = Field(ge=0)
+    search_only: bool
+    searches: int = Field(ge=0)
+
+
 class TurnOperations(Strict):
     turn_id: str
+    load: ResourceLoad | None
     operations: list[TurnOperation]
 
 
@@ -327,7 +336,7 @@ class Selection(Strict):
     preparation: str
     issues: list[Issue]
     tool_limit: int = Field(gt=0)
-    script_skills: list[UUID] = Field(max_length=100)
+    script_skills: list[UUID]
     operation_accounts: list[OperationAccount]
     available_skills: list[Asset]
 

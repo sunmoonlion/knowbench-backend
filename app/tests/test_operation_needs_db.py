@@ -21,7 +21,13 @@ from app.infrastructure.workbench.repository import WorkbenchRepository
 
 
 async def original(
-    db, *, kind="chat", question="Notify someone", accounts=("Office",), enabled=None
+    db,
+    *,
+    kind="chat",
+    question="Notify someone",
+    accounts=("Office",),
+    enabled=None,
+    temporary=False,
 ):
     _, sb, sid = await seed(db, kind=kind)
     remote = Remote()
@@ -52,10 +58,19 @@ async def original(
                 )
         async with repo.transaction():
             await repo.set_session_thread(sid, "thread")
-        _, accepted = await platform_turn(
-            SessionService(repo), sid, OWNER, question, "question"
+        from app.domain.workbench.message_resources import MessageResources
+
+        picked = await repo.capability_selection(OWNER, sid)
+        resources = MessageResources(
+            mode="only" if temporary else "session",
+            revision=picked["revision"],
+            refs=tuple(picked["detail"]["tools"]) if temporary else (),
         )
-        prepared = await svc.prepare(OWNER, sid)
+        _, accepted = await platform_turn(
+            SessionService(repo), sid, OWNER, question, "question", resources=resources
+        )
+        selected = await repo.capability_selection(OWNER, sid)
+        prepared = await svc.prepare(OWNER, sid, binding=resources.bind(selected))
         cfg = prepared["config"]["mcp_servers.sunmoon_capabilities"]
         assert HELPER in cfg["enabled_tools"]
         async with repo.transaction():
@@ -660,3 +675,59 @@ async def test_history_with_request_helper_requires_unmodified_text_only_evidenc
         if runner:
             await runner._shutdown()
         await host.close()
+
+
+async def test_original_only_addition_cannot_become_a_default_or_access_both_accounts(
+    db,
+):
+    sid, sb, remote, headers = await original(
+        db,
+        accounts=("First", "Second"),
+        enabled="First",
+        question="Notify through Second",
+        temporary=True,
+    )
+    async with client(db, remote) as http:
+        assert await ask(
+            db,
+            http,
+            sid,
+            headers,
+            args=dict(operation="send", account="Second", reason="Notify"),
+        ) == {"status": "recorded"}
+        item = await card(http, sid)
+        assert item["temporary"] and len(item["options"]) == 1
+        url = path(sid) + "/" + item["id"]
+        pick = select(item)
+        assert (await http.post(url, json=pick)).status_code == 409
+        pick["action"] = "enable_once"
+        res = await http.post(url, json=pick)
+        assert res.status_code == 200, res.text
+        assert (await http.post(url, json=pick)).json() == res.json()
+        await finish(db, sid)
+        async with db() as s:
+            repo = WorkbenchRepository(s)
+            [due] = await repo.waiting_needs({sb})
+            svc = service(repo, remote)
+            await flow.schedule(svc, due)
+        current = await card(http, sid)
+        assert current["status"] == "queued", current
+        async with db() as s:
+            repo = WorkbenchRepository(s)
+            svc = service(repo, remote)
+            prepared = await svc.prepare(OWNER, sid, continuation=item["id"])
+            row = await repo.capability_selection(OWNER, sid)
+            key = item["options"][0]["key"]
+            assert set(row["runtime"]["tools"]) == {key}
+            assert row["runtime"]["temporary_operation"] == key
+            assert (
+                key not in row["detail"]["tools"] and len(row["detail"]["tools"]) == 1
+            )
+            assert row["revision"] == item["revision"]
+            await flow.require_prepared(
+                svc,
+                await repo.get_session(sid),
+                dict(operation_need=item["id"], request_id=current["continuation_id"]),
+                prepared["scope_id"],
+            )
+            assert not remote.calls

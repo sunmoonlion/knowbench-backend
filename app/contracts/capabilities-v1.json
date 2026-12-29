@@ -7648,6 +7648,19 @@
           "title": "Operation",
           "type": "string"
         },
+        "reference": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reference"
+        },
         "reason": {
           "maxLength": 360,
           "minLength": 1,
@@ -8162,6 +8175,7 @@
         "action": {
           "enum": [
             "enable",
+            "enable_once",
             "decline"
           ],
           "title": "Action",
@@ -8406,6 +8420,10 @@
         "demand": {
           "$ref": "#/$defs/MissingOperation"
         },
+        "temporary": {
+          "title": "Temporary",
+          "type": "boolean"
+        },
         "status": {
           "enum": [
             "open",
@@ -8531,6 +8549,7 @@
         "turn_id",
         "raised_at",
         "demand",
+        "temporary",
         "status",
         "reason",
         "revision",
@@ -12526,6 +12545,44 @@
       "title": "ResourceDecision",
       "type": "object"
     },
+    "ResourceLoad": {
+      "additionalProperties": false,
+      "properties": {
+        "candidates": {
+          "minimum": 0,
+          "title": "Candidates",
+          "type": "integer"
+        },
+        "declarations": {
+          "minimum": 0,
+          "title": "Declarations",
+          "type": "integer"
+        },
+        "declaration_bytes": {
+          "minimum": 0,
+          "title": "Declaration Bytes",
+          "type": "integer"
+        },
+        "search_only": {
+          "title": "Search Only",
+          "type": "boolean"
+        },
+        "searches": {
+          "minimum": 0,
+          "title": "Searches",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "candidates",
+        "declarations",
+        "declaration_bytes",
+        "search_only",
+        "searches"
+      ],
+      "title": "ResourceLoad",
+      "type": "object"
+    },
     "ResourceOption": {
       "additionalProperties": false,
       "properties": {
@@ -13531,7 +13588,6 @@
             "format": "uuid",
             "type": "string"
           },
-          "maxItems": 100,
           "title": "Script Skills",
           "type": "array"
         },
@@ -16057,6 +16113,16 @@
           "title": "Turn Id",
           "type": "string"
         },
+        "load": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResourceLoad"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "operations": {
           "items": {
             "$ref": "#/$defs/TurnOperation"
@@ -16067,6 +16133,7 @@
       },
       "required": [
         "turn_id",
+        "load",
         "operations"
       ],
       "title": "TurnOperations",

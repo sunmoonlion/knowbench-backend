@@ -77,7 +77,20 @@ async def turn_operations(
     observed = mounted.get("names") if verified_thread else None
     if not isinstance(observed, list) or not all(isinstance(n, str) for n in observed):
         observed = None
-    result = {"turn_id": turn, "operations": []}
+    measured = runtime.get("load")
+    result: dict[str, Any] = {
+        "turn_id": turn,
+        "operations": [],
+        "load": {
+            "candidates": measured["candidates"],
+            "declarations": measured["loaded"],
+            "declaration_bytes": measured["bytes"],
+            "search_only": bool(runtime.get("discovery")),
+            "searches": len(runtime.get("searches", {})),
+        }
+        if measured
+        else None,
+    }
     records = None
     current = _current(runtime, selection["revision"])
     for key, spec in runtime.get("tools", {}).items():

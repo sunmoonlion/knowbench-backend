@@ -33,7 +33,6 @@ from app.application.workbench import (
     resource_history,
     resource_returns,
     skill_changes,
-    skill_use,
 )
 from app.application.workbench.artifact_read_authority import (
     ArtifactConsent,
@@ -47,7 +46,6 @@ from app.application.workbench.gateway_helpers import (
     action_result,
     available_helpers,
     check_output,
-    descriptor,
 )
 from app.application.workbench.read_approvals import (
     read_approval,
@@ -59,6 +57,8 @@ from app.application.workbench.resource_permissions import (
     resource_page,
     resource_receipt,
 )
+from app.application.workbench.turn_inventory import declarations
+from app.application.workbench.turn_search import search
 from app.bootstrap.workbench import knowbase_v2
 from app.domain.security import Principal
 from app.domain.workbench.capabilities import (
@@ -120,6 +120,7 @@ from app.domain.workbench.read_approvals import (
     ReadWithdrawalReceipt,
 )
 from app.domain.workbench.resource_catalog import PersonalResourcePage, ResourceSearch
+from app.domain.workbench.resource_context import SEARCH
 from app.domain.workbench.resource_grants import GrantFilters, Grants
 from app.domain.workbench.resource_handoffs import (
     HandoffChoice,
@@ -1603,44 +1604,8 @@ async def capability_rpc(
             tools = await FormalSessionTools(svc).available(
                 selected["owner_actor_id"], selected["runtime"]
             )
-            result = {
-                "tools": [
-                    {
-                        "name": key,
-                        "description": "Request user approval for "
-                        + spec["tool"]["name"]
-                        + ". "
-                        + spec["tool"]["description"]
-                        + (
-                            " This call waits for user approval and returns the actual operation result. Never claim success before receiving it."
-                            if selected["runtime"].get("method")
-                            or spec.get("execution_kind")
-                            in {
-                                "skill_script",
-                                "formal_probe",
-                                "formal_method_model",
-                                "conversation_program",
-                            }
-                            else " This stages the operation only; use action_result after approval. Never claim success while awaiting approval."
-                        ),
-                        "inputSchema": skill_use.input_schema(
-                            spec, selected["runtime"].get("packages")
-                        ),
-                        # This broker only stages a local approval record. It does not
-                        # run the remote operation or modify external resources.
-                        "annotations": {
-                            "readOnlyHint": False,
-                            "destructiveHint": bool(selected["runtime"].get("method")),
-                            "openWorldHint": bool(selected["runtime"].get("method")),
-                        },
-                    }
-                    for key, spec in tools.items()
-                ]
-            }
             helpers = await available_helpers(svc.repo, selected["runtime"], tools)
-            result["tools"].extend(
-                descriptor(revision) for revision in helpers.values()
-            )
+            result = {"tools": declarations(selected["runtime"], tools, helpers)}
         elif method == "tools/call":
             params = msg.get("params") or {}
             if not isinstance(params, dict):
@@ -1648,7 +1613,11 @@ async def capability_rpc(
             args = params.get("arguments") or {}
             if not isinstance(args, dict):
                 raise Forbidden("Invalid tool arguments")
-            if params.get("name") == HELPER:
+            if params.get("name") == SEARCH:
+                value = await search(
+                    svc, str(session_id), token, args, params.get("_meta")
+                )
+            elif params.get("name") == HELPER:
                 value = await operation_needs.propose(
                     svc, str(session_id), token, args, params.get("_meta")
                 )

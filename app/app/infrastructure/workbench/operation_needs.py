@@ -21,7 +21,7 @@ class OperationNeedRepository:
             """
           SELECT r.request_id,r.cursor,r.session_revision,r.command_id,
                  c.payload->'agent_dispatch' assignment,c.payload->>'text' question,
-                 c.payload->>'operation_need' parent,
+                 c.payload->>'operation_need' parent, c.payload->'resources' resources,
                  (c.status IN ('pending','claimed') AND c.payload->>'by'='user'
                   AND NOT EXISTS (SELECT 1 FROM workbench_turn_stops st
                        WHERE st.owner_actor_id=r.owner_actor_id AND st.request_id=r.request_id)) preparing,

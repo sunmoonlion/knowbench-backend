@@ -25,6 +25,7 @@ from app.domain.workbench.instruction_requests import InstructionRoute
 from app.domain.workbench.mcp_services import McpService, verify_registry
 from app.domain.workbench.program_controls import EnvironmentGrant, InterventionGrant
 from app.domain.workbench.provider_url import validate_provider_base_url
+from app.domain.workbench.resource_context import ResourceWindow
 from app.domain.workbench.resource_delegation import (
     ResourceDelegation,
     ResourceDelegationCatalog,
@@ -360,6 +361,17 @@ class Settings(BaseSettings):
     workbench_sandbox_global_limit: int = Field(
         default=20, ge=0, validation_alias="WORKBENCH_SANDBOX_GLOBAL_LIMIT"
     )
+    workbench_resource_windows: tuple[ResourceWindow, ...] = Field(
+        default=(), max_length=128
+    )
+
+    @field_validator("workbench_resource_windows")
+    @classmethod
+    def unique_resource_windows(cls, windows):
+        if len({(w.provider, w.model) for w in windows}) != len(windows):
+            raise ValueError("Duplicate resource budget for this model route")
+        return windows
+
     workbench_instruction_routes: tuple[InstructionRoute, ...] = Field(
         default=(), max_length=128
     )

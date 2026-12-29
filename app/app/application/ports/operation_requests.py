@@ -26,6 +26,11 @@ class OriginalQuestion(BaseModel):
     parent: str | None
     latest: bool
     preparing: bool
+    resources: dict[str, Any] | None
+
+    @property
+    def temporary(self) -> bool:
+        return (self.resources or {}).get("mode") == "only"
 
 
 class PendingNeed(BaseModel):

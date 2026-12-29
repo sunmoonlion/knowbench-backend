@@ -19,6 +19,7 @@ Digest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 
 class MissingOperation(Strict):
     operation: Text
+    reference: Digest | None = None
     reason: str = Field(min_length=1, max_length=360, pattern=r"\S")
     service: Text | None = None
     account: Text | None = None
@@ -46,14 +47,14 @@ class OperationStop(Strict):
 
 class OperationDecision(Strict):
     decision_id: UUID
-    action: Literal["enable", "decline"]
+    action: Literal["enable", "enable_once", "decline"]
     revision: int = Field(ge=0, strict=True)
     proof: Digest | None = None
     platform_budget: TurnBudget | None = None
 
     @model_validator(mode="after")
     def confirm(self):
-        if self.action == "enable" and not (self.proof and self.platform_budget):
+        if self.action != "decline" and not (self.proof and self.platform_budget):
             raise ValueError("Confirm one operation and the next turn's spending limit")
         if self.action == "decline" and (self.proof or self.platform_budget):
             raise ValueError("Declining does not accept an operation or budget")
@@ -86,6 +87,7 @@ class OperationNeed(Strict):
     turn_id: str
     raised_at: datetime
     demand: MissingOperation
+    temporary: bool
     status: Literal[
         "open",
         "declined",

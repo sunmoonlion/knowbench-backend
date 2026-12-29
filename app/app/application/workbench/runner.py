@@ -50,6 +50,7 @@ from app.application.workbench.runtime_tools import (
 from app.application.workbench.session_service import SessionService
 from app.application.workbench.task_runtime import TaskRuntime
 from app.application.workbench.turn import TurnResult
+from app.application.workbench.turn_inventory import InventoryWithheld
 from app.application.workbench.turn_models import (
     RouteWithheld,
     mount_identity,
@@ -111,6 +112,7 @@ from app.domain.workbench.projects import (
     thread_settings,
     turn_settings,
 )
+from app.domain.workbench.resource_context import SEARCH, Prompt
 from app.domain.workbench.scheduling import LOOKUP_PROFILE
 from app.domain.workbench.states import (
     TASK_TERMINAL,
@@ -647,6 +649,7 @@ class SandboxLink:
         *,
         scene: ExecutionScene,
         continuation: str | None = None,
+        prompt: Prompt | None = None,
         binding: dict[str, Any] | None = None,
         result_recipient: str | None = None,
     ) -> list[dict[str, Any]]:
@@ -694,11 +697,19 @@ class SandboxLink:
                 previous_gateway=gateway or None,
                 result_recipient=result_recipient,
                 continuation=continuation,
+                prompt=prompt,
                 binding=binding,
             )
         self.capability_scopes[thread_id] = prepared.get("scope_id", "")
         config = prepared["config"]
-        if continuation or (binding and binding["mode"] != "session"):
+        if (
+            continuation
+            or (binding and binding["mode"] != "session")
+            or SEARCH
+            in config.get("mcp_servers.sunmoon_capabilities", {}).get(
+                "enabled_tools", ()
+            )
+        ):
             config = {
                 **config,
                 **disabled_mcp_config("sunmoon_workbench"),
@@ -2747,12 +2758,19 @@ class Runner:
             except Exception as exc:  # noqa: BLE001
                 withheld = (
                     isinstance(
-                        exc, (RouteWithheld, operation_needs.ContinuationWithheld)
+                        exc,
+                        (
+                            RouteWithheld,
+                            operation_needs.ContinuationWithheld,
+                            InventoryWithheld,
+                        ),
                     )
                     and cmd["kind"] == "turn.start"
                 )
                 if isinstance(exc, operation_needs.ContinuationWithheld):
                     refusal = exc.reason
+                if isinstance(exc, InventoryWithheld):
+                    refusal = "resource_budget"
                 if not withheld:
                     log.exception(
                         "command failed id=%s kind=%s", cmd["id"], cmd["kind"]
@@ -2784,6 +2802,8 @@ class Runner:
                                 "command_id": cmd["id"],
                                 "reason": "continuation_blocked"
                                 if cmd["payload"].get("operation_need")
+                                else "resource_budget"
+                                if refusal == "resource_budget"
                                 else "model_selection_changed",
                             },
                         )

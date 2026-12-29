@@ -577,6 +577,7 @@ def capability_service(repo, *, maintenance=False):
             )
         ),
         cipher,
+        resource_windows=settings.workbench_resource_windows,
         review_policy=reviewer_choices(),
         formal_market=knowmart_summoner(),
         oauth_providers=settings.workbench_connection_oauth_providers,

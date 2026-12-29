@@ -28,8 +28,10 @@ from app.domain.workbench.capabilities import (
     disabled_mcp_config,
     tool_key,
 )
+from app.domain.workbench.formal_method_generated import MethodRef
 from app.domain.workbench.operation_needs import HELPER
 from app.domain.workbench.projects import ExecutionScene
+from app.domain.workbench.service_functions import FunctionRevision
 from app.domain.workbench.skill_execution import (
     is_script_path,
     script_tool,
@@ -40,42 +42,6 @@ if TYPE_CHECKING:
 
 type Record = dict[str, Any]
 type Catalog = dict[str, Record]
-
-
-async def restrict(
-    svc: Capabilities,
-    owner: str,
-    session_id: str,
-    scene: ExecutionScene,
-    selected: Record,
-    fresh: Record,
-    continuation: str,
-) -> None:
-    from app.application.workbench.operation_needs import (
-        ContinuationWithheld,
-    )
-
-    need = await svc.repo.operation_need(owner, session_id, continuation)
-    if (
-        scene != ExecutionScene.CONVERSATION
-        or need.state != "queued"
-        or need.blocked_reason
-        or need.selected_revision != selected["revision"]
-        or not need.choice
-        or need.choice["key"] not in fresh["tools"]
-        or any(
-            issue["ref"] in ("runtime", need.choice["key"]) for issue in fresh["issues"]
-        )
-    ):
-        raise ContinuationWithheld("not_loaded")
-    fresh.update(
-        tools=[need.choice["key"]],
-        purpose=need.demand["reason"],
-        skills=[],
-        skill_mode="explicit",
-        formal_methods=[],
-        issues=[],
-    )
 
 
 def available_methods(
@@ -91,7 +57,6 @@ def available_methods(
         from app.application.workbench.formal_session_tools import (
             formal_tool_key,
         )
-        from app.domain.workbench.formal_method_generated import MethodRef
 
         formal_methods = [
             ref
@@ -181,9 +146,7 @@ def asset_tools(
                 if key in fresh["tools"]:
                     tools[key] = {
                         "source_asset_id": asset["id"],
-                        "connection_id": asset["id"]
-                        if asset["kind"] == "connection"
-                        else None,
+                        "connection_id": asset["id"],
                         "revision": asset["revision"],
                         "tool": tool,
                         "service_url": asset["detail"]["url"],
@@ -226,6 +189,28 @@ def asset_tools(
     return tools, packages
 
 
+async def include_registered(
+    svc: Capabilities,
+    owner: str,
+    methods: list[Record],
+    eligible: set[MethodRef] | None,
+    programs: list[Record],
+    tools: Catalog,
+    inputs: list[Record],
+) -> list[Record]:
+    from app.application.workbench import turn_programs
+    from app.application.workbench.formal_session_tools import FormalSessionTools
+
+    for reference in methods:
+        spec = await FormalSessionTools(svc).resolve(
+            owner, reference, eligible=eligible
+        )
+        if spec["tool"]["name"] in tools:
+            raise CapabilityError("Formal method tool identity collided")
+        tools[spec["tool"]["name"]] = spec
+    return await turn_programs.prepare(svc, owner, programs, tools, inputs)
+
+
 async def helpers_for(
     svc: Capabilities,
     owner: str,
@@ -237,7 +222,7 @@ async def helpers_for(
     packages: Catalog,
     *,
     allow_request: bool,
-) -> tuple[list[str], dict[str, str]]:
+) -> dict[str, FunctionRevision]:
     helper_names = (["action_result"] if tools else []) + (
         ["skill_files", "skill_read"] if packages else []
     )
@@ -263,10 +248,8 @@ async def helpers_for(
         ):
             requests = await registered_helpers(svc.repo, [HELPER])
             if HELPER in requests:
-                helper_names.append(HELPER)
                 helpers.update(requests)
-    helper_digests = {name: revision.digest for name, revision in helpers.items()}
-    return helper_names, helper_digests
+    return helpers
 
 
 def describe_skills(
@@ -276,10 +259,6 @@ def describe_skills(
     tools: Catalog,
     inputs: list[Record],
 ) -> None:
-    if len(packages) > 100:
-        raise CapabilityError(
-            "More than 100 enabled Skills; limit this conversation's Skill scope"
-        )
     if packages:
         skill_details = {a["id"]: a["detail"] for a in fresh["available_skills"]}
         catalog = [
@@ -336,6 +315,7 @@ def gateway(
     packages: Catalog,
     selected: Record,
     previous_gateway: str | None,
+    discovery: str | None = None,
 ) -> tuple[str, str]:
     # Names can outlive an account or package revision. Reuse a subscription
     # only for the same declarations and the same verified sources.
@@ -343,6 +323,7 @@ def gateway(
         [
             runtime_url,
             bool(method_binding),
+            discovery,
             helper_digests,
             packages,
             {
@@ -385,7 +366,7 @@ def gateway_config(
     method_binding: Record | None,
 ) -> Record:
     config = disabled_mcp_config()
-    if tools or packages or HELPER in helper_names:
+    if tools or helper_names:
         config = {
             "mcp_servers.sunmoon_capabilities": {
                 "enabled": True,

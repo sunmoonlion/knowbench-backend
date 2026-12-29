@@ -30,6 +30,7 @@ from app.domain.workbench.projects import (
     CODEX_VERSION,
     ExecutionScene,
 )
+from app.domain.workbench.resource_context import SEARCH, Prompt, wire_bytes
 
 if TYPE_CHECKING:
     from app.application.workbench.runner import Runner, SandboxLink
@@ -76,10 +77,18 @@ async def prepare_start(
     plan = await runner.turn_plan(session=session, scene=ExecutionScene.CONVERSATION)
     plan = await plan.assigned(agent.assignment, runner.stores, session)
     await link.announce(session["thread_id"], plan)
+    route = agent.assignment.planned_model
+    if route is None:
+        raise StaleStateVersion("No model for the active role")
     capability_inputs = await link.prepare_capabilities(
         session["thread_id"],
         scene=ExecutionScene.CONVERSATION,
         result_recipient=agent.assignment.result_recipient(),
+        prompt=Prompt(
+            route.provider,
+            route.model,
+            wire_bytes([payload["text"], plan.duty, plan.facts, plan.settings]),
+        ),
         **({"continuation": continuation} if continuation else {"binding": binding}),
     )
     prepared_scope = link.capability_scopes.get(session["thread_id"])
@@ -88,6 +97,8 @@ async def prepare_start(
         if prepared_scope
         else None
     )
+    if SEARCH in (execution_tools or ()):
+        restricted = True
     await link.configure_search_scope(session["thread_id"], restricted=restricted)
     mounted = await mounted_session_tools(client, session["thread_id"], execution_tools)
     link.models[session["thread_id"]] = plan.settings["model"]

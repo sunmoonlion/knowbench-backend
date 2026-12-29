@@ -118,6 +118,7 @@ from app.domain.workbench.operation_defaults import (
 from app.domain.workbench.platform_skills import PublishedSkill
 from app.domain.workbench.platform_tools import DATA_PLANNING_TOOLS
 from app.domain.workbench.projects import ExecutionScene
+from app.domain.workbench.resource_context import Prompt, ResourceWindow
 from app.domain.workbench.resource_delegation import ResourceDelegation
 from app.domain.workbench.script_pricing import ScriptTariff
 from app.domain.workbench.service_functions import FunctionRevision
@@ -193,6 +194,7 @@ class Capabilities:
         data_function: DataFunction | None = None,
         task_outputs_url: str = "",
         review_policy: ReviewerChoices | None = None,
+        resource_windows: tuple[ResourceWindow, ...] = (),
     ) -> None:
         self.repo, self.remote, self.cipher, self.runtime_url = (
             repo,
@@ -205,6 +207,7 @@ class Capabilities:
         self.oauth = ConnectionOAuth(
             self, oauth_providers, oauth_transport, remote, cipher, web_origin
         )
+        self.resource_windows = resource_windows
         self.formal_market = formal_market
         self.task_outputs_url = task_outputs_url
         if task_outputs_url in self.oauth.urls:
@@ -1122,11 +1125,13 @@ class Capabilities:
         previous_gateway: str | None = None,
         result_recipient: str | None = None,
         continuation: str | None = None,
+        prompt: Prompt | None = None,
         binding: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         scene = ExecutionScene(scene)
-        if binding is not None and (
-            scene != ExecutionScene.CONVERSATION or continuation
+        if (binding is not None or continuation) and (
+            scene != ExecutionScene.CONVERSATION
+            or (binding is not None and continuation)
         ):
             raise CapabilityError("A user selection cannot alter a managed step")
         if scene == ExecutionScene.METHOD:
@@ -1186,6 +1191,15 @@ class Capabilities:
             if selected["revision"] != current["revision"]:
                 raise CapabilityError("Selection changed during preparation")
             effective = narrow(binding, selected) if binding is not None else selected
+            temporary_operation = None
+            if continuation:
+                from app.application.workbench.operation_needs import (
+                    continuation_selection,
+                )
+
+                effective, temporary_operation = await continuation_selection(
+                    self, owner, session_id, selected, continuation
+                )
             if binding and binding["mode"] == "none":
                 assets = []
                 fresh: dict[str, Any] = dict(
@@ -1205,10 +1219,12 @@ class Capabilities:
                 raise CapabilityError(
                     "Capability changed during preparation", issues=fresh["issues"]
                 )
-            if continuation:
-                await runtime_preparation.restrict(
-                    self, owner, session_id, scene, selected, fresh, continuation
+            if continuation and (fresh["issues"] or len(fresh["tools"]) != 1):
+                from app.application.workbench.operation_needs import (
+                    ContinuationWithheld,
                 )
+
+                raise ContinuationWithheld("not_loaded")
             inputs: list[dict[str, Any]] = []
             formal_methods = runtime_preparation.available_methods(fresh, scene, inputs)
             (
@@ -1221,30 +1237,20 @@ class Capabilities:
             tools, packages = runtime_preparation.asset_tools(
                 self, assets, fresh, authorized, method_binding, binding=binding
             )
-            if formal_methods:
-                from app.application.workbench.formal_session_tools import (
-                    FormalSessionTools,
-                )
-
-                for reference in formal_methods:
-                    spec = await FormalSessionTools(self).resolve(
-                        owner, reference, eligible=eligible
-                    )
-                    if spec["tool"]["name"] in tools:
-                        raise CapabilityError("Formal method tool identity collided")
-                    tools[spec["tool"]["name"]] = spec
             programs = []
-            if (
-                scene == ExecutionScene.CONVERSATION
-                and not continuation
-                and fresh["programs"]
-            ):
-                from app.application.workbench import turn_programs
-
-                programs = await turn_programs.prepare(
-                    self, owner, fresh["programs"], tools, inputs
+            if scene == ExecutionScene.CONVERSATION and not continuation:
+                programs = await runtime_preparation.include_registered(
+                    self,
+                    owner,
+                    formal_methods,
+                    eligible,
+                    fresh["programs"],
+                    tools,
+                    inputs,
                 )
-            helper_names, helper_digests = await runtime_preparation.helpers_for(
+            from app.application.workbench import turn_inventory
+
+            helpers = await runtime_preparation.helpers_for(
                 self,
                 owner,
                 session,
@@ -1253,9 +1259,32 @@ class Capabilities:
                 continuation,
                 tools,
                 packages,
-                allow_request=not binding or binding["mode"] == "session",
+                allow_request=not binding or binding["mode"] != "none",
             )
-            runtime_preparation.describe_skills(packages, fresh, assets, tools, inputs)
+            admitted = await turn_inventory.activate(
+                self,
+                owner,
+                session,
+                fresh,
+                assets,
+                tools,
+                packages,
+                programs,
+                helpers,
+                inputs,
+                method=method_binding,
+                binding=binding,
+                prompt=prompt,
+            )
+            tools, packages, programs = (
+                admitted.tools,
+                admitted.packages,
+                admitted.programs,
+            )
+            helper_names = list(admitted.helpers)
+            helper_digests = {
+                name: revision.digest for name, revision in admitted.helpers.items()
+            }
             inventory, token = runtime_preparation.gateway(
                 self.runtime_url,
                 method_binding,
@@ -1264,11 +1293,15 @@ class Capabilities:
                 packages,
                 selected,
                 previous_gateway,
+                admitted.discovery,
             )
             runtime = {
                 **gateway_scope(token, result_recipient),
                 "inventory": inventory,
                 "message": binding,
+                "temporary_operation": temporary_operation,
+                "load": admitted.report,
+                "discovery": admitted.discovery,
                 "helper_digests": helper_digests,
                 "expires_at": (datetime.now(UTC) + timedelta(hours=24)).isoformat(),
                 "selection_revision": selected["revision"],
@@ -1667,6 +1700,7 @@ class Capabilities:
                 not selected["runtime"].get("method")
                 and spec.get("execution_kind") != "skill_script"
                 and key not in selected["detail"].get("tools", [])
+                and key != selected["runtime"].get("temporary_operation")
             )
             or selected["runtime"].get("selection_revision") != selected["revision"]
         ):

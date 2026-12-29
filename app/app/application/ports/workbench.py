@@ -394,6 +394,10 @@ class WorkbenchStore(
     async def capability_save_selection(
         self, owner: str, session_id: str, revision: int, detail: dict[str, Any]
     ) -> dict[str, Any]: ...
+    async def thread_context_report(
+        self, owner: str, session_id: str, thread_id: str
+    ) -> dict[str, Any] | None: ...
+
     async def capability_runtime(
         self, owner: str, session_id: str, runtime: dict[str, Any]
     ) -> None: ...
