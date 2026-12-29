@@ -152,6 +152,26 @@ class FormalMethodSource(ImplementationIdentity):
         )
 
 
+class OperationInterface(Strict):
+    """One reviewed operation, without credentials or input values."""
+
+    source: FormalMethodSource
+    input_schema: dict[str, object]
+    output_schema: dict[str, object] | None
+    callers: tuple[Literal["host", "model"], ...] = Field(max_length=2)
+
+    @model_validator(mode="after")
+    def check_source(self):
+        if (
+            self.source.kind != "mcp"
+            or self.source.license_basis == "pending"
+            or (self.source.lookup and self.source.asset_id is not None)
+            or len(set(self.callers)) != len(self.callers)
+        ):
+            raise ValueError("Expected one reviewed MCP operation")
+        return self
+
+
 class ProgramDraftLink(Strict):
     method_id: UUID
     revision: int = Field(strict=True, ge=0)

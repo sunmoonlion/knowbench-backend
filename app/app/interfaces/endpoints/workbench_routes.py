@@ -446,7 +446,7 @@ async def link_ui_inventory(
     session: AsyncSession = Depends(get_db_session),
     service: AgentService = Depends(agent_service),
 ):
-    """方法技能中心由本人选择已配对的电脑，只查驱动和工具能力。"""
+    """工具与技能中心由本人选择已配对的电脑，只查驱动和工具能力。"""
     response.headers["Cache-Control"] = "no-store"
     try:
         return await inspect_link(

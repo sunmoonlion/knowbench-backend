@@ -431,6 +431,21 @@ async def formal_sources(_: FormalCaller, subject: str, svc: FormalService):
         raise _http(exc) from exc
 
 
+@router.get("/users/{subject}/formal-method-sources/operations/{reference}")
+async def formal_operation_interface(
+    _: FormalCaller,
+    subject: str,
+    reference: Annotated[str, Path(pattern=r"^sha256:[a-f0-9]{64}$")],
+    svc: FormalService,
+):
+    """KnowLab previews and rechecks one licensed operation before saving a draft."""
+    try:
+        operation = await svc.registry.operation_interface(subject, reference)
+        return _out(operation.model_dump(mode="json"))
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+
+
 @router.get("/users/{subject}/formal-method-sources/program-samples")
 async def formal_program_samples(
     _: FormalCaller,

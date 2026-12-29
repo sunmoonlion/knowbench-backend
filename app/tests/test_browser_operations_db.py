@@ -457,6 +457,25 @@ async def test_formal_catalog_pins_only_the_reviewed_read_and_never_the_account(
             for key in [str(installed["id"]), "anonymous", "@playwright"]
         )
         ref = FormalMethodSource.model_validate(entry)
+        preview = await methods.registry.operation_interface(
+            "author", ref.fingerprint()
+        )
+        assert preview.source == ref
+        assert preview.input_schema == WEB.descriptor(ref.entry)["inputSchema"]
+        assert preview.output_schema == WEB.descriptor(ref.entry)["outputSchema"]
+        assert str(installed["id"]) not in preview.model_dump_json()
+        from app.domain.workbench.errors import NotFound
+
+        for unavailable in (
+            FormalMethodSource.model_validate(pending).fingerprint(),
+            "sha256:" + "0" * 64,
+        ):
+            with pytest.raises(NotFound):
+                await methods.registry.operation_interface("author", unavailable)
+        with pytest.raises(NotFound):
+            await FormalMethods(repo, operations=(ORDER,)).registry.operation_interface(
+                "author", ref.fingerprint()
+            )
         [local] = methods._sources(installed, "author", now=methods.now())
         assert same_implementation(ref, local)
         assert not same_implementation(ref, ref)

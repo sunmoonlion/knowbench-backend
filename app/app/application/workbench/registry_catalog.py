@@ -14,6 +14,7 @@ from app.domain.workbench.errors import NotFound
 from app.domain.workbench.formal_method_admission_generated import (
     FormalMethodSource,
     FrozenFormalMethod,
+    OperationInterface,
 )
 from app.domain.workbench.formal_method_generated import (
     FormalMethodDefinition,
@@ -27,6 +28,12 @@ from app.domain.workbench.method_capabilities import (
 from app.domain.workbench.method_search import positive_fields, search_terms
 from app.domain.workbench.registry_sources import RegisteredSource, SourceRevision
 from app.domain.workbench.script_pricing import ScriptOperation
+
+
+def _catalog_source(src: FormalMethodSource) -> FormalMethodSource:
+    if src.lookup:
+        return src.model_copy(update={"asset_id": None, "asset_revision": None})
+    return src
 
 
 class SceneRegistry:
@@ -203,6 +210,46 @@ class SceneRegistry:
                 output_schema=contract.output_schema,
             )
 
+    async def operation_interface(
+        self, subject: str, reference: str
+    ) -> OperationInterface:
+        """Resolve the selected snapshot locally. Never open a connection for a preview."""
+        from app.domain.workbench.tool_registry import connection_registration
+
+        async with self.repo.transaction():
+            owner = await self.methods._owner(subject)
+            assets = await self.repo.capability_assets(owner)
+            now = self.methods.now()
+            for asset in assets:
+                if asset["kind"] != "connection":
+                    continue
+                for src in self.methods._sources(asset, subject, now=now):
+                    if src.kind != "mcp" or src.license_basis == "pending":
+                        continue
+                    src = _catalog_source(src)
+                    if src.fingerprint() != reference:
+                        continue
+                    registration = connection_registration(asset, src.entry)
+                    descriptor = registration.descriptor()
+                    callers = []
+                    for mode in ("host", "model"):
+                        try:
+                            self.methods.operations.formal_policy(
+                                registration, caller=mode
+                            )
+                        except CapabilityError:
+                            continue
+                        callers.append(mode)
+                    return OperationInterface.model_validate(
+                        {
+                            "source": src,
+                            "input_schema": descriptor["inputSchema"],
+                            "output_schema": descriptor.get("outputSchema"),
+                            "callers": callers,
+                        }
+                    )
+        raise NotFound("Operation unavailable")
+
     async def sources(self, subject: str) -> dict[str, Any]:
         async with self.repo.transaction():
             owner = await self.methods._owner(subject)
@@ -220,9 +267,7 @@ class SceneRegistry:
                     if src.lookup:
                         # Multiple accounts may offer one operation. An author
                         # selects its contract, never the executor's account.
-                        src = src.model_copy(
-                            update={"asset_id": None, "asset_revision": None}
-                        )
+                        src = _catalog_source(src)
                         if src in lookups:
                             continue
                         lookups.add(src)

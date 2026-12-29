@@ -55,6 +55,9 @@ class MemoryRepository:
     """Repository substitute, not a substitute for auth or the application service."""
 
     def __init__(self):
+        from app.domain.workbench.tool_operations import OperationCatalog
+
+        self.default_catalog = OperationCatalog()
         self.accesses = 0
         self.assets = {
             ASSET: {

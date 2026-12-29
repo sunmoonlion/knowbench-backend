@@ -1655,6 +1655,33 @@ class ExpectedDeliverableSpec(Strict):
             raise ValueError("Conditional deliverable requires condition_description")
         return self
 
+    def accepts(self, rule: ValidationRule, outputs: Mapping[str, Any]) -> bool:
+        """The first result delivers the promise. Evidence cannot stand in for it."""
+        if not outputs.keys() >= set(rule.outputs):
+            return False
+        primary = outputs[rule.outputs[0]]
+        if self.delivery_mode == "always" and not primary["always_present"]:
+            return False
+        slot = primary["slot"]
+        if not slot_meaning_compatible(
+            slot["meaning"], {"domain_id": self.expected_domain_id}
+        ):
+            return False
+        # A type-only expectation allows a more specific contract of that
+        # type. Never assume implication between arbitrary JSON Schemas.
+        expected = self.expected_schema
+        actual = slot["schema"]
+        if set(expected) <= {"type"}:
+            return not expected or actual.get("type") == expected["type"]
+        return same_slot_schema(expected, actual)
+
+
+def same_slot_schema(left, right):
+    """Compare JSON as JSON, including boolean versus numeric literals."""
+    return json.dumps(left, sort_keys=True, allow_nan=False) == json.dumps(
+        right, sort_keys=True, allow_nan=False
+    )
+
 
 class MethodDraftV2(Strict):
     """Authoring five-element contract supporting Step 1 before Step 3 exists."""
@@ -1683,6 +1710,16 @@ class MethodDraftV2(Strict):
     unconfirmed_paths: tuple[str, ...] = Field(
         default=(), max_length=200, exclude_if=lambda value: not value
     )
+
+    def unmet_deliverables(self, outputs: Mapping[str, Any]) -> list[str]:
+        unmet = []
+        for spec in self.expected_deliverables:
+            rules = [
+                r for r in self.validation_rules if r.promise_id == spec.promise_id
+            ]
+            if not rules or not all(spec.accepts(rule, outputs) for rule in rules):
+                unmet.append(spec.promise_id)
+        return unmet
 
     def to_definition(self) -> FormalMethodDefinition:
         """Compile confirmed authoring draft into an immutable definition."""
@@ -1723,20 +1760,11 @@ class MethodDraftV2(Strict):
             what_requires_approval=self.approval_rules,
         )
         outputs = definition.interfaces()["outputs"]
-        rules_by_promise = {r.promise_id: r for r in definition.how_to_validate}
-        for spec in self.expected_deliverables:
-            rule = rules_by_promise[spec.promise_id]
-            expected_meaning = {"domain_id": spec.expected_domain_id}
-            if not any(
-                slot_meaning_compatible(
-                    outputs[out_name]["slot"]["meaning"], expected_meaning
-                )
-                for out_name in rule.outputs
-            ):
-                raise ValueError(
-                    f"Promise {spec.promise_id} outputs do not satisfy expected domain "
-                    f"{spec.expected_domain_id}"
-                )
+        if self.unmet_deliverables(outputs):
+            raise ValueError(
+                "The primary output does not satisfy the declared meaning, "
+                "structure or delivery condition"
+            )
         return definition
 
 
@@ -1934,9 +1962,6 @@ def project_contract_state(
             },
         }
     if target.procedure is not None:
-        temp_promises = {
-            d.promise_id: d.summary for d in target.expected_deliverables
-        } or {"draft_output": "草稿输出"}
         if isinstance(target.procedure, ToolProcedure):
             public_inputs = {
                 k: {
@@ -1983,7 +2008,6 @@ def project_contract_state(
                 for name, ref in target.procedure.exports.items()
                 if ref.step in steps_map and ref.output in steps_map[ref.step].outputs
             }
-        _ = temp_promises
     else:
         public_inputs = {}
         what_to_return = {
@@ -2011,29 +2035,12 @@ def project_contract_state(
     )
     provenance_confirmed = len(target.unconfirmed_paths) == 0
     procedure_present = target.procedure is not None
-    deliverables_aligned = False
-    missing_promise_sources: list[str] = []
-    if procedure_present and target.expected_deliverables:
-        rules_map = {r.promise_id: r for r in target.validation_rules}
-        for spec in target.expected_deliverables:
-            aligned = (
-                spec.promise_id in rules_map
-                and set(rules_map[spec.promise_id].outputs).issubset(
-                    what_to_return.keys()
-                )
-                and any(
-                    slot_meaning_compatible(
-                        what_to_return[out]["slot"]["meaning"],
-                        {"domain_id": spec.expected_domain_id},
-                    )
-                    for out in rules_map[spec.promise_id].outputs
-                )
-            )
-            if not aligned:
-                missing_promise_sources.append(spec.promise_id)
-        deliverables_aligned = len(missing_promise_sources) == 0
-    elif target.expected_deliverables:
-        missing_promise_sources = [d.promise_id for d in target.expected_deliverables]
+    missing_promise_sources = target.unmet_deliverables(
+        what_to_return if procedure_present else {}
+    )
+    deliverables_aligned = (
+        bool(target.expected_deliverables) and not missing_promise_sources
+    )
     validation_bound = bool(target.expected_deliverables) and {
         d.promise_id for d in target.expected_deliverables
     } == {r.promise_id for r in target.validation_rules}
