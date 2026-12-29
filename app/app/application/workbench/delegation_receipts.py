@@ -1,5 +1,8 @@
 """Record child execution and expose receipt facts separately from private evidence."""
 
+from collections import defaultdict
+from decimal import Decimal
+
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.formal_execution import expanded_plan, host_snapshot
 from app.domain.workbench.formal_method_generated import ReviewPhaseStep
@@ -171,7 +174,33 @@ def _versions(receipt, stored):
     return result
 
 
-def _round(request, receipts, late, stored):
+def _charges(entries, attempts):
+    """Project the current charge per attempt without rewriting its business receipt."""
+    costs = defaultdict(Decimal)
+    open_scripts = set()
+    metered = set()
+    for entry in entries:
+        aid = str(entry["attempt_id"])
+        if entry["entry"] == "consume":
+            costs[aid] += entry["amount"]
+        if entry["script_call_id"]:
+            key = (aid, str(entry["script_call_id"]))
+            if entry["entry"] == "reserve":
+                open_scripts.add(key)
+            elif entry["entry"] == "consume":
+                metered.add(key)
+    pending = {aid for aid, _ in open_scripts - metered}
+    pending.update(
+        str(attempt["id"])
+        for attempt in attempts
+        if (attempt.get("refs") or {}).get("usage_pending")
+    )
+    return {aid: (str(value), False) for aid, value in costs.items()} | {
+        aid: (None, True) for aid in pending
+    }
+
+
+def _round(request, receipts, late, stored, charges):
     execution = request["execution_call_id"]
     visible = []
     for row in receipts:
@@ -181,13 +210,16 @@ def _round(request, receipts, late, stored):
             or row["role"] != request["role"]
         ):
             continue
+        amount, pending = charges.get(
+            row["attempt_id"], (row["cost"], row["cost_pending"])
+        )
         visible.append(
             {
                 "attempt_id": row["attempt_id"],
                 "state": row["state"],
                 "artifacts": _versions(row, stored),
-                "cost": row["cost"],
-                "cost_pending": row["cost_pending"],
+                "cost": amount,
+                "cost_pending": pending,
                 "executor": {
                     k: v
                     for k, v in row["executor"].items()
@@ -232,6 +264,9 @@ async def handoffs(repo, owner, task_id):
                 late.setdefault(key, []).append(row)
         if not parents:
             return {"parents": []}
+        charges = _charges(
+            await repo.ledger_list(task_id), await repo.list_attempts(task_id)
+        )
         stored = {str(a["id"]): a for a in await repo.list_artifacts(task_id)}
         result = []
         plan = expanded_plan(host_snapshot(task))
@@ -249,7 +284,11 @@ async def handoffs(repo, owner, task_id):
                     key = (child, request["attempt_id"])
                     history.append(
                         _round(
-                            request, receipts.get(key, ()), late.get(key, ()), stored
+                            request,
+                            receipts.get(key, ()),
+                            late.get(key, ()),
+                            stored,
+                            charges,
                         )
                     )
                 if not history:

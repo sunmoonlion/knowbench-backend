@@ -358,7 +358,7 @@ async def test_stopping_the_expert_in_the_middle_of_a_step(make_client, db):  # 
             observation = refs["usage_observed"]
             assert Decimal(observation["estimated_cost"]) == Decimal("0.05")
             for _ in range(2):
-                await Ledger(repo).record_late_cost(
+                await Ledger(repo).turn_meter.record_late_cost(
                     task_id,
                     attempt_id=aid,
                     turn_id=d.fake.interrupted[0],

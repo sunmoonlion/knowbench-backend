@@ -83,7 +83,7 @@ async def test_binding_and_cancelled_late_cost_once(db):
         )
         before = Decimal((await repo.get_task(tid))["budget"]["used"])
         for _ in range(2):
-            await led.record_late_cost(
+            await led.turn_meter.record_late_cost(
                 tid,
                 attempt_id=aid,
                 consumed=Decimal(".25"),

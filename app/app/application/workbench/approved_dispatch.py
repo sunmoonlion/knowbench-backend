@@ -177,6 +177,15 @@ async def dispatch(svc: Capabilities, owner: str, call_id: str) -> dict[str, Any
             call["dispatch_revision"] = task["control_revision"]
         if call["status"] != "pending_dispatch" or script_preparation.deferred(call):
             return public_call(call)
+        # A pending hold is not a refusal. Wait before checking the funded
+        # ceiling, then revalidate all dispatch authority under this lock.
+        if (
+            call["detail"].get("execution_kind") == "formal_script"
+            and (call["detail"].get("script_quote") or {}).get("payment")
+            == "simulation"
+            and not await repo.funding_ready(call_id)
+        ):
+            return public_call(call)
         try:
             if grants is None or any(
                 call.get(k) != peek.get(k)
@@ -199,12 +208,6 @@ async def dispatch(svc: Capabilities, owner: str, call_id: str) -> dict[str, Any
                 )
             await record_dispatch(repo, owner, call, "not_dispatched")
             return public_call(await repo.capability_call(owner, call_id))
-        if (
-            call["detail"].get("execution_kind") == "formal_script"
-            and call["detail"]["script_quote"]["payment"] == "simulation"
-            and not await repo.funding_ready(call_id)
-        ):
-            return public_call(call)
         await record_dispatch(repo, owner, call, "dispatching")
     # Only the live adapter can prove it never sent input or reserved a Job.
     call["status"] = "dispatching"

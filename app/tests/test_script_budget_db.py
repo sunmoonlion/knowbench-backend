@@ -37,6 +37,15 @@ async def test_root_script_reservation_and_late_reconciliation(db):
             )
 
     await asyncio.gather(reserve(), reserve())
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        async with repo.transaction():
+            account = await repo.commission_budget(str(call["task_id"]))
+            assert (
+                account.pending == 1
+                and account.local_pending
+                and account.coverage_verified
+            )
     evidence = {"run_id": call_id, "receipt_id": str(uuid4())}
 
     async def settle(amount):

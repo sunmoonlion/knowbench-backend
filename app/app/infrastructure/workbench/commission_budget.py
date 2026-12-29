@@ -7,6 +7,53 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.workbench.commission_budget import CommissionBudget
 from app.domain.workbench.errors import StaleStateVersion
+from app.domain.workbench.pending_charges import coverage
+
+
+def pending_script(alias: str) -> str:
+    """The same unresolved reservation drives the run sheet and the commission list."""
+    return f"""{alias}.script_call_id IS NOT NULL AND {alias}.entry='reserve'
+            AND NOT EXISTS (SELECT FROM workbench_budget_ledger cleared
+                 WHERE cleared.script_call_id={alias}.script_call_id
+                   AND cleared.task_id={alias}.task_id AND cleared.attempt_id={alias}.attempt_id
+                   AND cleared.entry='consume')"""
+
+
+# Keep full call arguments, outputs and transcripts out of the budget read.
+PENDING = text(f"""
+WITH members AS (
+    SELECT m.root_id,t.id AS task_id,t.owner_actor_id,t.budget->>'currency' AS currency,
+      (t.budget->>'reserved')::numeric AS held,
+      greatest(0, (live.budget_allocated->>'amount')::numeric -
+          coalesce((live.budget_consumed->>'amount')::numeric,0)) AS active
+    FROM workbench_budget_members m JOIN workbench_tasks t ON m.task_id=t.id
+    LEFT JOIN workbench_attempts live ON live.id=t.active_attempt_id
+    WHERE m.root_id=:root
+)
+SELECT m.*, 'model' AS kind,a.id AS attempt_id,a.model,a.model_provider AS provider,
+       a.refs->'usage_pending' AS pending,a.refs->'instruction_quote' AS quote,
+       a.refs->'instruction_request' AS claim,a.refs->>'runtime_turn_id' AS turn_id,
+       (a.budget_allocated->>'amount')::numeric AS amount,
+       NOT EXISTS (SELECT FROM workbench_budget_ledger b
+                    WHERE b.task_id=m.task_id AND b.attempt_id=a.id AND b.script_call_id IS NULL
+                     AND b.entry IN ('release','consume'))
+       AND (SELECT coalesce(sum(b.amount),0) FROM workbench_budget_ledger b
+              WHERE b.task_id=m.task_id AND b.attempt_id=a.id AND b.script_call_id IS NULL
+                AND b.entry='reserve')=(a.budget_allocated->>'amount')::numeric AS intact,
+       NULL::uuid AS reference, NULL AS digest,NULL AS funding,NULL::uuid AS reservation,NULL::jsonb AS request
+FROM members m JOIN workbench_attempts a ON a.task_id=m.task_id
+WHERE a.refs ? 'usage_pending'
+UNION ALL
+SELECT m.*,'script',b.attempt_id,NULL,NULL,NULL,b.script_evidence,c.detail->'script_quote',NULL,b.amount,
+       c.task_id=m.task_id AND c.attempt_id=b.attempt_id AND c.owner_actor_id=m.owner_actor_id
+       AND NOT EXISTS (SELECT FROM workbench_budget_ledger released
+                       WHERE released.script_call_id=b.script_call_id AND released.entry='release'),
+       b.script_call_id,c.digest,f.state,f.reservation,f.request
+FROM members m JOIN workbench_budget_ledger b ON b.task_id=m.task_id
+LEFT JOIN workbench_calls c ON c.id=b.script_call_id
+LEFT JOIN workbench_script_funding f ON f.reference=b.script_call_id
+WHERE {pending_script("b")}
+""")
 
 
 class CommissionBudgets:
@@ -34,8 +81,6 @@ class CommissionBudgets:
          SELECT count(*) AS members, min(t.budget->>'currency') AS currency,
            sum((t.budget->>'reserved')::numeric) AS held,
            sum((t.budget->>'used')::numeric) AS used,
-           sum((SELECT count(*) FROM workbench_attempts a WHERE a.task_id=t.id
-             AND a.refs->'usage_pending' IS NOT NULL)) AS pending,
            bool_and(t.owner_actor_id=p.owner_actor_id AND t.tenant=p.tenant
              AND t.budget->>'currency'=p.budget->>'currency'
              AND t.budget ?& array['reserved','used']) AS verified
@@ -47,6 +92,12 @@ class CommissionBudgets:
         ).one()
         if not sums.verified:
             raise StaleStateVersion("Inconsistent commission allocations")
+        outstanding = [
+            dict(row)
+            for row in (
+                await self.session.execute(PENDING, dict(root=root.root_id))
+            ).mappings()
+        ]
         return CommissionBudget(
             str(root.root_id),
             sums.currency,
@@ -54,8 +105,10 @@ class CommissionBudgets:
             root.ceiling,
             sums.used,
             sums.held,
-            int(sums.pending),
+            len(outstanding),
             sums.members,
+            coverage(outstanding),
+            any(str(row["task_id"]) == task_id for row in outstanding),
         )
 
     async def bind_budget(self, task: dict, parent: str | None, confirmed: bool):

@@ -135,3 +135,40 @@ async def test_nested_receipts_are_read_only_and_include_late_results(db, cancel
                 payload={**request, "parent_call_id": wrong},
             )
     assert groups == await view()
+
+
+def test_meter_only_updates_its_own_child_even_after_business_closure():
+    from decimal import Decimal
+
+    from app.application.workbench.delegation_receipts import _charges
+
+    def entry(aid, call, kind, amount):
+        return {
+            "attempt_id": aid,
+            "script_call_id": call,
+            "entry": kind,
+            "amount": Decimal(amount),
+        }
+
+    model = {"id": "model", "refs": {"usage_pending": {"reserved": "6"}}}
+    held = [
+        entry("script", "first", "reserve", "6"),
+        entry("script", "next", "reserve", "8"),
+        entry("script", "first", "consume", "2"),
+        entry("sibling", None, "consume", "3"),
+    ]
+    assert _charges(held, [model]) == {
+        "script": (None, True),
+        "model": (None, True),
+        "sibling": ("3", False),
+    }
+    final = [
+        *held,
+        entry("script", "next", "consume", "4"),
+        entry("model", None, "consume", "5"),
+    ]
+    assert _charges(final, []) == {
+        "script": ("6", False),
+        "model": ("5", False),
+        "sibling": ("3", False),
+    }

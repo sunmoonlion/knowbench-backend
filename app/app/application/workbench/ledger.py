@@ -22,7 +22,8 @@ from app.application.workbench.catalog import (
     retired_fixed_task,
 )
 from app.application.workbench.turn import TurnResult
-from app.domain.workbench.ai_roles import ExecutionDuty
+from app.application.workbench.turn_meter import TurnMeter
+from app.domain.workbench.ai_roles import NO_AI, ExecutionDuty
 from app.domain.workbench.bounded_turn import BoundedTurn
 from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.errors import (
@@ -198,6 +199,7 @@ def _turn_open(task: dict[str, Any], attempt_id: Any) -> dict[str, Any]:
 class Ledger:
     def __init__(self, repo: WorkbenchStore):
         self.repo = repo
+        self.turn_meter = TurnMeter(repo)
 
     async def open_method_step(
         self, task_id: str, *, expected_version: int, planning_turn: int | None = None
@@ -1059,7 +1061,7 @@ class Ledger:
 
         开着的那一轮尝试不论委托在跑还是在等，都一起关掉；撤权轮费用未核实仍保留预留，
         其它既有取消路径沿用原释放方式。
-        同一事务记录控制决定并按已核实的原回合排中断。推它的程序若还活着，这一轮跑完撞上终态就只补记花费（`record_late_cost`）。
+        同一事务记录控制决定并按已核实的原回合排中断。已派回合的占用等原计量核清后结算。
         Codex 里那一轮可能还在跑（在跑、或等着那一轮里的审批与反问）：项目先不放行下一位（`turn_open`），
         等那一轮确认结束（`release_turn`），最多 TURN_HOLD_SECONDS。
         """
@@ -1280,220 +1282,6 @@ class Ledger:
                 )
             return True
 
-    async def observe_pending_usage(
-        self,
-        task_id: str,
-        *,
-        attempt_id: str,
-        turn_id: str,
-        estimated_cost: Decimal | None,
-        tokens: dict | None,
-    ) -> None:
-        """A trusted driver reports partial usage after cancellation, not a final bill."""
-        if not turn_id or (estimated_cost is not None and estimated_cost < 0):
-            raise ValueError(
-                "Pending usage requires a turn and nonnegative reported cost"
-            )
-        async with self.repo.transaction():
-            task = await self.repo.get_task(task_id, for_update=True)
-            attempt = await self.repo.get_attempt(attempt_id, for_update=True)
-            if str(attempt["task_id"]) != task_id:
-                raise IdempotencyConflict(
-                    "Pending usage attempt belongs to another task"
-                )
-            refs = dict(attempt.get("refs") or {})
-            if refs.get("instruction_quote"):
-                raise IdempotencyConflict(
-                    "Instruction metering requires its final provider receipt"
-                )
-            pending = refs.get("usage_pending")
-            if not pending:
-                return
-            if any(
-                value is not None and value != turn_id
-                for value in (pending.get("turn_id"), refs.get("runtime_turn_id"))
-            ):
-                raise IdempotencyConflict("Pending usage belongs to another turn")
-            held = Decimal(str(pending["reserved"]))
-            wanted = max(held, estimated_cost or Decimal("0"))
-            observed = {
-                "turn_id": turn_id,
-                "estimated_cost": str(estimated_cost)
-                if estimated_cost is not None
-                else None,
-                "tokens": tokens or {},
-                "complete": False,
-            }
-            if (
-                observed == refs.get("usage_observed")
-                and wanted == held
-                and pending.get("turn_id") == turn_id
-            ):
-                return
-            refs["runtime_turn_id"] = turn_id
-            refs["usage_observed"] = observed
-            refs["usage_pending"] = {
-                **pending,
-                "turn_id": turn_id,
-                "reserved": str(wanted),
-                "reported_cost": observed["estimated_cost"],
-            }
-            await self.repo.update_attempt(attempt_id, refs=refs)
-            budget = _budget(task)
-            if wanted > held:
-                budget.reserved += wanted - held
-                await self.repo.ledger_append(
-                    task_id=task_id,
-                    attempt_id=attempt_id,
-                    entry="reserve",
-                    amount=wanted - held,
-                    note="late partial usage awaiting final reconciliation",
-                )
-                await self.repo.cas_task(
-                    task_id,
-                    expected_version=int(task["state_version"]),
-                    budget=budget.as_json(),
-                )
-            await self.repo.append_event(
-                session_id=str(task["session_id"]),
-                kind="task",
-                event_type="attempt/usage_pending",
-                payload={
-                    "attempt_id": attempt_id,
-                    "turn_id": turn_id,
-                    "reported_cost": observed["estimated_cost"],
-                    "complete": False,
-                },
-                task_id=task_id,
-                attempt_id=attempt_id,
-            )
-
-    async def record_late_cost(
-        self,
-        task_id: str,
-        *,
-        attempt_id: str,
-        consumed: Decimal,
-        tokens: dict | None,
-        turn_id: str | None,
-        not_started: bool = False,
-    ) -> None:
-        """委托已被别人收尾（取消、测试超时、对账）之后，推它的程序这一轮才跑完：花掉的钱补记上（0034 §三.1）。
-
-        普通已关闭尝试的预留已经退了；usage_pending 尝试仍保留自己的预留，只有精确轮次的完整费用
-        回执才能结清（包括已确认零费用）。不能把迟到的部分 usage 通知当完整回执。按轮次去重，不改状态。
-        """
-        if consumed < 0:
-            raise ValueError("Consumption cannot be negative")
-        if not_started and (consumed != 0 or turn_id is not None):
-            raise ValueError(
-                "An unstarted turn cannot have consumption or a turn identity"
-            )
-        async with self.repo.transaction():
-            task = await self.repo.get_task(task_id, for_update=True)
-            attempt = await self.repo.get_attempt(attempt_id, for_update=True)
-            if str(attempt["task_id"]) != task_id:
-                raise IdempotencyConflict("late cost attempt belongs to another task")
-            refs = attempt.get("refs") or {}
-            if refs.get("instruction_quote"):
-                bill = refs.get("instruction_usage")
-                if (
-                    not bill
-                    or not_started
-                    or turn_id != bill["turn_id"]
-                    or consumed != Decimal(bill["amount"])
-                    or tokens != bill["tokens"]
-                    or attempt["status"] not in ATTEMPT_TERMINAL
-                ):
-                    raise IdempotencyConflict(
-                        "Instruction cost requires its final provider receipt"
-                    )
-            if turn_id and turn_id in (attempt.get("turn_ids") or []):
-                return  # 这一轮已经记过：同一笔花费只记一次（重复回报、重试）
-            pending = refs.get("usage_pending")
-            if (
-                pending
-                and not_started
-                and (
-                    pending.get("turn_id") is not None
-                    or refs.get("runtime_turn_id") is not None
-                )
-            ):
-                raise IdempotencyConflict(
-                    "An observed turn cannot be declared unstarted"
-                )
-            if (
-                pending
-                and not not_started
-                and (not turn_id or pending.get("turn_id") != turn_id)
-            ):
-                raise IdempotencyConflict(
-                    "Pending usage requires its exact recorded turn"
-                )
-            if not consumed and not pending:
-                return
-            held = Decimal(str(pending["reserved"])) if pending else Decimal("0")
-            if pending:
-                refs.pop("usage_pending")
-                refs["usage_reconciled"] = {"turn_id": turn_id, "amount": str(consumed)}
-                if not_started:
-                    refs["usage_reconciled"]["not_started"] = True
-            await self.repo.update_attempt(
-                attempt_id,
-                budget_consumed={
-                    "amount": str(
-                        Decimal(str(attempt["budget_consumed"].get("amount", "0")))
-                        + consumed
-                    ),
-                    "tokens": tokens or {},
-                },
-                **({"turn_ids": [*attempt["turn_ids"], turn_id]} if turn_id else {}),
-                **({"refs": refs} if pending else {}),
-            )
-            budget = _budget(task)
-            budget.used += consumed
-            if held:
-                if held < 0 or held > budget.reserved:
-                    raise IdempotencyConflict(
-                        "Pending usage reservation is inconsistent"
-                    )
-                budget.reserved -= held
-                await self.repo.ledger_append(
-                    task_id=task_id,
-                    attempt_id=attempt_id,
-                    entry="release",
-                    amount=held,
-                    note="pending usage reconciled",
-                )
-            await self.repo.settle_task_budget(
-                task_id,
-                expected_version=int(task["state_version"]),
-                budget=budget.as_json(),
-            )
-            test_run = await self.repo.test_run_for_task(task_id)
-            if test_run is not None:
-                await self.repo.reconcile_test_run_spent(test_run["run_id"])
-            await self.repo.ledger_append(
-                task_id=task_id,
-                attempt_id=attempt_id,
-                entry="consume",
-                amount=consumed,
-                model_turn_id=turn_id,
-                tokens=tokens or {},
-            )
-            await self.repo.append_event(
-                session_id=str(task["session_id"]),
-                kind="task",
-                event_type="attempt/late_cost",
-                payload={
-                    "attempt_id": attempt_id,
-                    "consumed": str(consumed),
-                    "turn_id": turn_id,
-                },
-                task_id=task_id,
-                attempt_id=attempt_id,
-            )
-
     # ---------------- Attempt ----------------
     async def open_attempt(
         self,
@@ -1522,7 +1310,9 @@ class Ledger:
                     task_id=task_id,
                 )
             budget = _budget(task)
-            (await self.repo.commission_budget(task_id)).authorize(budget, reserve)
+            (await self.repo.commission_budget(task_id)).authorize(
+                budget, reserve, billable=ai_role != NO_AI
+            )
             attempt_id = str(uuid.uuid4())
             # The transaction may have started while a previous driver still held
             # the task lock. Use the same clock as started_at/ended_at after admission.

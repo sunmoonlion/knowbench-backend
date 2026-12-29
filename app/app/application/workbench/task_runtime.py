@@ -942,32 +942,7 @@ class TaskRuntime:
             ):
                 await led.attempt_transition(attempt_id, AttemptState.RUNNING)
             if settled:
-                # 这一轮跑着的时候委托已被别人收尾（取消、测试超时、对账；0034 §三.1），尝试也已关掉：
-                # 花掉的钱补记到委托上（按这一轮的编号只记一次）；这一轮结束了，放开项目，安静停下
-                if (
-                    (attempt.get("refs") or {}).get("usage_pending")
-                    and not cost_known
-                    and result.turn_id
-                ):
-                    await led.observe_pending_usage(
-                        task_id,
-                        attempt_id=attempt_id,
-                        turn_id=result.turn_id,
-                        estimated_cost=result.cost,
-                        tokens=result.tokens,
-                    )
-                if cost_known or (
-                    result.cost is not None
-                    and not (attempt.get("refs") or {}).get("usage_pending")
-                ):
-                    await led.record_late_cost(
-                        task_id,
-                        attempt_id=attempt_id,
-                        consumed=consumed,
-                        tokens=result.tokens,
-                        turn_id=result.turn_id,
-                        not_started=result.not_started,
-                    )
+                await led.turn_meter.receive(task_id, attempt_id, result)
                 if (
                     not revoked
                     or result.not_started
@@ -1595,24 +1570,7 @@ class TaskRuntime:
             if status in (AttemptState.CREATED, AttemptState.SUSPENDED):
                 await led.attempt_transition(attempt_id, AttemptState.RUNNING)
             if status in ATTEMPT_TERMINAL:
-                if (attempt.get("refs") or {}).get("usage_pending") and not known:
-                    if result.turn_id:
-                        await led.observe_pending_usage(
-                            task_id,
-                            attempt_id=attempt_id,
-                            turn_id=result.turn_id,
-                            estimated_cost=result.cost,
-                            tokens=result.tokens,
-                        )
-                elif known or result.cost is not None:
-                    await led.record_late_cost(
-                        task_id,
-                        attempt_id=attempt_id,
-                        consumed=consumed,
-                        tokens=result.tokens,
-                        turn_id=result.turn_id,
-                        not_started=result.not_started,
-                    )
+                await led.turn_meter.receive(task_id, attempt_id, result)
                 await led.release_turn(task_id, attempt_id=attempt_id)
                 return (await repo.get_task(task_id))["state"]
             task = await repo.get_task(task_id)

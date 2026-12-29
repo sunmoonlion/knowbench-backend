@@ -254,7 +254,7 @@ async def test_lost_response_and_cancellation_keep_budget_until_late_bill(db):
         assert row["status"] == AttemptState.CANCELLED
         assert Decimal(row["refs"]["usage_pending"]["reserved"]) == Decimal("0.050000")
         with pytest.raises(IdempotencyConflict):
-            await ledger.record_late_cost(
+            await ledger.turn_meter.record_late_cost(
                 task,
                 attempt_id=attempt,
                 consumed=Decimal(0),

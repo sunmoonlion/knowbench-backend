@@ -539,7 +539,7 @@ async def record_instruction_receipt(
             )
         await repo.update_attempt(attempt_id, refs={**refs, "instruction_usage": bill})
         if attempt["status"] in ATTEMPT_TERMINAL:
-            await Ledger(repo).record_late_cost(
+            await Ledger(repo).turn_meter.record_late_cost(
                 task_id,
                 attempt_id=attempt_id,
                 consumed=Decimal(bill["amount"]),

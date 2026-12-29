@@ -10,8 +10,10 @@ from collections import Counter
 from decimal import Decimal
 from typing import Any
 
+from app.domain.workbench.commission_budget import CommissionBudget
 from app.domain.workbench.expert_lookup import STOP_REASONS as LOOKUP_STOP_REASONS
 from app.domain.workbench.field_words import labels_of
+from app.domain.workbench.models import Budget
 from app.domain.workbench.pack_view import step_view
 from app.domain.workbench.packs import ExpertPack
 from app.domain.workbench.states import TASK_TERMINAL, AttemptState, TaskState
@@ -95,7 +97,10 @@ def money(value: Any) -> str:
 
 
 def budget_view(
-    budget: dict[str, Any], *, running: Any = None, pending: bool = False
+    budget: dict[str, Any],
+    *,
+    running: Any = None,
+    scope: CommissionBudget | None = None,
 ) -> dict[str, Any]:
     """花了多少。`used` 是做完的各步记下的；`running` 是正在做的这一步到现在花的；
     `spent` 是两样相加，页面上跳动的就是它。上限可以没有：没有就不显示上限与剩余。
@@ -105,14 +110,20 @@ def budget_view(
     now = amount(running)
     capped = budget.get("limit") is not None
     limit = amount(budget.get("limit"))
+    left = (
+        scope.available(Budget.model_validate(budget))
+        if scope
+        else (limit - used - reserved if capped else Decimal("Infinity"))
+    )
     return {
         "currency": budget.get("currency") or "CNY",
         "limit": money(limit) if capped else None,
         "used": money(used),
         "reserved": money(reserved),
-        "left": money(limit - used - reserved) if capped else None,
+        "left": money(max(Decimal("0"), left)) if left.is_finite() else None,
+        **({"availability_pending": True} if scope and scope.blocked else {}),
         "running": money(now),
-        "spent": None if pending else money(used + now),
+        "spent": None if scope and scope.local_pending else money(used + now),
         "estimated": True,
     }
 

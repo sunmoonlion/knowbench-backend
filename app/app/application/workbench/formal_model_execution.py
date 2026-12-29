@@ -210,23 +210,7 @@ class FormalModelExecution:
                 await repo.update_attempt(
                     attempt_id, refs={**refs, "formal_model_probe": probe}
                 )
-                if known:
-                    await led.record_late_cost(
-                        task_id,
-                        attempt_id=attempt_id,
-                        turn_id=result.turn_id,
-                        consumed=result.cost or Decimal("0"),
-                        tokens=result.tokens,
-                        not_started=result.not_started,
-                    )
-                elif result.turn_id:
-                    await led.observe_pending_usage(
-                        task_id,
-                        attempt_id=attempt_id,
-                        turn_id=result.turn_id,
-                        estimated_cost=result.cost,
-                        tokens=result.tokens,
-                    )
+                await led.turn_meter.receive(task_id, attempt_id, result)
                 if stopped:
                     await led.release_turn(task_id, attempt_id=attempt_id)
                 return task["state"]

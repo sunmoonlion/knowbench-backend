@@ -61,6 +61,7 @@ async def test_finished_and_interrupted_case_costs_include_late_settlement(db, e
                 human_role="not_required",
                 ai_role=NO_AI,
                 step_id="plan",
+                meta={"runtime_turn_id": "late-paid-turn"},
                 step_version="1",
             )
         async with db() as s, s.begin():
@@ -86,7 +87,7 @@ async def test_finished_and_interrupted_case_costs_include_late_settlement(db, e
         # neither lose the charge nor count it twice, nor overwrite the result.
         for _ in range(2):
             async with db() as s:
-                await Ledger(WorkbenchRepository(s)).record_late_cost(
+                await Ledger(WorkbenchRepository(s)).turn_meter.record_late_cost(
                     task_id,
                     attempt_id=attempt["attempt_id"],
                     consumed=Decimal("0.25"),

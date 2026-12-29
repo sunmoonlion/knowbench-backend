@@ -214,7 +214,7 @@ async def test_cancel_rollback_race_and_late_receipt(db, monkeypatch):
             )
         assert await receipt() == {"turn": "ended", "fees_pending": True, "calls": []}
         for _ in range(2):
-            await led.record_late_cost(
+            await led.turn_meter.record_late_cost(
                 task_id,
                 attempt_id=attempt,
                 turn_id="original-turn",

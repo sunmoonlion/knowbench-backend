@@ -159,12 +159,24 @@ async def test_cancel_during_planning_accounts_late_cost_once_and_never_accepts(
     tid, _ = await task(db)
 
     async def cancel():
+        from app.application.workbench.commission_control import admit_turn
+
         async with db() as session:
-            await Ledger(WorkbenchRepository(session)).request_cancel(
+            repo = WorkbenchRepository(session)
+            row = await repo.get_task(tid)
+            assert await admit_turn(
+                repo,
+                (tid, str(row["active_attempt_id"])),
+                row["thread_id"],
+                assignment=None,
+                linked=None,
+            )
+            await Ledger(repo).request_cancel(
                 tid, control="runtime", owner_actor_id=OWNER
             )
 
     driver = Driver(callback=cancel)
+    driver.result.usage_final = True
     planner = MethodPlanner(SqlWorkbenchStores(db), driver)
     assert await planner.run(tid) == TaskState.CANCELLED
     async with db() as session:

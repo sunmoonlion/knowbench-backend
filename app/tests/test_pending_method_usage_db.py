@@ -8,14 +8,44 @@ from test_workbench_ledger_db import OWNER, handover, seed
 from test_workbench_ledger_db import db as db
 
 from app.application.workbench.ledger import Ledger
-from app.domain.workbench.ai_roles import NO_AI
+from app.domain.workbench.ai_roles import EXECUTOR, NO_AI
 from app.domain.workbench.errors import BudgetExhausted, IdempotencyConflict
 from app.domain.workbench.models import InteractionPrompt
 from app.domain.workbench.states import AttemptState, TaskState, WaitingReason
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
 
-async def pending(db):
+def bounded_turn(maximum, turn_id):
+    from app.domain.workbench.capabilities import digest
+    from app.domain.workbench.instruction_requests import InstructionRoute
+    from app.domain.workbench.pricing import Price, PriceList
+
+    route = InstructionRoute(
+        "fixture", "model", "https://example.test/v1", maximum - 1, 1
+    )
+    price = Price(*([Decimal("1000000")] * 4))
+    from uuid import uuid4
+
+    return {
+        "model": route.model,
+        "model_provider": route.provider,
+        "instruction_quote": {
+            **route.quote(PriceList("fixture", "CNY", {("fixture", "model"): price})),
+            "credential_id": str(uuid4()),
+            "credential_revision": 1,
+            "model_source": "task",
+            "role_version": EXECUTOR.version,
+        },
+        "instruction_request": {
+            "turn_id": turn_id,
+            "output_tokens": 1,
+            "digest": digest({"max_output_tokens": 1}),
+        },
+        "runtime_turn_id": turn_id,
+    }
+
+
+async def pending(db, *, bounded=False):
     _, _, sid = await seed(db, kind="expert")
     async with db() as s:
         repo = WorkbenchRepository(s)
@@ -29,10 +59,11 @@ async def pending(db):
             await led.open_attempt(
                 task,
                 human_role="not_required",
-                ai_role=NO_AI,
+                ai_role=EXECUTOR if bounded else NO_AI,
                 step_id="one",
                 step_version="1",
                 reserve=Decimal("6"),
+                meta=bounded_turn(6, "pending-turn") if bounded else None,
             )
         )["attempt_id"]
         await led.attempt_transition(attempt, AttemptState.RUNNING)
@@ -78,7 +109,7 @@ async def test_unreported_usage_keeps_own_reservation_and_blocks_overspend(db):
 async def test_final_receipt_is_exact_and_idempotent_without_releasing_other_attempt(
     db, amount
 ):
-    _, task, attempt = await pending(db)
+    _, task, attempt = await pending(db, bounded=True)
     async with db() as s:
         repo = WorkbenchRepository(s)
         led = Ledger(repo)
@@ -93,23 +124,30 @@ async def test_final_receipt_is_exact_and_idempotent_without_releasing_other_att
             )
         )["attempt_id"]
         with pytest.raises(IdempotencyConflict):
-            await led.record_late_cost(
+            await led.turn_meter.record_late_cost(
                 task,
                 attempt_id=attempt,
                 consumed=amount,
                 tokens={},
                 turn_id="wrong-turn",
             )
-        assert (await repo.get_task(task))["budget"]["reserved"] == "10"
+        assert Decimal((await repo.get_task(task))["budget"]["reserved"]) == 10
 
     async def reconcile():
         async with db() as s:
-            await Ledger(WorkbenchRepository(s)).record_late_cost(
+            from app.application.workbench.instruction_requests import (
+                record_instruction_receipt,
+            )
+            from app.domain.workbench.pricing import Usage
+
+            await record_instruction_receipt(
+                WorkbenchRepository(s),
+                OWNER,
                 task,
-                attempt_id=attempt,
-                consumed=amount,
-                tokens={"input": 0},
+                attempt,
                 turn_id="pending-turn",
+                response_id="late-instruction",
+                usage=Usage(input=int(amount)),
             )
 
     await asyncio.gather(reconcile(), reconcile())
@@ -127,7 +165,7 @@ async def test_final_receipt_is_exact_and_idempotent_without_releasing_other_att
 async def test_partial_current_attempt_consumption_cannot_take_another_pending_reserve(
     db,
 ):
-    _, task, _ = await pending(db)
+    _, task, _ = await pending(db, bounded=True)
     async with db() as s:
         repo = WorkbenchRepository(s)
         led = Ledger(repo)
@@ -155,7 +193,7 @@ async def test_partial_current_attempt_consumption_cannot_take_another_pending_r
 
 
 async def test_partial_report_above_original_reserve_cannot_leave_spendable_budget(db):
-    _, task, _ = await pending(db)
+    _, task, _ = await pending(db, bounded=True)
     async with db() as s:
         repo = WorkbenchRepository(s)
         led = Ledger(repo)
@@ -195,7 +233,7 @@ async def test_partial_report_above_original_reserve_cannot_leave_spendable_budg
 async def test_revocation_cancel_and_unattended_close_preserve_unknown_usage(
     db, cancel
 ):
-    _, task, _ = await pending(db)
+    _, task, _ = await pending(db, bounded=True)
     async with db() as s:
         repo = WorkbenchRepository(s)
         led = Ledger(repo)
@@ -240,7 +278,7 @@ async def test_late_partial_usage_increases_hold_without_claiming_final_cost(db)
         repo = WorkbenchRepository(s)
         led = Ledger(repo)
         for _ in range(2):
-            await led.observe_pending_usage(
+            await led.turn_meter.observe_pending_usage(
                 task,
                 attempt_id=attempt,
                 turn_id="pending-turn",
@@ -255,7 +293,7 @@ async def test_late_partial_usage_increases_hold_without_claiming_final_cost(db)
         assert Decimal(budget["reserved"]) == Decimal("9")
         assert Decimal(budget["used"]) == 0
         with pytest.raises(IdempotencyConflict):
-            await led.observe_pending_usage(
+            await led.turn_meter.observe_pending_usage(
                 task,
                 attempt_id=attempt,
                 turn_id="wrong",
@@ -265,7 +303,7 @@ async def test_late_partial_usage_increases_hold_without_claiming_final_cost(db)
 
 
 async def test_only_explicit_not_started_evidence_releases_an_unbound_hold(db):
-    _, task, _ = await pending(db)
+    _, task, _ = await pending(db, bounded=True)
     async with db() as s:
         repo = WorkbenchRepository(s)
         led = Ledger(repo)
@@ -282,10 +320,10 @@ async def test_only_explicit_not_started_evidence_releases_an_unbound_hold(db):
         )["attempt_id"]
         await led.request_cancel(task, control="runtime", owner_actor_id=OWNER)
         with pytest.raises(IdempotencyConflict):
-            await led.record_late_cost(
+            await led.turn_meter.record_late_cost(
                 task, attempt_id=second, consumed=Decimal("0"), tokens={}, turn_id=None
             )
-        await led.record_late_cost(
+        await led.turn_meter.record_late_cost(
             task,
             attempt_id=second,
             consumed=Decimal("0"),
@@ -357,7 +395,7 @@ async def test_final_bill_preserves_unrelated_open_question(db):
             waiting_reason=WaitingReason.INPUT,
             prompt=InteractionPrompt(title="核对年度", question="哪一年度？"),
         )
-        await ledger.record_late_cost(
+        await ledger.turn_meter.record_late_cost(
             task,
             attempt_id=prior,
             consumed=Decimal("1.25"),
@@ -387,7 +425,7 @@ async def test_charge_after_cancellation_preserves_the_reported_finish_time(db):
         await ledger.request_cancel(task, control="runtime", owner_actor_id=OWNER)
         desk = ExpertDesk(repo)
         first = (await desk.steps(task, owner_actor_id=OWNER))["task"]
-        await ledger.record_late_cost(
+        await ledger.turn_meter.record_late_cost(
             task,
             attempt_id=prior,
             consumed=Decimal("1.25"),
@@ -396,5 +434,184 @@ async def test_charge_after_cancellation_preserves_the_reported_finish_time(db):
         )
         final = (await desk.steps(task, owner_actor_id=OWNER))["task"]
         assert first["state"] == final["state"] == "CANCELLED"
+        assert (
+            first["budget"]["availability_pending"] and first["budget"]["left"] is None
+        )
         assert final["budget"]["spent"] == "1.25"
+        assert final["budget"]["left"] == "8.75"
+        assert "availability_pending" not in final["budget"]
         assert final["ended_at"] == first["ended_at"]
+
+
+@pytest.mark.parametrize(
+    ("turn", "amount", "tokens", "unstarted"),
+    [
+        ("pending-turn", "2", {"input": 5}, False),
+        ("pending-turn", "1", {"input": 6}, False),
+        ("other", "1", {"input": 5}, False),
+        (None, "0", {}, True),
+    ],
+)
+async def test_late_receipt_requires_same_turn_amount_and_usage(
+    db, turn, amount, tokens, unstarted
+):
+    _, task, attempt = await pending(db)
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        ledger = Ledger(repo)
+        await ledger.turn_meter.record_late_cost(
+            task,
+            attempt_id=attempt,
+            turn_id="pending-turn",
+            consumed=Decimal("1"),
+            tokens={"input": 5},
+        )
+        with pytest.raises(IdempotencyConflict):
+            await ledger.turn_meter.record_late_cost(
+                task,
+                attempt_id=attempt,
+                turn_id=turn,
+                consumed=Decimal(amount),
+                tokens=tokens,
+                not_started=unstarted,
+            )
+        entries = [e for e in await repo.ledger_list(task) if e["entry"] == "consume"]
+        assert len(entries) == 1 and entries[0]["amount"] == 1
+        budget = (await repo.get_task(task))["budget"]
+        assert Decimal(budget["used"]) == 1 and Decimal(budget["reserved"]) == 0
+
+
+async def test_estimate_cannot_authorize_spending_the_apparent_remainder(db):
+    _, task, _ = await pending(db)
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        async with repo.transaction():
+            scope = await repo.commission_budget(task)
+            assert scope.pending == 1 and scope.held == 6
+            assert scope.offer("10", "1")["available"] is None
+            assert scope.offer("10", "1")["blocked"]
+        ledger = Ledger(repo)
+        for amount in ("0.01", "4"):
+            with pytest.raises(BudgetExhausted):
+                await ledger.open_attempt(
+                    task,
+                    human_role="not_required",
+                    ai_role=NO_AI,
+                    step_id="paid",
+                    step_version="1",
+                    reserve=Decimal(amount),
+                )
+        await ledger.open_attempt(
+            task,
+            human_role="not_required",
+            ai_role=NO_AI,
+            step_id="review",
+            step_version="1",
+            reserve=Decimal("0"),
+        )
+
+
+@pytest.mark.parametrize(
+    "damage", ["price", "request", "currency", "insufficient", "released"]
+)
+async def test_pending_charge_requires_intact_enforced_ceiling_and_hold(db, damage):
+    from sqlalchemy import text
+
+    _, task, attempt = await pending(db, bounded=True)
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        async with repo.transaction():
+            before = await repo.commission_budget(task)
+            assert Decimal(before.offer("10", "1")["available"]) == 4
+            refs = (await repo.get_attempt(attempt))["refs"]
+            if damage == "released":
+                await repo.ledger_append(
+                    task_id=task,
+                    attempt_id=attempt,
+                    entry="release",
+                    amount=Decimal("1"),
+                )
+            elif damage == "insufficient":
+                await session.execute(
+                    text(
+                        """UPDATE workbench_tasks SET budget=jsonb_set(budget,'{reserved}','"5"') WHERE id=:t"""
+                    ),
+                    {"t": task},
+                )
+            else:
+                if damage == "price":
+                    refs["instruction_quote"]["rates"]["output"] = "2000000"
+                if damage == "request":
+                    refs["instruction_request"]["output_tokens"] = 2
+                if damage == "currency":
+                    refs["instruction_quote"]["currency"] = "USD"
+                await repo.update_attempt(attempt, refs=refs)
+            after = await repo.commission_budget(task)
+            assert after.offer("10", "1")["available"] is None
+            assert after.offer(None, "1")["blocked"]
+
+
+async def test_cancel_before_dispatch_rejects_unrelated_final_turn(db):
+    from app.application.workbench.turn import TurnResult
+
+    _, task, _ = await pending(db, bounded=True)
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        ledger = Ledger(repo)
+        aid = (
+            await ledger.open_attempt(
+                task,
+                step_id="unsent",
+                step_version="1",
+                human_role="not_required",
+                ai_role=NO_AI,
+                reserve=Decimal("3"),
+            )
+        )["attempt_id"]
+        await ledger.request_cancel(task, control="runtime", owner_actor_id=OWNER)
+        await ledger.turn_meter.receive(
+            task, aid, TurnResult(None, None, {}, not_started=True)
+        )
+        with pytest.raises(IdempotencyConflict):
+            await ledger.turn_meter.record_late_cost(
+                task,
+                attempt_id=aid,
+                turn_id="foreign",
+                consumed=Decimal("1"),
+                tokens={},
+            )
+        assert Decimal((await repo.get_task(task))["budget"]["reserved"]) == 6
+
+
+async def test_unbound_driver_response_only_reconciles_after_its_final_receipt(db):
+    from app.application.workbench.turn import TurnResult
+
+    _, task, _ = await pending(db, bounded=True)
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        ledger = Ledger(repo)
+        aid = (
+            await ledger.open_attempt(
+                task,
+                step_id="race",
+                step_version="1",
+                human_role="not_required",
+                ai_role=NO_AI,
+                reserve=Decimal("3"),
+                meta={"native_dispatch_revision": 0},
+            )
+        )["attempt_id"]
+        await ledger.request_cancel(task, control="runtime", owner_actor_id=OWNER)
+        report = TurnResult("paid", None, {"input": 1}, cost=Decimal("2"))
+        await ledger.turn_meter.receive(task, aid, report)
+        await ledger.turn_meter.receive(task, aid, report)
+        before = await repo.get_task(task)
+        assert Decimal(before["budget"]["reserved"]) == 9
+        assert Decimal(before["budget"]["used"]) == 0
+        report.usage_final = True
+        await ledger.turn_meter.receive(task, aid, report)
+        await ledger.turn_meter.receive(task, aid, report)
+        after = await repo.get_task(task)
+        assert after["state"] == "CANCELLED"
+        assert Decimal(after["budget"]["reserved"]) == 6
+        assert Decimal(after["budget"]["used"]) == 2

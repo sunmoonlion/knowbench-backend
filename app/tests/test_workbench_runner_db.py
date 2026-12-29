@@ -1279,8 +1279,7 @@ async def test_reconcile_lets_the_next_task_in_when_the_one_ahead_ended_without_
 
 
 async def test_cancelling_a_running_task_settles_it_now_and_books_the_late_cost(db):
-    """取消直接收尾（0034 §三.1）：委托与那一轮一起关、预留全退；推它的程序这一轮跑完才报的花费补记上，
-    加进 budget.used 与那一轮的花费，预留不变。"""
+    """取消立即收尾，已发回合保留占用，收到原回合的最终费用后只结算一次。"""
     from decimal import Decimal
 
     fake = FakeAppServer()
@@ -1288,6 +1287,14 @@ async def test_cancelling_a_running_task_settles_it_now_and_books_the_late_cost(
     try:
         runner, sb, sid, _ = await _started(db, fake, kind="expert")
         task_id, attempt_id = await _task(db, sid, "cancel-0001", attempt=True)
+        async with db() as s:
+            repo = WorkbenchRepository(s)
+            async with repo.transaction():
+                original = await repo.get_attempt(attempt_id, for_update=True)
+                await repo.update_attempt(
+                    attempt_id,
+                    refs={**original["refs"], "runtime_turn_id": "turn-late"},
+                )
         async with db() as s:
             led = Ledger(WorkbenchRepository(s))
             done = await led.request_cancel(
@@ -1298,9 +1305,9 @@ async def test_cancelling_a_running_task_settles_it_now_and_books_the_late_cost(
             attempt = await repo.get_attempt(attempt_id)
             before = (await repo.get_task(task_id))["budget"]
         assert attempt["status"] == "CANCELLED"
-        assert Decimal(str(before["reserved"])) == 0
+        assert Decimal(str(before["reserved"])) == Decimal("0.5")
         async with db() as s:
-            await Ledger(WorkbenchRepository(s)).record_late_cost(
+            await Ledger(WorkbenchRepository(s)).turn_meter.record_late_cost(
                 task_id,
                 attempt_id=attempt_id,
                 consumed=Decimal("0.3"),
@@ -1454,6 +1461,13 @@ async def test_a_cancelled_turn_holds_the_project_until_it_ends(db):
         a, attempt = await _task(db, sid, "hold-a", attempt=True)
         b, _ = await _task(db, await _second_session(db, sid), "hold-b", to=())
         async with db() as s:
+            repo = WorkbenchRepository(s)
+            async with repo.transaction():
+                original = await repo.get_attempt(attempt, for_update=True)
+                await repo.update_attempt(
+                    attempt, refs={**original["refs"], "runtime_turn_id": "t1"}
+                )
+        async with db() as s:
             await Ledger(WorkbenchRepository(s)).request_cancel(
                 a, control="runtime", owner_actor_id=OWNER
             )
@@ -1461,7 +1475,7 @@ async def test_a_cancelled_turn_holds_the_project_until_it_ends(db):
         assert await _dequeued(db, b) == 0  # 那一轮还没确认结束
         async with db() as s:
             led = Ledger(WorkbenchRepository(s))
-            await led.record_late_cost(
+            await led.turn_meter.record_late_cost(
                 a, attempt_id=attempt, consumed=Decimal("0.2"), tokens={}, turn_id="t1"
             )
             assert await led.release_turn(a) is True
@@ -1480,12 +1494,19 @@ async def test_the_same_late_cost_is_booked_once(db):
         runner, sb, sid, _ = await _started(db, fake, kind="expert")
         a, attempt = await _task(db, sid, "dup-a", attempt=True)
         async with db() as s:
+            repo = WorkbenchRepository(s)
+            async with repo.transaction():
+                original = await repo.get_attempt(attempt, for_update=True)
+                await repo.update_attempt(
+                    attempt, refs={**original["refs"], "runtime_turn_id": "t1"}
+                )
+        async with db() as s:
             await Ledger(WorkbenchRepository(s)).request_cancel(
                 a, control="runtime", owner_actor_id=OWNER
             )
         for _ in range(2):  # 重复回报、结算后重试
             async with db() as s:
-                await Ledger(WorkbenchRepository(s)).record_late_cost(
+                await Ledger(WorkbenchRepository(s)).turn_meter.record_late_cost(
                     a,
                     attempt_id=attempt,
                     consumed=Decimal("0.2"),

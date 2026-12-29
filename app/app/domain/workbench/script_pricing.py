@@ -18,6 +18,8 @@ from app.domain.workbench.script_contract_generated import (
     ScriptNotStarted,
 )
 
+SCRIPT_MAXIMUM_SECONDS = 91
+
 Money = Annotated[
     Decimal, Field(ge=0, max_digits=12, decimal_places=6, allow_inf_nan=False)
 ]
@@ -61,8 +63,8 @@ class ScriptTariff(BaseModel):
             "revision": self.revision,
             "currency": self.currency,
             "per_container_second": str(self.per_container_second),
-            "maximum": str(self.per_container_second * 91),
-            "maximum_seconds": 91,
+            "maximum": str(self.per_container_second * SCRIPT_MAXIMUM_SECONDS),
+            "maximum_seconds": SCRIPT_MAXIMUM_SECONDS,
             "tariff_digest": digest(self.model_dump(mode="json")),
             "evidence_reference": self.evidence_reference,
             "evidence_digest": self.evidence_digest,

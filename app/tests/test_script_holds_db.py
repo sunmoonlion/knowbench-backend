@@ -238,10 +238,19 @@ async def execute_after_lost_hold(db, factory, executor, cid):
         repo = WorkbenchRepository(s)
         await factory(repo).dispatch_approved(scripts.OWNER, cid)
         assert not executor.calls
+        waiting = await repo.capability_call(scripts.OWNER, cid)
+        task_id = str(waiting["task_id"])
+        assert waiting["status"] == "pending_dispatch"
+        before = await repo.commission_budget(task_id)
+        assert before.blocked and before.local_pending
         await s.execute(text("UPDATE workbench_script_funding SET next_check=now()"))
         await s.commit()
     assert await reconcile(HoldQueue(db), client)
     assert client.calls == ["reserve", "lookup"]
+    async with db() as s:
+        after = await WorkbenchRepository(s).commission_budget(task_id)
+        assert not after.blocked and after.local_pending
+        assert after.held == before.held > 0
     for _ in range(2):
         async with db() as s:
             await factory(WorkbenchRepository(s)).dispatch_approved(scripts.OWNER, cid)

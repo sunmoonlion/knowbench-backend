@@ -58,7 +58,10 @@ from app.infrastructure.workbench.capability_repository import (
     CapabilityRepositoryMixin,
 )
 from app.infrastructure.workbench.collaboration_rules import active_rules
-from app.infrastructure.workbench.commission_budget import CommissionBudgets
+from app.infrastructure.workbench.commission_budget import (
+    CommissionBudgets,
+    pending_script,
+)
 from app.infrastructure.workbench.expert_continuity import (
     ExpertContinuityRepositoryMixin,
 )
@@ -1757,8 +1760,10 @@ class WorkbenchRepository(
               greatest(t.created_at, evidence.activity_at, delivery.created_at) as activity_at,
               delivery.created_at as delivered_at, delivery.name as delivery_name,
               delivery.version as delivery_version, delivery.digest as delivery_digest,
-              exists(select 1 from workbench_attempts a where a.task_id=t.id
-                     and a.refs->'usage_pending' is not null) as cost_pending,
+              (exists(select 1 from workbench_attempts a where a.task_id=t.id
+                     and a.refs ? 'usage_pending')
+               or exists(select from workbench_budget_ledger hold where hold.task_id=t.id
+                     and {pending_script("hold")})) as cost_pending,
               (select coalesce(sum(b.amount),0) from workbench_budget_ledger b
                  where b.task_id=t.id and b.entry='consume') as consumed,
               array(select i.id::text from workbench_interactions i

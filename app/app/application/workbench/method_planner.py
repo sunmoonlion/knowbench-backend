@@ -212,13 +212,7 @@ class MethodPlanner:
                 raise MethodPlanInvalid("not this task's planning attempt")
             cost = result.cost or Decimal("0")
             if attempt["status"] in ATTEMPT_TERMINAL:
-                await led.record_late_cost(
-                    task_id,
-                    attempt_id=attempt_id,
-                    consumed=cost,
-                    tokens=result.tokens,
-                    turn_id=result.turn_id,
-                )
+                await led.turn_meter.receive(task_id, attempt_id, result)
                 await led.release_turn(task_id, attempt_id=attempt_id)
                 return task["state"]
             if str(task.get("active_attempt_id")) != attempt_id:

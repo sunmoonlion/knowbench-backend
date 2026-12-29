@@ -331,9 +331,7 @@ class ExpertDesk:
             "budget": budget_view(
                 task["budget"],
                 running=await self._running_cost(task),
-                pending=any(
-                    (a.get("refs") or {}).get("usage_pending") for a in attempts
-                ),
+                scope=await self.repo.commission_budget(str(task["id"])),
             ),
             "data": data,  # 第 2 步做完之前是 None：还不知道
             # 请专家时选的、钉进这件委托的数据（SDD 0042）：哪一样、名字、从哪来

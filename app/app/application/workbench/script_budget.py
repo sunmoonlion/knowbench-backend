@@ -81,7 +81,9 @@ async def check_reservation(
     if not collecting:
         # The maximum is already held. A reduced ceiling can block launch,
         # but cannot invalidate the receipt of work that already ran.
-        (await repo.commission_budget(str(task["id"]))).authorize(budget, Decimal(0))
+        (await repo.commission_budget(str(task["id"]))).authorize(
+            budget, Decimal(0), billable=entries["reserve"]["amount"] > 0
+        )
 
 
 async def reserve(

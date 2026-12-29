@@ -17,17 +17,35 @@ class CommissionBudget:
     held: Decimal
     pending: int
     members: int
+    coverage_verified: bool
+    local_pending: bool
+
+    @property
+    def blocked(self) -> bool:
+        return (
+            not self.coverage_verified
+            or self.decision in ("unverified", "historical")
+            or self.currency != "CNY"
+        )
 
     def available(self, local: Budget) -> Decimal:
         available = local.available
         if self.ceiling is not None:
             available = min(available, self.ceiling - self.used - self.held)
-        if self.currency != local.currency or self.decision == "unverified":
+        if self.currency != local.currency or self.blocked:
             return Decimal("-Infinity")
         return available
 
-    def authorize(self, local: Budget, amount: Decimal):
+    def authorize(self, local: Budget, amount: Decimal, *, billable: bool = False):
         available = self.available(local)
+        if (
+            amount.is_finite()
+            and amount == 0
+            and not billable
+            and self.currency == local.currency == "CNY"
+            and self.decision not in ("unverified", "historical")
+        ):
+            return
         if not amount.is_finite() or amount < 0 or amount > available:
             raise BudgetExhausted(
                 "Insufficient verified commission or task budget",
@@ -39,9 +57,9 @@ class CommissionBudget:
     def offer(self, proposed: str | None, required: str | None):
         limit = Decimal(proposed) if proposed is not None else None
         remaining = None if limit is None else limit - self.used - self.held
-        blocked = (
-            self.decision in ("unverified", "historical") or self.currency != "CNY"
-        )
+        blocked = self.blocked
+        if blocked:
+            remaining = None
         exceeds = remaining is not None and (
             remaining < 0 or (required is not None and Decimal(required) > remaining)
         )
