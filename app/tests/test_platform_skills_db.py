@@ -10,6 +10,7 @@ from test_workbench_ledger_db import db as db
 from test_workbench_ledger_db import seed
 
 from app.application.workbench import resource_catalog, skill_imports
+from app.application.workbench.resource_catalog import search as search_resources
 from app.domain.workbench.errors import NotFound, StaleStateVersion
 from app.domain.workbench.platform_skills import PublishedSkill
 from app.domain.workbench.resource_catalog import ResourceSearch
@@ -60,7 +61,9 @@ async def test_builtin_guidance_requires_explicit_install_and_grants_no_control(
             installed.append(asset["id"])
         assert len(installed) == 2
         assert not (await svc.selection(OWNER, prior))["skills"]
-        assert not await repo.personal_resource_rows(OTHER)
+        assert not (
+            await search_resources(svc, OTHER, ResourceSearch(kind="skill"))
+        ).items
         assert not await s.scalar(text("select count(*) from workbench_calls"))
         assert not await s.scalar(text("select count(*) from workbench_tool_grants"))
     _, _, new = await seed(db, root="/home/u/research/guides")
@@ -121,7 +124,9 @@ async def test_platform_publication_changed_or_withdrawn_does_not_switch_implici
             await svc.installed_instructions(OWNER, first["id"])
         ) == original.content
         assert (await svc.installed_instructions(OWNER, updated["id"])) == content
-        assert len(await repo.personal_resource_rows(OWNER)) == 1
+        assert (
+            await search_resources(svc, OWNER, ResourceSearch(kind="skill"))
+        ).total == 1
         assert not await s.scalar(text("select count(*) from workbench_calls"))
 
 

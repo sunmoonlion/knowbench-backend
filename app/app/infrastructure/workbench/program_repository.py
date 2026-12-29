@@ -181,7 +181,9 @@ class ProgramRepositoryMixin(
     async def register_direct_revision(self, owner, source_id, version, draft):
         if not owner:
             raise ValueError("A private program requires a named owner")
-        return await self._register(owner, source_id, version, draft, None)
+        result = await self._register(owner, source_id, version, draft, None)
+        await self.index_program(owner, result)
+        return result
 
     async def register_platform_revision(
         self, publication: PlatformPublication, reviewed_release: str

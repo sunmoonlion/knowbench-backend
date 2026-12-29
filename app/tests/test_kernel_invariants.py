@@ -210,6 +210,9 @@ def test_one_linear_canonical_migration_chain() -> None:
         "20261221_0166_program_entries.py",
         "20261222_0167_pairing_issue.py",
         "20261230_0168_skill_program_uses.py",
+        "20261230_0169_mcp_operation_reviews.py",
+        "20261230_0170_billed_usage.py",
+        "20261230_0171_resource_search.py",
     ]
     contents = [path.read_text() for path in revisions]
     for path, content in zip(revisions, contents, strict=True):

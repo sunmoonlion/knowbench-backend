@@ -15,6 +15,7 @@ from app.infrastructure.workbench.mcp_discovery import (
 )
 from app.infrastructure.workbench.mcp_intake import one
 from app.infrastructure.workbench.owner_visibility import hidden_session, hidden_task
+from app.infrastructure.workbench.public_listing import PublicListing
 
 FIELDS = """
     d.connection_id,d.id AS discovery_id,d.connection_revision AS revision,
@@ -25,7 +26,7 @@ FIELDS = """
 """
 
 
-class RefreshRepository:
+class RefreshRepository(PublicListing):
     session: AsyncSession
 
     async def refresh_states(self, owner, assets):

@@ -8,7 +8,9 @@ from test_workbench_ledger_db import db as db
 from test_workbench_ledger_db import seed
 
 from app.application.workbench import skill_imports, skill_versions
+from app.application.workbench.resource_catalog import search as search_resources
 from app.domain.workbench.errors import NotFound, StaleStateVersion
+from app.domain.workbench.resource_catalog import ResourceSearch
 from app.domain.workbench.skill_installation import SkillPin
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
@@ -62,7 +64,12 @@ async def test_preview_and_switch_compare_current_and_keep_snapshots(db):
             first["id"],
             twin["id"],
         }
-        assert {i["id"] for i in await repo.personal_resource_rows(OWNER)} == {
+        assert {
+            str(i.id)
+            for i in (
+                await search_resources(svc, OWNER, ResourceSearch(kind="skill"))
+            ).items
+        } == {
             second["id"],
             twin["id"],
         }
@@ -176,9 +183,12 @@ async def test_old_receipt_lookup_cannot_reapply_or_replace_a_decision(db):
         assert await skill_changes.receipt(repo, OWNER, move.operation_id) == receipt
         with pytest.raises(NotFound):
             await review(svc, first, "enable")
-        assert [r["id"] for r in await repo.personal_resource_rows(OWNER)] == [
-            twin["id"]
-        ]
+        assert [
+            str(r.id)
+            for r in (
+                await search_resources(svc, OWNER, ResourceSearch(kind="skill"))
+            ).items
+        ] == [twin["id"]]
         assert not await session.scalar(text("select count(*) from workbench_calls"))
 
 

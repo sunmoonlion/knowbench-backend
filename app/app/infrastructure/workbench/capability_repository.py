@@ -14,6 +14,8 @@ from app.domain.workbench.capabilities import DiscoverySettings, default_selecti
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
 from app.domain.workbench.operation_defaults import initial_operations
 from app.domain.workbench.tool_operations import OperationCatalog
+from app.infrastructure.workbench.catalog_entries import entry
+from app.infrastructure.workbench.catalog_search import CatalogSearch
 from app.infrastructure.workbench.connection_changes import ConnectionRepository
 from app.infrastructure.workbench.connection_credentials import AccountCredentials
 from app.infrastructure.workbench.connection_setup import ConnectionSetups
@@ -25,11 +27,6 @@ from app.infrastructure.workbench.link_actions import LINK_PROGRESS, LinkActions
 from app.infrastructure.workbench.mcp_refresh import RefreshRepository
 from app.infrastructure.workbench.operation_defaults import DefaultRepository
 from app.infrastructure.workbench.operation_labels import OperationLabels
-from app.infrastructure.workbench.program_controls import PROGRAM_STATE
-from app.infrastructure.workbench.program_recommendations import (
-    LATEST_CHOICE,
-    RECOMMENDED,
-)
 from app.infrastructure.workbench.skill_imports import SkillImports
 
 ACTION_EVIDENCE = (
@@ -95,6 +92,7 @@ INSTRUCTION_CLEANUP = """a.ended_at IS NOT NULL
 
 def row(value):
     result = dict(value)
+    result.pop("catalog_entry", None)
     # Calls without a matching interaction keep their original ledger shape.
     if result.get("local_progress") is None:
         result.pop("local_progress", None)
@@ -122,6 +120,7 @@ def row(value):
 
 class CapabilityRepositoryMixin(
     ConversationPrograms,
+    CatalogSearch,
     LinkActions,
     OperationLabels,
     SkillImports,
@@ -157,55 +156,7 @@ class CapabilityRepositoryMixin(
             ).scalar_one()
         )
 
-    async def personal_resource_rows(self, owner):
-        # One statement for the visible installations, their dependencies and the
-        # latest registration per source. Exclude credentials, files and method graphs.
-        rows = await self.session.execute(
-            text(
-                """
-            SELECT a.id::text AS id, kind, name, a.revision, status, greatest(a.updated_at,i.updated_at) updated_at, detail - 'files' AS detail,
-               coalesce(i.tracking AND status='active' AND i.check_issue IS NULL
-                        AND i.observed_digest<>detail->>'digest',false) has_update
-              FROM workbench_capability_assets a
-              LEFT JOIN workbench_skill_installations i ON i.current_id=a.id
-             WHERE owner_actor_id=:owner
-               AND ((kind='skill' AND i.id IS NOT NULL AND status<>'disconnected') OR (kind='connection' AND
-                    COALESCE(detail#>>'{oauth,protocol}','mcp')='mcp'))
-            UNION ALL
-            (SELECT DISTINCT ON (source_id) source_id::text, 'program', name, version,
-                    CASE WHEN program_contract IS NULL AND withdrawn_at IS NULL AND disabled_at IS NULL
-                         THEN 'missing_contract' ELSE """
-                + PROGRAM_STATE
-                + """ END,
-                    greatest(registered_at,withdrawn_at,control_changed_at,erased_at,choice.decided_at),
-                    jsonb_build_object('purpose', COALESCE(program_contract->>'purpose',''),
-                      'version_count', count(*) OVER (PARTITION BY s.source_id),
-                      'caller_limits', array_agg(program_contract->>'caller_limit')
-                        FILTER (WHERE program_contract IS NOT NULL) OVER (PARTITION BY s.source_id),
-                      'recommended_version', max(s.version) FILTER (WHERE """
-                + RECOMMENDED
-                + """)
-                        OVER (PARTITION BY s.source_id),
-                      'program_notice', EXISTS (
-                        SELECT FROM workbench_program_changes c
-                        JOIN workbench_program_notices n USING(owner_actor_id,operation_id)
-                        WHERE c.owner_actor_id=s.owner_actor_id AND c.source_id=s.source_id
-                          AND n.seen_at IS NULL)),
-                    false
-               FROM workbench_registry_sources s """
-                + LATEST_CHOICE
-                + """
-              WHERE owner_actor_id=:owner AND kind='script'
-              ORDER BY source_id, version DESC)
-        """
-            ),
-            {"owner": owner},
-        )
-        return await self._visible(
-            owner, [dict(r) for r in rows.mappings()], catalog=True
-        )
-
-    async def _visible(self, owner, items, *, lock=False, catalog=False):
+    async def _visible(self, owner, items, *, lock=False):
         from app.domain.workbench.capabilities import external_account
         from app.domain.workbench.mcp_services import current_service
 
@@ -214,7 +165,7 @@ class CapabilityRepositoryMixin(
             for v in items
             if v["kind"] == "connection"
             and not external_account(v)
-            and (catalog or v["status"] != "disconnected")
+            and v["status"] != "disconnected"
         ]
         if connections:
             directory = await self.personal_mcp_services(owner, lock=lock)
@@ -228,8 +179,6 @@ class CapabilityRepositoryMixin(
                 ):
                     v["mcp_sync"] = sync
                 service = current_service(directory, v["detail"])
-                if service and catalog:
-                    v.update(service_name=service.name, service_purpose=service.purpose)
                 if not service and v["status"] != "disconnected":
                     v["status"] = "disabled"
                     v["detail"] = {**v["detail"], "service_unavailable": True}
@@ -254,16 +203,24 @@ class CapabilityRepositoryMixin(
         )
         return [dict(row) for row in rows.mappings()]
 
-    async def personal_mcp_services(self, owner, *, lock=False):
+    async def personal_mcp_services(self, owner, *, lock=False, service_id=None):
         from app.infrastructure.workbench.mcp_deployments import personal_services
         from app.infrastructure.workbench.mcp_rules import admitted
 
-        directory = await personal_services(self.session, owner, lock=lock)
+        directory = await personal_services(
+            self.session, owner, lock=lock, service_id=service_id
+        )
         self.default_catalog.replace(await admitted(self.session, directory))
         return directory
 
     async def capability_assets(
-        self, owner, *, lock=False, current_only=False, asset_ids=None
+        self,
+        owner,
+        *,
+        lock=False,
+        current_only=False,
+        asset_ids=None,
+        connections_only=False,
     ):
         params = {"o": owner}
         if asset_ids is not None:
@@ -276,6 +233,11 @@ class CapabilityRepositoryMixin(
                     "SELECT id,owner_actor_id,kind,name,revision,status,"
                     "detail,created_at,updated_at FROM workbench_capability_assets "
                     "WHERE owner_actor_id=:o "
+                    + (
+                        "AND kind='connection' AND catalog_entry IS NOT NULL "
+                        if connections_only
+                        else ""
+                    )
                     + (
                         "AND id=ANY(CAST(:ids AS uuid[])) "
                         if asset_ids is not None
@@ -390,11 +352,14 @@ class CapabilityRepositoryMixin(
                 (
                     await self.session.execute(
                         text("""INSERT INTO workbench_capability_assets
-            (id,owner_actor_id,kind,name,status,detail,credential_ref,request_id,request_digest)
-            VALUES (:id,:owner_actor_id,:kind,:name,:status,cast(:detail as jsonb),:ref,:request_id,:request_digest)
+            (id,owner_actor_id,kind,name,status,detail,catalog_entry,credential_ref,request_id,request_digest)
+            VALUES (:id,:owner_actor_id,:kind,:name,:status,cast(:detail as jsonb),cast(:entry as jsonb),:ref,:request_id,:request_digest)
             ON CONFLICT (owner_actor_id,request_id) DO NOTHING RETURNING *"""),
                         {
                             **asset,
+                            "entry": entry(
+                                asset["kind"], asset["name"], asset["detail"]
+                            ),
                             "detail": json.dumps(asset["detail"]),
                             "ref": credential.ref if credential else None,
                         },
@@ -450,7 +415,7 @@ class CapabilityRepositoryMixin(
             (
                 await self.session.execute(
                     text("""UPDATE workbench_capability_assets
-          SET revision=revision+1,status=:status,detail=cast(:detail as jsonb),updated_at=now(),
+          SET revision=revision+1,status=:status,detail=cast(:detail as jsonb),catalog_entry=cast(:entry as jsonb)||jsonb_build_object('terms',jsonb_build_array(catalog_entry#>>'{terms,0}',cast(:entry as jsonb)#>>'{terms,1}')),updated_at=now(),
             credential_ref=CASE WHEN :erase THEN NULL ELSE coalesce(cast(:ref as uuid),credential_ref) END
           WHERE id=:id AND owner_actor_id=:o AND revision=:revision AND kind='connection'
             AND (status!='disconnected' OR :status='disconnected')
@@ -461,6 +426,7 @@ class CapabilityRepositoryMixin(
                         revision=revision,
                         status=status,
                         detail=json.dumps(detail),
+                        entry=entry("connection", "", detail),
                         erase=erase,
                         ref=credential.ref if credential else None,
                     ),

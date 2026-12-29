@@ -246,6 +246,24 @@ async def test_personal_accounts_and_repair_filter(db):
         ).status_code == 404
 
 
+def rebuild(sync):
+    import runpy
+    from pathlib import Path
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    migration = runpy.run_path(
+        str(
+            Path(__file__).resolve().parents[1]
+            / "alembic/versions/20261230_0171_resource_search.py"
+        )
+    )
+    with Operations.context(MigrationContext.configure(sync.connection())):
+        migration["downgrade"]()
+        migration["upgrade"]()
+
+
 async def test_uncontracted_program_remains_visible_for_reauthoring_but_not_use(db):
     source_id = uuid4()
     digest = "sha256:" + hashlib.sha256(b"print(1)").hexdigest()
@@ -260,6 +278,7 @@ async def test_uncontracted_program_remains_visible_for_reauthoring_but_not_use(
                 """),
                 {"owner": OWNER, "source": source_id, "digest": digest},
             )
+            await session.run_sync(rebuild)
         from app.application.workbench.resource_catalog import search
         from app.domain.workbench.resource_catalog import ResourceSearch
 
@@ -282,3 +301,86 @@ async def test_uncontracted_program_remains_visible_for_reauthoring_but_not_use(
 
         with pytest.raises(ValueError, match="contract is unavailable"):
             program_input(source, {})
+
+
+async def test_authorized_summary_survives_index_rebuild_and_loses_revoked_dependency(
+    db,
+):
+    import pytest
+    from skill_import_fixture import Example, install_example
+    from test_capabilities_db import URL
+
+    from app.application.workbench.resource_catalog import search
+    from app.domain.workbench.errors import StaleStateVersion
+    from app.domain.workbench.resource_catalog import ResourceSearch
+    from app.domain.workbench.skill_installation import WrittenInput
+
+    async with db() as session:
+        svc = service(WorkbenchRepository(session))
+        account = await svc.create_connection(OWNER, body("summary-rebuild"))
+        await install_example(
+            svc,
+            OWNER,
+            Example(
+                source=WrittenInput(kind="written", content="NEVER_LOAD_GUIDE"),
+                name="portable",
+                description="Straße",
+                version="1",
+                tool_requirements=[dict(url=URL, name="send", purpose="Send")],
+            ),
+        )
+        async with svc.repo.transaction():
+            await svc.repo.register_direct_revision(
+                OWNER,
+                uuid4(),
+                1,
+                SourceDraft(
+                    kind="script",
+                    name="STRASSE",
+                    content="NEVER_LOAD_PROGRAM",
+                    program_contract=program_contract(),
+                ),
+            )
+        query = ResourceSearch(term="ＳＴＲＡＳＳＥ", limit=1)
+        first = await search(svc, OWNER, query)
+        assert first.total == 2 and not first.items[0].attention
+        async with svc.repo.transaction():
+            await session.run_sync(rebuild)
+        after = await search(svc, OWNER, query)
+        assert first.revision == after.revision
+        continuation = ResourceSearch(
+            term=query.term, limit=1, page=2, revision=first.revision
+        )
+        last = await search(svc, OWNER, continuation)
+        assert {last.items[0].kind, first.items[0].kind} == {"skill", "program"}
+        assert not last.items[0].attention
+        async with svc.repo.transaction():
+            [doc] = (
+                await session.scalars(
+                    text(
+                        "SELECT catalog_entry::text FROM workbench_capability_assets WHERE id=:aid"
+                    ),
+                    dict(aid=account["id"]),
+                )
+            ).all()
+            assert all(
+                token not in doc
+                for token in (
+                    "only-server-knows",
+                    "inputSchema",
+                    "outputSchema",
+                    "NEVER_LOAD",
+                )
+            )
+            await svc.repo.capability_update(
+                OWNER,
+                account["id"],
+                account["revision"],
+                status="disabled",
+                detail=account["detail"],
+            )
+        with pytest.raises(StaleStateVersion):
+            await search(svc, OWNER, continuation)
+        blocked = await search(svc, OWNER, ResourceSearch(kind="skill", attention=True))
+        assert blocked.total == 1 and blocked.items[0].status == "missing_dependency"
+        assert not (await search(svc, OTHER, ResourceSearch(term=query.term))).total

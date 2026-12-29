@@ -124,8 +124,10 @@ class FixtureOperations(WorkbenchRepository):
         super().__init__(session)
         self.operations = operations
 
-    async def personal_mcp_services(self, owner, *, lock=False):
-        directory = await super().personal_mcp_services(owner, lock=lock)
+    async def personal_mcp_services(self, owner, *, lock=False, service_id=None):
+        directory = await super().personal_mcp_services(
+            owner, lock=lock, service_id=service_id
+        )
         self.default_catalog.replace(self.operations)
         return directory
 

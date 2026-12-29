@@ -89,6 +89,14 @@ async def test_anonymous_catalog_is_pinned_and_does_not_count_private_variants(
         assert (
             await s.scalar(text("SELECT count(*) FROM workbench_mcp_definitions")) == 27
         )
+    from app.infrastructure.workbench.repository import WorkbenchRepository
+
+    async def no_full_listing(*args, **kwargs):
+        raise AssertionError(
+            "The published page must not reload all parameter definitions"
+        )
+
+    monkeypatch.setattr(WorkbenchRepository, "staged_operations", no_full_listing)
     remote = Remote()
     async with AsyncClient(
         transport=ASGITransport(app=application(db, remote)),

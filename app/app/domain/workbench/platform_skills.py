@@ -52,12 +52,3 @@ def published(catalog, source: PlatformInput) -> PublishedSkill:
     if not release or not release.accepts(source):
         raise StaleStateVersion("Review the current platform publication")
     return release
-
-
-def newer(catalog, detail):
-    installed = detail.get("platform")
-    if installed:
-        release = catalog.get(installed["slug"])
-        if release and release.offer.release > installed["release"]:
-            return release.offer
-    return None

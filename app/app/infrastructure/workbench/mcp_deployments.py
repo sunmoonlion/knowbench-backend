@@ -377,10 +377,16 @@ async def verify(db, settings, ack):
             )
 
 
-async def personal_services(db, owner, *, lock=False):
+async def personal_services(
+    db, owner, *, lock=False, installed_only=False, service_id=None
+):
     """Validate deployment, environment and audience together in this transaction."""
     directory = registry(get_settings())
-    candidates = {k: s for k, s in directory.items() if s.permits(owner)}
+    candidates = {
+        k: s
+        for k, s in directory.items()
+        if (service_id is None or k == service_id) and s.permits(owner)
+    }
     if not candidates:
         return {}
     # Lock rows in service order for a final check before publishing a new credential.
@@ -391,9 +397,14 @@ async def personal_services(db, owner, *, lock=False):
         WHERE d.service_id=ANY(CAST(:ids AS uuid[])) AND d.environment=:environment
         AND d.revision=(SELECT max(r.revision) FROM workbench_mcp_deployments r
           WHERE r.service_id=d.service_id AND r.environment=d.environment)
+        AND (NOT :installed OR EXISTS (SELECT FROM workbench_capability_assets a
+               WHERE a.owner_actor_id=:owner AND a.kind='connection' AND a.catalog_entry IS NOT NULL
+                 AND a.catalog_entry->>'service'=d.service_id::text))
         ORDER BY d.service_id {"FOR SHARE OF d" if lock else ""}"""),
                 dict(
                     ids=list(candidates),
+                    installed=installed_only,
+                    owner=owner,
                     environment=next(iter(candidates.values())).environment,
                 ),
             )

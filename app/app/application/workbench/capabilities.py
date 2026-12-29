@@ -388,24 +388,17 @@ class Capabilities:
                     if item["revision"] == link.pop("service_revision"):
                         item["accounts"].append(link)
         if asset_id or kind == "skill":
-            assets = [
-                a
-                for a in await self.repo.capability_assets(owner)
-                if not external_account(a)
-            ]
             reviewed = (
-                SkillOperations(self.operations, assets) if kind == "skill" else None
+                SkillOperations(
+                    self.operations,
+                    await self.repo.capability_assets(owner, connections_only=True),
+                )
+                if kind == "skill"
+                else None
             )
             if asset_id:
-                selected = next(
-                    (
-                        a
-                        for a in assets
-                        if a["id"] == str(asset_id) and a["kind"] == kind
-                    ),
-                    None,
-                )
-                if selected is None:
+                selected = await self.repo.capability_asset(owner, str(asset_id))
+                if selected["kind"] != kind or external_account(selected):
                     raise NotFound("Installation not found")
                 if selected["revision"] != revision:
                     raise StaleStateVersion(

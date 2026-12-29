@@ -117,6 +117,22 @@ class ProgramSelections:
             dict(key=f"environment-selection:{owner}:{operation}"),
         )
 
+    async def index_program(self, owner, row):
+        from app.infrastructure.workbench.catalog_entries import terms
+
+        await self.session.execute(
+            text("""INSERT INTO workbench_program_search(owner_actor_id,source_id,version,terms)
+            VALUES(:o,:id,:v,:terms)
+            ON CONFLICT (owner_actor_id,source_id) DO UPDATE SET version=excluded.version,terms=excluded.terms
+            WHERE workbench_program_search.version<excluded.version"""),
+            dict(
+                o=owner,
+                id=row["source_id"],
+                v=row["version"],
+                terms=terms(row["name"], row["program_contract"]["purpose"]),
+            ),
+        )
+
     async def save_selection(self, owner, cmd, proof, access):
         values = dict(
             owner=owner,
@@ -163,4 +179,5 @@ class ProgramSelections:
         )
         if row is None:
             raise StaleStateVersion("Program changed before selection")
+        await self.index_program(owner, row)
         return dict(row)

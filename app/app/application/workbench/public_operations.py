@@ -36,15 +36,15 @@ async def personal_page(
     q: str,
     offset: int,
 ) -> dict[str, Any]:
-    spec = (await svc.repo.personal_mcp_services(owner)).get(service_id)
+    spec = (await svc.repo.personal_mcp_services(owner, service_id=service_id)).get(
+        service_id
+    )
     if not spec:
         raise NotFound("Service unavailable")
     return await page(svc.repo, svc.operations, spec, revision, basis, q, offset)
 
 
-async def complete_public(
-    repo: WorkbenchStore, spec: McpService, revision: int, basis: str | None
-) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+async def _public_revision(repo, spec, revision, basis):
     row = (await repo.public_mcp_listings([spec])).get(spec.service_id)
     if not row or row["status"] != "complete":
         raise NotFound("No public operations")
@@ -52,6 +52,13 @@ async def complete_public(
         basis is not None and row["content_digest"] != basis
     ):
         raise StaleStateVersion("The public listing changed. Check the service again.")
+    return row
+
+
+async def complete_public(
+    repo: WorkbenchStore, spec: McpService, revision: int, basis: str | None
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    row = await _public_revision(repo, spec, revision, basis)
     tools = await repo.staged_operations(row["id"])
     if (
         tools is None
@@ -71,38 +78,26 @@ async def page(
     q: str,
     offset: int,
 ) -> dict[str, Any]:
-    from app.application.workbench.operation_labels import reference
-
-    row, tools = await complete_public(repo, spec, revision, basis)
-    labels = await repo.label_views(
-        None, [reference(spec, row, tool["name"], digest(tool)) for tool in tools]
+    row = await _public_revision(repo, spec, revision, basis)
+    policies = [
+        dict(
+            name=op.tool_name,
+            pin=op.descriptor_digest,
+            agent=op.agent_approved,
+            direct=op.direct_approved,
+        )
+        for op in operations.listing_operations({spec.url})
+    ]
+    totals, page_rows = await repo.public_operation_page(
+        row["id"], row["content_digest"], spec.fingerprint, policies, q, offset
     )
-    term = q.strip().casefold()
-
-    def matches(tool):
-        if not term:
-            return True
-        fields = [tool["name"], tool["description"]]
-        label = labels.get(tool["name"])
-        if label and label.wording:
-            fields.extend(label.wording.model_dump().values())
-        return any(term in field.casefold() for field in fields)
-
-    matches_list = sorted(
-        filter(matches, tools), key=lambda tool: (tool["name"].casefold(), tool["name"])
-    )
-    allowed = {}
-    for tool in tools:
-        try:
-            allowed[tool["name"]] = operations.require_source(
-                spec.url, tool["name"], digest(tool)
-            )
-        except CapabilityError:
-            continue
     items = []
-    for tool in matches_list[offset : offset + 10]:
+    for tool, label in page_rows:
         proof = digest(tool)
-        policy = allowed.get(tool["name"])
+        try:
+            policy = operations.require_source(spec.url, tool["name"], proof)
+        except CapabilityError:
+            policy = None
         reviewed = None
         if policy:
             reviewed = dict(
@@ -116,7 +111,7 @@ async def page(
         items.append(
             dict(
                 **tool,
-                label=labels.get(tool["name"]),
+                label=label,
                 descriptor_digest=proof,
                 reviewed=reviewed,
             )
@@ -126,9 +121,6 @@ async def page(
         revision=revision,
         listing=listing_summary(row),
         items=items,
-        approved_count=len(allowed),
-        agent_count=sum(op.agent_approved for op in allowed.values()),
-        direct_count=sum(op.direct_approved for op in allowed.values()),
-        total=len(matches_list),
+        **totals,
         offset=offset,
     )

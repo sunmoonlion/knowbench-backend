@@ -15,7 +15,9 @@ from test_workbench_routes import principal
 
 from app.application.dto import mcp_intake as dto
 from app.application.errors.exceptions import AppException
+from app.application.workbench.resource_catalog import search as search_resources
 from app.domain.workbench.mcp_services import McpService
+from app.domain.workbench.resource_catalog import ResourceSearch
 from app.infrastructure.workbench import (
     mcp_deployments as deployments,
 )
@@ -361,7 +363,9 @@ async def test_directory_and_dispatch_stop_with_same_service(db):
         assert (await repo.capability_asset(OWNER, account["id"]))[
             "status"
         ] == "disabled"
-        assert (await repo.personal_resource_rows(OWNER))[0]["status"] == "disabled"
+        assert (
+            await search_resources(svc, OWNER, ResourceSearch(asset_id=account["id"]))
+        ).items[0].status == "disabled"
         with pytest.raises(CapabilityError):
             await confirm(svc, OWNER, account["id"], "resume", 1)
         with pytest.raises(CapabilityError):

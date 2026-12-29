@@ -242,13 +242,22 @@ class WorkbenchStore(
     async def label_views(self, owner, references: list) -> dict: ...
     async def save_wording(self, spec, asset, actor, body, source, proof) -> Label: ...
     async def public_mcp_listings(self, specs: list) -> dict: ...
+    async def public_operation_page(
+        self,
+        attempt: UUID,
+        basis: str,
+        config: str,
+        policies: list[dict],
+        q: str,
+        offset: int,
+    ) -> tuple[dict[str, int], list[tuple[dict, Any]]]: ...
     async def staged_operations(self, attempt: UUID) -> list[dict] | None: ...
     async def mcp_account_links(
         self, owner: str, services: list[str]
     ) -> list[dict]: ...
 
     async def personal_mcp_services(
-        self, owner: str, *, lock: bool = False
+        self, owner: str, *, lock: bool = False, service_id: UUID | None = None
     ) -> dict: ...
     async def capability_assets(
         self,
@@ -257,6 +266,7 @@ class WorkbenchStore(
         lock: bool = False,
         current_only: bool = False,
         asset_ids: Sequence[str] | None = None,
+        connections_only: bool = False,
     ) -> list[dict[str, Any]]: ...
     async def capability_asset(
         self, owner: str, asset_id: str, *, lock: bool = False

@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.workbench.connection_setup import ConnectionResult, ConnectionResults
 from app.domain.workbench.errors import IdempotencyConflict, NotFound, StaleStateVersion
+from app.infrastructure.workbench.catalog_entries import entry
 from app.infrastructure.workbench.mcp_intake import one
 from app.infrastructure.workbench.oauth_operations import Authorizations
 
@@ -139,7 +140,7 @@ class ConnectionSetups(Authorizations):
         updated = await one(
             self.session,
             """
-            UPDATE workbench_capability_assets SET detail=CAST(:detail AS jsonb),updated_at=clock_timestamp()
+            UPDATE workbench_capability_assets SET detail=CAST(:detail AS jsonb),catalog_entry=CAST(:entry AS jsonb),updated_at=clock_timestamp()
             WHERE id=:id AND owner_actor_id=:owner AND kind='connection' AND status='active'
               AND revision=:rev AND credential_ref=:ref AND detail->'tools'='[]'::jsonb
             RETURNING id""",
@@ -147,6 +148,7 @@ class ConnectionSetups(Authorizations):
             id=asset["id"],
             rev=asset["revision"],
             ref=asset["credential_ref"],
+            entry=entry("connection", asset["name"], detail),
             detail=json.dumps(detail),
         )
         if not updated:

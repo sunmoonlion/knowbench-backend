@@ -5,14 +5,23 @@ from datetime import datetime
 from typing import Any, Protocol
 from uuid import UUID
 
+from app.domain.workbench.resource_catalog import Resource, ResourceSearch
 from app.domain.workbench.resource_history import UsageFilters
+from app.domain.workbench.tool_operations import OperationCatalog
 
 
 class ResourceCenterStore(Protocol):
     async def program_versions(
         self, owner: str, source_id: UUID, revision: int
     ) -> list[dict[str, Any]]: ...
-    async def personal_resource_rows(self, owner: str) -> list[dict[str, Any]]: ...
+    async def resource_page(
+        self,
+        owner: str,
+        query: ResourceSearch,
+        operations: OperationCatalog,
+        releases: dict[str, int],
+        extra: list[tuple[Resource, Any]],
+    ) -> tuple[list[Resource], int, tuple[int | None, int | None]]: ...
     async def grant_registrations(self, owner: str) -> Sequence[Mapping[str, Any]]: ...
     async def grant_tasks(self, owner: str, task_id: UUID | None) -> Sequence[UUID]: ...
     async def grant_reads(

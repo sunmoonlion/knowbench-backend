@@ -397,6 +397,13 @@ class OperationCatalog:
         self._operations.clear()
         self._operations.update(current._operations)
 
+    def listing_operations(self, services: set[str]):
+        """Reviewed display candidates. Recheck the definition and mode at use."""
+        for (url, name), op in self._operations.items():
+            if url in services and op.current:
+                require_open_protocol("mcp", name)
+                yield op
+
     def lookup_operations(self, url):
         return tuple(
             p

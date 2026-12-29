@@ -10,8 +10,10 @@ from test_skill_installation import CONTENT, archive
 from test_workbench_ledger_db import db as db
 
 from app.application.workbench import skill_changes, skill_imports, skill_versions
+from app.application.workbench.resource_catalog import search as search_resources
 from app.application.workbench.skill_checks import check_source
 from app.domain.workbench.capabilities import CapabilityError
+from app.domain.workbench.resource_catalog import ResourceSearch
 from app.domain.workbench.skill_changes import SkillChange
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
@@ -86,8 +88,8 @@ async def test_grouped_check_records_only_metadata_and_retains_last_success(db):
         assert await check_source(repo, source) == 2
         assert await check_source(repo, source) == 0
         assert source.reads == 1
-        rows = await repo.personal_resource_rows(OWNER)
-        assert [r["id"] for r in rows if r["has_update"]] == [first["id"]]
+        rows = (await search_resources(svc, OWNER, ResourceSearch(kind="skill"))).items
+        assert [str(r.id) for r in rows if r.has_update] == [first["id"]]
         initial = skill_versions.history(await repo.skill_editions(OWNER, first["id"]))
         assert initial["observation"]["commit"] == "b" * 40
         assert initial["editions"][0]["source"]["commit"] == "a" * 40

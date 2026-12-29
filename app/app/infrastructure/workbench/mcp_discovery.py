@@ -12,7 +12,7 @@ from app.infrastructure.workbench.mcp_intake import one
 async def stage_page(db, spec, attempt, number, batch, cursor):
     run = await one(
         db,
-        """SELECT status FROM workbench_mcp_discoveries
+        """SELECT status,scope FROM workbench_mcp_discoveries
         WHERE id=:id AND service_id=:service AND environment=:env AND revision=:revision
           AND config_digest=:basis FOR UPDATE""",
         id=attempt,
@@ -36,11 +36,22 @@ async def stage_page(db, spec, attempt, number, batch, cursor):
     if not batch:
         return
     entries = await retain_contracts(db, spec, batch)
+    by_name = (
+        {
+            t["name"]: [t["name"].casefold(), t.get("description", "").casefold()]
+            for t in batch
+        }
+        if run.scope == "public"
+        else {}
+    )
     await db.execute(
         text("""INSERT INTO workbench_mcp_definitions
-          (discovery_id,page_number,service_id,environment,native_name,descriptor_digest)
-          VALUES (:run,:page,:service,:env,:name,:digest)"""),
-        [dict(item, run=attempt, page=number) for item in entries],
+          (discovery_id,page_number,service_id,environment,native_name,descriptor_digest,public_terms)
+          VALUES (:run,:page,:service,:env,:name,:digest,:terms)"""),
+        [
+            dict(item, run=attempt, page=number, terms=by_name.get(item["name"]))
+            for item in entries
+        ],
     )
 
 
