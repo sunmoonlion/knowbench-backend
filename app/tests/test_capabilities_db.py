@@ -947,3 +947,21 @@ async def test_changed_return_schema_revokes_prior_effect_and_default(db):
             "issues"
         ]
         assert not remote.calls
+
+
+async def test_another_users_runtime_cannot_reveal_or_seed_a_turn_selection(db):
+    _, _, sid = await seed(db)
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        async with repo.transaction():
+            await repo.capability_runtime(OWNER, sid, {"status": "applied"})
+        assert await repo.capability_context_exists(OWNER, sid)
+        assert not await repo.capability_context_exists(OTHER, sid)
+        with pytest.raises(NotFound):
+            await repo.capability_selection(OTHER, sid)
+        with pytest.raises(NotFound):
+            async with repo.transaction():
+                await repo.capability_initialize(OTHER, sid, "internal")
+        assert (await repo.capability_selection(OWNER, sid))["runtime"] == {
+            "status": "applied"
+        }

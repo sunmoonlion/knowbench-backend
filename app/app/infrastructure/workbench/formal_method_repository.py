@@ -284,7 +284,7 @@ class FormalMethodRepositoryMixin:
         return [dict(row) for row in result.mappings()]
 
     async def list_formal_session_calls(self, owner, session_id, limit=50):
-        from app.infrastructure.workbench.capability_repository import row
+        from app.infrastructure.workbench.action_projection import row
 
         if not 1 <= limit <= 50:
             raise ValueError("Formal call history limit must be between 1 and 50")

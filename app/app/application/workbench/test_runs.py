@@ -938,8 +938,10 @@ class KnowbotTestConductor:
                     title="分身测试",
                     purpose="knowlab-test",
                 )
-        else:
+        elif project.get("purpose") == "knowlab-test":
             project_id = str(project["id"])
+        else:
+            raise KnowbotTestNoComputer("The test directory belongs to another project")
         others = tuple(
             str(e["name"])
             for e in await repo.list_environments(owner_actor_id=actor)

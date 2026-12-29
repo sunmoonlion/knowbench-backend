@@ -140,3 +140,18 @@ class WorkspaceLookups:
         return await self._workspace_row(
             "sandbox", sandbox_id, owner_actor_id, for_update
         )
+
+    async def actor_for_subject(self, subject: str) -> str | None:
+        r = await self.session.execute(
+            text("select id from auth_user where subject = :s"),
+            {"s": subject},
+        )
+        found = r.scalar_one_or_none()
+        return None if found is None else str(found)
+
+    async def subject_of_actor(self, actor_id: str) -> str | None:
+        r = await self.session.execute(
+            text("select subject from auth_user where id = :a"), {"a": actor_id}
+        )
+        row = r.first()
+        return str(row[0]) if row else None

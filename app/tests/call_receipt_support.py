@@ -16,11 +16,18 @@ async def trial(repo, sid, tid=None):
     params = {"r": str(sid), "sid": sid, "tid": tid}
     async with repo.transaction():
         for sql in (
+            """insert into auth_user(id,issuer,subject,roles,scopes)
+                select owner_actor_id,'https://casdoor.test','testing','[]','[]'
+                from workbench_sessions where id=:sid on conflict (id) do nothing""",
+            """update workbench_projects set purpose='knowlab-test' where id=(
+                select project_id from workbench_sessions where id=:sid)""",
             "update workbench_sessions set origin='knowlab-test' where id=:sid",
             """insert into workbench_test_runs(run_id,caller,owner_subject,digest,request,status,budget_limit,
                 timeout_seconds,max_wait_seconds,finished_at,cleanup_after)
-                values(:r,'knowlab','testing','test','{}','timeout',1,10,10,now()-interval '32 days',now()-interval '25 days')""",
-            """insert into workbench_test_cases(run_id,case_id,position,session_id,task_id,outputs)
-                values(:r,'retention',1,:sid,:tid,'{"case":"sensitive body"}')""",
+                select :r,'knowlab',u.subject,'test','{}','timeout',1,10,10,now()-interval '32 days',now()-interval '25 days'
+                from auth_user u join workbench_sessions s on s.owner_actor_id=u.id where s.id=:sid""",
+            """insert into workbench_test_cases(run_id,case_id,position,project_id,session_id,task_id,outputs)
+                select :r,'retention',1,project_id,:sid,:tid,'{"case":"sensitive body"}'
+                from workbench_sessions where id=:sid""",
         ):
             await repo.session.execute(text(sql), params)

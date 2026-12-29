@@ -1815,3 +1815,50 @@ async def test_a_cancel_while_a_case_is_starting_stops_that_case(db, monkeypatch
         assert case["task_id"] is None
     finally:
         await fake.close()
+
+
+async def test_trial_does_not_prepare_or_archive_an_authors_existing_project(
+    db, unique_run
+):
+    from app.application.workbench.test_folders import run_folder
+
+    fake = TrialAppServer([])
+    await fake.start()
+    clock, folders = Clock(), Folders()
+    try:
+        await setup_test_computer(db, fake)
+        await accept(db, request(unique_run))
+        async with db() as s:
+            repo = WorkbenchRepository(s)
+            async with repo.transaction():
+                run = await repo.get_test_run(unique_run)
+                pid = await repo.create_project(
+                    owner_actor_id=OWNER,
+                    environment_id=ENV,
+                    workspace_root=WORKSPACE,
+                    path=run_folder(run),
+                    title="分身测试",
+                )
+        conductor = KnowbotTestConductor(
+            workbench_stores(db), folders=folders, now=clock
+        )
+        await conductor.tick()
+        assert (await status(db, unique_run))["status"] == "error"
+        assert not folders.calls
+        async with db() as s:
+            # A stale project reference alone must never authorize retirement.
+            await s.execute(
+                text("update workbench_test_cases set project_id=:p where run_id=:r"),
+                {"p": pid, "r": unique_run},
+            )
+            await s.commit()
+        clock.at += timedelta(days=8)
+        assert await conductor.cleanup() == 1
+        async with db() as s:
+            project = await WorkbenchRepository(s).get_project(
+                pid, owner_actor_id=OWNER
+            )
+            assert project["archived_at"] is None and project["purpose"] == "user"
+            assert await s.scalar(text("select count(*) from workbench_sessions")) == 0
+    finally:
+        await fake.close()

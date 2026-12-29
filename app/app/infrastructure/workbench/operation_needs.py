@@ -161,7 +161,7 @@ class OperationNeedRepository:
         return [PendingNeed.model_validate(item) for item in result.mappings()]
 
     async def continuation_hold(self, row):
-        from app.infrastructure.workbench.repository import _same_turn
+        from app.infrastructure.workbench.command_scope import _same_turn
 
         event = await one(
             self.session,

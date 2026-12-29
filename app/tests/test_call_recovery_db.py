@@ -198,3 +198,81 @@ async def test_trial_retention_migration_blocks_loss_and_checks_exact_case_mappi
             ),
             {"s": sid},
         )
+
+
+async def test_cleanup_requires_exact_project_owner_and_case_and_keeps_shared_projects(
+    db,
+):
+    import pytest
+    from call_receipt_support import trial
+    from test_workbench_ledger_db import seed
+
+    from app.domain.workbench.errors import TestCleanupPending
+
+    _, _, sid = await seed(db)
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        await trial(repo, sid)
+        p = (await repo.get_session(sid))["project_id"]
+        for sql in (
+            "update workbench_test_runs set owner_subject='someone-else'",
+            "update workbench_projects set purpose='user'",
+            "update workbench_test_cases set project_id=null",
+        ):
+            with pytest.raises(TestCleanupPending):
+                async with repo.transaction():
+                    await s.execute(text(sql))
+                    await repo.purge_test_run(sid)
+            assert await s.scalar(text("select count(*) from workbench_sessions")) == 1
+            assert (
+                await s.scalar(
+                    text("select retained_receipt from workbench_test_cases")
+                )
+                is None
+            )
+        async with repo.transaction():
+            first = await repo.get_session(sid)
+            second = await repo.create_session(
+                owner_actor_id=str(first["owner_actor_id"]),
+                environment_id=str(first["environment_id"]),
+                sandbox_id=str(first["sandbox_id"]),
+                project_root=first["project_root"],
+                agent_target=first["agent_target"],
+                kind="expert",
+                project_id=str(p),
+                origin="knowlab-test",
+            )
+            await repo.purge_test_run(sid)
+        assert await repo.get_session(second)
+        assert (await repo.get_project(str(p)))["archived_at"] is None
+
+
+async def test_retired_permissions_reject_old_writers_changes_and_reactivation(db):
+    import pytest
+    from retired_grant_fixture import change_schema, previous_grant
+    from sqlalchemy.exc import DBAPIError
+    from test_workbench_ledger_db import OWNER, seed
+
+    _, _, sid = await seed(db)
+    async with db() as s:
+        async with s.begin():
+            await previous_grant(s, sid, None, "file_change_in_project", OWNER)
+        for query in (
+            "DELETE FROM workbench_tool_grants",
+            "UPDATE workbench_retired_grant_evidence SET category='another'",
+            "TRUNCATE workbench_retired_grant_evidence",
+            "DELETE FROM workbench_retired_grant_evidence",
+            "INSERT INTO workbench_retired_grant_evidence DEFAULT VALUES",
+        ):
+            with pytest.raises(DBAPIError):
+                async with s.begin():
+                    await s.execute(text(query))
+        with pytest.raises(RuntimeError, match="Keep retired decisions"):
+            async with s.begin():
+                await (await s.connection()).run_sync(change_schema, "downgrade")
+        assert (
+            await s.scalar(
+                text("SELECT count(*) FROM workbench_retired_grant_evidence")
+            )
+            == 1
+        )

@@ -2047,11 +2047,9 @@ async def test_task_file_policy_distinguishes_initial_patch_from_unrestricted_re
             async with db() as s:
                 repo = WorkbenchRepository(s)
                 async with repo.transaction():
-                    await s.execute(
-                        text("""insert into workbench_tool_grants
-        (session_id,task_id,category,granted_by) values (:s,:t,'file_change_in_project',:owner)"""),
-                        {"s": sid, "t": tid, "owner": OWNER},
-                    )
+                    from retired_grant_fixture import previous_grant
+
+                    await previous_grant(s, sid, tid, "file_change_in_project", OWNER)
         await _pump(runner)
 
         decision = "decline" if retry else "accept"
@@ -2241,7 +2239,7 @@ async def test_task_runtime_command_requires_separate_consent_and_grant_covers_n
                 and grants[0]["activated_at"]
             )
             assert not await s.scalar(
-                text("select count(*) from workbench_tool_grants")
+                text("select to_regclass('workbench_tool_grants')")
             )
         # A new execution attempt cannot inherit this grant.
         for later in await _pending(db, sid, "tool_approval"):

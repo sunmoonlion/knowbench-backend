@@ -65,7 +65,7 @@ async def test_builtin_guidance_requires_explicit_install_and_grants_no_control(
             await search_resources(svc, OTHER, ResourceSearch(kind="skill"))
         ).items
         assert not await s.scalar(text("select count(*) from workbench_calls"))
-        assert not await s.scalar(text("select count(*) from workbench_tool_grants"))
+        assert not await s.scalar(text("select to_regclass('workbench_tool_grants')"))
     _, _, new = await seed(db, root="/home/u/research/guides")
     async with db() as s:
         repo = WorkbenchRepository(s)

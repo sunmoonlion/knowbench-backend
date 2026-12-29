@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 
 import pytest
@@ -11,7 +12,9 @@ from test_workbench_ledger_db import db as db  # noqa: F401
 from app.cli.workbench_register import parse_args, register
 
 
-async def test_register_is_idempotent_and_needs_a_logged_in_user(db, capsys):  # noqa: F811
+async def test_register_is_idempotent_and_needs_a_logged_in_user(
+    db, capsys, registration_organizations
+):  # noqa: F811
     email = f"demo-{uuid.uuid4().hex[:6]}@example.com"
     args = parse_args(
         [
@@ -36,8 +39,25 @@ async def test_register_is_idempotent_and_needs_a_logged_in_user(db, capsys):  #
             {"id": str(uuid.uuid4()), "sub": f"sub-{email}", "email": email},
         )
         await s.commit()
-    first = await register(db, args)
-    second = await register(db, args)
+    with pytest.raises(SystemExit, match="active user"):
+        await register(db, args)
+    async with db.begin() as s:
+        await s.execute(
+            text(
+                "UPDATE auth_user SET active=true,surface='admin',organization='sunmoon-staff'"
+            )
+        )
+    with pytest.raises(SystemExit, match="active user"):
+        await register(db, args)
+    async with db.begin() as s:
+        assert not await s.scalar(text("SELECT count(*) FROM workbench_sandboxes"))
+        await s.execute(
+            text("UPDATE auth_user SET surface='web',organization='sunmoonai'")
+        )
+    first, second = sorted(
+        await asyncio.gather(register(db, args), register(db, args)),
+        key=lambda r: r["sandbox_reused"],
+    )
     assert first["environment_id"] == second["environment_id"]
     assert first["sandbox_id"] == second["sandbox_id"]
     assert not first["environment_reused"] and second["environment_reused"]

@@ -552,14 +552,14 @@ class WorkbenchStore(
         """所有签发过会合点身份的人：`owner_actor_id` 与 `relay_user`。不含令牌。"""
         ...
 
-    async def register_sandbox(
+    async def enroll_operator_sandbox(
         self,
         *,
         owner_actor_id: str,
         app_server_url: str,
         token_ref: str,
         codex_version: str | None,
-    ) -> str: ...
+    ) -> tuple[str, bool]: ...
 
     async def get_sandbox(
         self,

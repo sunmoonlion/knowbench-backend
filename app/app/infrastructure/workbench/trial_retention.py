@@ -34,7 +34,7 @@ SELECT EXISTS(
 # its ephemeral session_id and task_id have been cleared.
 _SEAL = """
 UPDATE workbench_test_cases tc SET retained_receipt=jsonb_build_object(
-    'sealed_at',statement_timestamp(),'session_id',s.id,'owner_actor_id',s.owner_actor_id,
+    'sealed_at',statement_timestamp(),'session_id',s.id,'owner_actor_id',s.owner_actor_id,'project_id',s.project_id,
     'task_id',tc.task_id,'agent',s.agent_target,
     'calls',ARRAY(SELECT jsonb_strip_nulls(to_jsonb(x)) FROM (
         SELECT c.id,c.kind,c.origin,c.task_id,c.attempt_id,c.parent_call_id,c.interaction_id,
@@ -76,7 +76,12 @@ UPDATE workbench_test_cases tc SET retained_receipt=jsonb_build_object(
         JOIN workbench_calls c ON c.id=e.call_id WHERE c.session_id=s.id ORDER BY e.id) x)
 )
 FROM workbench_sessions s WHERE tc.session_id=s.id AND s.id=:sid AND s.origin='knowlab-test'
-    AND tc.run_id=:run AND tc.retained_receipt IS NULL
+    AND tc.run_id=:run AND tc.retained_receipt IS NULL AND tc.project_id=s.project_id
+    AND EXISTS(SELECT FROM workbench_projects p
+        JOIN auth_user u ON u.id=p.owner_actor_id
+        JOIN workbench_test_runs r ON r.owner_subject=u.subject
+        WHERE r.run_id=tc.run_id AND p.id=s.project_id AND p.owner_actor_id=s.owner_actor_id
+        AND p.purpose='knowlab-test')
     AND NOT EXISTS(SELECT FROM workbench_test_cases other WHERE other.session_id=s.id
         AND (other.run_id,other.case_id)<>(tc.run_id,tc.case_id))
     AND NOT EXISTS(SELECT FROM workbench_tasks t WHERE t.session_id=s.id
@@ -86,7 +91,7 @@ RETURNING tc.case_id
 """
 
 
-async def seal_trial(session: AsyncSession, run_id: str, session_id: str) -> None:
+async def _seal_trial(session: AsyncSession, run_id: str, session_id: str) -> None:
     params = {"sid": session_id, "run": run_id}
     for table, where in (
         ("workbench_tasks", "session_id"),
@@ -135,3 +140,43 @@ async def seal_trial(session: AsyncSession, run_id: str, session_id: str) -> Non
         USING workbench_calls c WHERE c.session_id=:sid AND c.id=e.call_id"""),
         params,
     )
+
+
+async def retire_trial_sessions(session: AsyncSession, run_id: str) -> None:
+    """Only a sealed case can release its own session in the caller's transaction."""
+    cases = (
+        await session.execute(
+            text("""
+        SELECT session_id,project_id FROM workbench_test_cases
+        WHERE run_id=:run AND session_id IS NOT NULL ORDER BY session_id FOR UPDATE
+    """),
+            {"run": run_id},
+        )
+    ).all()
+    for sid, _ in cases:
+        await _seal_trial(session, run_id, str(sid))
+        # Keep the entire call tree in one DELETE so its parent references
+        # remain valid until the statement boundary. Any failure rolls back all cases.
+        for statement in (
+            "UPDATE workbench_sessions SET active_task_id=NULL WHERE id=:s",
+            "DELETE FROM workbench_method_authorizations WHERE session_id=:s",
+            "DELETE FROM workbench_calls WHERE session_id=:s",
+            "DELETE FROM workbench_native_grants WHERE session_id=:s",
+            "DELETE FROM workbench_approval_log WHERE session_id=:s",
+            "DELETE FROM workbench_commands WHERE session_id=:s",
+            "DELETE FROM workbench_tasks WHERE session_id=:s",
+            "DELETE FROM workbench_sessions WHERE id=:s",
+        ):
+            await session.execute(text(statement), {"s": sid})
+
+    for project in sorted({pid for _, pid in cases}):
+        await session.execute(
+            text("""
+            UPDATE workbench_projects p SET archived_at=now()
+            WHERE p.id=:project AND p.purpose='knowlab-test' AND p.archived_at IS NULL
+            AND NOT EXISTS(SELECT FROM workbench_sessions WHERE project_id=p.id)
+            AND NOT EXISTS(SELECT FROM workbench_test_cases c WHERE c.project_id=p.id
+                AND c.run_id<>:run AND c.session_id IS NOT NULL)
+        """),
+            {"project": project, "run": run_id},
+        )

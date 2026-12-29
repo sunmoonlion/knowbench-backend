@@ -1348,9 +1348,6 @@ async def advance_formal(conductor: KnowbotTestConductor, run_id: str) -> None:
             return
         try:
             account = await conductor._account(repo, "formal-tests/" + run_id, request)
-            project = await repo.get_project(account.project_id)
-            if project.get("purpose") != "knowlab-test":
-                raise CapabilityError("A formal test cannot reuse a non-test project")
         except WorkbenchError as exc:
             await svc.finish(run, request, forced="failed", detail=str(exc)[:1000])
             return

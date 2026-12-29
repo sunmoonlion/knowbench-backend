@@ -9,7 +9,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.workbench.errors import NotFound
-from app.infrastructure.workbench.capability_repository import DECISION_VIEW, row
+from app.infrastructure.workbench.action_projection import DECISION_VIEW, row
 
 # The command boundary and worker use the same deadline predicates. Only a
 # script's dedicated collector can decide whether its Job was ever started.

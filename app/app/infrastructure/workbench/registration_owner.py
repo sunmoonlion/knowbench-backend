@@ -11,6 +11,41 @@ from app.domain.security import Principal
 from core.config import get_settings
 
 
+def private_organizations() -> list[str]:
+    settings = get_settings()
+    return sorted(
+        settings.allowed_organizations("web") - settings.allowed_organizations("admin")
+    )
+
+
+async def operator_owner(
+    db: AsyncSession, *, subject: str | None, email: str | None
+) -> str:
+    """Serialize explicit operator enrollment on the current web account."""
+    if bool(subject) == bool(email):
+        raise ValueError("choose exactly one identity")
+    clause = "subject=:identity" if subject else "email=:identity"
+    rows = (
+        await db.execute(
+            text(f"""SELECT id,active,organization,surface FROM auth_user
+          WHERE {clause} ORDER BY id LIMIT 2 FOR UPDATE"""),
+            dict(identity=subject or email),
+        )
+    ).all()
+    if not rows:
+        raise ValueError("identity not found: the user must log in once first")
+    if len(rows) != 1:
+        raise ValueError("email matches multiple accounts; use --subject")
+    actor = rows[0]
+    if (
+        not actor.active
+        or actor.surface != "web"
+        or actor.organization not in private_organizations()
+    ):
+        raise ValueError("an active user account is required")
+    return str(actor.id)
+
+
 async def verified_owner(
     db: AsyncSession, user: Principal, *, write: bool = False
 ) -> UUID:
@@ -24,10 +59,7 @@ async def verified_owner(
         raise ForbiddenError()
     # Follow the login allowlist at the transaction boundary. A staff
     # organization must not gain private access from overlapping configuration.
-    settings = get_settings()
-    organizations = settings.allowed_organizations(
-        "web"
-    ) - settings.allowed_organizations("admin")
+    organizations = private_organizations()
     if not organizations:
         raise ForbiddenError()
     # Serialize this owner's edits and receipts, including two simultaneous creates.

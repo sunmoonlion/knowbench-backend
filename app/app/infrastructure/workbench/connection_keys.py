@@ -34,18 +34,20 @@ def connection_keys(settings):
 async def rotate_connection_keys(session, keys):
     # One atomic maintenance transaction. Each batch locks in stable key order.
     changed = 0
-    for table, identity, column, condition in (
+    for table, identity, column, condition, replace in (
         (
             "workbench_mcp_credentials",
             "ref",
             "ciphertext",
             "true",
+            "UPDATE workbench_mcp_credentials SET ciphertext=:value WHERE ref=:key",
         ),
         (
             "workbench_mcp_oauth",
             "state_hash",
             "verifier",
             "verifier IS NOT NULL AND expires_at>now()",
+            "UPDATE workbench_mcp_oauth SET verifier=:value WHERE state_hash=:key",
         ),
     ):
         cursor = None
@@ -62,9 +64,7 @@ async def rotate_connection_keys(session, keys):
                 replacement = keys.rewrap(existing)
                 if replacement is not None:
                     await session.execute(
-                        text(
-                            f"UPDATE {table} SET {column}=:value WHERE {identity}=:key"
-                        ),
+                        text(replace),
                         {"value": replacement, "key": row_id},
                     )
                     changed += 1

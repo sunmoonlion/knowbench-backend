@@ -418,10 +418,10 @@ async def test_native_approval_uses_the_frozen_active_method_and_turn(db, phase)
             )
         if phase == "author-deny":
             async with repo.transaction():
-                await session.execute(
-                    text("""insert into workbench_tool_grants
-        (session_id,task_id,category,granted_by) values (:s,:t,'file_change_outside',:owner)"""),
-                    {"s": ctx[1], "t": ctx[0], "owner": OWNER},
+                from retired_grant_fixture import previous_grant
+
+                await previous_grant(
+                    session, ctx[1], ctx[0], "file_change_outside", OWNER
                 )
         if phase == "tampered":
             attempt = await repo.get_attempt(ctx[4])
