@@ -2486,6 +2486,24 @@ class WorkbenchRepository(
             {**changes, "run_id": run_id},
         )
 
+    async def test_run_awaits_script_meter(self, run_id: str) -> bool:
+        """Only a terminal script with an open reservation can delay the evidence seal."""
+        return bool(
+            await self.session.scalar(
+                text("""
+            SELECT EXISTS (
+                SELECT FROM workbench_test_cases tc
+                JOIN workbench_budget_ledger h ON h.task_id=tc.task_id AND h.entry='reserve'
+                JOIN workbench_calls c ON c.id=h.script_call_id AND c.task_id=h.task_id
+                WHERE tc.run_id=:run_id AND c.status IN ('succeeded','failed')
+                  AND NOT EXISTS (SELECT FROM workbench_budget_ledger d
+                    WHERE d.script_call_id=h.script_call_id AND d.entry='consume')
+            )
+        """),
+                {"run_id": run_id},
+            )
+        )
+
     async def test_run_spent(self, run_id: str) -> Decimal:
         """Read the known cost without rewriting historical test results."""
         result = await self.session.execute(

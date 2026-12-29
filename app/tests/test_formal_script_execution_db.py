@@ -1442,3 +1442,78 @@ async def test_unsent_script_retains_approval_and_only_debits_a_real_start(
                 "status"
             ] == "not_dispatched"
             assert not executor.calls
+
+
+@pytest.mark.parametrize(
+    "cancel, conflict", [(False, False), (True, False), (False, True)]
+)
+async def test_validation_waits_for_original_meter_before_sealing_evidence(
+    db, cancel, conflict
+):
+    from unittest.mock import AsyncMock
+
+    from sqlalchemy import text
+
+    from app.domain.workbench.script_contract_generated import ScriptNotStarted
+
+    req, factory, conductor, executor = await script_setup(db)
+    await conductor.advance(str(req.run_id))
+    pending = await status(db, req, factory)
+    cid = pending["actions"][0]["call_id"]
+    await approve(db, req, factory, pending)
+    disputed = ScriptNotStarted(
+        run_id=cid, job_uid=uuid4(), pod_uid=uuid4(), reason="unscheduled"
+    )
+    executor.container_meter = AsyncMock(
+        side_effect=[disputed if conflict else TimeoutError(), executor.meters[cid]]
+    )
+    executor.cancel = AsyncMock()
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        await factory(repo).reconcile_scripts()
+        assert (await repo.capability_call(OWNER, cid))["status"] == "succeeded"
+    await settle(conductor, req)
+    progress = await status(db, req, factory)
+    assert progress["status"] == "waiting"
+    assert not progress["actions"]
+    executor.cancel.assert_not_awaited()
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        record = await repo.formal_validation(OWNER, str(req.run_id))
+        assert record["execution_evidence"] is None
+        call = await repo.capability_call(OWNER, cid)
+        assert call["receipt_problem"].startswith(
+            "receipt_conflict:" if conflict else "collector_unavailable:"
+        )
+        if cancel:
+            cancelled = await FormalExecutions(repo, factory(repo)).cancel(
+                "author", str(req.run_id), caller="knowlab"
+            )
+            assert cancelled["status"] == "cancelled"
+        assert set(await repo.script_budget_entries(cid)) == {"reserve"}
+    executor.receipts.clear()
+    async with db.begin() as session:
+        await session.execute(
+            text("UPDATE workbench_calls SET receipt_retry_at=NULL WHERE id=:id"),
+            {"id": cid},
+        )
+    async with db() as session:
+        await factory(WorkbenchRepository(session)).reconcile_scripts()
+    await settle(conductor, req)
+    result = await status(db, req, factory)
+    assert result["status"] == ("cancelled" if cancel else "passed")
+    assert Decimal(result["spent"]) == Decimal("0.04")
+    executor.cancel.assert_awaited_once_with(OWNER, cid)
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        validation = await repo.formal_validation(OWNER, str(req.run_id))
+        if not cancel:
+            assert Decimal(validation["execution_evidence"]["script_cost"]) == Decimal(
+                "0.04"
+            )
+        ledger = await repo.script_budget_entries(cid)
+        assert ledger["consume"]["amount"] == Decimal("0.04")
+        assert (
+            ledger["release"]["amount"] + Decimal("0.04") == ledger["reserve"]["amount"]
+        )
+    assert executor.calls == [cid]

@@ -8,21 +8,21 @@ from app.application.ports.workbench import WorkbenchStore
 from app.domain.workbench.errors import WorkbenchError
 
 
-async def poll(
+async def poll[T](
     repo: WorkbenchStore,
     call: dict[str, Any],
-    observation: Awaitable[None],
+    observation: Awaitable[T],
     *,
     metered: bool,
-) -> None:
+) -> T | None:
     try:
-        await observation
+        result = await observation
     except (WorkbenchError, ValueError) as exc:
         if metered:
             await repo.record_call_poll(
                 call, "receipt_conflict:" + type(exc).__name__[:80], 3600
             )
-            return
+            return None
         problem = type(exc).__name__
     except OSError as exc:
         problem = type(exc).__name__
@@ -33,5 +33,6 @@ async def poll(
     else:
         if metered:
             await repo.record_call_poll(call)
-        return
+        return result
     await repo.record_call_poll(call, "collector_unavailable:" + problem[:80], 15)
+    return None

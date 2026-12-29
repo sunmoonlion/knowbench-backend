@@ -2224,7 +2224,7 @@ class Capabilities:
         """Runner-owned receipt collection, cancellation and recovery; never retry execution."""
         if self.script_executor is None:
             return
-        from app.application.workbench import formal_script_execution
+        from app.application.workbench import metered_script_receipts
 
-        await formal_script_execution.reconcile(self)
+        await metered_script_receipts.reconcile(self)
         await skill_script_receipts.reconcile(self)

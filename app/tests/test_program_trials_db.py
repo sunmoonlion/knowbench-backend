@@ -423,3 +423,78 @@ async def test_lost_sandbox_is_rejected_before_confirmation_and_never_delivered(
                 )
             )
         assert not executor.calls
+
+
+async def test_trial_retains_checked_result_until_original_meter_arrives(db):
+    from decimal import Decimal
+    from unittest.mock import AsyncMock
+
+    _, req, service, executor = await setup(db, "script")
+    app = application(db, service)
+    async with AsyncClient(
+        transport=ASGITransport(app), base_url="http://testserver"
+    ) as web:
+        sample = dict(req.model_dump(mode="json"), expected={"receipt": "different"})
+        response = await web.post(PATH, json=await review(web, sample))
+        assert response.status_code == 200, response.text
+        trial = response.json()
+        key = dict(trial["source"], trial_id=trial["trial_id"])
+        tid = trial["task_id"]
+        async with db() as session:
+            await drive_script(service(WorkbenchRepository(session)), tid)
+        [cid] = executor.calls
+        executor.status = AsyncMock(wraps=executor.status)
+        executor.cancel = AsyncMock()
+        executor.container_meter = AsyncMock(
+            side_effect=[TimeoutError(), executor.meters[cid]]
+        )
+        async with db() as session:
+            repo = WorkbenchRepository(session)
+            await service(repo).reconcile_scripts()
+        # A different session must see the committed receipt, even after restart.
+        async with db() as session:
+            repo = WorkbenchRepository(session)
+            action = await repo.capability_call(OWNER, cid)
+            assert action["status"] == "succeeded"
+            assert action["receipt_problem"] == "collector_unavailable:TimeoutError"
+            assert action["receipt_retry_at"]
+            assert set(await repo.script_budget_entries(cid)) == {"reserve"}
+            await drive_script(service(repo), tid)
+        executor.cancel.assert_not_awaited()
+        first = (await web.get(PATH, params=key)).json()
+        assert first["state"] == "succeeded" and first["actual"] == {
+            "receipt": "office"
+        }
+        assert first["comparison"] == "different"
+        assert first["amount"] is first["seconds"] is None
+        assert not first["fee_confirmed"] and not first["can_stop"]
+
+        # The executor has already discarded the original result. Only poll usage.
+        executor.receipts.clear()
+        async with db.begin() as session:
+            await session.execute(
+                text("UPDATE workbench_calls SET receipt_retry_at=NULL WHERE id=:id"),
+                {"id": cid},
+            )
+        async with db() as session:
+            repo = WorkbenchRepository(session)
+            await service(repo).reconcile_scripts()
+            await service(repo).reconcile_scripts()
+            entries = await repo.script_budget_entries(cid)
+            assert entries["consume"]["amount"] == Decimal("0.04")
+            assert (
+                entries["release"]["amount"] + Decimal("0.04")
+                == entries["reserve"]["amount"]
+            )
+            assert not await repo.pending_metered_scripts()
+            events = await repo.list_events(session_id=action["session_id"])
+            types = [e["type"] for e in events if e["payload"].get("call_id") == cid]
+            assert types.count("capability/action_completed") == 1
+            assert types.count("capability/script_cost_settled") == 1
+        second = (await web.get(PATH, params=key)).json()
+        assert second["actual"] == first["actual"]
+        assert second["comparison"] == "different"
+        assert second["amount"] == "0.040000"
+        executor.status.assert_awaited_once_with(OWNER, cid)
+        executor.cancel.assert_awaited_once_with(OWNER, cid)
+        assert executor.calls == [cid]

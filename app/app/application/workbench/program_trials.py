@@ -130,11 +130,8 @@ async def _outcome(
             attempt.get("output_artifacts") or [],
             {"outputs": actual, "outputs_digest": digest(actual)},
         )
-        if (
-            record.ledger_amount is None
-            or code != 0
-            or result.get("timed_out") is not False
-        ):
+        # A verified output can be compared before the separate meter is available.
+        if code != 0 or result.get("timed_out") is not False:
             return unknown
     except (WorkbenchError, ValueError, JsonSchemaValidationError):
         return unknown

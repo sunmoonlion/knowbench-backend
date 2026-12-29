@@ -789,6 +789,14 @@ class FormalExecutions:
             await self.formal._owner(request.owner_subject),
         )
         rows = {r["case_id"]: r for r in await self.repo.list_test_cases(run_id)}
+        # Case assertions may already have a result. The sealed evidence also
+        # requires the final debit, even for zero-rated jobs. Never wait to cancel.
+        if not forced and await self.repo.test_run_awaits_script_meter(run_id):
+            if run.get("blocked_reason") != "script_meter_pending":
+                await self.repo.update_test_run(
+                    run_id, blocked_reason="script_meter_pending"
+                )
+            return
         results, evidence_cases = [], []
         for case, n in expanded(request):
             row = rows[case_key(case.case_id, n)]
@@ -1124,6 +1132,7 @@ class FormalExecutions:
         await self.repo.update_test_run(
             run_id,
             status=state,
+            blocked_reason=None,
             finished_at=self.now(),
             cleanup_after=self.now() + timedelta(days=7),
         )
@@ -1152,6 +1161,12 @@ async def advance_formal(conductor: KnowbotTestConductor, run_id: str) -> None:
             expired = (
                 conductor.now() - initial["created_at"]
             ).total_seconds() > deadline
+            if (
+                initial.get("blocked_reason") == "script_meter_pending"
+                and not expired
+                and await reader.test_run_awaits_script_meter(run_id)
+            ):
+                return
         grants = {}
         if needs_plan and not expired and not closed:
             grants = await factory(reader).formal_sources.registry.request_grants(

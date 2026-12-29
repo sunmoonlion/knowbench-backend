@@ -43,6 +43,14 @@ class ProgramJob:
     entry_key: str | None
 
 
+def approved_program_image(intent: dict[str, object]) -> ProgramImage | None:
+    return (
+        ProgramImage.model_validate(intent["program_image"])
+        if "program_image" in intent
+        else None
+    )
+
+
 def program_environment(environment: ProgramEnvironment, image: ProgramImage | None):
     if image is None and environment.is_baseline():
         return ScriptEnvironment.model_validate(environment.model_dump())

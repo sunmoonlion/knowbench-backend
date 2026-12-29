@@ -46,17 +46,13 @@ async def _entry(
     )
 
 
-async def check_reservation(
-    repo: WorkbenchStore,
+def _reserved_budget(
     task: dict[str, Any],
     call: dict[str, Any],
-    *,
-    collecting: bool,
-) -> None:
-    """The caller holds the original task lock. Never reserve the maximum twice."""
-    entries = await repo.script_budget_entries(call["id"])
+    entries: dict[str, dict[str, Any]],
+    quote: dict[str, Any],
+) -> Budget:
     hold = entries.get("reserve")
-    quote = call["detail"]["script_quote"]
     budget = Budget.model_validate(task["budget"])
     if (
         hold is None
@@ -69,6 +65,19 @@ async def check_reservation(
         or budget.reserved < hold["amount"]
     ):
         raise IdempotencyConflict("The approved script reservation changed")
+    return budget
+
+
+async def check_reservation(
+    repo: WorkbenchStore,
+    task: dict[str, Any],
+    call: dict[str, Any],
+    *,
+    collecting: bool,
+) -> None:
+    """The caller holds the original task lock. Never reserve the maximum twice."""
+    entries = await repo.script_budget_entries(call["id"])
+    budget = _reserved_budget(task, call, entries, call["detail"]["script_quote"])
     if not collecting:
         # The maximum is already held. A reduced ceiling can block launch,
         # but cannot invalidate the receipt of work that already ran.
@@ -138,9 +147,19 @@ async def settle(
             if previous["amount"] != amount or previous["script_evidence"] != evidence:
                 raise IdempotencyConflict("Conflicting final script usage receipt")
             return
-        budget = Budget.model_validate(task["budget"])
-        if budget.reserved < held["amount"]:
-            raise IdempotencyConflict("Root budget reservation is missing")
+        # A changed price blocks dispatch. If preparation never crossed the
+        # launch boundary, release the original hold at its own price.
+        if "stage" in evidence:
+            quote = held["script_evidence"]
+            verify_proof(
+                {"quote": quote, "usage": evidence, "amount": str(amount)},
+                call_id,
+                quote,
+                allow_unstarted=True,
+            )
+        else:
+            quote = call["detail"]["script_quote"]
+        budget = _reserved_budget(task, call, entries, quote)
         await _entry(repo, task, call, "consume", amount, evidence)
         if held["amount"] > amount:
             await _entry(repo, task, call, "release", held["amount"] - amount, evidence)
