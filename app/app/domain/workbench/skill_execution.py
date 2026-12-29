@@ -122,6 +122,7 @@ def public_call(call: dict) -> dict:
         detail.pop("program_epoch")
         token = detail.pop("approval_token")
         detail["review"] = {
+            **({"skill": turn["skill"]} if "skill" in turn else {}),
             "turn_id": turn["invocation"]["turn_id"],
             "destination": turn["destination"],
             "arguments": detail.pop("arguments"),

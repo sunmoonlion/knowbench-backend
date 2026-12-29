@@ -36,7 +36,11 @@ from app.domain.workbench.resource_delegation import (
 )
 from app.domain.workbench.skill_dependencies import EditionRequirement, SkillDependency
 from app.domain.workbench.skill_installation import SkillFile, SkillHistory, SkillSource
-from app.domain.workbench.skill_programs import EditionProgram, ProgramMatch
+from app.domain.workbench.skill_programs import (
+    EditionProgram,
+    ProgramEvidence,
+    ProgramMatch,
+)
 
 
 class Tool(Strict):
@@ -458,6 +462,7 @@ class DirectInstructionDetail(FormalInstructionDetail):
 
 
 class TurnProgramReview(Strict):
+    skill: ProgramEvidence | None = Field(default=None, exclude_if=lambda v: v is None)
     destination: str
     turn_id: str
     arguments: dict[str, Any]

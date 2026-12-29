@@ -5,26 +5,44 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID
 
+from pydantic import ValidationError
+
 from app.application.ports.workbench import WorkbenchStore
-from app.domain.workbench.capabilities import CapabilityError, skill_snapshot
+from app.domain.workbench.capabilities import CapabilityError, digest, skill_snapshot
 from app.domain.workbench.errors import Forbidden
+from app.domain.workbench.method_capabilities import ProgramPin
+from app.domain.workbench.skill_programs import ProgramEvidence, ProgramUsage
 from app.domain.workbench.tool_registry import ToolRegistration
 
 FIELD = "sunmoon_skill_id"
+PROGRAM_FIELD = "sunmoon_skill_usage"
 
 
-def supports_basis(spec: dict[str, Any], packages: dict[str, Any] | None) -> bool:
+def _can_extend(
+    spec: dict[str, Any], packages: dict[str, Any] | None, field: str
+) -> bool:
     schema = spec["tool"]["inputSchema"]
     properties = schema.get("properties")
     # Do not mask provider fields, extend an open object, or alter formal parameters.
     return (
         bool(packages)
-        and spec.get("execution_kind") in (None, "skill_script")
         and schema.get("type") == "object"
         and schema.get("additionalProperties") is False
         and isinstance(properties, dict)
-        and FIELD not in properties
+        and field not in properties
         and not schema.get("patternProperties")
+    )
+
+
+def supports_basis(spec: dict[str, Any], packages: dict[str, Any] | None) -> bool:
+    return spec.get("execution_kind") in (None, "skill_script") and _can_extend(
+        spec, packages, FIELD
+    )
+
+
+def supports_usage(spec: dict[str, Any], packages: dict[str, Any] | None) -> bool:
+    return spec.get("execution_kind") == "conversation_program" and _can_extend(
+        spec, packages, PROGRAM_FIELD
     )
 
 
@@ -32,6 +50,17 @@ def input_schema(
     spec: dict[str, Any], packages: dict[str, Any] | None
 ) -> dict[str, Any]:
     schema = spec["tool"]["inputSchema"]
+    if supports_usage(spec, packages):
+        return {
+            **schema,
+            "properties": {
+                **schema["properties"],
+                PROGRAM_FIELD: {
+                    **ProgramUsage.model_json_schema(),
+                    "description": "Only when using an applicable program dependency after reading all of SKILL.md. Copy the exact usage from skill_read. This stays with the broker.",
+                },
+            },
+        }
     if not supports_basis(spec, packages):
         return schema
     return {
@@ -171,17 +200,8 @@ async def _verified_read(
     pin: dict[str, Any],
     scope: str,
 ) -> dict[str, Any]:
-    invocation = intent["invocation"]
-    asset = await repo.capability_asset(owner, skill_id, lock=True)
+    asset = await _current_skill(repo, owner, skill_id, pin)
     detail = asset["detail"]
-    if (
-        asset["kind"] != "skill"
-        or asset["status"] != "active"
-        or asset["revision"] != pin["revision"]
-        or detail["digest"] != pin["digest"]
-        or ("version" in pin and pin != skill_snapshot(asset))
-    ):
-        raise CapabilityError("Selected Skill changed or was disabled")
     _check_dependency(detail, intent, registered)
     platform = detail.get("platform")
     if platform:
@@ -196,6 +216,34 @@ async def _verified_read(
         and skill_id != intent["source_asset_id"]
     ):
         raise Forbidden("Skill script belongs to another package")
+    read_id = await _read_id(repo, owner, intent["invocation"], skill_id, pin, scope)
+    return {"skill_id": skill_id, "read_id": read_id, "digest": pin["digest"]}
+
+
+async def _current_skill(
+    repo: WorkbenchStore, owner: str, skill_id: str, pin: dict[str, Any]
+) -> dict[str, Any]:
+    asset = await repo.capability_asset(owner, skill_id, lock=True)
+    detail = asset["detail"]
+    if (
+        asset["kind"] != "skill"
+        or asset["status"] != "active"
+        or asset["revision"] != pin["revision"]
+        or detail["digest"] != pin["digest"]
+        or ("version" in pin and pin != skill_snapshot(asset))
+    ):
+        raise CapabilityError("Selected Skill changed or was disabled")
+    return asset
+
+
+async def _read_id(
+    repo: WorkbenchStore,
+    owner: str,
+    invocation: dict[str, str],
+    skill_id: str,
+    pin: dict[str, Any],
+    scope: str,
+) -> str:
     read_id = await repo.instruction_read(
         owner,
         invocation["session_id"],
@@ -207,4 +255,100 @@ async def _verified_read(
     )
     if not read_id:
         raise Forbidden("Read the complete SKILL.md in this turn before applying it")
-    return {"skill_id": skill_id, "read_id": read_id, "digest": pin["digest"]}
+    return str(read_id)
+
+
+def separate_usage(
+    spec: dict[str, Any], runtime: dict[str, Any], args: dict[str, Any]
+) -> tuple[dict[str, Any], ProgramUsage | None]:
+    if PROGRAM_FIELD not in args or PROGRAM_FIELD in spec["tool"]["inputSchema"].get(
+        "properties", {}
+    ):
+        return args, None
+    if not supports_usage(spec, runtime.get("packages")):
+        raise Forbidden("This program does not offer Skill usage")
+    native = args.copy()
+    try:
+        return native, ProgramUsage.model_validate(native.pop(PROGRAM_FIELD))
+    except ValidationError:
+        raise Forbidden("Missing or invalid program dependency") from None
+
+
+def _usage(
+    asset: dict[str, Any], scope: str, requirement: dict[str, Any]
+) -> ProgramUsage:
+    return ProgramUsage(
+        skill_id=asset["id"], use=digest([scope, skill_snapshot(asset), requirement])
+    )
+
+
+def _targets(need: dict[str, Any], pin: dict[str, Any]) -> bool:
+    return (
+        "trigger" in need
+        and bool(need.get("entry"))
+        and all(need[k] == pin[k] for k in ProgramPin.model_fields)
+        and ("entry_key" not in pin or need["entry"] == pin["entry_key"])
+    )
+
+
+def program_link(
+    asset: dict[str, Any],
+    runtime: dict[str, Any],
+    tools: dict[str, dict[str, Any]],
+    match: dict[str, Any],
+    requirement: dict[str, Any],
+) -> dict[str, Any]:
+    if match["status"] == "matched":
+        for key, spec in tools.items():
+            if supports_usage(spec, runtime.get("packages")) and _targets(
+                requirement, spec["program"]
+            ):
+                return {
+                    "program_tool": key,
+                    PROGRAM_FIELD: _usage(
+                        asset, runtime["scope_id"], requirement
+                    ).model_dump(mode="json"),
+                }
+    return {}
+
+
+async def program_basis(
+    repo: WorkbenchStore,
+    owner: str,
+    runtime: dict[str, Any],
+    invocation: dict[str, str],
+    usage: ProgramUsage,
+    program: dict[str, Any],
+    entry: str,
+) -> ProgramEvidence:
+    skill_id = str(usage.skill_id)
+    pin = runtime.get("packages", {}).get(skill_id)
+    if (
+        not pin
+        or skill_id not in runtime["skills"]
+        or runtime["turn_id"] != invocation["turn_id"]
+    ):
+        raise Forbidden("Skill is outside this turn")
+    asset = await _current_skill(repo, owner, skill_id, pin)
+    scope = runtime["scope_id"]
+    read_id = await _read_id(repo, owner, invocation, skill_id, pin, scope)
+    found = [
+        need
+        for need in asset["detail"].get("program_requirements", [])
+        if _targets(need, program)
+        and need["entry"] == entry
+        and _usage(asset, scope, need) == usage
+    ]
+    if len(found) != 1 or asset["detail"].get("platform"):
+        raise Forbidden("Review this program entry and its original Skill use")
+    need = found[0]
+    return ProgramEvidence(
+        **usage.model_dump(),
+        name=asset["name"],
+        version=asset["detail"]["version"],
+        read_id=UUID(read_id),
+        digest=pin["digest"],
+        entry=entry,
+        purpose=need["purpose"],
+        trigger=need["trigger"],
+    )

@@ -9,6 +9,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Literal, TypedDict
 from uuid import UUID, uuid4
 
+from app.application.workbench import skill_use
 from app.application.workbench.business_approval import (
     business_response,
     matches_business_request,
@@ -25,6 +26,7 @@ from app.domain.workbench.registry_sources import RegisteredSource
 from app.domain.workbench.script_contract_generated import ProgramImage
 from app.domain.workbench.script_pricing import ScriptQuote
 from app.domain.workbench.skill_execution import observed_status, public_call
+from app.domain.workbench.skill_programs import ProgramUsage
 from app.domain.workbench.source_tasks import PROGRAM_TURN, ProgramTurn, SourceTask
 from app.domain.workbench.tool_registry import program_tool_key
 
@@ -138,6 +140,7 @@ async def _snapshot(
     arguments: dict[str, object],
     cid: str,
     *,
+    usage: ProgramUsage | None,
     lock: bool = True,
 ) -> SourceTask:
     if not selected:
@@ -172,6 +175,22 @@ async def _snapshot(
     admit_program_input(
         terms.source, arguments, terms.image, entry_key=terms.choice.entry_key
     )
+    evidence = None
+    if usage:
+        contract = terms.source.program_contract
+        if not contract or not skill_use.supports_usage(
+            runtime["tools"][key], runtime.get("packages")
+        ):
+            raise Forbidden("Skill usage is not available")
+        evidence = await skill_use.program_basis(
+            svc.repo,
+            owner,
+            runtime,
+            invocation,
+            usage,
+            pin,
+            terms.choice.entry_key or contract.entrypoint.path,
+        )
     return SourceTask(
         owner=UUID(owner),
         session_id=session["id"],
@@ -182,6 +201,7 @@ async def _snapshot(
         quote=dict(terms.quote),
         budget_limit=Decimal(terms.quote["maximum"]),
         turn=ProgramTurn(
+            skill=evidence,
             call_id=UUID(cid),
             selection=terms.choice,
             invocation=invocation,
@@ -201,6 +221,7 @@ def _subject(snap: SourceTask) -> dict[str, object]:
     if turn is None or contract is None:
         raise Forbidden("This approval requires an exact conversation program")
     return {
+        **({"skill": turn.skill.model_dump(mode="json")} if turn.skill else {}),
         "approval_kind": "business",
         "capability_call_id": str(turn.call_id),
         "threadId": turn.invocation["thread_id"],
@@ -234,6 +255,7 @@ async def request(
             "execution_kind"
         ) != "conversation_program" or key != program_tool_key(spec["program"]):
             raise Forbidden("Program selection changed during the request")
+        args, usage = skill_use.separate_usage(spec, selected["runtime"], args)
         prior = await repo.capability_call_by_invocation(owner, sid, invocation.key)
         if prior:
             detail = prior["detail"]
@@ -241,6 +263,7 @@ async def request(
                 detail.get("invocation") != invocation.snapshot()
                 or (detail.get("program_turn") or {}).get("selection")
                 != spec["program"]
+                or _original_usage(detail.get("program_turn") or {}) != usage
                 or digest(detail.get("arguments")) != digest(args)
                 or detail.get("runtime") != selected["runtime"]["token_hash"]
             ):
@@ -258,6 +281,7 @@ async def request(
             invocation.snapshot(),
             args,
             cid,
+            usage=usage,
         )
         identity = snap.task_columns()["pack_digest"]
         prompt = InteractionPrompt(
@@ -290,6 +314,12 @@ async def request(
         return {"call_id": cid, "status": "awaiting_approval"}
 
 
+def _original_usage(turn: dict[str, Any]) -> ProgramUsage | None:
+    if skill := turn.get("skill"):
+        return ProgramUsage(skill_id=skill["skill_id"], use=skill["use"])
+    return None
+
+
 async def _current(
     svc: Capabilities,
     owner: str,
@@ -310,6 +340,7 @@ async def _current(
         detail["invocation"],
         detail["arguments"],
         call["id"],
+        usage=_original_usage(turn),
         lock=lock,
     )
     question = await svc.repo.get_interaction(

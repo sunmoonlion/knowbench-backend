@@ -5043,6 +5043,7 @@
     },
     "EditionProgram": {
       "additionalProperties": false,
+      "description": "A historical dependency without an entry is evidence only.",
       "properties": {
         "source_id": {
           "format": "uuid",
@@ -5066,10 +5067,30 @@
           "type": "string"
         },
         "purpose": {
-          "maxLength": 300,
-          "minLength": 1,
-          "title": "Purpose",
-          "type": "string"
+          "$ref": "#/$defs/UsageLabel"
+        },
+        "entry": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Entry"
+        },
+        "trigger": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UsageLabel"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "origin": {
           "enum": [
@@ -5097,6 +5118,8 @@
         "digest",
         "contract_digest",
         "purpose",
+        "entry",
+        "trigger",
         "origin"
       ],
       "title": "EditionProgram",
@@ -10159,6 +10182,69 @@
       "title": "ProgramEnvironmentStatus",
       "type": "object"
     },
+    "ProgramEvidence": {
+      "additionalProperties": false,
+      "properties": {
+        "skill_id": {
+          "format": "uuid",
+          "title": "Skill Id",
+          "type": "string"
+        },
+        "use": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Use",
+          "type": "string"
+        },
+        "read_id": {
+          "format": "uuid",
+          "title": "Read Id",
+          "type": "string"
+        },
+        "digest": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Digest",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "string"
+        },
+        "entry": {
+          "title": "Entry",
+          "type": "string"
+        },
+        "purpose": {
+          "$ref": "#/$defs/UsageLabel"
+        },
+        "trigger": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UsageLabel"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "skill_id",
+        "use",
+        "read_id",
+        "digest",
+        "name",
+        "version",
+        "entry",
+        "purpose",
+        "trigger"
+      ],
+      "title": "ProgramEvidence",
+      "type": "object"
+    },
     "ProgramFields": {
       "additionalProperties": false,
       "properties": {
@@ -10692,11 +10778,23 @@
           "title": "Contract Digest",
           "type": "string"
         },
+        "entry": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Entry"
+        },
         "status": {
           "enum": [
             "matched",
             "unavailable",
-            "different"
+            "different",
+            "review"
           ],
           "title": "Status",
           "type": "string"
@@ -10719,6 +10817,7 @@
         "version",
         "digest",
         "contract_digest",
+        "entry",
         "status"
       ],
       "title": "ProgramMatch",
@@ -10748,12 +10847,14 @@
           "title": "Contract Digest",
           "type": "string"
         },
-        "name": {
-          "title": "Name",
+        "entry": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Entry",
           "type": "string"
         },
-        "entry": {
-          "title": "Entry",
+        "name": {
+          "title": "Name",
           "type": "string"
         },
         "purpose": {
@@ -10766,8 +10867,8 @@
         "version",
         "digest",
         "contract_digest",
-        "name",
         "entry",
+        "name",
         "purpose"
       ],
       "title": "ProgramOption",
@@ -10936,6 +11037,14 @@
     "ProgramReference": {
       "additionalProperties": false,
       "properties": {
+        "skill_uses": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ProgramUse"
+          },
+          "title": "Skill Uses",
+          "type": "array"
+        },
         "kind": {
           "enum": [
             "tool",
@@ -11176,11 +11285,24 @@
           "title": "Contract Digest",
           "type": "string"
         },
-        "purpose": {
-          "maxLength": 300,
+        "entry": {
+          "maxLength": 200,
           "minLength": 1,
-          "title": "Purpose",
+          "title": "Entry",
           "type": "string"
+        },
+        "purpose": {
+          "$ref": "#/$defs/UsageLabel"
+        },
+        "trigger": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UsageLabel"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -11188,7 +11310,9 @@
         "version",
         "digest",
         "contract_digest",
-        "purpose"
+        "entry",
+        "purpose",
+        "trigger"
       ],
       "title": "ProgramRequirement",
       "type": "object"
@@ -11297,6 +11421,44 @@
         "digest"
       ],
       "title": "ProgramTarget",
+      "type": "object"
+    },
+    "ProgramUse": {
+      "additionalProperties": false,
+      "properties": {
+        "entry": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Entry"
+        },
+        "purpose": {
+          "title": "Purpose",
+          "type": "string"
+        },
+        "trigger": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Trigger"
+        }
+      },
+      "required": [
+        "entry",
+        "purpose",
+        "trigger"
+      ],
+      "title": "ProgramUse",
       "type": "object"
     },
     "ProgramUses": {
@@ -16142,6 +16304,17 @@
     "TurnProgramReview": {
       "additionalProperties": false,
       "properties": {
+        "skill": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProgramEvidence"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "destination": {
           "title": "Destination",
           "type": "string"
@@ -16201,6 +16374,11 @@
       ],
       "title": "UncoveredScenario",
       "type": "object"
+    },
+    "UsageLabel": {
+      "maxLength": 300,
+      "minLength": 1,
+      "type": "string"
     },
     "ValueSlot": {
       "additionalProperties": false,

@@ -21,7 +21,7 @@ from app.domain.workbench.registry_sources import SourceDraft
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
 
-async def program(db, scene):
+async def program(db, scene, *, with_skill=False):
     _, _, sid = await seed(db, kind=scene)
     executor = Executor()
 
@@ -51,6 +51,30 @@ async def program(db, scene):
                 ),
             )
         pick = (await search(repo, OWNER, "", 1)).items[0]
+        revisions = {}
+        if with_skill:
+            from test_skill_imports_db import decision, request
+            from test_skill_programs_db import content, use
+
+            from app.application.workbench.skill_imports import install, preview
+            from app.domain.workbench.method_capabilities import ProgramPin
+
+            pin = ProgramPin.model_validate(
+                pick.pin.model_dump(include=set(ProgramPin.model_fields))
+            )
+            uses = [
+                use(pin, entry="run.py", trigger="仓库要求时", purpose="补交签收"),
+                use(pin, entry="run.py", purpose="核对签收"),
+            ]
+            draft = request("markdown", content=content(*uses))
+            candidate = (await preview(svc, OWNER, draft))["candidates"][0]
+            skill = await install(
+                svc,
+                OWNER,
+                draft.preview_id,
+                decision(candidate, "markdown", program_requirements=uses),
+            )
+            revisions[skill["id"]] = skill["revision"]
         initial = await svc.selection(OWNER, sid)
         await svc.save_selection(
             OWNER,
@@ -58,6 +82,7 @@ async def program(db, scene):
             SelectionPut.model_validate(
                 dict(
                     revision=initial["revision"],
+                    skill_revisions=revisions,
                     programs=[dict(pick.pin.model_dump(mode="json"), scope="turn")],
                 )
             ),
@@ -68,6 +93,33 @@ async def program(db, scene):
         token = cfg["http_headers"]["Authorization"].split()[1]
         (key,) = [k for k in cfg["enabled_tools"] if k.startswith("c_program_")]
         args = {"to": "warehouse"}
+        if with_skill:
+            from tool_invocation_support import read_skill, request_call
+
+            from app.application.workbench.skill_use import PROGRAM_FIELD
+            from app.domain.workbench.errors import Forbidden
+
+            read = {"skill_id": next(iter(revisions)), "path": "SKILL.md"}
+            one, two = (await read_skill(svc, sid, token, {**read, "limit": 10}))[
+                "program_dependencies"
+            ]
+            assert (
+                one["program_tool"] == two["program_tool"] == key
+                and one[PROGRAM_FIELD] != two[PROGRAM_FIELD]
+            )
+            args[PROGRAM_FIELD] = one[PROGRAM_FIELD]
+            with pytest.raises(Forbidden, match="complete"):
+                await request_call(svc, sid, token, key, args, call_id="partial")
+            await read_skill(svc, sid, token, read)
+            with pytest.raises(Forbidden, match="original Skill use"):
+                await request_call(
+                    svc,
+                    sid,
+                    token,
+                    key,
+                    {**args, PROGRAM_FIELD: dict(one[PROGRAM_FIELD], use="0" * 64)},
+                    call_id="fake",
+                )
         meta = await observe_capability_call(svc, sid, key, args)
         runtime = (await svc.runtime(sid, token))["runtime"]
         assert key in await FormalSessionTools(svc).available(OWNER, runtime)
@@ -79,9 +131,13 @@ async def program(db, scene):
         return sid, factory, executor, call, token
 
 
-@pytest.mark.parametrize("scene", ["chat", "work"])
-async def test_conversation_program(db, scene):
-    sid, factory, executor, call, token = await program(db, scene)
+@pytest.mark.parametrize(
+    ("scene", "with_skill"), [("chat", False), ("work", False), ("chat", True)]
+)
+async def test_conversation_program(db, scene, with_skill):
+    sid, factory, executor, call, token = await program(
+        db, scene, with_skill=with_skill
+    )
     cid = call["id"]
 
     async def accept():
@@ -144,10 +200,25 @@ async def test_conversation_program(db, scene):
                 dict(resource="program", mode="codex", scene=scene)
             ),
         )
-        assert rows.total == len(rows.items) == 1
+        assert rows.total == (3 if with_skill else 1)
+        assert rows.matched == len(rows.items) == 1
         item = await detail(svc.repo, OWNER, cid)
         assert str(item.record_id) == cid and item.status == "succeeded"
         assert item.trial_id is None and item.scene == scene
+        if with_skill:
+            review = public["detail"]["review"]
+            assert review["arguments"] == {"to": "warehouse"}
+            assert (
+                review["skill"]["entry"] == "run.py"
+                and review["skill"]["trigger"] == "仓库要求时"
+                and review["skill"]["purpose"] == "补交签收"
+            )
+            assert str(item.skill_read_id) == review["skill"]["read_id"]
+            assert (
+                await history(
+                    svc.repo, OWNER, UsageFilters.model_validate(dict(status="used"))
+                )
+            ).matched == 1
         assert "warehouse" not in item.model_dump_json()
 
 
@@ -282,3 +353,21 @@ async def test_program_does_not_send_input_after_preparation(
         assert not executor.calls
         assert set(await svc.repo.script_budget_entries(cid)) == {"reserve"}
         assert (await svc.repo.get_session(sid))["wheel"] == "user"
+
+
+async def test_skill_program_revoked_before_approval(db):
+    from skill_import_fixture import decide_example
+
+    from app.application.workbench import skill_changes
+    from app.domain.workbench.errors import WorkbenchError
+
+    sid, factory, executor, call, _ = await program(db, "chat", with_skill=True)
+    skill = call["detail"]["program_turn"]["skill"]["skill_id"]
+    async with db() as s:
+        svc = factory(s)
+        impact, _, _ = await skill_changes.preview(svc, OWNER, skill, "disable")
+        assert [str(r.call_id) for r in impact.uses] == [call["id"]]
+        await decide_example(svc, OWNER, skill, "disable")
+        with pytest.raises(WorkbenchError):
+            await svc.decide(OWNER, call["id"], approval(call))
+        assert not executor.calls

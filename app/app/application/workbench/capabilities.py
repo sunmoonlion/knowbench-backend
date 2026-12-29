@@ -1509,7 +1509,11 @@ class Capabilities:
                 result["program_dependencies"] = [
                     {
                         **match,
+                        **skill_use.program_link(
+                            asset, runtime, available, match, requirement
+                        ),
                         "purpose": requirement["purpose"],
+                        "trigger": requirement.get("trigger"),
                         "origin": requirement["origin"],
                     }
                     for match, requirement in zip(

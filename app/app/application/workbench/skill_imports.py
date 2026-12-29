@@ -66,7 +66,15 @@ async def download(svc: Capabilities, source: RepositoryInput) -> dict[str, Any]
 def _active_preview(row: Mapping[str, Any] | None) -> Mapping[str, Any]:
     if not row:
         raise NotFound("Skill preview not found")
-    if row["expired"] or not row["preview"]:
+    if (
+        row["expired"]
+        or not row["preview"]
+        or any(
+            "entry" not in dep or "trigger" not in dep
+            for candidate in row["preview"]["candidates"]
+            for dep in candidate.get("program_requirements", [])
+        )
+    ):
         raise StaleStateVersion("Review the Skill again")
     return row
 

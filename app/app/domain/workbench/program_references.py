@@ -22,7 +22,14 @@ class DraftReport(DraftReferences):
     inventory: ProgramDraftInventory
 
 
+class ProgramUse(Strict):
+    entry: str | None
+    purpose: str
+    trigger: str | None
+
+
 class _ReferenceFields(Strict):
+    skill_uses: tuple[ProgramUse, ...] = ()
     kind: Literal["tool", "expert", "skill", "session"]
     id: UUID
     title: str

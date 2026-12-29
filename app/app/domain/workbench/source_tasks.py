@@ -24,6 +24,7 @@ from app.domain.workbench.script_contract_generated import (
     ScriptCapture,
 )
 from app.domain.workbench.script_io import ProgramFailure
+from app.domain.workbench.skill_programs import ProgramEvidence
 from app.domain.workbench.tool_schema import check_contract_document
 
 PACK_SOURCE = "registry-source"
@@ -202,6 +203,7 @@ class TrialReceipt(_TrialEntry):
 
 
 class ProgramTurn(Strict):
+    skill: ProgramEvidence | None = Field(default=None, exclude_if=lambda v: v is None)
     call_id: UUID
     selection: ProgramPick
     selection_revision: int = Field(ge=0, strict=True)

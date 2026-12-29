@@ -23,7 +23,7 @@ from app.domain.workbench.skill_installation import metadata
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
 
-async def register(db, owner=OWNER, prior=None):
+async def register(db, owner=OWNER, prior=None, *, example=program):
     async with db() as s:
         repo = WorkbenchRepository(s)
         async with repo.transaction():
@@ -31,7 +31,7 @@ async def register(db, owner=OWNER, prior=None):
                 owner,
                 prior.source_id if prior else uuid4(),
                 prior.version + 1 if prior else 1,
-                program(),
+                example(),
             )
             return RegisteredSource.model_validate(row).program_pin()
 
@@ -39,7 +39,11 @@ async def register(db, owner=OWNER, prior=None):
 def use(pin, **changes):
     return (
         pin.model_dump(mode="json")
-        | {"purpose": "核对各仓退货、部分签收和超卖"}
+        | {
+            "entry": "fulfillment.py",
+            "trigger": None,
+            "purpose": "核对各仓退货、部分签收和超卖",
+        }
         | changes
     )
 
@@ -240,6 +244,10 @@ async def test_reject_ambiguous_or_forged_requirements(db):
     pin = await register(db)
     for bad in (
         [use(pin)] * 2,
+        [use(pin), use(pin, trigger="另需", digest="sha256:" + "a" * 64)],
+        [use(pin, trigger=" ")],
+        [{k: v for k, v in use(pin).items() if k != "trigger"}],
+        [{k: v for k, v in use(pin).items() if k != "entry"}],
         [use(pin, version=True)],
         [use(pin, origin="confirmed")],
         [use(pin, connection_id=str(uuid4()))],
@@ -256,3 +264,116 @@ async def test_reject_ambiguous_or_forged_requirements(db):
             content(use(pin)).replace('"version": 1', '"version": 2,"version": 1'),
             repository=False,
         )
+
+
+async def test_distinct_uses_of_multiple_entries_do_not_duplicate_versions(db):
+    from test_fulfillment_example import multiple_entries
+
+    await seed(db)
+    pin = await register(db, example=multiple_entries)
+    needs = [
+        use(pin, entry="function:fulfillment", trigger="要求逐笔核对时"),
+        use(pin, entry="function:fulfillment", trigger="出现退货时"),
+        use(pin, entry="cli"),
+        use(pin, entry="fulfillment.py"),
+    ]
+    req = request("markdown", content=content(*needs))
+    async with browser(db) as client:
+        result = await client.post(BASE, json=req.model_dump(mode="json"))
+        assert result.status_code == 200, result.text
+        data = result.json()
+        assert {o["entry"] for o in data["program_options"]} == {
+            "function:fulfillment",
+            "script_file",
+            "cli",
+        }
+        item = data["candidates"][0]
+        assert [m["status"] for m in item["program_status"]] == ["matched"] * 3 + [
+            "different"
+        ]
+        body = decision(item, "markdown", program_requirements=needs)
+        saved = await client.post(
+            f"{BASE}/{req.preview_id}/confirm", json=body.model_dump(mode="json")
+        )
+        assert saved.status_code == 201, saved.text
+        route = (
+            f"/api/workbench/method-skill-center/sources/{pin.source_id}/1/references"
+        )
+        refs = (await client.get(route, params={"digest": pin.digest})).json()
+        assert refs["total"] == 1
+        assert refs["items"][0]["skill_uses"] == [
+            {k: r[k] for k in ("entry", "purpose", "trigger")} for r in needs
+        ]
+
+
+async def test_program_usage_migration_preserves_old_reads_and_blocks_ambiguous_writes(
+    db,
+):
+    import runpy
+    from pathlib import Path
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import text
+    from sqlalchemy.exc import DBAPIError, IntegrityError
+
+    from app.application.workbench.skill_programs import programs_for
+    from app.domain.workbench.skill_programs import EditionProgram
+
+    def migrate(sync, direction):
+        script = (
+            Path(__file__).resolve().parents[1]
+            / "alembic/versions/20261230_0168_skill_program_uses.py"
+        )
+        with Operations.context(MigrationContext.configure(sync.connection())):
+            runpy.run_path(str(script))[direction]()
+
+    await seed(db)
+    pin = await register(db)
+    req = request("markdown", content=content())
+    async with browser(db) as client:
+        candidate = (await client.post(BASE, json=req.model_dump(mode="json"))).json()[
+            "candidates"
+        ][0]
+        saved = await client.post(
+            f"{BASE}/{req.preview_id}/confirm",
+            json=decision(candidate, "markdown").model_dump(mode="json"),
+        )
+        assert saved.status_code == 201
+        asset = saved.json()
+    need = dict(use(pin), origin="confirmed")
+    old = {k: v for k, v in need.items() if k not in ("entry", "trigger")}
+    async with db() as s:
+
+        async def change(uses):
+            await s.execute(
+                text(
+                    """UPDATE workbench_capability_assets SET detail=jsonb_set(detail,'{program_requirements}',CAST(:uses AS jsonb)) WHERE id=:id"""
+                ),
+                dict(uses=json.dumps(uses), id=asset["id"]),
+            )
+
+        repo = WorkbenchRepository(s)
+        async with repo.transaction():
+            await s.run_sync(migrate, "downgrade")
+            await change([old])
+            await s.run_sync(migrate, "upgrade")
+            past = await repo.capability_asset(OWNER, asset["id"])
+            assert past["detail"]["program_requirements"] == [old]
+            assert EditionProgram.model_validate(old).model_dump(
+                mode="json", exclude_unset=True
+            ) == dict(old, entry=None, trigger=None)
+            catalog = await programs_for(repo, OWNER, [past])
+            assert catalog.matches(past["detail"])[0]["status"] == "review"
+            for invalid in [
+                [dict(old, purpose="别的用途")],
+                [need, need],
+                [need, dict(need, digest="sha256:" + "a" * 64, trigger="退货时")],
+            ]:
+                with pytest.raises(IntegrityError):
+                    async with s.begin_nested():
+                        await change(invalid)
+            await change([need, dict(need, trigger="退货时")])
+            with pytest.raises(DBAPIError, match="Preserve Skill program"):
+                async with s.begin_nested():
+                    await s.run_sync(migrate, "downgrade")

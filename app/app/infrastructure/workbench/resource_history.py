@@ -35,7 +35,7 @@ _USAGE = """WITH source_rows AS (
       AND NOT EXISTS(SELECT FROM workbench_calls c WHERE c.task_id=t.id AND c.kind='tool'
                      AND c.owner_actor_id=t.owner_actor_id AND c.detail->>'execution_kind'='registry_script')
 ), scoped AS (
-    SELECT r.*,CASE WHEN t.pack_source='program-trial' THEN 'trial' ELSE s.kind END scene,
+    SELECT r.*,coalesce(d->'skill_basis',d#>'{{program_turn,skill}}') AS basis,CASE WHEN t.pack_source='program-trial' THEN 'trial' ELSE s.kind END scene,
            CASE WHEN t.pack_source='program-trial' THEN t.idempotency_key END trial_id,
            CASE WHEN t.pack_source='program-trial' THEN t.pack_snapshot#>>'{{trial,platform_basis}}' END platform_basis,
            s.project_id,s.environment_id,t.profile_id,t.state AS task_state,
@@ -73,13 +73,13 @@ _USAGE = """WITH source_rows AS (
              WHERE p.id=s.project_id AND p.owner_actor_id=:owner AND p.purpose<>'knowlab-test'))
         AND r.at<=:as_of
 ), applied AS (
-    SELECT DISTINCT session_id, d#>>'{{skill_basis,read_id}}' AS read_id,
-           d#>>'{{skill_basis,skill_id}}' AS skill_id, d#>>'{{skill_basis,digest}}' AS digest, turn_id
+    SELECT DISTINCT session_id, basis->>'read_id' AS read_id,
+           basis->>'skill_id' AS skill_id, basis->>'digest' AS digest, turn_id
     FROM scoped
-    WHERE origin='managed' AND d ? 'skill_basis' AND raw_status='succeeded'
+    WHERE origin='managed' AND basis IS NOT NULL AND raw_status='succeeded'
       AND receipt_at<=:as_of AND jsonb_typeof(d->'result')='object' AND d#>>'{{result,isError}}' IS DISTINCT FROM 'true'
 ), identified AS (
-    SELECT q.*,d#>>'{{skill_basis,read_id}}' AS skill_read_id, x.id AS installed_id,x.status AS asset_state,x.revision AS asset_revision,
+    SELECT q.*,basis->>'read_id' AS skill_read_id, x.id AS installed_id,x.status AS asset_state,x.revision AS asset_revision,
            x.detail->>'digest' AS installed_digest,
            reg.source_id, reg.withdrawn_at,reg.disabled_at,reg.control_changed_at,
            COALESCE(x.id,reg.source_id) AS asset_id,

@@ -251,6 +251,7 @@ class SkillVersions(SkillChecks):
             FROM workbench_calls c
             JOIN workbench_skill_versions v ON v.asset_id=c.source_asset_id
                 OR v.asset_id::text=c.detail#>>'{skill_basis,skill_id}'
+                OR v.asset_id::text=c.detail#>>'{program_turn,skill,skill_id}'
             JOIN workbench_capability_assets a ON a.id=v.asset_id
             LEFT JOIN workbench_attempts p ON p.id=c.attempt_id AND p.session_id=c.session_id
             WHERE c.owner_actor_id=:owner AND a.owner_actor_id=:owner AND v.installation_id=:installation

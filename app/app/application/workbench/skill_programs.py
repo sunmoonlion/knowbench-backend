@@ -31,12 +31,18 @@ async def verify_choices(
     """Declarations may be unresolved. Additional choices must still be available."""
     # Lock matching declarations too so a concurrent stop sees the new reference.
     choices = fields.get("program_requirements", [])
+    checked = {}
     for item in sorted(choices, key=lambda r: (r["source_id"], r["version"])):
         try:
-            row = await repo.source_metadata(
-                owner, item["source_id"], item["version"], item["digest"]
-            )
-            if row.program_pin().contract_digest == item["contract_digest"]:
+            pin = (item["source_id"], item["version"], item["digest"])
+            if pin not in checked:
+                checked[pin] = await repo.source_metadata(owner, *pin)
+            row = checked[pin]
+            if (
+                row.program_contract
+                and row.program_pin().contract_digest == item["contract_digest"]
+                and item["entry"] in row.program_contract.entries()
+            ):
                 continue
         except (NotFound, CapabilityError):
             pass

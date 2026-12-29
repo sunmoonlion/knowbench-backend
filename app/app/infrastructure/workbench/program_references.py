@@ -36,6 +36,11 @@ _REFERENCES = (
     ), editions AS (
         SELECT a.id,coalesce(nullif(a.detail->>'display_name',''),a.name) AS title,
                a.detail->>'version' AS version,
+               (SELECT jsonb_agg(jsonb_build_object(
+                     'entry',CASE WHEN item ? 'trigger' THEN item->>'entry' END,
+                     'trigger',item->>'trigger','purpose',item->>'purpose') ORDER BY ordinal)
+                 FROM jsonb_array_elements(a.detail->'program_requirements') WITH ORDINALITY r(item,ordinal)
+                 WHERE item @> CAST(:program AS jsonb)) AS skill_uses,
                i.current_id=a.id AND a.status='active' AS current_skill
         FROM workbench_skill_versions v
         JOIN workbench_skill_installations i ON i.id=v.installation_id
@@ -92,7 +97,9 @@ _REFERENCES = (
             WHERE project.id=s.project_id AND project.owner_actor_id=:owner
               AND project.purpose<>'knowlab-test'))
     )
-    SELECT * FROM uses ORDER BY kind,id,version,via_kind,via_id,via_version
+    SELECT u.*,coalesce(e.skill_uses,'[]'::jsonb) AS skill_uses
+      FROM uses u LEFT JOIN editions e ON u.kind='skill' AND u.id=e.id
+     ORDER BY u.kind,u.id,u.version,u.via_kind,u.via_id,u.via_version
 """
 )
 
