@@ -653,12 +653,10 @@ async def collect_plan_evidence(repo, request, case, repetition, result) -> dict
             and str(matches[0].get("session_id")) == str(task["session_id"]),
             "persisted_plan_case_mismatch",
         )
-        skipped_steps = set(
-            ((task.get("execution_policy") or {}).get("formal_frontier") or {}).get(
-                "skipped_steps"
-            )
-            or ()
-        )
+        from app.application.workbench import formal_conditions
+
+        choices = formal_conditions.frontier(task)["conditions"]
+        skipped_steps = {key for key, row in choices.items() if row["state"] == "unmet"}
         executed_plan = [
             (idx, step) for idx, step in enumerate(plan) if step.id not in skipped_steps
         ]
@@ -736,6 +734,12 @@ async def collect_plan_evidence(repo, request, case, repetition, result) -> dict
                 versions,
                 skipped_steps=skipped_steps,
             )
+        stage = "conditions"
+        formal_conditions.verify_path(task, plan, accepted, versions)
+        _require(
+            result.get("conditions", []) == formal_conditions.summary(choices),
+            "condition_report_changed",
+        )
         stage = "exports"
         exported = export_outputs(
             invocation_definition(snapshot), accepted, skipped_steps=skipped_steps
@@ -759,6 +763,7 @@ async def collect_plan_evidence(repo, request, case, repetition, result) -> dict
         )
         evidence.update(
             validated=True,
+            **({"conditions": choices} if choices else {}),
             outputs=exported,
             outputs_digest=digest(exported),
             root_call_id=str(root["id"]),

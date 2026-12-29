@@ -228,21 +228,10 @@ def invocation_definition(snapshot: FormalTaskSnapshot | ConsumerPlan):
     )
 
 
-def _is_guarded_flat_plan(
-    snapshot: FormalTaskSnapshot | ConsumerPlan, procedure: Orchestration
-) -> bool:
-    return procedure.has_artifact_guard and not recursive_plan(snapshot)
-
-
 def expanded_plan(snapshot: FormalTaskSnapshot | ConsumerPlan):
     from app.domain.workbench.formal_method_compiler_generated import FrozenMethod
     from app.domain.workbench.formal_method_plan_generated import (
-        ExpandedPlan,
-        PlanNode,
         expand_unique_plan,
-        implementation_kind,
-        topological_envelope_steps,
-        verify_envelope_graph,
     )
 
     defn = invocation_definition(snapshot)
@@ -252,54 +241,18 @@ def expanded_plan(snapshot: FormalTaskSnapshot | ConsumerPlan):
         )
         for f in snapshot.dependencies
     }
-    if isinstance(defn.procedure, Orchestration) and _is_guarded_flat_plan(
-        snapshot, defn.procedure
-    ):
-        verify_envelope_graph(snapshot.method_id, defn, resolved)
-        steps = topological_envelope_steps(defn.procedure)
-        nodes = []
-        refs = {}
-        for step in steps:
-            ref = step.candidates[0]
-            child = resolved[(ref.method_id, ref.version)]
-            refs[(ref.method_id, ref.version)] = ref
-            nodes.append(
-                PlanNode(
-                    path=(step.id,),
-                    parent_path=(),
-                    step=step,
-                    reference=ref,
-                    definition=child.definition,
-                    kind=implementation_kind(child.definition.procedure.kind),
-                )
-            )
-        return ExpandedPlan(
-            nodes=tuple(nodes),
-            dependencies=tuple(
-                refs[k] for k in sorted(refs, key=lambda item: (str(item[0]), item[1]))
-            ),
-            method_kind=implementation_kind(defn.procedure.kind),
-            depth=2,
-            expansions=1 + len(nodes),
-            steps=len(nodes),
-        )
     return expand_unique_plan(snapshot.method_id, defn, resolved)
 
 
 def orchestration_plan(snapshot: FormalTaskSnapshot | ConsumerPlan):
     """Validate the complete pinned closure; execution expands only reached nodes."""
     from app.domain.workbench.formal_method_plan_generated import (
-        topological_envelope_steps,
         unique_plan,
     )
 
     defn = invocation_definition(snapshot)
     if isinstance(snapshot, ConsumerPlan):
-        if isinstance(defn.procedure, Orchestration) and _is_guarded_flat_plan(
-            snapshot, defn.procedure
-        ):
-            return topological_envelope_steps(defn.procedure)
-        return unique_plan(defn)
+        return unique_plan(defn, allow_conditions=not recursive_plan(snapshot))
     if snapshot.caller != "host" or snapshot.draft.allowed_callers != ("host",):
         raise ValueError("Formal orchestration currently supports the host caller only")
     refs = [
@@ -334,11 +287,7 @@ def orchestration_plan(snapshot: FormalTaskSnapshot | ConsumerPlan):
         raise ValueError(
             "Formal orchestration requires the exact frozen dependency closure"
         )
-    if isinstance(defn.procedure, Orchestration) and _is_guarded_flat_plan(
-        snapshot, defn.procedure
-    ):
-        return topological_envelope_steps(defn.procedure)
-    return unique_plan(defn)
+    return unique_plan(defn, allow_conditions=not recursive_plan(snapshot))
 
 
 def execution_steps(snapshot: FormalTaskSnapshot | ConsumerPlan):

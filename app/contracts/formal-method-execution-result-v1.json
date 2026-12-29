@@ -45,6 +45,74 @@
       "title": "BranchArtifact",
       "type": "object"
     },
+    "BranchOutcome": {
+      "additionalProperties": false,
+      "properties": {
+        "step": {
+          "maximum": 1000,
+          "minimum": 1,
+          "title": "Step",
+          "type": "integer"
+        },
+        "source": {
+          "maximum": 1000,
+          "minimum": 1,
+          "title": "Source",
+          "type": "integer"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Version"
+        },
+        "state": {
+          "enum": [
+            "met",
+            "unmet",
+            "pending",
+            "invalid"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "reason": {
+          "enum": [
+            "compared",
+            "provided",
+            "confirmed_omission",
+            "predecessor_missing",
+            "source_excluded",
+            "invalid_predecessor",
+            "missing_output",
+            "undeclared_output",
+            "invalid_output",
+            "invalid_pointer",
+            "invalid_fact",
+            "invalid_rule",
+            "null_fact",
+            "incompatible_type"
+          ],
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "step",
+        "source",
+        "version",
+        "state",
+        "reason"
+      ],
+      "title": "BranchOutcome",
+      "type": "object"
+    },
     "BranchProgress": {
       "additionalProperties": false,
       "properties": {
@@ -229,6 +297,15 @@
     "FormalExecutionCaseResult": {
       "additionalProperties": false,
       "properties": {
+        "conditions": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/BranchOutcome"
+          },
+          "maxItems": 100,
+          "title": "Conditions",
+          "type": "array"
+        },
         "program_files": {
           "default": [],
           "items": {

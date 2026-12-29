@@ -6,6 +6,7 @@ import uuid
 from dataclasses import asdict
 from decimal import Decimal
 
+from app.application.workbench import formal_conditions
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.method_calls import root_call
 from app.domain.workbench.ai_roles import NO_AI, instruction_role
@@ -26,7 +27,6 @@ from app.domain.workbench.formal_method_execution_generated import bounded_json
 from app.domain.workbench.formal_method_generated import ReviewPhaseStep
 from app.domain.workbench.formal_method_plan_generated import (
     bind_step_inputs,
-    evaluate_artifact_guard,
     evaluate_v0_checks,
     export_outputs,
     review_group,
@@ -138,36 +138,37 @@ async def accepted_step(repo, task, snapshot, index, step, matches):
     return value, versions[0]
 
 
-def _frontier_state(task: dict) -> dict:
-    raw = (task.get("execution_policy") or {}).get("formal_frontier") or {}
-    return {
-        "skipped_steps": list(raw.get("skipped_steps") or ()),
-        "outputs_index": dict(raw.get("outputs_index") or {}),
-    }
-
-
 async def accepted_outputs(repo, task, snapshot, before):
     """Read exact accepted artifact versions, never a newer artifact with the same name."""
     steps = orchestration_plan(snapshot)
     attempts = await repo.list_attempts(str(task["id"]))
     by_id = {str(a["id"]): a for a in attempts}
-    frontier = _frontier_state(task)
-    skipped = set(frontier["skipped_steps"])
+    frontier = formal_conditions.frontier(task)
+    skipped = set()
     outputs_index = frontier["outputs_index"]
     outputs, artifacts = {}, []
     for index, step in enumerate(steps[:before]):
-        if step.id in skipped:
-            if step.always_required:
-                raise CapabilityError("Mandatory formal step cannot be skipped")
+        if not formal_conditions.confirmed(task, steps, step, outputs, artifacts):
+            if step.id in outputs_index or any(
+                (a.get("refs") or {}).get("slot") == step.id for a in attempts
+            ):
+                raise CapabilityError("An excluded step has execution evidence")
+            skipped.add(step.id)
             continue
         indexed = outputs_index.get(step.id)
-        if indexed and str(indexed.get("attempt_id")) in by_id:
+        if indexed:
+            if str(indexed.get("attempt_id")) not in by_id:
+                raise CapabilityError("Missing original predecessor attempt")
             matches = [by_id[str(indexed["attempt_id"])]]
         else:
             matches = [
                 a for a in attempts if (a.get("refs") or {}).get("slot") == step.id
             ]
         value, version = await accepted_step(repo, task, snapshot, index, step, matches)
+        if indexed and digest(indexed) != digest(
+            {"attempt_id": str(matches[0]["id"]), **version}
+        ):
+            raise CapabilityError("Original predecessor version changed")
         outputs[step.id] = value
         artifact = {"step_id": step.id, **version}
         artifacts.append(artifact)
@@ -269,6 +270,8 @@ async def step_context(repo, task, attempt):
         outputs, artifacts, skipped = await accepted_outputs(
             repo, task, snapshot, index
         )
+        if not formal_conditions.confirmed(task, steps, step, outputs, artifacts):
+            raise CapabilityError("An excluded step cannot resume")
         inputs = bind_step_inputs(
             step, snapshot.arguments, outputs, skipped_steps=skipped
         )
@@ -376,7 +379,7 @@ class FormalOrchestrationExecution:
                 if active is None:
                     from app.domain.workbench.ordinary_expert import ConsumerPlan
 
-                    if isinstance(snapshot, ConsumerPlan):
+                    if isinstance(snapshot, ConsumerPlan) and not step.artifact_guard:
                         from app.application.workbench.execution_permissions import (
                             wait_for_scope,
                         )
@@ -439,38 +442,62 @@ class FormalOrchestrationExecution:
                                 snapshot,
                                 index,
                             )
-                            if (
-                                step.artifact_guard is not None
-                                and not evaluate_artifact_guard(
-                                    step.artifact_guard, previous_outputs
+                            if step.artifact_guard:
+                                decision = formal_conditions.evaluate(
+                                    task, steps, step, previous_outputs, artifacts
                                 )
-                            ):
-                                frontier = _frontier_state(task)
-                                if step.id not in frontier["skipped_steps"]:
-                                    frontier["skipped_steps"].append(step.id)
-                                policy = dict(task.get("execution_policy") or {})
-                                policy["formal_frontier"] = frontier
+                                await formal_conditions.record(repo, task, decision)
+                                if decision["state"] == "pending":
+                                    if task["state"] == TaskState.WAITING:
+                                        return task["state"]
+                                    return (
+                                        await led.transition(
+                                            task_id,
+                                            TaskState.WAITING,
+                                            waiting_reason="INPUT",
+                                            reason={
+                                                "code": "condition_pending",
+                                                "step": step.id,
+                                            },
+                                        )
+                                    )["state"]
+                                if decision["state"] == "invalid":
+                                    return (
+                                        await led.transition(
+                                            task_id,
+                                            TaskState.FAILED,
+                                            reason={
+                                                "code": "condition_invalid",
+                                                "step": step.id,
+                                                "reason": decision["reason"],
+                                            },
+                                        )
+                                    )["state"]
+                                if decision["state"] == "unmet":
+                                    skipped.add(step.id)
+                                elif isinstance(snapshot, ConsumerPlan):
+                                    from app.application.workbench.execution_permissions import (
+                                        wait_for_scope,
+                                    )
+
+                                    if task[
+                                        "state"
+                                    ] == TaskState.WAITING or await wait_for_scope(
+                                        repo,
+                                        str(task["owner_actor_id"]),
+                                        task,
+                                        snapshot,
+                                    ):
+                                        return TaskState.WAITING
+                            if step.id in skipped:
+                                policy = task["execution_policy"]
                                 next_index = index + 1
-                                await repo.append_event(
-                                    session_id=str(task["session_id"]),
-                                    task_id=task_id,
-                                    kind="task",
-                                    event_type="formal/step_skipped_by_guard",
-                                    payload={
-                                        "step_id": step.id,
-                                        "guard": step.artifact_guard.model_dump(
-                                            mode="json"
-                                        ),
-                                    },
-                                )
                                 if next_index == len(steps):
                                     try:
                                         exported = export_outputs(
                                             invocation_definition(snapshot),
                                             previous_outputs,
-                                            skipped_steps=set(
-                                                frontier["skipped_steps"]
-                                            ),
+                                            skipped_steps=skipped,
                                         )
                                         bounded_json(exported)
                                     except ValueError as exc:
@@ -524,6 +551,8 @@ class FormalOrchestrationExecution:
                                                 },
                                             )
                                         )["state"]
+                                    if task["state"] == TaskState.QUEUED:
+                                        await led.transition(task_id, TaskState.RUNNING)
                                     if attempts:
                                         last_att = attempts[-1]
                                         await repo.update_attempt(
@@ -1170,7 +1199,7 @@ class FormalOrchestrationExecution:
                 )
                 and versions
             ):
-                frontier = _frontier_state(task)
+                frontier = formal_conditions.frontier(task)
                 frontier["outputs_index"][step.id] = {
                     "attempt_id": str(attempt_id),
                     **versions[0],

@@ -10,6 +10,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
+from app.application.workbench import formal_conditions
 from app.application.workbench.artifact_read_authority import planned_binding
 from app.application.workbench.script_budget import case_script_cost, verify_proof
 from app.domain.workbench.capabilities import CapabilityError, digest
@@ -295,7 +296,7 @@ def _old_case(
         },
         "Foreign dependency has no exact consumer binding",
     )
-    plan = unique_plan(invocation_definition(snapshot))
+    plan = unique_plan(invocation_definition(snapshot), allow_conditions=True)
     expected = {ref_key(step.candidates[0]) for step in plan}
     require(
         {ref_key(f.reference) for f in snapshot.dependencies} == expected
@@ -310,9 +311,26 @@ def _old_case(
     root = _identity(identities, "method_call", item["root_call_id"])
     validate_plan_inputs(invocation_definition(snapshot), snapshot.arguments)
     retained = item["steps"]
-    require(len(retained) == len(plan), "Sealed proof omits or adds a mandatory step")
+    receipts = item.get("conditions", {})
+    task = dict(
+        id=str(result.task_id),
+        pack_digest=item["snapshot_digest"],
+        execution_policy={"formal_frontier": {"conditions": receipts}},
+    )
     accepted, versions, grants = {}, [], []
-    for index, (step, recorded) in enumerate(zip(plan, retained, strict=True)):
+    skipped = set()
+    require(
+        [c.model_dump() for c in result.conditions]
+        == formal_conditions.summary(receipts),
+        "Case conditions changed",
+    )
+    for step in plan:
+        if not formal_conditions.confirmed(task, plan, step, accepted, versions):
+            skipped.add(step.id)
+            continue
+        index = len(accepted)
+        require(index < len(retained), "Sealed proof omits a triggered step")
+        recorded = retained[index]
         leaf = resolved[(step.candidates[0].method_id, step.candidates[0].version)]
         procedure = leaf.draft.definition.procedure
         require(
@@ -320,7 +338,9 @@ def _old_case(
             "One-level proof cannot qualify nested execution",
         )
         assert isinstance(procedure, ToolProcedure)
-        inputs = bind_step_inputs(step, snapshot.arguments, accepted)
+        inputs = bind_step_inputs(
+            step, snapshot.arguments, accepted, skipped_steps=skipped
+        )
         from app.application.workbench.instruction_leaf import phase_inputs
 
         validate_values(phase_inputs(leaf, step), inputs)
@@ -418,7 +438,11 @@ def _old_case(
         and str(result.call_id) == retained[-1]["call_id"],
         "Sealed case does not identify its final actual step",
     )
-    exported = export_outputs(invocation_definition(snapshot), accepted)
+    require(len(accepted) == len(retained), "Unexpected excluded step")
+    formal_conditions.verify_path(task, plan, accepted, versions)
+    exported = export_outputs(
+        invocation_definition(snapshot), accepted, skipped_steps=skipped
+    )
     require(
         fingerprint(exported) == fingerprint(item["outputs"])
         and item["outputs_digest"] == digest(exported),
@@ -627,6 +651,10 @@ def verify_sealed_plan(owner, frozen, request, evidence, resolved, *, operations
             operations,
         )
         counts[result.case_id] = counts.get(result.case_id, 0) + int(passed)
+    require(
+        formal_conditions.coverage(proc, evidence["cases"]),
+        "Missing condition coverage",
+    )
     require(
         all(
             counts.get(case.case_id, 0) >= case.minimum_passes

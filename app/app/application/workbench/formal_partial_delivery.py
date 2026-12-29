@@ -2,6 +2,7 @@
 
 from decimal import InvalidOperation
 
+from app.application.workbench import formal_conditions
 from app.application.workbench.formal_orchestration_evidence import verify_step_evidence
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import WorkbenchError
@@ -67,23 +68,34 @@ async def partial_case_delivery(
     by_step = {}
     for attempt in attempts:
         by_step.setdefault(attempt["step_id"], []).append(attempt)
+    skipped = set()
     for index, step in enumerate(plan):
         matches = by_step.get(step.id, [])
         attempt = matches[0] if len(matches) == 1 else None
         artifact = None
         detail = ""
-        if len(matches) > 1:
+        try:
+            triggered = formal_conditions.confirmed(
+                task, plan, step, accepted, versions
+            )
+        except WorkbenchError:
+            triggered = None
+        if triggered is False and not matches:
+            skipped.add(step.id)
+            state = "not_run"
+        elif triggered is not True or len(matches) > 1:
             state = "unverified"
         elif attempt is None:
             state = "not_run"
         elif attempt["status"] == AttemptState.COMPLETED:
             state = "unverified"
             try:
+                pos = index - len(skipped)
                 if (
                     not valid_root
-                    or not set(step.depends_on).issubset(accepted)
-                    or index >= len(attempts)
-                    or attempts[index] != attempt
+                    or not set(step.depends_on).issubset(accepted.keys() | skipped)
+                    or pos >= len(attempts)
+                    or attempts[pos] != attempt
                 ):
                     raise ValueError("step_identity_mismatch")
                 item = {}
@@ -95,12 +107,13 @@ async def partial_case_delivery(
                     step,
                     index,
                     attempt,
-                    attempts[index - 1] if index else None,
+                    attempts[pos - 1] if pos else None,
                     item,
                     root,
                     events,
                     accepted,
                     versions,
+                    skipped_steps=skipped,
                 )
                 source = item["artifact"]
                 artifact = {key: source[key] for key in ("id", "digest", "version")}

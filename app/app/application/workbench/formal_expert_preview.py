@@ -59,7 +59,7 @@ async def fixed_graph(
     frontier = [definition]
     resolved = {}
     try:
-        for _ in range(16):
+        for depth in range(16):
             needed = set()
             for current in frontier:
                 if isinstance(current.procedure, Orchestration):
@@ -67,7 +67,7 @@ async def fixed_graph(
                         current.procedure
                     ):
                         return None, "collaboration"
-                    for step in unique_plan(current):
+                    for step in unique_plan(current, allow_conditions=depth == 0):
                         needed.add(step.candidates[0])
             needed -= resolved.keys()
             if not needed:

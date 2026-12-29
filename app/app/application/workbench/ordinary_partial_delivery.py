@@ -2,6 +2,7 @@
 
 from pydantic import Field
 
+from app.application.workbench import formal_conditions
 from app.application.workbench.formal_orchestration_execution import accepted_step
 from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.errors import NotFound, StaleStateVersion
@@ -55,9 +56,20 @@ async def partial_delivery(repo, owner, task_id, command=None):
         for attempt in attempts:
             by_slot.setdefault(attempt["step_id"], []).append(attempt)
         candidates, values, missing = {}, {}, []
-        for index, step in enumerate(orchestration_plan(snapshot)):
+        plan = orchestration_plan(snapshot)
+        skipped = set()
+        for index, step in enumerate(plan):
             try:
-                if not set(step.depends_on) <= candidates.keys():
+                if not formal_conditions.confirmed(
+                    task, plan, step, values, list(candidates.values())
+                ):
+                    if by_slot.get(step.id):
+                        raise CapabilityError(
+                            "Execution evidence conflicts with condition"
+                        )
+                    skipped.add(step.id)
+                    continue
+                if not set(step.depends_on) <= (candidates.keys() | skipped):
                     raise CapabilityError("Missing input branch")
                 matches = by_slot.get(step.id, [])
                 output, pin = await accepted_step(
@@ -73,7 +85,7 @@ async def partial_delivery(repo, owner, task_id, command=None):
             values[step.id] = output
         objects = {
             s.id: item.binding.object_id
-            for s in orchestration_plan(snapshot)
+            for s in plan
             for item in s.inputs.values()
             if isinstance(item.binding, BatchItem)
         }

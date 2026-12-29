@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 
+from app.domain.method_contract.conditions import Decision, compare
 from app.domain.method_contract.model import Binding, Guard, Port, Source
 from app.domain.method_contract.values import Cell, Row, Value, project, verify_value
 
@@ -29,16 +30,29 @@ def take(available: Values, s: Source, use: Use, target: str) -> Argument:
     return Argument(value=value, origins=arg.origins, uses=arg.uses)
 
 
-def test_guard(available: Values, g: Guard) -> tuple[bool, tuple[str, ...]]:
-    arg = take(available, g.fact, "branch", g.fact.port)
+@dataclass(frozen=True)
+class GuardCheck:
+    decision: Decision
+    origins: tuple[str, ...] = ()
+
+    def selected(self) -> bool:
+        if self.decision.state in ("pending", "invalid"):
+            raise Wait(self.decision.reason)
+        return self.decision.state == "met"
+
+
+def check_guard(available: Values, g: Guard) -> GuardCheck:
+    try:
+        arg = take(available, g.fact, "branch", g.fact.port)
+    except Wait as exc:
+        # Neither a value nor its provenance is usable when permission is absent.
+        return GuardCheck(
+            Decision("pending" if exc.why == "missing_source" else "invalid", exc.why)
+        )
     rows = arg.value.rows
-    if (
-        len(rows) != 1
-        or len(rows[0].cells) != 1
-        or not isinstance(rows[0].cells[0].value, str)
-    ):
-        raise Wait("invalid_decision")
-    return rows[0].cells[0].value == g.equals, arg.origins
+    if len(rows) != 1 or len(rows[0].cells) != 1:
+        return GuardCheck(Decision("invalid", "invalid_decision"), arg.origins)
+    return GuardCheck(compare(rows[0].cells[0].value, "eq", g.equals), arg.origins)
 
 
 def bind(
@@ -48,9 +62,9 @@ def bind(
     origins: list[str] = []
     for r in b.routes:
         if r.when:
-            triggered, refs = test_guard(available, r.when)
-            origins.extend(refs)
-            if not triggered:
+            check = check_guard(available, r.when)
+            origins.extend(check.origins)
+            if not check.selected():
                 continue
         selected.append((r.column, take(available, r.source, use, b.target)))
     if not selected:

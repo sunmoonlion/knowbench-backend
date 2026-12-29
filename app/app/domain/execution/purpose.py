@@ -2,7 +2,7 @@
 
 from app.domain.method_contract.model import Binding, Method
 
-from .flow import Values, Wait, test_guard
+from .flow import Values, check_guard
 
 
 def _sources(binding: Binding, values: Values) -> set[str]:
@@ -11,11 +11,8 @@ def _sources(binding: Binding, values: Values) -> set[str]:
         if route.when:
             if route.when.fact.step:
                 sources.add(route.when.fact.step)
-            try:
-                if not test_guard(values, route.when)[0]:
-                    continue
-            except Wait:
-                # Unknown decision. Only its prerequisites can be justified yet.
+            if check_guard(values, route.when).decision.state != "met":
+                # Only the decision's prerequisites have a reason to run yet.
                 continue
         if route.source.step:
             sources.add(route.source.step)

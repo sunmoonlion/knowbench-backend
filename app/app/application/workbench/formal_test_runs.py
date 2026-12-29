@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import ROUND_DOWN, Decimal
 from typing import TYPE_CHECKING, Any, cast
 
-from app.application.workbench import program_inbox
+from app.application.workbench import formal_conditions, program_inbox
 from app.application.workbench.business_approval import matches_business_request
 from app.application.workbench.formal_evidence import collect_case_evidence
 from app.application.workbench.formal_execution import FormalExecution
@@ -355,6 +355,16 @@ class FormalExecutions:
                     )
                     result = {**result, "program_files": files}
             if task and pending:
+                try:
+                    choices = formal_conditions.frontier(task)["conditions"]
+                except CapabilityError:
+                    cases.append({**result, "detail": "原条件记录不全，请核对原回执。"})
+                    continue
+                if choices:
+                    result = {
+                        **result,
+                        "conditions": formal_conditions.summary(choices),
+                    }
                 attempts = await self.repo.list_attempts(str(task["id"]))
                 result = {
                     **result,
@@ -761,6 +771,17 @@ class FormalExecutions:
                     assertions=[],
                 )
                 actual = {}
+        try:
+            if choices := formal_conditions.frontier(task)["conditions"]:
+                result["conditions"] = formal_conditions.summary(choices)
+        except CapabilityError:
+            result.update(
+                status="failed",
+                outcome="failed",
+                detail="原条件记录不全，请核对原回执。",
+                assertions=[],
+            )
+            actual = {}
         result = FormalExecutionCaseResult.model_validate(result).model_dump(
             mode="json"
         )
@@ -929,8 +950,14 @@ class FormalExecutions:
                             )
             except (WorkbenchError, ValueError, KeyError, TypeError):
                 governed = False
+        covered = formal_conditions.coverage(
+            request.draft.definition.procedure, evidence_cases
+        )
+        if not covered and not detail and known and thresholds and governed:
+            detail = "仍有条件未分别验证成立和不成立两条路径，请补充独立样例。"
         passed = (
-            not forced
+            covered
+            and not forced
             and thresholds
             and known
             and governed

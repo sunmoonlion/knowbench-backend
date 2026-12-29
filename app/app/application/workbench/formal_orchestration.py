@@ -71,7 +71,12 @@ async def resolve_owned_plan(
                     ref for step in current.procedure.steps for ref in step.candidates
                 )
             else:
-                refs = (step.candidates[0] for step in unique_plan(current))
+                refs = (
+                    step.candidates[0]
+                    for step in unique_plan(
+                        current, allow_conditions=len(ancestors) == 1
+                    )
+                )
             for ref in refs:
                 if ref.method_id in ancestors:
                     raise CapabilityError("Cyclic formal method dependency")

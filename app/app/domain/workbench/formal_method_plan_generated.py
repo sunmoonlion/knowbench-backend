@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
+from app.domain.method_contract.conditions import Decision, compare
 from app.domain.workbench.formal_method_compiler_generated import (
     FrozenMethod,
     Kind,
@@ -105,55 +106,37 @@ def _resolve_pointer(doc: Any, pointer: str) -> Any:
 
 
 def evaluate_artifact_guard(
-    guard: VerifiedArtifactGuard, accepted_outputs: dict[str, dict[str, Any]]
-) -> bool:
-    """Deterministically evaluate a model-free guard over accepted step outputs."""
-    step_out = accepted_outputs.get(guard.step)
-    if step_out is None or guard.output not in step_out:
-        return False
+    guard: VerifiedArtifactGuard,
+    accepted_outputs: dict[str, dict[str, Any]],
+    *,
+    outputs: dict[str, ValueSlot] | None = None,
+) -> Decision:
+    """Only a checked omission of a declared optional output proves absence."""
+    if guard.step not in accepted_outputs:
+        return Decision("pending", "predecessor_missing")
+    step_out = accepted_outputs[guard.step]
+    if not isinstance(step_out, dict):
+        return Decision("invalid", "invalid_predecessor")
+    slot = outputs.get(guard.output) if outputs is not None else None
+    if outputs is not None and slot is None:
+        return Decision("invalid", "undeclared_output")
+    if guard.output not in step_out:
+        if (
+            slot
+            and not slot.required
+            and slot.on_missing == "omit"
+            and not guard.pointer
+            and guard.op == "is_present"
+        ):
+            return Decision("unmet", "confirmed_omission")
+        return Decision("invalid", "missing_output")
+    if slot and not slot.accepts(step_out[guard.output]):
+        return Decision("invalid", "invalid_output")
     try:
         actual = _resolve_pointer(step_out[guard.output], guard.pointer)
-    except (KeyError, IndexError, TypeError):
-        return False
-    if guard.op == "is_present":
-        return actual is not None
-    if guard.op == "eq":
-        return (
-            actual == guard.value
-            and type(actual) is type(guard.value)
-            or (
-                type(actual) in (int, float)
-                and type(guard.value) in (int, float)
-                and actual == guard.value
-            )
-        )
-    if guard.op == "ne":
-        return not evaluate_artifact_guard(
-            guard.model_copy(update={"op": "eq"}), accepted_outputs
-        )
-    if guard.op == "in_set":
-        return any(
-            actual == item
-            and (
-                type(actual) is type(item)
-                or (type(actual) in (int, float) and type(item) in (int, float))
-            )
-            for item in (guard.value or ())
-        )
-    if (
-        type(actual) not in (int, float)
-        or type(actual) is bool
-        or not math.isfinite(actual)
-    ):
-        return False
-    threshold = float(guard.value)
-    if guard.op == "gt":
-        return float(actual) > threshold
-    if guard.op == "gte":
-        return float(actual) >= threshold
-    if guard.op == "lt":
-        return float(actual) < threshold
-    return float(actual) <= threshold
+    except (KeyError, IndexError, TypeError, ValueError):
+        return Decision("invalid", "invalid_pointer")
+    return compare(actual, guard.op, guard.value)
 
 
 def evaluate_v0_checks(
@@ -423,7 +406,6 @@ def expand_unique_plan(
     resolved: dict[tuple[UUID, int], FrozenMethod],
 ) -> ExpandedPlan:
     """Expand actual invocation instances, retaining each direct parent."""
-    unique_plan(definition)
     compile_method(root_method_id, definition, resolved)
     total, leaves = 0, 0
     references: dict[tuple[UUID, int], MethodRef] = {}
@@ -440,7 +422,17 @@ def expand_unique_plan(
             if leaves > 100:
                 raise ValueError("Recursive plan exceeds 100 actual tool leaf calls")
             return implementation_kind(current.procedure.kind), [], 1, 1, 0
-        local = unique_plan(current)
+        if path and (
+            current.procedure.has_artifact_guard
+            or (
+                not isinstance(definition.procedure, ToolProcedure)
+                and definition.procedure.has_artifact_guard
+            )
+        ):
+            raise ValueError(
+                "Nested conditional execution requires verified branch paths"
+            )
+        local = unique_plan(current, allow_conditions=not path)
         nodes = []
         direct_nodes: dict[str, PlanNode] = {}
         depth, expansions, steps = 1, 1, len(local)
@@ -1141,7 +1133,9 @@ def select_plan(
     return current
 
 
-def unique_plan(definition: FormalMethodDefinition) -> tuple[MethodStep, ...]:
+def unique_plan(
+    definition: FormalMethodDefinition, *, allow_conditions: bool = False
+) -> tuple[MethodStep, ...]:
     """Stable topological order; textual descriptions do not act as conditions."""
     procedure = definition.procedure
     if not isinstance(procedure, Orchestration):
@@ -1166,7 +1160,9 @@ def unique_plan(definition: FormalMethodDefinition) -> tuple[MethodStep, ...]:
     for step in procedure.steps:
         if step.on_failure != "fail":
             raise ValueError("Unique plan execution requires fail-on-failure steps")
-        if not step.always_required or len(step.candidates) != 1:
+        if (
+            not step.always_required and not (allow_conditions and step.artifact_guard)
+        ) or len(step.candidates) != 1:
             raise ValueError(
                 "Unique plans require every step and exactly one candidate"
             )
@@ -1179,17 +1175,7 @@ def unique_plan(definition: FormalMethodDefinition) -> tuple[MethodStep, ...]:
         if key in references and references[key] != ref:
             raise ValueError("One method version cannot have two digests")
         references[key] = ref
-    pending = {step.id: step for step in procedure.steps}
-    done: dict[str, MethodStep] = {}
-    while pending:
-        ready = sorted(
-            key for key, step in pending.items() if set(step.depends_on) <= done.keys()
-        )
-        if not ready:
-            raise ValueError("Unique plan has an unknown dependency or cycle")
-        key = ready[0]
-        done[key] = pending.pop(key)
-    return tuple(done.values())
+    return topological_envelope_steps(procedure)
 
 
 def topological_envelope_steps(procedure: Orchestration) -> tuple[MethodStep, ...]:
@@ -1379,6 +1365,19 @@ def export_outputs(
             )
         if any(s.always_required and s.id in skipped for s in steps):
             raise ValueError("An unconditional step cannot be skipped")
+        by_id = {s.id: s for s in steps}
+        for step in steps:
+            guard = step.artifact_guard
+            if not guard:
+                if step.id in skipped:
+                    raise ValueError("Cannot skip a step without a condition")
+                continue
+            choice = evaluate_artifact_guard(
+                guard, accepted_outputs, outputs=by_id[guard.step].outputs
+            )
+            expected = "unmet" if step.id in skipped else "met"
+            if choice.state != expected:
+                raise ValueError("Step evidence contradicts its verified condition")
         checked = {
             s.id: _validate_slots(s.outputs, accepted_outputs[s.id])
             for s in steps

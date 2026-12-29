@@ -1034,7 +1034,63 @@ class ProgramFileReceipt(ProgramFile):
     cleared_at: AwareDatetime | None
 
 
+class BranchOutcome(Strict):
+    step: int = Field(ge=1, le=1000, strict=True)
+    source: int = Field(ge=1, le=1000, strict=True)
+    version: int | None = Field(ge=1, strict=True)
+    state: Literal["met", "unmet", "pending", "invalid"]
+    reason: Literal[
+        "compared",
+        "provided",
+        "confirmed_omission",
+        "predecessor_missing",
+        "source_excluded",
+        "invalid_predecessor",
+        "missing_output",
+        "undeclared_output",
+        "invalid_output",
+        "invalid_pointer",
+        "invalid_fact",
+        "invalid_rule",
+        "null_fact",
+        "incompatible_type",
+    ]
+
+    @model_validator(mode="after")
+    def consistent(self):
+        if self.source >= self.step:
+            raise ValueError("Condition requires a prior step")
+        if self.state in ("met", "unmet"):
+            if not self.version or self.reason not in (
+                "compared",
+                "provided" if self.state == "met" else "confirmed_omission",
+            ):
+                raise ValueError("Missing checked condition evidence")
+        elif (self.state == "pending") != (
+            self.reason == "predecessor_missing"
+        ) or self.reason in ("compared", "provided", "confirmed_omission"):
+            raise ValueError("Condition state contradicts its reason")
+        return self
+
+
 class FormalExecutionCaseResult(Strict):
+    conditions: tuple[BranchOutcome, ...] = Field(
+        default=(), max_length=100, exclude_if=lambda value: not value
+    )
+
+    @model_validator(mode="after")
+    def unique_steps(self):
+        if self.conditions and (
+            not self.task_id
+            or len({c.step for c in self.conditions}) != len(self.conditions)
+            or (
+                self.outcome == "succeeded"
+                and any(c.state not in ("met", "unmet") for c in self.conditions)
+            )
+        ):
+            raise ValueError("Inconsistent case conditions")
+        return self
+
     program_files: tuple[ProgramFileReceipt, ...] = Field(
         default=(), max_length=7, exclude_if=lambda value: not value
     )

@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from app.domain.method_contract.model import Call, Method, Port, Version
 from app.domain.method_contract.values import Value, verify_value
 
-from .flow import Values, Wait, bind, collect, one, test_guard
+from .flow import GuardCheck, Values, Wait, bind, check_guard, collect, one
 from .output import ReturnRequest
 from .purpose import still_needed
 from .records import Access, Argument, Examination, Invocation, Journal, Product
@@ -21,7 +21,7 @@ class Frontier:
     checks: dict[str, Examination] = field(default_factory=dict)
     deliverable: dict[str, Product] = field(default_factory=dict)
     waiting: dict[str, str] = field(default_factory=dict)
-    decisions: dict[str, bool] = field(default_factory=dict)
+    decisions: dict[str, GuardCheck] = field(default_factory=dict)
     outstanding: tuple[str, ...] = ()
     unsettled: tuple[str, ...] = ()
     paid: int = 0
@@ -295,11 +295,11 @@ class Run:
         path = f"{f.path}/{c.key}"
         causes = list(f.causes)
         if c.when:
-            selected, refs = test_guard(available, c.when)
-            self.out.decisions[path] = selected
-            if not selected:
+            check = check_guard(available, c.when)
+            self.out.decisions[path] = check
+            if not check.selected():
                 return None
-            causes.extend(refs)
+            causes.extend(check.origins)
         for dep in c.after:
             if dep not in done:
                 raise Wait("after")

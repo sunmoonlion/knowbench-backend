@@ -236,7 +236,7 @@ def test_frontier_guard_skip_projection_lens_and_collect_pack_execution():
     accepted = {"s_probe": {"out": {"val": 50, "extra": "clean"}}}
     guard = orch_def.procedure.steps[1].artifact_guard
     assert guard is not None
-    assert evaluate_artifact_guard(guard, accepted) is False
+    assert evaluate_artifact_guard(guard, accepted).state == "unmet"
 
     # Skipped guarded step produces status="skipped" in CollectPack!
     skipped = {"s_guarded"}

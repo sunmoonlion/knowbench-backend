@@ -512,3 +512,38 @@ def test_structured_return_request_comes_from_this_step_only():
     for v in (value("order", 0), value("count", True), value("count", -1)):
         assert not validator.is_valid({"values": [v.model_dump(mode="json")]})
     assert not e.inspect(j, a.model_copy(update={"rights": ()}), 2).requests
+
+
+@pytest.mark.parametrize(
+    ("fact", "allowed", "state"),
+    [
+        (None, True, "pending"),
+        ("desk", True, "met"),
+        ("field", True, "unmet"),
+        (1, True, "invalid"),
+        ("desk", False, "invalid"),
+    ],
+)
+def test_instance_guard_keeps_evidence_without_treating_missing_as_false(
+    fact, allowed, state
+):
+    from app.domain.execution.flow import Wait, check_guard
+    from app.domain.execution.records import Argument
+    from app.domain.method_contract.values import Cell, Row, Value
+
+    guard = model.Guard(fact=model.Source(step="before", port="mode"), equals="desk")
+    sources = {}
+    if fact is not None:
+        sources["before", "mode"] = Argument(
+            value=Value(key="mode", rows=(Row(cells=(Cell(value=fact),)),)),
+            origins=("a" * 64,),
+            uses=("branch",) if allowed else ("bind",),
+        )
+    result = check_guard(sources, guard)
+    assert result.decision.state == state
+    assert result.origins == (("a" * 64,) if fact is not None and allowed else ())
+    if state in ("pending", "invalid"):
+        with pytest.raises(Wait):
+            result.selected()
+    else:
+        assert result.selected() == (state == "met")
