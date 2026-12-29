@@ -24,6 +24,7 @@ from app.application.workbench.agent_download import (
     InvalidRange,
     ReleaseIdentity,
     ReleaseUnavailable,
+    approved_release,
     byte_range,
 )
 from app.application.workbench.agent_service import (
@@ -1344,6 +1345,10 @@ async def token_keys(issuer: TokenIssuer | None = Depends(token_issuer)):
 @router.get("/agent/download")
 async def agent_download(principal: Principal = Depends(get_web_current_user)):
     descriptor = get_settings().workbench_agent_download
+    if descriptor and not approved_release(
+        descriptor.version, descriptor.codex_version
+    ):
+        descriptor = None
     return {
         "contract_version": CONTRACT_VERSION,
         "download": descriptor.public_descriptor() if descriptor else None,
@@ -1357,7 +1362,12 @@ def agent_package(
 ):
     settings = get_settings()
     release = settings.workbench_agent_download
-    if not release or release.mode != "object-storage" or not release.object_key:
+    if (
+        not release
+        or not approved_release(release.version, release.codex_version)
+        or release.mode != "object-storage"
+        or not release.object_key
+    ):
         raise HTTPException(404, "agent_download_unavailable")
     if request.query_params:
         raise HTTPException(400, "agent_download_parameters_not_supported")

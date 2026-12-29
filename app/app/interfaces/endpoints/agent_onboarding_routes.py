@@ -18,6 +18,7 @@ from app.application.workbench.agent_download import (
     InvalidRange,
     ReleaseIdentity,
     ReleaseUnavailable,
+    approved_release,
     byte_range,
 )
 from app.application.workbench.agent_onboarding import (
@@ -143,6 +144,7 @@ def _download_ready(settings) -> AgentDownload:
     release = settings.workbench_agent_download
     if (
         release is None
+        or not approved_release(release.version, release.codex_version)
         or release.mode != "object-storage"
         or not release.object_key
         or settings.workbench_agent_release_storage is None

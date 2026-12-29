@@ -20,6 +20,7 @@ from test_workbench_routes import A, principal
 from app.application.workbench import agent_onboarding as onboarding
 from app.application.workbench.agent_onboarding import code_digest
 from app.bootstrap.api import create_app
+from app.domain.workbench.engine_release import CODEX_VERSION, LINK_VERSION
 from app.infrastructure.storage.postgres import get_db_session
 from app.interfaces.endpoints import agent_onboarding_routes as routes
 from app.interfaces.endpoints.workbench_routes import (
@@ -55,8 +56,8 @@ class Store:
             "code_hash": code_digest(CODE, HMAC.encode()),
             "machine_name": "家里的电脑",
             "os": "windows",
-            "agent_version": "0.2.4",
-            "codex_version": "0.155.1",
+            "agent_version": LINK_VERSION,
+            "codex_version": CODEX_VERSION,
             "source_ip": "203.0.113.8",
             "created_at": FIXED - timedelta(seconds=12),
         }
@@ -129,10 +130,10 @@ def _settings() -> Settings:
             "WORKBENCH_AGENT_INSTALL_SCRIPT_TEMPLATE": "unused-template",
             "WORKBENCH_AGENT_DOWNLOAD": AgentDownload(
                 mode="object-storage",
-                object_key="windows-x64/0.2.4/windows-x64.zip",
+                object_key=f"windows-x64/{LINK_VERSION}/windows-x64.zip",
                 url=base + "/api/workbench/agent/package",
-                version="0.2.4",
-                codex_version="0.155.1",
+                version=LINK_VERSION,
+                codex_version=CODEX_VERSION,
                 zip_sha256="a" * 64,
                 manifest_sha256="b" * 64,
                 size_bytes=174243923,
@@ -154,19 +155,21 @@ def _write(scenario: str, name: str, method: str, path: str, body: dict) -> None
     directory = Path(root) / scenario
     manifest_path = directory / "manifest.json"
     manifest = json.loads(manifest_path.read_text())
-    manifest["responses"] = [
-        item for item in manifest["responses"] if item["path"] != path
-    ]
-    manifest["responses"].append(
-        {
-            "method": method,
-            "path": path,
-            "query": "",
-            "status": 200,
-            "content_type": "application/json",
-            "file": name,
-        }
+    rows = manifest["responses"]
+    entry = dict(
+        method=method,
+        path=path,
+        query="",
+        status=200,
+        content_type="application/json",
+        file=name,
     )
+    for index, item in enumerate(rows):
+        if item["path"] == path:
+            rows[index] = entry
+            break
+    else:
+        rows.append(entry)
     page = "/zh-CN/workbench/settings#computer"
     if not any(item.get("path") == page for item in manifest["pages"]):
         manifest["pages"].append({"title": "我的电脑", "path": page})

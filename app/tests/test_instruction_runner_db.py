@@ -86,7 +86,10 @@ async def stack(db, *, setup_case=setup, result=None, **kwargs):
     provider_requests = []
 
     class Client:
-        def __init__(self, ip, token, *, on_notification, on_server_request):
+        def __init__(
+            self, ip, token, *, on_notification, on_server_request, history_only=False
+        ):
+            self.history = history_only
             assert ip == "127.0.0.1" and token == "ephemeral"
             self.notice = on_notification
 
@@ -97,6 +100,7 @@ async def stack(db, *, setup_case=setup, result=None, **kwargs):
             pass
 
         async def request(self, method, params, *, on_result=None, timeout=60):  # noqa: ASYNC109
+            assert self.history == (method == "thread/turns/list")
             if method == "thread/turns/list":
                 return {"data": []}
             if method == "thread/start":

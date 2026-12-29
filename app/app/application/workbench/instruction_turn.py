@@ -173,6 +173,7 @@ async def read_instruction_turn(connector, worker, thread_id, turn_id):
         worker["ip"],
         worker["app_server_token"],
         on_notification=ignore,
+        history_only=True,
         on_server_request=deny,
     )
     try:

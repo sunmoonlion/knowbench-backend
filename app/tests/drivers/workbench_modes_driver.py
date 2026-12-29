@@ -27,7 +27,7 @@ from workbench_chain_driver import events_of, link_device, migrate, pump  # noqa
 from app.application.workbench.session_service import SessionService  # noqa: E402
 from app.application.workbench.work_conversion import WorkConversion  # noqa: E402
 from app.bootstrap.workbench import build_runner  # noqa: E402
-from app.domain.workbench.projects import CODEX_VERSION  # noqa: E402
+from app.domain.workbench.engine_release import CODEX_VERSION  # noqa: E402
 from app.infrastructure.storage.postgres import make_session_factory
 from app.infrastructure.workbench.publisher import RedisPublisher  # noqa: E402
 from app.infrastructure.workbench.repository import WorkbenchRepository  # noqa: E402

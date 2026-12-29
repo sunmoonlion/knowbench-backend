@@ -31,9 +31,9 @@ from turn_model_fixture import platform_turn  # noqa: E402
 
 from app.application.workbench.session_service import SessionService  # noqa: E402
 from app.bootstrap.workbench import build_runner  # noqa: E402
+from app.domain.workbench.engine_release import CODEX_VERSION  # noqa: E402
 from app.domain.workbench.errors import WheelHeldByOther  # noqa: E402
 from app.domain.workbench.models import HandoverRequest  # noqa: E402
-from app.domain.workbench.projects import CODEX_VERSION  # noqa: E402
 from app.domain.workbench.step_view import amount as step_amount  # noqa: E402
 from app.infrastructure.storage.postgres import make_session_factory
 from app.infrastructure.workbench.publisher import RedisPublisher  # noqa: E402

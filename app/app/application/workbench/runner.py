@@ -71,6 +71,7 @@ from app.domain.workbench.data_planning import (
     DataPlanningGuard,
 )
 from app.domain.workbench.deliverables import changed_paths
+from app.domain.workbench.engine_release import CODEX_VERSION
 from app.domain.workbench.errors import (
     StaleStateVersion,
     WheelHeldByOther,
@@ -104,7 +105,6 @@ from app.domain.workbench.pricing import (
     usage_since_receipts,
 )
 from app.domain.workbench.projects import (
-    CODEX_VERSION,
     THREAD_CONFIG,
     ExecutionScene,
     link_online,

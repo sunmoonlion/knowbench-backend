@@ -116,6 +116,11 @@ async def test_changed_process_cannot_confirm_old_result_and_compatible_read_rec
             "thread/read",
         ]
         assert [m["method"] for m in host.requests].count("turn/start") == 1
+        assert all(
+            frame["params"]["capabilities"] == {"experimentalApi": False}
+            for frame in host.requests[first:]
+            if frame["method"] == "initialize"
+        )
         async with db() as conn:
             row = await SessionService(WorkbenchRepository(conn)).lookup_turn(
                 OWNER, "client-1"

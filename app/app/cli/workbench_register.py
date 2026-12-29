@@ -8,7 +8,7 @@ import json
 import sys
 
 from app.bootstrap.workbench import workbench_store
-from app.domain.workbench.projects import CODEX_VERSION
+from app.domain.workbench.engine_release import CODEX_VERSION
 from app.infrastructure.storage.postgres import get_postgres
 from app.infrastructure.workbench.registration_owner import operator_owner
 

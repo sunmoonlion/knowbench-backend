@@ -21,13 +21,13 @@ from app.application.workbench.session_service import SessionService
 from app.application.workbench.turn_models import (
     require_turn_route,
 )
+from app.domain.workbench.engine_release import CODEX_VERSION
 from app.domain.workbench.errors import (
     StaleStateVersion,
     WorkbenchError,
 )
 from app.domain.workbench.message_resources import check_binding
 from app.domain.workbench.projects import (
-    CODEX_VERSION,
     ExecutionScene,
 )
 from app.domain.workbench.resource_context import SEARCH, Prompt, wire_bytes

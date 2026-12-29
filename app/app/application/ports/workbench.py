@@ -166,6 +166,7 @@ class AppServerConnector(Protocol):
         on_notification: NotificationHandler,
         on_server_request: ServerRequestHandler,
         before_send: Callable[[], Awaitable[None]] | None = None,
+        history_only: bool = False,
     ) -> AppServerConnection:
         """按沙箱记录里的地址与令牌引用建一条还没接通的连接。令牌引用由实现去解。"""
         ...

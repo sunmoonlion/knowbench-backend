@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from app.application.workbench import collaboration_runtime
 from app.domain.workbench.ai_roles import INTERACTOR
+from app.domain.workbench.engine_release import CODEX_VERSION
 from app.domain.workbench.projects import (
-    CODEX_VERSION,
     HANDS_ON,
 )
 from app.domain.workbench.scheduling import LOOKUP_PROFILE

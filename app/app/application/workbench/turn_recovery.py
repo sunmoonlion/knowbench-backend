@@ -11,8 +11,8 @@ from typing import TYPE_CHECKING
 from app.application.workbench import collaboration_runtime
 from app.application.workbench.default_agent import Assignment
 from app.domain.workbench.ai_roles import INTERACTOR
+from app.domain.workbench.engine_release import CODEX_VERSION
 from app.domain.workbench.native_target import target_agrees
-from app.domain.workbench.projects import CODEX_VERSION
 from app.domain.workbench.turn_history import (
     OriginalReply,
     original_reply,
@@ -196,7 +196,7 @@ async def _read(runner: Runner, ticket: dict) -> OriginalReply | None:
         await client.respond_error(rid, -32601, "History lookup only")
 
     client = runner.connector.open(
-        sandbox, on_notification=ignore, on_server_request=reject
+        sandbox, on_notification=ignore, on_server_request=reject, history_only=True
     )
     try:
         async with asyncio.timeout(6):

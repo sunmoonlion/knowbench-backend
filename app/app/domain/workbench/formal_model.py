@@ -4,24 +4,22 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 
 from app.domain.workbench.capabilities import CapabilityError, digest
+from app.domain.workbench.engine_release import CODEX_VERSION, PROBE_PROFILES
 from app.domain.workbench.formal_execution import snapshot_for_task
-from app.domain.workbench.projects import CODEX_VERSION
 
 PROBE_PASSIVE_ITEMS = ("agentMessage", "reasoning", "userMessage")
 PROBE_TOOL = "formal_probe_call"
 PROBE_SERVER = "sunmoon_capabilities"
 PROBE_ISOLATION = f"codex-{CODEX_VERSION}/formal-probe-v1"
-_PREVIOUS_PROBE_CONFIG = {
+PROBE_CONFIG = {
     "features.shell_tool": False,
     "features.multi_agent": False,
     "features.apps": False,
     "features.goals": False,
     "features.default_mode_request_user_input": False,
     "web_search": "disabled",
+    "features.view_image": False,
 }
-
-
-PROBE_CONFIG = {**_PREVIOUS_PROBE_CONFIG, "features.view_image": False}
 
 
 def approved_probe_model(request, snapshot, observed: set[str]) -> bool:
@@ -38,15 +36,12 @@ def approved_probe_model(request, snapshot, observed: set[str]) -> bool:
 def verified_probe_profile(evidence: dict) -> bool:
     # Frozen methods carry the exact profile observed when their test ran.
     version = evidence.get("codex_version")
-    if version == CODEX_VERSION:
-        config = PROBE_CONFIG
-    elif version == "0.155.1":
-        config = _PREVIOUS_PROBE_CONFIG
-    else:
-        return False
+    config = evidence.get("applied_config")
     return (
-        evidence.get("version") == f"codex-{version}/formal-probe-v1"
-        and evidence.get("applied_config") == config
+        isinstance(version, str)
+        and isinstance(config, dict)
+        and evidence.get("version") == f"codex-{version}/formal-probe-v1"
+        and digest(config) == PROBE_PROFILES.get(version)
     )
 
 

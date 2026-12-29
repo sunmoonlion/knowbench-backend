@@ -37,22 +37,12 @@ async def test_record_download(monkeypatch, scenario):
         directory = Path(root) / scenario
         path = directory / "manifest.json"
         manifest = json.loads(path.read_text())
-        manifest["responses"] = [
+        (row,) = (
             r
             for r in manifest["responses"]
-            if r["path"] != "/api/workbench/agent/download"
-        ]
-        manifest["responses"].append(
-            dict(
-                method="GET",
-                path="/api/workbench/agent/download",
-                query="",
-                status=response.status_code,
-                content_type="application/json",
-                file="agent-download.json",
-            )
+            if r["path"] == "/api/workbench/agent/download"
         )
-        (directory / "agent-download.json").write_text(
-            json.dumps(response.json(), ensure_ascii=False, indent=2) + "\n"
+        assert row["method"] == "GET" and row["status"] == response.status_code
+        (directory / row["file"]).write_text(
+            json.dumps(response.json(), ensure_ascii=False, indent=1) + "\n"
         )
-        path.write_text(json.dumps(manifest, ensure_ascii=False, indent=1) + "\n")

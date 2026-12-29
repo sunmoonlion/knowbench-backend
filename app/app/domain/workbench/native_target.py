@@ -3,7 +3,7 @@
 import re
 from typing import Any
 
-from app.domain.workbench.projects import CODEX_VERSION
+from app.domain.workbench.engine_release import CODEX_VERSION
 
 
 def pinned_runtime(info: object) -> bool:

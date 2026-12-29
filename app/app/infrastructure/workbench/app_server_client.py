@@ -24,6 +24,7 @@ from app.application.ports.workbench import (
     ServerRequestHandler,
 )
 from app.domain.workbench.native_target import pinned_runtime
+from app.infrastructure.workbench.engine_access import require_request
 
 __all__ = [
     "AppServerClient",
@@ -62,9 +63,11 @@ class AppServerClient:
         before_send: Callable[[], Awaitable[None]] | None = None,
         client_name: str = "sunmoon-workbench",
         client_version: str = "0.1.0",
+        history_only: bool = False,
     ):
         self.url = url
         self._token = token
+        self._history_only = history_only
         self._on_notification = on_notification
         self._on_server_request = on_server_request
         self._before_send = before_send
@@ -138,7 +141,7 @@ class AppServerClient:
                         "title": self._client_name,
                         "version": self._client_version,
                     },
-                    "capabilities": {"experimentalApi": True},
+                    "capabilities": {"experimentalApi": not self._history_only},
                 },
             )
             if not pinned_runtime(result):
@@ -262,6 +265,12 @@ class AppServerClient:
             raise ConnectionError("app-server not connected")
         if self._before_send:
             await self._before_send()
+        require_request(
+            method,
+            params or {},
+            worker=self._worker_address is not None,
+            history=self._history_only,
+        )
         rid = self._next_id
         self._next_id += 1
         fut: asyncio.Future = asyncio.get_running_loop().create_future()
@@ -332,6 +341,7 @@ class WsAppServerConnector:
         on_notification: NotificationHandler,
         on_server_request: ServerRequestHandler,
         before_send: Callable[[], Awaitable[None]] | None = None,
+        history_only: bool = False,
     ) -> AppServerClient:
         if not (
             sandbox.get("provisioned") is True
@@ -346,4 +356,5 @@ class WsAppServerConnector:
             on_notification=on_notification,
             on_server_request=on_server_request,
             before_send=before_send,
+            history_only=history_only,
         )

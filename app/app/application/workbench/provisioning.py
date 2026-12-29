@@ -22,8 +22,8 @@ from app.application.ports.workbench import (
     WorkbenchStore,
 )
 from app.application.workbench.tokens import TokenIssuer, jti_of
+from app.domain.workbench.engine_release import CODEX_VERSION
 from app.domain.workbench.errors import RelayIdentityChanged, WorkbenchError
-from app.domain.workbench.projects import CODEX_VERSION
 
 log = logging.getLogger(__name__)
 

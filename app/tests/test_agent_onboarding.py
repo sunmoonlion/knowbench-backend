@@ -6,6 +6,7 @@ from pydantic import ValidationError
 from test_workbench_routes import A, principal
 
 from app.bootstrap.api import create_app
+from app.domain.workbench.engine_release import CODEX_VERSION, LINK_VERSION
 from app.interfaces.endpoints.workbench_routes import (
     require_workbench_enabled,
 )
@@ -14,10 +15,10 @@ from core.config import AgentDownload, Settings
 
 RELEASE = dict(
     url="https://download.example/agent/v1/windows-x64.zip",
-    version="0.2.0",
+    version=LINK_VERSION,
     zip_sha256="a" * 64,
     manifest_sha256="b" * 64,
-    codex_version="0.155.1",
+    codex_version=CODEX_VERSION,
     size_bytes=174242372,
 )
 
@@ -41,7 +42,15 @@ def test_bad_release_is_configuration_error(patch):
         AgentDownload(**(RELEASE | patch))
 
 
-@pytest.mark.parametrize("release", [None, RELEASE])
+@pytest.mark.parametrize(
+    "release",
+    [
+        None,
+        RELEASE,
+        RELEASE | {"codex_version": "0.0.1"},
+        RELEASE | {"version": "0.0.1"},
+    ],
+)
 async def test_download_contract_is_authenticated_config_only_no_store(release):
     settings = Settings(WORKBENCH_AGENT_DOWNLOAD=release)
     app = create_app(settings)
@@ -58,7 +67,10 @@ async def test_download_contract_is_authenticated_config_only_no_store(release):
         ) as client:
             r = await client.get("/api/workbench/agent/download")
             assert r.status_code == 200
-            assert r.json() == {"contract_version": 2, "download": release}
+            assert r.json() == {
+                "contract_version": 2,
+                "download": RELEASE if release == RELEASE else None,
+            }
             assert r.headers["cache-control"] == "no-store"
             app.dependency_overrides.pop(get_web_current_user)
             denied = await client.get("/api/workbench/agent/download")
