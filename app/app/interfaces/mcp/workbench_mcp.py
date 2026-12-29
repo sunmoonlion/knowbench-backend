@@ -46,6 +46,8 @@ from app.interfaces.endpoints.workbench_routes import (
     require_workbench_enabled,
     token_issuer,
 )
+from app.interfaces.http.workload import admit_verified_actor
+from app.interfaces.mcp.payload import read_body
 from core.config import get_settings
 
 log = logging.getLogger(__name__)
@@ -335,10 +337,16 @@ async def rpc(
     if identity is None:
         return _unauthorized()
     owner, sandbox = identity
+    admit_verified_actor(request.scope, owner)
+    raw = await read_body(request, limit=2 * 1024 * 1024)
+    if isinstance(raw, Response):
+        return raw
     try:
-        body = json.loads(await request.body())
-    except ValueError:
+        body = json.loads(raw)
+    except (ValueError, RecursionError):
         return JSONResponse(_err(None, -32700, "parse error"), status_code=400)
+    if isinstance(body, list) and len(body) > 64:
+        return Response(status_code=413)
     if body == []:
         return JSONResponse(_err(None, -32600, "invalid request"), status_code=400)
     records = ProjectRecords(workbench_store(session), owner_actor_id=owner)

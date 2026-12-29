@@ -734,3 +734,15 @@ def test_request_data_preserves_documents_and_figures_as_independent_needs():
         _asked_need(document | figures, 1, 1)
     for name in ("request_data", "find_subject"):
         assert BINDINGS[name] == ("knowbench", LOCAL_REVISIONS[name]().version)
+
+
+async def test_excessive_body_or_batch_is_refused_before_first_action(served):
+    async with client(served) as http:
+        assert (
+            await http.post(URL, json=[rpc("ping")] * 65, headers=bearer())
+        ).status_code == 413
+        assert (
+            await http.post(URL, content=b" " * (2 * 1024 * 1024 + 1), headers=bearer())
+        ).status_code == 413
+        valid = await http.post(URL, json=rpc("ping"), headers=bearer())
+        assert valid.status_code == 200 and "result" in valid.json()

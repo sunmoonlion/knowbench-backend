@@ -23,6 +23,7 @@ from app.application.sensitive_paths import (
 )
 from app.infrastructure.logging.logging import setup_logging
 from app.infrastructure.messaging.celery_producer import get_celery_producer
+from app.infrastructure.storage.capacity import Process
 from app.infrastructure.storage.postgres import get_postgres
 from app.infrastructure.storage.redis import get_redis
 from app.infrastructure.storage.schema_readiness import (
@@ -31,6 +32,7 @@ from app.infrastructure.storage.schema_readiness import (
 )
 from app.interfaces.errors.exception_handlers import register_exception_handlers
 from app.interfaces.http.routes import router
+from app.interfaces.http.workload import limit_routes
 from core.config import Settings, get_settings
 
 logger = logging.getLogger(__name__)
@@ -54,7 +56,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "service_starting service=%s role=api", runtime_settings.service_name
         )
         await get_redis().init()
-        await get_postgres().init()
+        await get_postgres().init(Process.API)
         producer = get_celery_producer()
         logger.info(
             "celery_producer enabled=%s queue=%s",
@@ -210,6 +212,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         }
 
     application.include_router(router, prefix="/api")
+    limit_routes(application)
     return application
 
 

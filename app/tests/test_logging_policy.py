@@ -60,7 +60,7 @@ with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200))) 
 async def inspect_engine():
     pg = Postgres()
     await pg.init()  # constructs real engine; no network or database access
-    engine = pg._engine
+    engine = pg.session_factory.kw["bind"]
     assert engine is not None
     assert engine.echo is False
     assert engine.sync_engine.hide_parameters is True

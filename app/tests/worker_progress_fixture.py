@@ -8,7 +8,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.bootstrap.worker import celery_app as celery_app
-from app.infrastructure.storage.postgres import Postgres, make_session_factory
+from app.infrastructure.storage.postgres import Postgres
 from app.tasks import durable_delivery
 
 TOPIC = "test.counter.v1"
@@ -24,13 +24,14 @@ if (
 
 
 class TestPostgres(Postgres):
-    async def init(self):
-        self._engine = create_async_engine(
+    def _engine_for(self, process, pool, capacity):
+        return create_async_engine(
             url.set(drivername="postgresql+asyncpg"),
+            pool_size=capacity,
+            max_overflow=0,
             connect_args={"server_settings": {"search_path": schema + ",public"}},
             hide_parameters=True,
         )
-        self._session_factory = make_session_factory(self._engine)
 
 
 async def increment(session, payload):

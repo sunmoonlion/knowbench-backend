@@ -190,6 +190,8 @@ from app.interfaces.http.middleware.auth import (
     get_web_current_user,
     get_web_knowbase_token_provider,
 )
+from app.interfaces.http.workload import admit_verified_actor
+from app.interfaces.mcp.payload import read_body
 
 router = APIRouter(
     tags=["Capabilities"], dependencies=[Depends(require_workbench_enabled)]
@@ -1594,12 +1596,14 @@ async def capability_rpc(
     if scheme.lower() != "bearer":
         return Response(status_code=401)
     try:
-        selected = await svc.gateway.runtime(str(session_id), token)
-        raw = bytearray()
-        async for chunk in request.stream():
-            raw.extend(chunk)
-            if len(raw) > 70000:
-                return Response(status_code=413)
+        async with svc.repo.transaction(independent=True):
+            selected = await svc.gateway.runtime(str(session_id), token)
+        admit_verified_actor(request.scope, str(selected["owner_actor_id"]))
+        raw = await read_body(request, limit=70_000)
+        if isinstance(raw, Response):
+            return raw
+        async with svc.repo.transaction(independent=True):
+            selected = await svc.gateway.runtime(str(session_id), token)
         msg = json.loads(raw)
         if not isinstance(msg, dict):
             return Response(status_code=400)
@@ -1721,7 +1725,7 @@ async def capability_rpc(
             },
             status_code=403 if isinstance(exc, Forbidden) else 200,
         )
-    except (ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError, RecursionError):
         return Response(status_code=400)
 
 

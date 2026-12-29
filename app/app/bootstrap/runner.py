@@ -29,6 +29,7 @@ from app.bootstrap.workbench import (
 from app.infrastructure.external.script_holds import simulated_client
 from app.infrastructure.external.usage_receiver import receiver
 from app.infrastructure.logging.logging import setup_logging
+from app.infrastructure.storage.capacity import Pool, Process
 from app.infrastructure.storage.postgres import get_postgres
 from app.infrastructure.storage.redis import get_redis
 from app.infrastructure.workbench.script_holds import HoldQueue
@@ -46,15 +47,19 @@ async def main() -> None:
         logger.error("WORKBENCH_ENABLED is false; runner refuses to start")
         raise SystemExit(2)
     await get_redis().init()
-    await get_postgres().init()
+    postgres = get_postgres()
+    await postgres.init(Process.RUNNER)
+    execution = postgres.sessions(Pool.EXECUTION)
+    maintenance_sessions = postgres.sessions(Pool.MAINTENANCE)
+    metering = postgres.sessions(Pool.METERING)
     deliverables = build_deliverable_check(
-        get_postgres().session_factory,
+        execution,
         relay_url=settings.workbench_relay_admin_url,
         signing_key=settings.workbench_token_signing_key,
         issuer_name=settings.workbench_token_issuer,
     )
     runner = build_runner(
-        get_postgres().session_factory,
+        execution,
         publisher=event_publisher(
             get_redis().client, settings.workbench_redis_key_prefix
         ),
@@ -67,7 +72,7 @@ async def main() -> None:
     )
     # 我的机器：同一个进程里另起一条线，隔一会儿和会合点对一遍谁在线（没配管理通道就没有这条线）
     machines = build_machine_sync(
-        get_postgres().session_factory,
+        maintenance_sessions,
         relay_admin_url=settings.workbench_relay_admin_url,
         relay_admin_token=settings.workbench_relay_admin_token,
         interval_seconds=settings.workbench_machine_sync_seconds,
@@ -86,38 +91,34 @@ async def main() -> None:
     if syncing is None:
         logger.warning("machine sync is off: relay admin channel not configured")
     # 作为运行方跑分身测试（SDD 0027 §3.4）：同一个进程里再起一条线推进在跑的测试
-    tests = build_test_conductor(get_postgres().session_factory, settings)
+    tests = build_test_conductor(execution, settings)
     testing = asyncio.create_task(
         tests.run_forever(stopping, settings.knowbot_test_poll_seconds)
     )
     # 作为运行方跑孵化的一轮（专家孵化方案第八节）：再起一条线推进在跑的孵化
-    incubations = build_incubation_conductor(get_postgres().session_factory, settings)
+    incubations = build_incubation_conductor(execution, settings)
     incubating = asyncio.create_task(
         incubations.run_forever(stopping, settings.knowbot_incubation_poll_seconds)
     )
     # 请专家用自己的数据（SDD 0042）：委托结束后交还它的运行授权
     releasing = asyncio.create_task(
-        build_grant_releaser(get_postgres().session_factory).run_forever(stopping)
+        build_grant_releaser(maintenance_sessions).run_forever(stopping)
     )
     # 清单 v2 的专家等数据（SDD 0043 第 3.4 节）：数据齐了自动接着跑
     waiting = asyncio.create_task(
-        build_data_waiter(get_postgres().session_factory).run_forever(stopping)
+        build_data_waiter(maintenance_sessions).run_forever(stopping)
     )
     # 委托交付的成稿替用户写进 knowbase 产出区（SDD 0043 第 2.6 节）
-    outputs = build_output_writer(get_postgres().session_factory, settings)
+    outputs = build_output_writer(maintenance_sessions, settings)
     writing = asyncio.create_task(outputs.run_forever(stopping)) if outputs else None
     duties = (
-        asyncio.create_task(
-            poll_expert_duties(get_postgres().session_factory, stopping)
-        )
+        asyncio.create_task(poll_expert_duties(maintenance_sessions, stopping))
         if settings.workbench_output_write_enabled
         else None
     )
     executor = configured_executor(settings)
     checks = (
-        asyncio.create_task(
-            collect_checks(get_postgres().session_factory, executor, stopping)
-        )
+        asyncio.create_task(collect_checks(maintenance_sessions, executor, stopping))
         if executor
         else None
     )
@@ -128,7 +129,7 @@ async def main() -> None:
 
         maintenance = asyncio.create_task(
             maintain(
-                workbench_stores(get_postgres().session_factory),
+                workbench_stores(maintenance_sessions),
                 lambda repo: capability_service(repo, maintenance=True),
                 stopping,
             )
@@ -136,9 +137,7 @@ async def main() -> None:
     funding = simulated_client()
     reservations = (
         asyncio.create_task(
-            poll_receipts(
-                HoldQueue(get_postgres().session_factory), funding, stopping, reconcile
-            )
+            poll_receipts(HoldQueue(metering), funding, stopping, reconcile)
         )
         if funding
         else None
@@ -146,9 +145,7 @@ async def main() -> None:
     billing = receiver()
     receipts = (
         asyncio.create_task(
-            poll_receipts(
-                UsageQueue(get_postgres().session_factory), billing, stopping, deliver
-            )
+            poll_receipts(UsageQueue(metering), billing, stopping, deliver)
         )
         if billing
         else None

@@ -29,6 +29,7 @@ from app.infrastructure.storage.staff_session import store_selection
 from app.infrastructure.workbench.environment_review import release_reviews
 from app.infrastructure.workbench.runtime_issues import ROLE, release
 from app.infrastructure.workbench.special_agents import withdraw
+from app.interfaces.http.workload import admit_verified_actor
 from core.config import get_settings
 
 _settings = get_settings()
@@ -56,6 +57,7 @@ async def _session(
         csrf_token=csrf_token,
     )
     set_actor(str(session.principal.actor_id))
+    admit_verified_actor(request.scope, str(session.principal.actor_id))
     request.state.audit_context = get_context()
     return session
 
