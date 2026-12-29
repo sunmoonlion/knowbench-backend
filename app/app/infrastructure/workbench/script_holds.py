@@ -99,7 +99,10 @@ SCRIPT_METERS = """
              AND l.script_evidence=d.script_evidence)) AS balanced,
       o.ref,o.fact,o.ack,o.occurred,o.issue,
       o.owner=c.owner_actor_id AND o.occurred=d.created_at
-        AND o.fact->>'stream'=encode(sha256(uuid_send(c.id)),'hex') AS original,
+        AND o.fact->>'stream'=encode(sha256(uuid_send(c.id)),'hex') AND EXISTS (
+          SELECT FROM workbench_meter_facts m
+          WHERE m.ref=o.ref AND m.owner=o.owner AND m.fact=o.fact
+        ) AS original,
       f.state AS funding,f.issue AS funding_issue,f.amount AS settled,f.proof,
       f.request->>'authorization' AS authorization,f.reservation
     FROM workbench_calls c

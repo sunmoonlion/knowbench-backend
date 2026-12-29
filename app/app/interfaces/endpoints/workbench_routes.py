@@ -45,9 +45,7 @@ from app.application.workbench.commission_control import (
 )
 from app.application.workbench.execution_evidence import (
     ExecutionEvidence,
-    UsageOrigin,
     execution_evidence,
-    usage_origin,
 )
 from app.application.workbench.expert_data import ensure_data_session
 from app.application.workbench.file_versions import FileVersions, read_file_versions
@@ -68,6 +66,7 @@ from app.application.workbench.run_files import task_dossier
 from app.application.workbench.session_service import SessionService
 from app.application.workbench.tokens import TokenIssuer, exp_of
 from app.application.workbench.turn_models import TurnChoice
+from app.application.workbench.usage_origin import UsageOrigin, usage_origin
 from app.bootstrap.workbench import (
     agent_release_store,
     build_agent_service,
@@ -962,7 +961,7 @@ async def locate_usage(
     principal: Principal = Depends(get_web_current_user),
     session: AsyncSession = Depends(get_db_session),
 ):
-    """本人从账户原用量查回工作台会话和步骤。只读，不能恢复或重发。"""
+    """本人从账户原用量查回原会话步骤或本人程序试跑。只读，不能恢复或重发。"""
     response.headers["Cache-Control"] = "private, no-store"
     try:
         return await usage_origin(

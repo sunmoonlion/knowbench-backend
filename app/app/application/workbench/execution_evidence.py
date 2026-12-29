@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from decimal import Decimal
 from typing import Any, Literal
-from uuid import UUID
 
 from pydantic import (
     BaseModel,
@@ -520,45 +519,3 @@ async def execution_evidence(
     if stamp != await repo.browser_event_scope(session_id, owner_actor_id=owner):
         raise StaleStateVersion("Conversation access changed")
     return result
-
-
-class UsageOrigin(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    receipt: BillingReceipt
-    session_id: UUID
-    project_id: UUID | None
-    kind: Literal["chat", "work", "expert"]
-    archived: bool
-    task_id: UUID | None
-    attempt_id: UUID | None
-    step: str | None
-    execution: ExecutionEvidence | None
-
-
-async def usage_origin(repo: WorkbenchStore, owner: str, reference: str) -> UsageOrigin:
-    rows = await repo.usage_origins(owner, reference=reference)
-    if len(rows) != 1 or not (receipt := verified_receipt(rows[0])):
-        raise NotFound("Usage receipt not found")
-    row = rows[0]
-    fact = row["fact"]
-    session = fact["session"]
-    stamp = await repo.browser_event_scope(session, owner_actor_id=owner)
-    original = await repo.get_session(session, owner_actor_id=owner, visible_only=True)
-    execution = None
-    if row["opening"]:
-        execution = await execution_evidence(repo, session, str(row["opening"]), owner)
-        if receipt not in execution.receipts:
-            execution = None
-    if stamp != await repo.browser_event_scope(session, owner_actor_id=owner):
-        raise StaleStateVersion("Conversation access changed")
-    return UsageOrigin(
-        receipt=receipt,
-        session_id=session,
-        project_id=fact["project"],
-        kind=original["kind"],
-        archived=row["archived"],
-        task_id=fact["task"],
-        attempt_id=fact["attempt"],
-        step=fact["step"],
-        execution=execution,
-    )

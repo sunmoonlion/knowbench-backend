@@ -11,7 +11,7 @@ from test_workbench_ledger_db import OWNER, seed
 from test_workbench_ledger_db import db as db
 
 from app.application.workbench.usage_reporting import deliver, project
-from app.domain.billing_usage import UsageAck
+from app.domain.billing_usage import UsageAck, UsageRecord
 from app.infrastructure.workbench.repository import WorkbenchRepository
 from app.infrastructure.workbench.usage_outbox import UsageQueue
 
@@ -56,18 +56,22 @@ class Receiver:
         self.lookups = []
         self.applied = None
 
-    async def send(self, r, *, lookup):
+    async def send(self, record: UsageRecord, *, lookup: bool) -> UsageAck | None:
         self.lookups.append(lookup)
         if lookup:
             return self.applied
         assert self.applied is None
         self.applied = UsageAck(
-            reference=r.reference,
+            reference=record.reference,
             recorded=datetime.now(UTC),
-            evidence=r.evidence,
-            nature="provider_estimate",
-            amount="0.000167",
+            evidence=record.evidence,
+            nature="runtime_estimate"
+            if record.meter.kind == "script"
+            else "provider_estimate",
+            amount=record.meter.estimate,
         )
+        if record.meter.kind == "script":
+            return self.applied
         raise TimeoutError("dropped after acceptance")
 
 
@@ -141,11 +145,11 @@ async def test_lost_receipt_and_lookup_timeout_never_reapply(db):
     queue = UsageQueue(db)
 
     class DelayedReceiver(Receiver):
-        async def send(self, r, *, lookup):
+        async def send(self, record, *, lookup):
             if lookup and len(self.lookups) == 1:
                 self.lookups.append(lookup)
                 raise TimeoutError("lookup unavailable")
-            return await super().send(r, lookup=lookup)
+            return await super().send(record, lookup=lookup)
 
     receiver = DelayedReceiver()
     assert await deliver(queue, receiver)
@@ -159,7 +163,7 @@ async def test_lost_receipt_and_lookup_timeout_never_reapply(db):
             )
         assert await deliver(queue, receiver)
     assert receiver.lookups == [False, True, True]
-    assert receiver.applied.reference == ref
+    assert receiver.applied is not None and receiver.applied.reference == ref
     assert not await deliver(queue, receiver)
 
 
