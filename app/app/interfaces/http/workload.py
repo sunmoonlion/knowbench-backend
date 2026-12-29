@@ -24,6 +24,7 @@ INTERACTIVE = Allowance(Pool.INTERACTIVE, 48, 20)
 CONTROL = Allowance(Pool.CONTROL, 16, 6)
 STATUS = Allowance(Pool.CONTROL, 12, 6)
 REPORT = Allowance(Pool.REPORT, 8, 4)
+CATALOG = Allowance(Pool.REPORT, 6, 2)
 STREAM = Allowance(Pool.STREAM, 32, 6)
 GATEWAY = Allowance(Pool.EXECUTION, 24, 6)
 DISPATCH = Allowance(Pool.EXECUTION, 12, 4)
@@ -75,6 +76,16 @@ def workload(route: APIRoute) -> Allowance:
         "locate_usage",
     }:
         return STATUS
+    if name in {
+        "personal_resources",
+        "usage_history",
+        "public_operations",
+        "read_discovery",
+        "browse_directory",
+        "list_planning_methods",
+        "available_formal_methods",
+    }:
+        return CATALOG
     if name in {
         "create_connection",
         "renew_connection",

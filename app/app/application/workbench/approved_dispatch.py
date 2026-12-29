@@ -15,6 +15,7 @@ from app.domain.workbench.capabilities import (
 )
 from app.domain.workbench.errors import WorkbenchError
 from app.domain.workbench.skill_execution import execution_input, public_call
+from app.domain.workbench.upstream_capacity import UPSTREAM_BUSY
 
 if TYPE_CHECKING:
     from app.application.workbench.capabilities import Capabilities
@@ -28,8 +29,22 @@ class DeferredBeforeSend(Exception):
     """Only the live adapter can prove its first business send has not begun."""
 
 
+def deferred(call: dict[str, Any]) -> bool:
+    retry_at = call.get("receipt_retry_at")
+    return script_preparation.deferred(call) or bool(
+        call.get("receipt_problem") == UPSTREAM_BUSY
+        and retry_at
+        and retry_at > datetime.now(UTC)
+    )
+
+
 async def defer_unsent(
-    svc: Capabilities, owner: str, call: dict[str, Any], intent: dict[str, Any]
+    svc: Capabilities,
+    owner: str,
+    call: dict[str, Any],
+    intent: dict[str, Any],
+    *,
+    busy: bool = False,
 ) -> dict[str, Any]:
     repo = svc.repo
     async with repo.transaction(independent=True):
@@ -40,13 +55,26 @@ async def defer_unsent(
             and current["detail"] == intent
             and current["digest"] == call["digest"]
             and not intent.get("result")
-            and (current.get("interaction_id") or envelope(current))
         ):
-            task = await repo.get_task(str(current["task_id"]), owner_actor_id=owner)
-            if not task["cancel_requested_at"] and str(
-                task["active_attempt_id"]
-            ) == str(current["attempt_id"]):
-                await record_dispatch(repo, owner, current, "pending_dispatch")
+            approved = bool(current.get("interaction_id") or envelope(current))
+            if current.get("task_id"):
+                task = await repo.get_task(
+                    str(current["task_id"]), owner_actor_id=owner
+                )
+                approved = (
+                    approved
+                    and not task["cancel_requested_at"]
+                    and str(task["active_attempt_id"]) == str(current["attempt_id"])
+                )
+            if approved:
+                pending = await record_dispatch(
+                    repo, owner, current, "pending_dispatch"
+                )
+                if busy:
+                    await repo.record_call_poll(pending, UPSTREAM_BUSY, 10)
+            elif busy:
+                # A scoped read without its own approval cannot be replayed later.
+                await record_dispatch(repo, owner, current, "not_dispatched")
         return public_call(await repo.capability_call(owner, call["id"]))
 
 
@@ -157,7 +185,7 @@ async def dispatch(svc: Capabilities, owner: str, call_id: str) -> dict[str, Any
     repo = svc.repo
     async with repo.transaction(independent=True):
         peek = await repo.capability_call(owner, call_id)
-    if peek["status"] != "pending_dispatch" or script_preparation.deferred(peek):
+    if peek["status"] != "pending_dispatch" or deferred(peek):
         return public_call(peek)
     if peek["detail"].get("execution_kind") == "registry_script":
         from app.application.workbench.source_tasks import dispatch_script
@@ -178,7 +206,7 @@ async def dispatch(svc: Capabilities, owner: str, call_id: str) -> dict[str, Any
             if held(task):
                 return public_call(call)
             call["dispatch_revision"] = task["control_revision"]
-        if call["status"] != "pending_dispatch" or script_preparation.deferred(call):
+        if call["status"] != "pending_dispatch" or deferred(call):
             return public_call(call)
         # A pending hold is not a refusal. Wait before checking the funded
         # ceiling, then revalidate all dispatch authority under this lock.

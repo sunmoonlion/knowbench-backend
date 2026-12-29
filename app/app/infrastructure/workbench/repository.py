@@ -50,6 +50,7 @@ from app.infrastructure.workbench.supply_handovers import SupplyHandovers
 from app.infrastructure.workbench.task_attempts import TaskAttempts
 from app.infrastructure.workbench.turn_control import TurnControl
 from app.infrastructure.workbench.turn_selection import TurnSelection
+from app.infrastructure.workbench.upstream_leases import UpstreamLeases
 from app.infrastructure.workbench.usage_ledger import UsageLedger
 from app.infrastructure.workbench.usage_origins import UsageOrigins
 from app.infrastructure.workbench.workspace_lookups import WorkspaceLookups
@@ -62,6 +63,7 @@ class WorkbenchRepository(
     CommissionBudgets,
     ModelConnections,
     ResourceHistoryRepository,
+    UpstreamLeases,
     UsageOrigins,
     ResourceReturnRepository,
     ResourceHandoffRepository,

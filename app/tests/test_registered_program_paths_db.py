@@ -279,7 +279,7 @@ async def late_receipt(db, req, conductor, factory, executor, cid, failure):
     async with db() as s:
         repo = WorkbenchRepository(s)
         svc = factory(repo)
-        await svc.delivery.cancel_script(OWNER, cid)
+        await svc.delivery.stop_action(OWNER, cid)
         await svc.delivery.reconcile_scripts()
         assert (await repo.capability_call(OWNER, cid))["status"] == "unknown"
         assert set(await repo.script_budget_entries(cid)) == {"reserve"}

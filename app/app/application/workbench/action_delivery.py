@@ -12,6 +12,7 @@ from app.application.workbench import (
     skill_script_dispatch,
     skill_script_receipts,
 )
+from app.application.workbench.upstream_dispatch import ClaimChanged, UpstreamBusy
 from app.domain.workbench.capabilities import (
     CapabilityError,
     CapabilityOutcomeUnknown,
@@ -37,17 +38,6 @@ class ActionDelivery:
         from app.application.workbench.approved_dispatch import dispatch
 
         return await dispatch(self.services, owner, call_id)
-
-    async def recover_approved(self) -> None:
-        for row in await self.repo.pending_dispatches():
-            try:
-                await self.dispatch_approved(str(row["owner_actor_id"]), str(row["id"]))
-            except Exception as exc:
-                # One unavailable source cannot starve unrelated decisions.
-                # A committed claim has changed status and cannot be requeued.
-                await self.repo.record_call_poll(
-                    row, "dispatch_check:" + type(exc).__name__[:80], 15
-                )
 
     async def initial_send(
         self, owner: str, call: dict[str, Any], intent: dict[str, Any]
@@ -162,6 +152,10 @@ class ActionDelivery:
             )
             status = "failed" if result.get("isError") else "succeeded"
             intent["result"] = result
+        except ClaimChanged:
+            return public_call(await self.repo.capability_call(owner, call_id))
+        except UpstreamBusy:
+            return await defer_unsent(self.services, owner, call, intent, busy=True)
         except DeferredBeforeSend:
             return await defer_unsent(self.services, owner, call, intent)
         except CapabilityOutcomeUnknown as exc:
@@ -263,15 +257,29 @@ class ActionDelivery:
             )
         return public_call(await self.repo.capability_call(owner, call_id))
 
-    async def cancel_script(self, owner: str, call_id: str) -> dict[str, Any]:
+    async def stop_action(self, owner: str, call_id: str) -> dict[str, Any]:
+        """The owner's original action card can stop a script or an unsent standalone wait."""
+        from app.application.workbench.commission_control import close_unsent_call
+        from app.domain.workbench.upstream_capacity import queue_control
+
         call = await self.repo.capability_call(owner, call_id)
-        if call["detail"].get("execution_kind") not in (
+        if call["detail"].get("execution_kind") in (
             "formal_script",
             "registry_script",
             "skill_script",
         ):
-            raise CapabilityError("Only script executions can be stopped here")
-        await script_stops.request_stop(self.services, owner, call)
+            await script_stops.request_stop(self.services, owner, call)
+        else:
+            async with self.repo.transaction():
+                await self.services.scope.lock_call(owner, call)
+                current = await self.repo.capability_call(owner, call_id, lock=True)
+                if current["status"] == "not_dispatched":
+                    return public_call(current)
+                if queue_control(current) != "cancel_wait":
+                    raise CapabilityError(
+                        "This action cannot be stopped from this receipt"
+                    )
+                await close_unsent_call(self.repo, owner, current)
         return public_call(await self.repo.capability_call(owner, call_id))
 
     async def reconcile_scripts(self) -> None:

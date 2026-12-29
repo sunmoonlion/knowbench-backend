@@ -73,6 +73,7 @@ OWNERS = {
         "agent_onboarding": "agent_audit_events agent_install_credentials agent_pairings",
         "authorization_repository": "interactions method_authorizations task_resource_decisions",
         "call_repository": "calls interactions",
+        "upstream_leases": "upstream_leases",
         "device_sessions": "environments relay_identities sandbox_leases sandboxes",
         "dispatch_claims": "commands turn_claims",
         "engine_approvals": "approval_log native_grants",

@@ -128,7 +128,7 @@ async def test_material_is_resolved_only_after_approval_and_rechecked_before_inp
             if change == "replaced":
                 data.content = "替换后的正文"
             if change == "lost_call":
-                await svc.delivery.cancel_script(OWNER, run)
+                await svc.delivery.stop_action(OWNER, run)
 
             return await original_prepare(owner, run, body)
 

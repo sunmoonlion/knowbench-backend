@@ -24,6 +24,7 @@ from app.infrastructure.storage.capacity import (
 from app.infrastructure.storage.postgres import Postgres
 from app.interfaces.errors.exception_handlers import register_exception_handlers
 from app.interfaces.http.workload import (
+    CATALOG,
     CONTROL,
     DISCOVERY,
     DISPATCH,
@@ -47,6 +48,7 @@ def test_actual_paths_have_separate_admission_groups():
     }
     for group, method, path in [
         (INTERACTIVE, "POST", "/workbench/turn-requests"),
+        (CATALOG, "POST", "/workbench/method-skill-center/resources/search"),
         (CONTROL, "POST", "/workbench/tasks/{task_id}/control"),
         (CONTROL, "POST", "/workbench/read-approvals/{approval_id}/withdrawals"),
         (

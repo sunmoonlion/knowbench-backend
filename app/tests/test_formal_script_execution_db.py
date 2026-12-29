@@ -25,6 +25,7 @@ from test_skill_package_db import package
 from test_source_licenses import license_record
 from test_workbench_ledger_db import db as db
 from test_workbench_ledger_db import seed
+from tool_invocation_support import recover_approved
 
 from app.application.workbench.capabilities import Capabilities
 from app.application.workbench.formal_method_catalog import FormalMethodCatalog
@@ -714,7 +715,7 @@ async def mixed_expert(
                     )
                     assert not receipt.resumed
                 elif behavior == "cancel":
-                    await svc.delivery.cancel_script(OWNER, cid)
+                    await svc.delivery.stop_action(OWNER, cid)
             conductor = KnowbotTestConductor(
                 workbench_stores(db), formal_capabilities=factory
             )
@@ -1188,9 +1189,7 @@ async def test_real_container_settlement_after_start(db, monkeypatch, terminate)
     if terminate == "cancel":
         await asyncio.sleep(1)
         async with db() as session:
-            await factory(WorkbenchRepository(session)).delivery.cancel_script(
-                OWNER, cid
-            )
+            await factory(WorkbenchRepository(session)).delivery.stop_action(OWNER, cid)
     await collect_script(db, factory)
     async with db() as session:
         repo = WorkbenchRepository(session)
@@ -1232,8 +1231,8 @@ async def test_stop_waits_for_usage_and_recovers_job_cleanup(db, missing):
     async with db() as session:
         repo = WorkbenchRepository(session)
         svc = factory(repo)
-        await svc.delivery.cancel_script(OWNER, cid)
-        await svc.delivery.cancel_script(OWNER, cid)
+        await svc.delivery.stop_action(OWNER, cid)
+        await svc.delivery.stop_action(OWNER, cid)
         executor.request_stop.assert_awaited_once_with(OWNER, cid)
         await svc.delivery.reconcile_scripts()
         assert (await repo.capability_call(OWNER, cid))["status"] == "dispatching"
@@ -1447,8 +1446,8 @@ async def test_unsent_script_retains_approval_and_only_debits_a_real_start(
     async with db() as session:
         repo = WorkbenchRepository(session)
         svc = factory(repo)
-        await svc.delivery.recover_approved()
-        await svc.delivery.recover_approved()
+        await recover_approved(db, factory)
+        await recover_approved(db, factory)
         await svc.delivery.reconcile_scripts()
         now = await repo.capability_call(OWNER, cid)
         ledger = await repo.script_budget_entries(cid)

@@ -1943,6 +1943,7 @@
     "title": "Validated private notice",
     "status": "awaiting_approval",
     "call": {
+      "queue_control": null,
       "local_progress": null,
       "browser_steps": null,
       "business_decision": {
@@ -2036,6 +2037,7 @@
         "title": "Validated private notice",
         "status": "awaiting_approval",
         "call": {
+          "queue_control": null,
           "local_progress": null,
           "browser_steps": null,
           "business_decision": {

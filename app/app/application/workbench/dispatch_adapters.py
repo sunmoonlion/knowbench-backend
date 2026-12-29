@@ -13,6 +13,7 @@ from app.application.workbench.call_policy import (
     send_mcp,
 )
 from app.application.workbench.task_output_reader import TOOL as TASK_OUTPUT_TOOL
+from app.application.workbench.upstream_dispatch import upstream_slot
 from app.domain.workbench.call_approval import scoped_result
 from app.domain.workbench.capabilities import (
     CapabilityError,
@@ -97,21 +98,25 @@ async def invoke(
 
         await before_send()
         result = await read_approved(svc.repo, owner, call, intent)
-    elif connection["detail"].get("auth") == "oauth":
-        result = await svc.oauth.call(
-            owner, connection, intent, before_send=before_send
-        )
     else:
-        if connection["detail"]["url"] in svc.oauth.urls:
-            raise CapabilityError("This service requires a verified OAuth connection")
-        async with svc.repo.transaction(independent=True):
-            token = await svc.library.bearer(owner, connection)
-        result = await send_mcp(
-            svc.remote,
-            connection["detail"]["url"],
-            token,
-            intent["tool"]["name"],
-            intent["arguments"],
-            before_send=before_send,
-        )
+        async with upstream_slot(svc.repo, owner, call_id, connection):
+            if connection["detail"].get("auth") == "oauth":
+                result = await svc.oauth.call(
+                    owner, connection, intent, before_send=before_send
+                )
+            else:
+                if connection["detail"]["url"] in svc.oauth.urls:
+                    raise CapabilityError(
+                        "This service requires a verified OAuth connection"
+                    )
+                async with svc.repo.transaction(independent=True):
+                    token = await svc.library.bearer(owner, connection)
+                result = await send_mcp(
+                    svc.remote,
+                    connection["detail"]["url"],
+                    token,
+                    intent["tool"]["name"],
+                    intent["arguments"],
+                    before_send=before_send,
+                )
     return scoped_result(intent.get("operation", {}), result)

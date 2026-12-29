@@ -25,7 +25,7 @@ from test_capabilities_db import (
 )
 from test_workbench_ledger_db import db as db
 from test_workbench_ledger_db import seed
-from tool_invocation_support import request_call
+from tool_invocation_support import recover_approved, request_call
 
 from app.application.workbench.read_approvals import (
     read_approval,
@@ -954,6 +954,7 @@ async def test_approved_unsent_survives_restart_and_rechecks_original(
             capabilities=worker,
         )
         await runner._approved_actions()
+        await runner.approval_recovery.drain()
 
     await asyncio.gather(recover("a"), recover("b"))
     await recover("restarted")
@@ -1003,7 +1004,9 @@ async def test_lost_after_external_send_does_not_reenter_dispatch_queue(
                 ),
                 {"id": call["id"]},
             )
-        await svc.delivery.recover_approved()
+        await recover_approved(
+            db, lambda repo: service(repo, remote, operations=(SEND_POLICY,))
+        )
         await svc.repo.recover_calls(OWNER, sid)
         assert (await svc.actions.decide(OWNER, call["id"], approval(call)))[
             "status"

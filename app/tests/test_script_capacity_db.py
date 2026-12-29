@@ -12,6 +12,7 @@ from test_program_trials_db import PATH, review
 from test_registry_source_tasks_db import confirm, setup
 from test_workbench_ledger_db import OWNER
 from test_workbench_ledger_db import db as db
+from tool_invocation_support import recover_approved
 
 from app.application.workbench.source_tasks import drive_script
 from app.domain.workbench.capabilities import ScriptNotProvisioned
@@ -108,8 +109,7 @@ async def test_queued_trial_rechecks_one_approval_before_start(db, action):
         await due(db, cid)
 
         async def resume():
-            async with db() as s:
-                await factory(WorkbenchRepository(s)).delivery.recover_approved()
+            await recover_approved(db, factory)
 
         await asyncio.gather(resume(), resume())
         if action == "after_launch":
@@ -195,7 +195,7 @@ async def test_formal_slot_wait_keeps_approval_and_settles_once(
         assert set(await repo.script_budget_entries(cid)) == {"reserve"}
         if decision == "stop":
             for _ in range(2):
-                assert (await svc.delivery.cancel_script(OWNER, cid))[
+                assert (await svc.delivery.stop_action(OWNER, cid))[
                     "status"
                 ] == "not_dispatched"
     if decision == "budget":
@@ -206,7 +206,7 @@ async def test_formal_slot_wait_keeps_approval_and_settles_once(
     async with db() as s:
         repo = WorkbenchRepository(s)
         svc = factory(repo)
-        await svc.delivery.recover_approved()
+        await recover_approved(db, factory)
         if decision == "after_launch":
             await reduce_ceiling(db, call["task_id"])
         await svc.delivery.reconcile_scripts()

@@ -345,7 +345,7 @@ async def test_completed_receipt_precedes_stop_and_cleanup(db, action):
         call, _ = await approve(svc, sid, key, token)
         executor.receipt = finished_receipt()
         if action == "stop":
-            await svc.delivery.cancel_script(OWNER, call["id"])
+            await svc.delivery.stop_action(OWNER, call["id"])
         else:
             await decide_example(svc, OWNER, asset["id"], action)
         assert not executor.cancelled
@@ -357,7 +357,7 @@ async def test_completed_receipt_precedes_stop_and_cleanup(db, action):
         assert bool(saved["detail"]["result"].get("stop_requested")) == (
             action == "stop"
         )
-        assert (await svc.delivery.cancel_script(OWNER, call["id"]))[
+        assert (await svc.delivery.stop_action(OWNER, call["id"]))[
             "status"
         ] == "succeeded"
         assert len(executor.started) == 1 and executor.cancelled == [
@@ -424,7 +424,7 @@ async def test_user_can_stop_script_without_relaunch(db):
 
         executor.request_stop = delayed
         for _ in range(2):
-            stopped = await svc.delivery.cancel_script(OWNER, call["id"])
+            stopped = await svc.delivery.stop_action(OWNER, call["id"])
             assert stopped["status"] == "dispatching"
             assert stopped["detail"]["result"]["stop_requested"] is True
         assert executor.signals == [(OWNER, call["id"])]
@@ -454,7 +454,7 @@ async def test_stop_during_status_lookup_preserves_completion_and_does_not_submi
             async with db() as other:
                 second = service(WorkbenchRepository(other))
                 second.script_executor = executor
-                await second.delivery.cancel_script(owner, run)
+                await second.delivery.stop_action(owner, run)
             return Delivery(
                 run_id=run, executor_digest=executor.target.key, **finished_receipt()
             )

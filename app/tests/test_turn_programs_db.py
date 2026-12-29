@@ -327,9 +327,9 @@ async def test_program_does_not_send_input_after_preparation(
                 await withdraw(web.repo, OWNER, src["source_id"], 1, src["digest"])
                 return
             with pytest.raises(NotFound):
-                await web.delivery.cancel_script(OTHER, cid)
+                await web.delivery.stop_action(OTHER, cid)
             for _ in range(2):
-                result = await web.delivery.cancel_script(OWNER, cid)
+                result = await web.delivery.stop_action(OWNER, cid)
                 assert result["detail"]["result"]["stop_requested"]
 
     monkeypatch.setattr(executor, "prepare", prepare)

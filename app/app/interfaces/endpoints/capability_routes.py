@@ -1573,13 +1573,13 @@ async def control_local_action(
     response_model=Call,
     response_model_exclude_unset=True,
 )
-async def stop_script(
+async def stop_action(
     call_id: UUID,
     user: Principal = Depends(get_web_current_user),
     svc: Capabilities = Depends(service),
 ):
     try:
-        return await svc.delivery.cancel_script(_actor(user), str(call_id))
+        return await svc.delivery.stop_action(_actor(user), str(call_id))
     except WorkbenchError as exc:
         raise _http(exc) from exc
 

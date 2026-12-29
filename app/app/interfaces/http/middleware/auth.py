@@ -185,23 +185,6 @@ async def require_knowbench_admin(
     return session.principal
 
 
-async def get_internal_service_principal(
-    request: Request,
-    authorization: str | None = Header(default=None, alias="Authorization"),
-) -> Principal:
-    scheme, _, encoded = (authorization or "").partition(" ")
-    if scheme.lower() != "bearer" or not encoded or " " in encoded:
-        raise UnauthorizedError(
-            "A Bearer service identity is required", code="service_auth_required"
-        )
-    principal = await service_identity_verifier.verify(
-        encoded, required_scopes=frozenset()
-    )
-    set_actor(principal.subject)
-    request.state.audit_context = get_context()
-    return principal
-
-
 def require_internal_scopes(*required: str) -> Callable[..., Awaitable[Principal]]:
     required_set = frozenset(required)
 
@@ -218,6 +201,7 @@ def require_internal_scopes(*required: str) -> Callable[..., Awaitable[Principal
         principal = await service_identity_verifier.verify(
             encoded, required_scopes=required_set
         )
+        admit_verified_actor(request.scope, "service:" + principal.subject)
         set_actor(principal.subject)
         request.state.audit_context = get_context()
         return principal

@@ -572,6 +572,7 @@ class LocalProgress(Strict):
 
 
 class Call(Strict):
+    queue_control: Literal["cancel_wait", "task"] | None = None
     local_progress: LocalProgress | None = None
     browser_steps: list[BrowserStep] | None = None
     business_decision: BusinessDecision | None = None

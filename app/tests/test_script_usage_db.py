@@ -39,7 +39,7 @@ async def test_stop_during_prepare(db, formal, failure):
 
     async def interrupt(owner, run, body):
         async with db() as other:
-            await factory(WorkbenchRepository(other)).delivery.cancel_script(owner, run)
+            await factory(WorkbenchRepository(other)).delivery.stop_action(owner, run)
         if failure == "unstarted":
             raise ScriptNotProvisioned("slot_occupied_before_creation", "Slot occupied")
         if failure == "lost_prepare":
@@ -85,8 +85,8 @@ async def test_stop_receipts_are_scoped_to_the_attempt(db, outcome):
         await drive_script(svc, tid)
         [cid] = executor.calls
         executor.receipts[cid] = {"state": "absent" if outcome == "lost" else "running"}
-        await svc.delivery.cancel_script(OWNER, cid)
-        await svc.delivery.cancel_script(OWNER, cid)
+        await svc.delivery.stop_action(OWNER, cid)
+        await svc.delivery.stop_action(OWNER, cid)
         executor.request_stop.assert_awaited_once_with(OWNER, cid)
         pending = await script_evidence(repo, tid)
         assert pending.script_usage and pending.script_usage.stop_requested

@@ -35,6 +35,7 @@ from app.application.workbench import (
     runner_observation,
     turn_recovery,
 )
+from app.application.workbench.approval_recovery import ApprovalRecovery
 from app.application.workbench.catalog import retirement_code
 from app.application.workbench.conversation_start import PreparedStart, prepare_start
 from app.application.workbench.default_agent import Assignment
@@ -2143,6 +2144,7 @@ class Runner:
         self.instruction_cleanup: asyncio.Task | None = None
         self.script_receipts: asyncio.Task | None = None
         self.approved_actions: asyncio.Task[None] | None = None
+        self.approval_recovery = ApprovalRecovery(stores)
         self.next_approval_scan = 0.0
         self.call_receipts: asyncio.Task[None] | None = None
         self.next_receipt_scan = 0.0
@@ -2282,6 +2284,7 @@ class Runner:
         for task in running:
             task.cancel()
         await asyncio.gather(*running, return_exceptions=True)
+        await self.approval_recovery.drain(cancel=True)
         for link in self.links.values():
             if link.client:
                 await link.client.close()
@@ -2579,8 +2582,7 @@ class Runner:
         if self.capabilities is None:
             return
         try:
-            async with self.stores() as repo:
-                await self.capabilities(repo).delivery.recover_approved()
+            await self.approval_recovery.scan(self.capabilities)
         except Exception:
             log.exception("could not recover unclaimed business decisions")
 

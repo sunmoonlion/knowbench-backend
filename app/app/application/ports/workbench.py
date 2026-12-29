@@ -36,6 +36,7 @@ from app.domain.workbench.scheduling import ProjectLane
 from app.domain.workbench.service_functions import FunctionRevision
 from app.domain.workbench.source_licenses import SourceIdentity
 from app.domain.workbench.tool_operations import OperationCatalog
+from app.domain.workbench.upstream_capacity import Reservation, Upstream
 from app.domain.workbench.wording_turn import MaintenanceGrant
 
 NotificationHandler = Callable[[str, dict[str, Any]], Awaitable[None]]
@@ -392,6 +393,10 @@ class WorkbenchStore(
     async def capability_call_by_invocation(
         self, owner: str, session_id: str, invocation_key: str
     ) -> dict[str, Any] | None: ...
+    async def reserve_upstream(
+        self, owner: str, call_id: str, upstream: Upstream
+    ) -> Reservation: ...
+    async def release_upstream(self, owner: str, call_id: str) -> None: ...
     async def pending_dispatches(self) -> list[dict[str, Any]]: ...
     async def finish_platform_call(
         self, owner: str, call: dict, result: dict, status: str

@@ -266,3 +266,12 @@ class ObservedPlatformTransport(httpx.ASGITransport):
                 extensions=request.extensions,
             )
         return await super().handle_async_request(request)
+
+
+async def recover_approved(db, factory):
+    from app.application.workbench.approval_recovery import ApprovalRecovery
+    from app.bootstrap.workbench import workbench_stores
+
+    recovery = ApprovalRecovery(workbench_stores(db))
+    await recovery.scan(factory)
+    await recovery.drain()

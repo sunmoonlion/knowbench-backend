@@ -418,6 +418,7 @@ async def test_ordinary_steps_only_proceed_after_owner_resume(db, monkeypatch, s
         if stage in ("approved", "expired"):
             assert runner.approved_actions
             await runner.approved_actions
+            await runner.approval_recovery.drain()
             status = "succeeded" if stage == "approved" else "not_dispatched"
             assert (await calls())[0]["status"] == status
             assert (

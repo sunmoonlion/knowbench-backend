@@ -88,7 +88,7 @@ async def test_worker_receipt_survives_stop_until_recorded(db, action):
                     await asyncio.sleep(0.15)
             assert receipt.state == "finished"
         if action in ("stop", "running"):
-            pending = await svc.delivery.cancel_script(OWNER, cid)
+            pending = await svc.delivery.stop_action(OWNER, cid)
             assert (
                 pending["status"] == "dispatching"
                 and pending["detail"]["result"]["stop_requested"]

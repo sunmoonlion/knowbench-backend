@@ -2626,6 +2626,22 @@
     "Call": {
       "additionalProperties": false,
       "properties": {
+        "queue_control": {
+          "anyOf": [
+            {
+              "enum": [
+                "cancel_wait",
+                "task"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Queue Control"
+        },
         "local_progress": {
           "anyOf": [
             {

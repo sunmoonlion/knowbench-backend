@@ -115,7 +115,11 @@ def public_call(call: dict) -> dict:
         # Formal results have their own typed, size-limited projection.
         call = {**call, "detail": {**call["detail"], "result": None}}
     copy = deepcopy(call)
+    from app.domain.workbench.upstream_capacity import queue_control
+
     copy["status"] = observed_status(call)
+    if control := queue_control(call):
+        copy["queue_control"] = control
     if turn := copy["detail"].pop("program_turn", None):
         detail = copy["detail"]
         detail.pop("runtime")
