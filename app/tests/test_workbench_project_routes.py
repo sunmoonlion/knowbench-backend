@@ -956,6 +956,7 @@ async def test_cannot_start_on_an_unavailable_sandbox_or_change_an_existing_targ
             json=dict(
                 text="仍在原会话",
                 request_id="offline",
+                resources={"mode": "session"},
                 model_choice=choice,
             ),
         )

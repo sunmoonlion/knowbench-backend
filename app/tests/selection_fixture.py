@@ -9,3 +9,22 @@ def selected_proofs(view, *keys):
         if tool["selection_proof"]
     }
     return {key: proofs[key] for key in keys}
+
+
+async def prepare_package_script(svc, owner, sid, asset):
+    from app.domain.workbench.message_resources import MessageResources
+
+    selected = await svc.repo.capability_selection(owner, sid)
+    resources = MessageResources(
+        mode="only",
+        revision=selected["revision"],
+        refs=("skill:" + asset["id"], "script:" + asset["id"]),
+    )
+    from tool_invocation_support import read_skill
+
+    prepared = await svc.prepare(owner, sid, binding=resources.bind(selected))
+    token = prepared["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
+        "Authorization"
+    ].removeprefix("Bearer ")
+    await read_skill(svc, sid, token, {"skill_id": asset["id"], "path": "SKILL.md"})
+    return prepared

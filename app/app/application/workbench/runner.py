@@ -449,7 +449,7 @@ class SandboxLink:
             # Matching and sketching consume the host's authorized snapshot.
             # The legacy discovery server accepts a different task contract.
             config.update(disabled_mcp_config())
-            config["mcp_servers.sunmoon_workbench.enabled"] = False
+            config.update(disabled_mcp_config("sunmoon_workbench"))
         if restricted:
             config["web_search"] = "disabled"
         resumed = await client.request(
@@ -647,9 +647,14 @@ class SandboxLink:
         *,
         scene: ExecutionScene,
         continuation: str | None = None,
+        binding: dict[str, Any] | None = None,
         result_recipient: str | None = None,
     ) -> list[dict[str, Any]]:
         if self.runner.capabilities is None:
+            if continuation or (
+                binding and (binding["mode"] != "session" or binding["count"])
+            ):
+                raise StaleStateVersion("Cannot verify message resources")
             return []
         if scene == ExecutionScene.CONVERSATION:
             async with self.runner.stores() as repo:
@@ -657,6 +662,7 @@ class SandboxLink:
                 if (
                     session is not None
                     and not session.get("active_task_id")
+                    and not binding
                     and not await repo.capability_context_exists(
                         str(session["owner_actor_id"]), str(session["id"])
                     )
@@ -687,10 +693,19 @@ class SandboxLink:
                 scene=scene,
                 previous_gateway=gateway or None,
                 result_recipient=result_recipient,
-                **({"continuation": continuation} if continuation else {}),
+                continuation=continuation,
+                binding=binding,
             )
         self.capability_scopes[thread_id] = prepared.get("scope_id", "")
         config = prepared["config"]
+        if continuation or (binding and binding["mode"] != "session"):
+            config = {
+                **config,
+                **disabled_mcp_config("sunmoon_workbench"),
+                "features.shell_tool": False,
+                "features.apps": False,
+                "features.view_image": False,
+            }
         if self.capability_config.get(thread_id) != config:
             self.capability_config[thread_id] = config
             self.search_scopes.pop(thread_id, None)

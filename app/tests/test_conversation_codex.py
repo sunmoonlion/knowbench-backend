@@ -406,6 +406,7 @@ async def test_followup_after_tool_reload_keeps_provider_and_question_receipts(
             follow = await submit(
                 f"/api/workbench/sessions/{sid}/turns",
                 expected_revision=row["state_version"],
+                resources={"mode": "session"},
             )
             assert follow["session_id"] == sid and follow["entry"] == "followup"
             assert link.search_scopes[thread] == (False, False)

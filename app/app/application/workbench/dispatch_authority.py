@@ -68,6 +68,13 @@ async def check_managed_action(
 
     registered = registered_call(connection, intent)
     await lookup_views.verify(svc, owner, intent)
+    if intent.get("execution_kind") == "skill_script":
+        package = intent["source_asset_id"]
+        message = selected["runtime"].get("message") or {}
+        if not intent.get("skill_basis") or "script:" + package not in message.get(
+            "refs", ()
+        ):
+            raise CapabilityError("Unconfirmed package script or missing Skill read")
     if basis := intent.get("skill_basis"):
         if basis != await skill_use.basis(
             svc.repo,

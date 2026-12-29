@@ -25,6 +25,7 @@ from app.domain.workbench.errors import (
     StaleStateVersion,
     WorkbenchError,
 )
+from app.domain.workbench.message_resources import check_binding
 from app.domain.workbench.projects import (
     CODEX_VERSION,
     ExecutionScene,
@@ -57,6 +58,10 @@ async def prepare_start(
 ) -> PreparedStart | None:
     payload, session_id = cmd["payload"], cmd["session_id"]
     continuation = payload.get("operation_need")
+    binding = payload.get("resources")
+    if bool(continuation) == bool(binding):
+        raise StaleStateVersion("Missing or conflicting turn resource scope")
+    restricted = bool(continuation or (binding and binding["mode"] != "session"))
     if continuation:
         try:
             await link.ensure_thread(session["thread_id"])
@@ -75,7 +80,7 @@ async def prepare_start(
         session["thread_id"],
         scene=ExecutionScene.CONVERSATION,
         result_recipient=agent.assignment.result_recipient(),
-        **({"continuation": continuation} if continuation else {}),
+        **({"continuation": continuation} if continuation else {"binding": binding}),
     )
     prepared_scope = link.capability_scopes.get(session["thread_id"])
     execution_tools = (
@@ -83,9 +88,7 @@ async def prepare_start(
         if prepared_scope
         else None
     )
-    await link.configure_search_scope(
-        session["thread_id"], restricted=bool(continuation)
-    )
+    await link.configure_search_scope(session["thread_id"], restricted=restricted)
     mounted = await mounted_session_tools(client, session["thread_id"], execution_tools)
     link.models[session["thread_id"]] = plan.settings["model"]
     async with runner.stores() as repo, repo.transaction():
@@ -96,6 +99,13 @@ async def prepare_start(
             or current["state_version"] != session["state_version"]
         ):
             raise StaleStateVersion("Session changed before dispatch")
+        if binding:
+            selected = await repo.capability_selection(
+                str(current["owner_actor_id"]), session_id, lock=True
+            )
+            check_binding(binding, selected)
+            if prepared_scope and selected["runtime"].get("scope_id") != prepared_scope:
+                raise StaleStateVersion("Turn resource scope was replaced")
         await repo.require_dispatch(cmd, scope=prepared_scope)
         row = await repo.accepted_request(
             str(current["owner_actor_id"]), payload["request_id"]
@@ -148,13 +158,22 @@ async def prepare_start(
                     tools=execution_tools,
                 ),
             )
+    settings = plan.settings
+    if restricted:
+        # Explicit narrowing also closes project execution for this message.
+        settings = {
+            **{k: v for k, v in settings.items() if k != "cwd"},
+            "environments": [],
+            "sandboxPolicy": {"type": "readOnly", "networkAccess": False},
+            "approvalPolicy": "never",
+        }
     return PreparedStart(
         agent=agent,
         link=link,
         client=client,
         thread_id=session["thread_id"],
         inputs=capability_inputs,
-        settings=plan.settings,
+        settings=settings,
         scope=prepared_scope,
         tools=execution_tools,
         mounted=mounted,

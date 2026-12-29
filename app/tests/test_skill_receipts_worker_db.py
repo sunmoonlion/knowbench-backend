@@ -7,6 +7,7 @@ import os
 
 import pytest
 from examples.fulfillment.prepare import arguments
+from selection_fixture import prepare_package_script
 from skill_import_fixture import Example, decide_example, install_example
 from test_capabilities_db import approval, service
 from test_formal_script_execution_db import RecordedExecutor
@@ -18,7 +19,6 @@ from test_workbench_ledger_db import db as db
 from tool_invocation_support import request_call
 
 from app.domain.workbench.capabilities import SelectionPut, tool_key
-from app.domain.workbench.projects import ExecutionScene
 from app.domain.workbench.skill_installation import ArchiveInput
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
@@ -53,7 +53,7 @@ async def stage(svc, owner, sid, *, wait=False):
             revision=view["revision"], skill_revisions={asset["id"]: asset["revision"]}
         ),
     )
-    prepared = await svc.prepare(owner, sid, scene=ExecutionScene.CONVERSATION)
+    prepared = await prepare_package_script(svc, owner, sid, asset)
     staged = await request_call(
         svc,
         sid,

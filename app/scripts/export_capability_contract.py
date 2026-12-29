@@ -209,6 +209,7 @@ selection = {
     "preparation": "not_prepared",
     "issues": [],
     "tool_limit": SESSION_TOOL_LIMIT,
+    "script_skills": [],
     "operation_accounts": [
         {
             "connection_id": ID,

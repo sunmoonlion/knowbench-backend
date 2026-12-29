@@ -84,6 +84,7 @@ from app.domain.workbench.errors import (
     StaleStateVersion,
     WorkbenchError,
 )
+from app.domain.workbench.message_resources import MessageResources
 from app.domain.workbench.model_connections import (
     ConnectionCursor,
     CreateConnection,
@@ -150,7 +151,9 @@ class CreateSession(Strict):
 
 
 class FirstTurn(Strict):
-    """Home chat and work accept a text question only. Other inputs need their own review."""
+    """The first message may decline new-conversation defaults."""
+
+    resources: Literal["session", "none"] = "session"
 
     kind: Literal["chat", "work"]
     project_id: uuid.UUID | None = None
@@ -186,6 +189,7 @@ class TurnProgress(TurnReceipt):
 
 
 class StartTurn(Strict):
+    resources: MessageResources
     model_choice: TurnChoice
     expected_revision: int | None = Field(default=None, ge=0)
     text: str = Field(min_length=1, max_length=20000)
@@ -863,10 +867,14 @@ async def _submit_turn(repo, owner, body, user_token, session_id=None):
         args = (
             {
                 "first_kind": body.kind,
+                "resources": MessageResources(mode=body.resources),
                 "project_id": str(body.project_id) if body.project_id else None,
             }
             if session_id is None
-            else {"expected_revision": body.expected_revision}
+            else {
+                "expected_revision": body.expected_revision,
+                "resources": body.resources,
+            }
         )
         current, receipt = await SessionService(repo).accept_user_turn(
             session_id,

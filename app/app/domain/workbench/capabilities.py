@@ -14,10 +14,14 @@ from app.domain.workbench.errors import WorkbenchError
 from app.domain.workbench.formal_method_generated import MethodRef
 
 
-def disabled_mcp_config() -> dict[str, Any]:
+def disabled_mcp_config(
+    server: Literal[
+        "sunmoon_capabilities", "sunmoon_workbench"
+    ] = "sunmoon_capabilities",
+) -> dict[str, Any]:
     """Codex validates transport even for disabled servers; never connect here."""
     return {
-        "mcp_servers.sunmoon_capabilities": {
+        "mcp_servers." + server: {
             "enabled": False,
             "url": "http://127.0.0.1:9",
             "enabled_tools": [],

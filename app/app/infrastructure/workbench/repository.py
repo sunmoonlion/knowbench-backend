@@ -190,6 +190,8 @@ _COMMAND_ROUTE = (
                 AND original.payload->>'request_id'=req.request_id
                 AND original.payload->>'by'='user' AND c.payload->>'by'='user'
                 AND original.payload->'agent_dispatch'=c.payload->'agent_dispatch'
+                AND original.payload->'resources' IS NOT DISTINCT FROM c.payload->'resources'
+                AND ((c.payload ? 'resources') <> (c.payload ? 'operation_need'))
                 AND original.payload->>'text'=c.payload->>'text'
                 AND original.payload->>'operation_need' IS NOT DISTINCT FROM c.payload->>'operation_need'
         )

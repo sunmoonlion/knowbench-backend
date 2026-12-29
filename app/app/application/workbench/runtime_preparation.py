@@ -31,6 +31,7 @@ from app.domain.workbench.capabilities import (
 from app.domain.workbench.operation_needs import HELPER
 from app.domain.workbench.projects import ExecutionScene
 from app.domain.workbench.skill_execution import (
+    is_script_path,
     script_tool,
 )
 
@@ -151,12 +152,25 @@ async def method_authority(
     return session, method_binding, authorized
 
 
+def offers_script(svc: Capabilities, asset: Record) -> bool:
+    tariff = svc.operations.script_tariff
+    return bool(
+        svc.script_executor
+        and not (tariff and tariff.per_container_second)
+        and any(
+            is_script_path(item["path"]) for item in asset["detail"].get("files", ())
+        )
+    )
+
+
 def asset_tools(
     svc: Capabilities,
     assets: Sequence[Record],
     fresh: Record,
     authorized: Record,
     method_binding: Record | None,
+    *,
+    binding: Record | None,
 ) -> tuple[Catalog, Catalog]:
     tools: Catalog = {}
     packages: Catalog = {}
@@ -188,13 +202,17 @@ def asset_tools(
             tool = (
                 script_tool(asset)
                 if not method_binding
-                and svc.script_executor
-                and not (
-                    svc.operations.script_tariff
-                    and svc.operations.script_tariff.per_container_second
-                )
+                and binding
+                and "script:" + asset["id"] in binding.get("refs", ())
+                and offers_script(svc, asset)
                 else None
             )
+            if (
+                not tool
+                and binding
+                and "script:" + asset["id"] in binding.get("refs", ())
+            ):
+                raise CapabilityError("The selected package script is unavailable")
             if tool:
                 tools[tool_key(asset["id"], "skill_run")] = {
                     "source_asset_id": asset["id"],
@@ -217,6 +235,8 @@ async def helpers_for(
     continuation: str | None,
     tools: Catalog,
     packages: Catalog,
+    *,
+    allow_request: bool,
 ) -> tuple[list[str], dict[str, str]]:
     helper_names = (["action_result"] if tools else []) + (
         ["skill_files", "skill_read"] if packages else []
@@ -227,7 +247,8 @@ async def helpers_for(
             "A required session tool is not registered; prepare again after registration"
         )
     if (
-        not continuation
+        allow_request
+        and not continuation
         and scene == ExecutionScene.CONVERSATION
         and svc.runtime_url
         and session["kind"] in ("chat", "work")
@@ -316,15 +337,19 @@ def gateway(
     selected: Record,
     previous_gateway: str | None,
 ) -> tuple[str, str]:
-    # Only the discoverable descriptors affect the app-server subscription.
-    # Package identities, accounts and method attempts belong to this turn.
+    # Names can outlive an account or package revision. Reuse a subscription
+    # only for the same declarations and the same verified sources.
     inventory = digest(
         [
             runtime_url,
             bool(method_binding),
             helper_digests,
+            packages,
             {
                 key: [
+                    spec.get("revision"),
+                    spec.get("source_asset_id"),
+                    spec.get("operation_digest"),
                     {
                         **spec["tool"],
                         "inputSchema": skill_use.input_schema(spec, packages),

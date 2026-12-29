@@ -28,6 +28,7 @@ async def turn_preview(http, *, session=None, kind=None, project=None):
 async def turn_body(http, session, question, request=None):
     return dict(
         text=question,
+        resources={"mode": "session"},
         request_id=request or str(uuid4()),
         model_choice=await turn_preview(http, session=session),
     )
@@ -54,6 +55,13 @@ async def platform_turn(service, session_id, owner, text, request_id, **kwargs):
         kind=kwargs.get("first_kind"),
         project_id=kwargs.get("project_id"),
     )
+    if session_id and "resources" not in kwargs:
+        from app.domain.workbench.message_resources import MessageResources
+
+        picked = await service.repo.capability_selection(owner, session_id)
+        kwargs["resources"] = MessageResources(
+            mode="session", revision=picked["revision"]
+        )
     return await service.accept_user_turn(
         session_id, owner, text, request_id, model_choice=choice, **kwargs
     )

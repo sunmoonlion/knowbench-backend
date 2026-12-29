@@ -466,20 +466,21 @@ async def test_skill_read_cannot_follow_a_turn_change_while_waiting_for_lock(
                 )
                 after = await other_svc.prepare(OWNER, sid, previous_gateway=gateway)
                 assert (
-                    after["config"] == before["config"]
-                    and after["scope_id"] != before["scope_id"]
+                    token(after) != gateway and after["scope_id"] != before["scope_id"]
                 )
+                with pytest.raises(Forbidden, match="authorization expired"):
+                    await other_svc.runtime(sid, gateway)
                 retired = await observe_capability_call(other_svc, sid, name, args)
                 with pytest.raises(Forbidden, match="outside the selected scope"):
                     await other_svc.skill_resource(
-                        sid, gateway, args, meta=retired, listing=listing
+                        sid, token(after), args, meta=retired, listing=listing
                     )
                 current_args = {"skill_id": replacement["id"]}
                 if not listing:
                     current_args["path"] = "SKILL.md"
                 new = await observe_capability_call(other_svc, sid, name, current_args)
                 resource = await other_svc.skill_resource(
-                    sid, gateway, current_args, meta=new, listing=listing
+                    sid, token(after), current_args, meta=new, listing=listing
                 )
                 assert (
                     resource["skill_id"] == replacement["id"]
@@ -492,7 +493,7 @@ async def test_skill_read_cannot_follow_a_turn_change_while_waiting_for_lock(
             raise
         finally:
             resume.set()
-        with pytest.raises(Forbidden, match="another execution turn"):
+        with pytest.raises(Forbidden, match="authorization expired"):
             await asyncio.wait_for(pending, 5)
 
 

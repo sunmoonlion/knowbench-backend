@@ -327,6 +327,7 @@ class Selection(Strict):
     preparation: str
     issues: list[Issue]
     tool_limit: int = Field(gt=0)
+    script_skills: list[UUID] = Field(max_length=100)
     operation_accounts: list[OperationAccount]
     available_skills: list[Asset]
 

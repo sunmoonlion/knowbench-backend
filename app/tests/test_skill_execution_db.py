@@ -70,12 +70,18 @@ async def setup(db):
                 version="1",
             ),
         )
+        from selection_fixture import prepare_package_script
         from test_skill_package_db import select_skill
 
         from app.domain.workbench.projects import ExecutionScene
 
         await select_skill(svc, sid, asset)
-        prepared = await svc.prepare(OWNER, sid, scene=ExecutionScene.CONVERSATION)
+        guide = await svc.prepare(OWNER, sid, scene=ExecutionScene.CONVERSATION)
+        assert (
+            tool_key(asset["id"], "skill_run")
+            not in guide["config"]["mcp_servers.sunmoon_capabilities"]["enabled_tools"]
+        )
+        prepared = await prepare_package_script(svc, OWNER, sid, asset)
         cfg = prepared["config"]["mcp_servers.sunmoon_capabilities"]
         token = cfg["http_headers"]["Authorization"].removeprefix("Bearer ")
         key = tool_key(asset["id"], "skill_run")
@@ -564,3 +570,44 @@ async def test_twenty_unavailable_script_receipts_do_not_starve_the_next_one(
             )
         )
         assert pending == 20
+
+
+async def test_package_script_requires_this_turn_complete_own_guide_even_without_id(db):
+    from tool_invocation_support import read_skill
+
+    from app.application.workbench.skill_use import FIELD
+    from app.domain.workbench.errors import Forbidden
+    from app.domain.workbench.message_resources import MessageResources
+
+    sid, executor, asset, key, _ = await setup(db)
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        svc = service(repo)
+        svc.script_executor = executor
+        selected = await repo.capability_selection(OWNER, sid)
+        package = asset["id"]
+        pin = MessageResources(
+            mode="only",
+            revision=selected["revision"],
+            refs=("skill:" + package, "script:" + package),
+        )
+        updated = await svc.prepare(OWNER, sid, binding=pin.bind(selected))
+        token = updated["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
+            "Authorization"
+        ].removeprefix("Bearer ")
+        args = {"path": "scripts/calculate.py", "stdin": "21"}
+        with pytest.raises(Forbidden, match="complete SKILL"):
+            await request_call(svc, sid, token, key, args, call_id="earlier")
+        entry = {"skill_id": package, "path": "SKILL.md"}
+        await read_skill(svc, sid, token, {**entry, "limit": 5})
+        with pytest.raises(Forbidden, match="complete SKILL"):
+            await request_call(svc, sid, token, key, args, call_id="partial")
+        with pytest.raises(Forbidden):
+            await request_call(
+                svc, sid, token, key, {**args, FIELD: sid}, call_id="unrelated"
+            )
+        await read_skill(svc, sid, token, {**entry, "offset": 5})
+        staged = await request_call(svc, sid, token, key, args, call_id="complete")
+        original = await repo.capability_call(OWNER, staged["call_id"])
+        assert original["detail"]["skill_basis"]["skill_id"] == package
+        assert not executor.started

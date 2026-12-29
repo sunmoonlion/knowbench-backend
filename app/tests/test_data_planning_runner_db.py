@@ -319,10 +319,10 @@ async def test_supplied_directory_hides_lookup_and_restores_it_for_ordinary_stag
             ][-1]
             if supplied:
                 assert config["web_search"] == "disabled"
-                assert config["mcp_servers.sunmoon_workbench.enabled"] is False
+                assert config["mcp_servers.sunmoon_workbench"]["enabled"] is False
                 assert config["mcp_servers.sunmoon_capabilities"]["enabled"] is False
             else:
-                assert "mcp_servers.sunmoon_workbench.enabled" not in config
+                assert "mcp_servers.sunmoon_workbench" not in config
     finally:
         if runner:
             await _close(runner)

@@ -103,6 +103,7 @@ from app.domain.workbench.errors import Forbidden, WorkbenchError
 from app.domain.workbench.formal_method_generated import MethodRef
 from app.domain.workbench.mcp_refresh import selection_current, summary
 from app.domain.workbench.mcp_services import McpService
+from app.domain.workbench.message_resources import narrow
 from app.domain.workbench.method_capabilities import (
     AccessRequirement,
     matches_skill,
@@ -863,6 +864,14 @@ class Capabilities:
             and (runtime.get("method") or {}).get("context") != scope["context"]
             else runtime.get("status", "not_prepared"),
             "tool_limit": SESSION_TOOL_LIMIT,
+            "script_skills": [
+                asset["id"]
+                for asset in skills
+                if ordinary
+                and asset["id"] in skill_ids
+                and asset["status"] == "active"
+                and runtime_preparation.offers_script(self, asset)
+            ],
             "operation_accounts": operation_accounts(
                 self.operations,
                 assets,
@@ -1113,8 +1122,13 @@ class Capabilities:
         previous_gateway: str | None = None,
         result_recipient: str | None = None,
         continuation: str | None = None,
+        binding: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         scene = ExecutionScene(scene)
+        if binding is not None and (
+            scene != ExecutionScene.CONVERSATION or continuation
+        ):
+            raise CapabilityError("A user selection cannot alter a managed step")
         if scene == ExecutionScene.METHOD:
             from app.application.workbench.formal_model_calls import FormalModelCalls
             from app.domain.workbench.formal_execution import is_formal_model
@@ -1126,7 +1140,18 @@ class Capabilities:
                 )
             ):
                 return await FormalModelCalls(self).prepare(owner, session_id)
-        current = await self.selection(owner, session_id)
+        if binding is not None:
+            snapshot = narrow(
+                binding, await self.repo.capability_selection(owner, session_id)
+            )
+            current = {
+                "revision": snapshot["revision"],
+                "method": None,
+                "issues": [],
+                "formal_methods": snapshot["detail"].get("formal_methods", []),
+            }
+        else:
+            current = await self.selection(owner, session_id)
         if scene == ExecutionScene.CONVERSATION and current["method"]:
             raise CapabilityError("Active method tasks require method execution scope")
         # A task without managed requirements cannot inherit chat authority.
@@ -1160,9 +1185,22 @@ class Capabilities:
             )
             if selected["revision"] != current["revision"]:
                 raise CapabilityError("Selection changed during preparation")
-            assets = await self.repo.capability_assets(owner, lock=True)
-            # Recheck under row locks, after any concurrent disable/refresh completed.
-            fresh = await self.view(owner, session_id, selected, eligible=eligible)
+            effective = narrow(binding, selected) if binding is not None else selected
+            if binding and binding["mode"] == "none":
+                assets = []
+                fresh: dict[str, Any] = dict(
+                    tools=[],
+                    skills=[],
+                    formal_methods=[],
+                    programs=[],
+                    issues=[],
+                    skill_mode="explicit",
+                    purpose="",
+                )
+            else:
+                assets = await self.repo.capability_assets(owner, lock=True)
+                # Recheck under row locks after concurrent disable/refresh.
+                fresh = await self.view(owner, session_id, effective, eligible=eligible)
             if fresh["issues"] and scene == ExecutionScene.METHOD:
                 raise CapabilityError(
                     "Capability changed during preparation", issues=fresh["issues"]
@@ -1181,7 +1219,7 @@ class Capabilities:
                 self, owner, session, session_id, scene, fresh
             )
             tools, packages = runtime_preparation.asset_tools(
-                self, assets, fresh, authorized, method_binding
+                self, assets, fresh, authorized, method_binding, binding=binding
             )
             if formal_methods:
                 from app.application.workbench.formal_session_tools import (
@@ -1207,7 +1245,15 @@ class Capabilities:
                     self, owner, fresh["programs"], tools, inputs
                 )
             helper_names, helper_digests = await runtime_preparation.helpers_for(
-                self, owner, session, session_id, scene, continuation, tools, packages
+                self,
+                owner,
+                session,
+                session_id,
+                scene,
+                continuation,
+                tools,
+                packages,
+                allow_request=not binding or binding["mode"] == "session",
             )
             runtime_preparation.describe_skills(packages, fresh, assets, tools, inputs)
             inventory, token = runtime_preparation.gateway(
@@ -1222,6 +1268,7 @@ class Capabilities:
             runtime = {
                 **gateway_scope(token, result_recipient),
                 "inventory": inventory,
+                "message": binding,
                 "helper_digests": helper_digests,
                 "expires_at": (datetime.now(UTC) + timedelta(hours=24)).isoformat(),
                 "selection_revision": selected["revision"],

@@ -25,6 +25,7 @@ from app.domain.workbench.errors import (
     StaleStateVersion,
     WheelHeldByOther,
 )
+from app.domain.workbench.message_resources import MessageResources
 from app.domain.workbench.pricing import conversation_usage
 from app.domain.workbench.projects import (
     HANDS_ON,
@@ -505,6 +506,7 @@ class SessionService:
         project_id: str | None = None,
         expected_revision: int | None = None,
         model_choice: TurnChoice,
+        resources: MessageResources = MessageResources(mode="session"),
     ) -> tuple[dict, dict]:
         """One user message, one dispatch. A retry never allocates a second session."""
         first = session_id is None
@@ -515,6 +517,7 @@ class SessionService:
         entry = "first" if first else "followup"
         identity = [entry, first_kind, project_id, session_id, expected_revision, text]
         identity.append(model_choice.model_dump(mode="json"))
+        identity.append(resources.model_dump(mode="json"))
         fingerprint = digest(identity)
         async with self.repo.transaction():
             await self.repo.lock_turn_request(owner, request_id)
@@ -601,8 +604,25 @@ class SessionService:
                 )
                 .record()
             )
+            selection = await self.repo.capability_selection(
+                owner, session_id, lock=True
+            )
+            if not selection["detail"]:
+                selection = await self.repo.capability_save_selection(
+                    owner,
+                    session_id,
+                    selection["revision"],
+                    {"tools": [], "skills": [], "purpose": "", "bindings": {}},
+                )
             return await self.queue_round(
-                session, owner, text, request_id, assignment, entry, fingerprint
+                session,
+                owner,
+                text,
+                request_id,
+                assignment,
+                entry,
+                fingerprint,
+                resources=resources.bind(selection, first=first),
             )
 
     async def queue_round(
@@ -615,6 +635,7 @@ class SessionService:
         entry: str,
         fingerprint: str,
         *,
+        resources: dict[str, Any] | None = None,
         operation_need: str | None = None,
     ) -> tuple[dict, dict]:
         """The caller holds the original session and has admitted this exact new round."""
@@ -627,6 +648,10 @@ class SessionService:
         }
         if operation_need:
             payload["operation_need"] = operation_need
+        elif resources is not None:
+            payload["resources"] = resources
+        else:
+            raise StaleStateVersion("Turn resource selection missing")
         command = await self.repo.enqueue_command(
             session_id=session_id,
             sandbox_id=str(session["sandbox_id"]),

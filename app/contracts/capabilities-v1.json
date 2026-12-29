@@ -13526,6 +13526,15 @@
           "title": "Tool Limit",
           "type": "integer"
         },
+        "script_skills": {
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "maxItems": 100,
+          "title": "Script Skills",
+          "type": "array"
+        },
         "operation_accounts": {
           "items": {
             "$ref": "#/$defs/OperationAccount"
@@ -13557,6 +13566,7 @@
         "preparation",
         "issues",
         "tool_limit",
+        "script_skills",
         "operation_accounts",
         "available_skills"
       ],

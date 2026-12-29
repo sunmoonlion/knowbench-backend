@@ -51,6 +51,11 @@ def separate(
     spec: dict[str, Any], runtime: dict[str, Any], arguments: dict[str, Any]
 ) -> tuple[dict[str, Any], str | None]:
     if FIELD not in arguments or not supports_basis(spec, runtime.get("packages")):
+        if spec.get("execution_kind") == "skill_script":
+            source = spec["source_asset_id"]
+            if source not in runtime.get("packages", {}):
+                raise Forbidden("Package is outside this turn")
+            return arguments, source
         return arguments, None
     native = arguments.copy()
     skill = native.pop(FIELD)

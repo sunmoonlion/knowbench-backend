@@ -175,14 +175,14 @@ async def test_material_is_resolved_only_after_approval_and_rechecked_before_inp
 
 @pytest.mark.parametrize("outcome", ["delivered", "cancelled", "unlisted"])
 async def test_package_reads_only_a_completed_session_result(db, outcome):
+    from selection_fixture import prepare_package_script
     from test_workbench_ledger_db import handover
 
     from app.application.workbench.ledger import Ledger
     from app.domain.workbench.ai_roles import NO_AI
-    from app.domain.workbench.projects import ExecutionScene
     from app.domain.workbench.states import AttemptState, TaskState
 
-    sid, executor, _, key, _ = await setup(db)
+    sid, executor, asset, key, _ = await setup(db)
     async with db() as session:
         repo = WorkbenchRepository(session)
         svc = service(repo)
@@ -217,7 +217,7 @@ async def test_package_reads_only_a_completed_session_result(db, outcome):
             task_id,
             TaskState.CANCELLED if outcome == "cancelled" else TaskState.SUCCEEDED,
         )
-        prepared = await svc.prepare(OWNER, sid, scene=ExecutionScene.CONVERSATION)
+        prepared = await prepare_package_script(svc, OWNER, sid, asset)
         token = prepared["config"]["mcp_servers.sunmoon_capabilities"]["http_headers"][
             "Authorization"
         ].split()[1]

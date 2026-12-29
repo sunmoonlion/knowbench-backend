@@ -339,6 +339,7 @@ stream_max_retries = 0
         )
         body = captures[-1]
         names = tool_names(body)
+        assert all(tool_names(request) == names for request in captures[before:]), label
         row = {
             "case": label,
             "thread_id": tid,
@@ -517,6 +518,51 @@ stream_max_retries = 0
         names = await turn(tid, "managed_disabled")
         assert not any("sunmoon_capabilities" in name for name in names), names
         assert len([e for e in mcp_events if e["method"] == "tools/call"]) == 3
+        # Deliberately offer a superset at discovery. Check every actual
+        # provider request, including the reply following a managed tool.
+        a = "c_11111111111141118111111111111111_27ce1d1bf427aecd"
+        b = "c_22222222222242228222222222222222_1b29de8941ee403a"
+        previous = None
+        for index, target in enumerate((a, a, b, None, a)):
+            if target != previous:
+                await call("thread/unsubscribe", {"threadId": tid})
+                scope = f"synthetic-{index}"
+                await resume(
+                    tid,
+                    config={
+                        "mcp_servers.sunmoon_workbench": {
+                            "enabled": False,
+                            "url": "http://127.0.0.1:9",
+                            "enabled_tools": [],
+                            "http_headers": {},
+                            "required": False,
+                        },
+                        "web_search": "disabled",
+                        "features.shell_tool": False,
+                        "features.apps": False,
+                        "features.view_image": False,
+                        "mcp_servers.sunmoon_capabilities": {
+                            "enabled": target is not None,
+                            "required": target is not None,
+                            "url": f"http://127.0.0.1:{server.server_port}/mcp"
+                            if target
+                            else "http://127.0.0.1:9",
+                            "enabled_tools": [target] if target else [],
+                            "http_headers": {"Authorization": "Bearer " + scope}
+                            if target
+                            else {},
+                        },
+                    },
+                )
+            offset = len(mcp_events)
+            names = await turn(tid, f"scoped_{index}", invoke=target)
+            assert [n.split(".")[-1] for n in names if "sunmoon_capabilities" in n] == (
+                [target] if target else []
+            ), names
+            calls = [e for e in mcp_events[offset:] if e["method"] == "tools/call"]
+            assert [c["params"]["name"] for c in calls] == ([target] if target else [])
+            assert all(c["scope"] == "Bearer " + scope for c in calls)
+            previous = target
         assert not any("requestApproval" in m.get("method", "") for m in notices), (
             notices
         )
