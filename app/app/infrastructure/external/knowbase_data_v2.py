@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import logging
 from typing import Any
+from uuid import UUID
 
 import httpx
 
 from app.application.errors.exceptions import ServiceUnavailableError
 from app.application.ports.expert_materials import FilingRefused
+from app.application.workbench.reading_drafts import ReadingReference
 from app.infrastructure.external.knowbase_client import (
     KnowbaseClient,
     KnowbaseRefused,
@@ -31,6 +33,22 @@ class KnowbaseDataV2(KnowbaseClient):
     BASE = BASE_V2
 
     # —— 本人 ——
+
+    async def reading_reference(
+        self, user_token: str, reference: UUID
+    ) -> ReadingReference:
+        try:
+            _, body, _ = await self._send(
+                "GET", "/reading-references/" + str(reference), user_token
+            )
+            source = ReadingReference.model_validate(body)
+            if source.reference != reference:
+                raise ValueError("Wrong reading reference")
+            return source
+        except ValueError as exc:
+            raise ServiceUnavailableError(
+                "Could not verify the original reading"
+            ) from exc
 
     async def preparation_shelf(self, user_token):
         _, entries, _ = await self._send("GET", "/materials", user_token)

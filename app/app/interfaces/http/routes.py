@@ -50,6 +50,7 @@ from app.interfaces.http.web.cross_app import router as web_cross_app_router
 from app.interfaces.http.web.interactions import router as web_interactions_router
 from app.interfaces.http.web.personal_agents import router as personal_agents_router
 from app.interfaces.http.web.platform_preferences import router as preferences_router
+from app.interfaces.http.web.reading_drafts import router as reading_drafts_router
 from app.interfaces.http.web.runtime_issues import router as reports_router
 from app.interfaces.http.web.visits import router as visits_router
 from app.interfaces.http.web.workbench_expert import (
@@ -79,6 +80,7 @@ router.include_router(agent_onboarding_public_router)
 router.include_router(agent_onboarding_owner_router)
 router.include_router(workbench_projects_router)
 router.include_router(workbench_expert_router)
+router.include_router(reading_drafts_router)
 router.include_router(workbench_mcp_router)
 router.include_router(knowbot_runtime_router)
 router.include_router(workshop_editor_router)

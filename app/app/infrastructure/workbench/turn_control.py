@@ -43,6 +43,40 @@ class TurnControl:
                 "Verify the original command before starting another turn"
             )
 
+    async def reading_draft(self, owner, reference):
+        result = await self.session.execute(
+            text(
+                "SELECT draft,source_digest FROM workbench_reading_drafts "
+                "WHERE actor_id=:owner AND reference=:ref AND expires_at>clock_timestamp()"
+            ),
+            {"owner": owner, "ref": reference},
+        )
+        row = result.mappings().one_or_none()
+        return dict(row) if row else None
+
+    async def save_reading_draft(self, owner, reference, signature, expires, draft):
+        await self.session.execute(
+            text("""DELETE FROM workbench_reading_drafts WHERE reference IN (
+            SELECT reference FROM workbench_reading_drafts WHERE expires_at<=statement_timestamp()
+            ORDER BY expires_at LIMIT 100 FOR UPDATE SKIP LOCKED)""")
+        )
+        result = await self.session.scalar(
+            text("""INSERT INTO workbench_reading_drafts
+            (actor_id,reference,draft,source_digest,expires_at)
+            SELECT :owner,:ref,CAST(:draft AS jsonb),:signature,:expires
+            WHERE CAST(:expires AS timestamptz)>clock_timestamp()
+            ON CONFLICT DO NOTHING RETURNING reference"""),
+            {
+                "owner": owner,
+                "ref": reference,
+                "draft": _j(draft),
+                "signature": signature,
+                "expires": expires,
+            },
+        )
+        if not result:
+            raise StaleStateVersion("Reading changed or expired")
+
     async def lock_turn_request(self, owner: str, request_id: str) -> None:
         # The first turn has no session to lock. The database key also protects
         # against another worker accepting it under a different session.

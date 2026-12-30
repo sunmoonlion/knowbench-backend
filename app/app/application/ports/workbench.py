@@ -1312,6 +1312,19 @@ class WorkbenchStore(
 
     async def block_queued_need(self, command: str, reason: str) -> None: ...
 
+    async def reading_draft(
+        self, owner: str, reference: UUID
+    ) -> dict[str, Any] | None: ...
+
+    async def save_reading_draft(
+        self,
+        owner: str,
+        reference: UUID,
+        signature: str,
+        expires: datetime,
+        draft: dict[str, Any],
+    ) -> None: ...
+
     async def lock_turn_request(self, owner: str, request_id: str) -> None: ...
 
     async def accepted_request(self, owner: str, request_id: str) -> dict | None: ...

@@ -383,6 +383,7 @@ class SessionService:
         session_id: str | None = None,
         kind: TurnScene | None = None,
         project_id: str | None = None,
+        choice: TurnChoice | None = None,
     ) -> TurnPreview:
         async with self.repo.transaction():
             session = None
@@ -420,6 +421,8 @@ class SessionService:
                 project_id=project_id,
                 session=session,
             )
+            if choice:
+                choices.resolve(choice)
             return choices.summary(kind)
 
     async def lookup_turn(self, owner: str, request_id: str) -> dict:
