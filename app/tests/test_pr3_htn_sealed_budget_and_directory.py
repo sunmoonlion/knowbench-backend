@@ -57,9 +57,7 @@ def test_five_element_guidance_pre_discloses_top_k_and_preserves_shown_on_backtr
     guided = HierarchicalPlanner(task)
     prompt = guided.prompt()
     assert "cand_7" in prompt["contracts"]
-    assert (
-        prompt["authorized_index"]["cand_7"]["reachability"] == "direct_deliverable"
-    )
+    assert prompt["authorized_index"]["cand_7"]["reachability"] == "direct_deliverable"
     assert prompt["five_element_guidance"]["allowed_capabilities"] == ["kb_read"]
 
     # Backtracking preserves shown contracts and records tabu_signatures.
@@ -337,12 +335,13 @@ async def test_planning_versions_skips_full_market_scan_on_topics_and_caps_share
         async def planning_formal_refs(self, subject, refs):
             return {MethodRef.model_validate(r) for r in refs}
 
-        async def directory_labels(self, subject, refs):
+        async def directory_labels(self, subject, refs, *, planning_scope=False):
             from app.domain.workbench.method_search import DirectoryLabels
 
             return DirectoryLabels.model_validate(
                 {
                     "subject": subject,
+                    "planning_revision": "0" * 64 if planning_scope else None,
                     "categories": {
                         "tool": [
                             dict(

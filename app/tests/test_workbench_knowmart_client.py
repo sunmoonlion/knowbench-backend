@@ -102,3 +102,43 @@ async def test_planning_window_checks_subject_bound_and_continuation():
             await _client(
                 lambda _, bad=bad: httpx.Response(200, json={**reply, **bad})
             ).planning_window(owner, 3, 1)
+
+
+@pytest.mark.parametrize(
+    "fault", ["missing", "wrong_subject", "malformed", "null", "unexpected", None]
+)
+async def test_directory_revision_must_belong_to_the_requested_view(fault):
+    import json
+
+    planning = fault != "unexpected"
+    revision = "1" * 64
+
+    def handler(request):
+        assert request.url.path.endswith("/formal-methods/directory-labels")
+        assert json.loads(request.content) == {
+            "owner_subject": "reader",
+            "purpose": "planning_scope" if planning else "labels",
+            "references": [],
+        }
+        view = {
+            "subject": "reader",
+            "categories": {"tool": [], "expert": []},
+            "items": [],
+            "planning_revision": revision,
+        }
+        if fault == "missing":
+            view.pop("planning_revision")
+        elif fault == "wrong_subject":
+            view["subject"] = "somebody-else"
+        elif fault == "malformed":
+            view["planning_revision"] = "stale"
+        elif fault == "null":
+            view["planning_revision"] = None
+        return httpx.Response(200, json=view)
+
+    outcome = _client(handler).directory_labels("reader", [], planning_scope=planning)
+    if fault:
+        with pytest.raises(KnowbotUnavailable):
+            await outcome
+    else:
+        assert (await outcome).planning_revision == revision

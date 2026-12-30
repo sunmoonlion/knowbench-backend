@@ -42,6 +42,7 @@ class VersionCategory(Strict):
 
 class DirectoryLabels(Strict):
     subject: str
+    planning_revision: str | None = Field(pattern=r"^[0-9a-f]{64}$")
     categories: dict[Literal["tool", "expert"], list[DirectoryCategory]]
     items: list[VersionCategory] = Field(max_length=100)
 

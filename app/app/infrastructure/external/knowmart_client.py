@@ -8,6 +8,7 @@ from typing import Any
 from app.application.errors.exceptions import BadGatewayError, ServiceUnavailableError
 from app.domain.workbench.errors import KnowbotUnavailable
 from app.domain.workbench.formal_method_generated import MethodRef
+from app.domain.workbench.method_search import DirectoryLabels
 from app.infrastructure.external.service_client import ServiceClient, service_relation
 
 
@@ -30,15 +31,18 @@ class KnowmartSummonClient:
     ) -> set[MethodRef]:
         return await self._use_refs(subject, references, include_acquired=False)
 
-    async def directory_labels(self, subject, references):
-        from app.domain.workbench.method_search import DirectoryLabels
-
+    async def directory_labels(
+        self, subject: str, references: list[MethodRef], *, planning_scope: bool = False
+    ) -> DirectoryLabels:
+        if planning_scope and references:
+            raise ValueError("Planning scope cannot be limited to a page")
         try:
             _, body = await self._connect().request(
                 "POST",
                 "/formal-methods/directory-labels",
                 json={
                     "owner_subject": subject,
+                    "purpose": "planning_scope" if planning_scope else "labels",
                     "references": [r.model_dump(mode="json") for r in references],
                 },
             )
@@ -46,6 +50,7 @@ class KnowmartSummonClient:
             items = [item.reference for item in labels.items]
             if (
                 labels.subject != subject
+                or (labels.planning_revision is not None) != planning_scope
                 or set(labels.categories) != {"tool", "expert"}
                 or any(ref not in references for ref in items)
                 or len({(ref.method_id, ref.version, ref.digest) for ref in items})

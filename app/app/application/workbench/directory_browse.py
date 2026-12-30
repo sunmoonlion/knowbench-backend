@@ -1,18 +1,39 @@
 """Browse exact admitted versions by market taxonomy within a scene's existing rights."""
 
 from collections import Counter
+from dataclasses import dataclass
+from typing import Any, Literal
 
+from app.application.workbench.registry_catalog import SceneRegistry
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.formal_method_generated import MethodRef
-from app.domain.workbench.method_search import search_terms
+from app.domain.workbench.method_search import DirectoryBrowse, search_terms
+
+type Scene = Literal["owned", "shared", "planning"]
 
 
-async def browse(registry, subject, scene, query):
+@dataclass(frozen=True, slots=True)
+class _PendingPage:
+    key: str
+    entries: list[dict[str, Any]]
+    counts: Counter[str]
+
+
+async def browse(
+    registry: SceneRegistry, subject: str, scene: Scene, query: DirectoryBrowse
+) -> dict[str, Any]:
     if registry.market is None:
         raise CapabilityError("Method categories are unavailable")
-    taxonomy = (await registry.market.directory_labels(subject, [])).categories
+    planning = scene == "planning" and bool(query.kind)
+    directory = await registry.market.directory_labels(
+        subject, [], planning_scope=planning
+    )
+    if planning and not directory.planning_revision:
+        raise CapabilityError("Missing planning directory scope")
     categories = (
-        [item.model_dump() for item in taxonomy[query.kind]] if query.kind else []
+        [item.model_dump() for item in directory.categories[query.kind]]
+        if query.kind
+        else []
     )
     empty = {"items": [], "next": None, "total": 0, "categories": categories}
     if not query.kind or (scene == "shared" and query.kind != "tool"):
@@ -30,8 +51,48 @@ async def browse(registry, subject, scene, query):
     if owner is None:
         return empty
 
+    result, pending = await _visible_page(
+        registry,
+        subject,
+        owner,
+        scene,
+        query,
+        categories,
+        codes,
+        directory.planning_revision,
+    )
+    if planning:
+        current = await registry.market.directory_labels(
+            subject, [], planning_scope=True
+        )
+        if current != directory:
+            raise CapabilityError("Planning directory changed while reading")
+        # Keep the market check outside the transaction. An interrupted
+        # scan must never publish a partial ranking under the old revision.
+        if pending is not None:
+            async with repo.transaction():
+                await repo.save_directory_pages(
+                    owner, query.kind, pending.key, pending.entries, pending.counts
+                )
+    return result
+
+
+async def _visible_page(
+    registry: SceneRegistry,
+    subject: str,
+    owner: str,
+    scene: Scene,
+    query: DirectoryBrowse,
+    categories: list[dict[str, str]],
+    codes: set[str],
+    revision: str | None,
+) -> tuple[dict[str, Any], _PendingPage | None]:
+    repo = registry.repo
+    pending = None
     terms = search_terms(query.question or "")
-    page_key = digest([subject, scene, query.kind, sorted(codes), sorted(terms)])
+    page_key = digest(
+        [subject, scene, query.kind, revision, sorted(codes), sorted(terms)]
+    )
     if scene == "planning" and query.offset:
         async with repo.transaction():
             saved = await repo.directory_page(
@@ -42,7 +103,7 @@ async def browse(registry, subject, scene, query):
                 registry, subject, owner, query, saved, categories, terms
             )
             if page is not None:
-                return page
+                return page, None
 
     offset = 0
     after = None
@@ -121,9 +182,7 @@ async def browse(registry, subject, scene, query):
                 entries.append(
                     dict(reference=ref.model_dump(mode="json"), category=chosen[ref])
                 )
-            await repo.save_directory_pages(
-                owner, query.kind, page_key, entries, counts
-            )
+            pending = _PendingPage(page_key, entries, counts)
 
         rows = (
             await repo.registry_method_candidates(
@@ -153,12 +212,20 @@ async def browse(registry, subject, scene, query):
         "next": query.offset + query.limit
         if query.offset + query.limit < len(chosen)
         else None,
-    }
+    }, pending
 
 
-async def _current_page(registry, subject, owner, query, saved, categories, terms):
-    # Only the ordering and facet counts are snapshots. Recheck this page's rights,
-    # classification and local admission before reading any candidate description.
+async def _current_page(
+    registry: SceneRegistry,
+    subject: str,
+    owner: str,
+    query: DirectoryBrowse,
+    saved: dict[str, Any],
+    categories: list[dict[str, str]],
+    terms: list[str],
+) -> dict[str, Any] | None:
+    # The scope revision protects totals even when a different page changed.
+    # Recheck this page's actual pins separately before showing descriptions.
     entries = saved["items"]
     refs = [MethodRef.model_validate(item["reference"]) for item in entries]
     raw = [r.model_dump(mode="json") for r in refs]

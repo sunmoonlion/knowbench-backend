@@ -253,13 +253,16 @@ async def test_late_tool_in_ten_thousand_and_unauthorized_exact_title(db):
                     if n != self.removed
                 ], offset + limit < count
 
-            async def directory_labels(self, subject, refs):
+            async def directory_labels(self, subject, refs, *, planning_scope=False):
                 from app.domain.workbench.method_search import DirectoryLabels
 
                 assert not session.in_transaction() and len(refs) <= 100
                 return DirectoryLabels.model_validate(
                     {
                         "subject": subject,
+                        "planning_revision": f"{self.removed or 0:064x}"
+                        if planning_scope
+                        else None,
                         "categories": {
                             "tool": [
                                 dict(
@@ -330,6 +333,16 @@ async def test_late_tool_in_ten_thousand_and_unauthorized_exact_title(db):
             assert len(last["items"]) == 1 and last["next"] is None
             assert len({r["method_id"] for r in first["items"] + last["items"]}) == 31
         # The ranking snapshot does not give continuing permission after withdrawal.
+        # Revoking a different page must also change this page's total and counts.
+        market.removed = count
+        assert cached_id != count
+        hidden = await browse(
+            registry, "author", "planning", query.model_copy(update={"offset": 30})
+        )
+        assert hidden["items"] == [] and hidden["total"] == 30
+        assert {row["code"]: row["count"] for row in hidden["categories"]}[
+            "data.check"
+        ] == 30
         market.removed = cached_id
         before = market.windows
         refreshed = await browse(
