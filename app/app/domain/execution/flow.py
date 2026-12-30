@@ -6,7 +6,8 @@ from app.domain.method_contract.conditions import Decision, compare
 from app.domain.method_contract.model import Binding, Guard, Port, Source
 from app.domain.method_contract.values import Cell, Row, Value, project, verify_value
 
-from .records import Argument, Use
+from .provenance import narrow
+from .records import Argument, Slice, Use
 
 
 @dataclass(frozen=True)
@@ -27,7 +28,7 @@ def take(available: Values, s: Source, use: Use, target: str) -> Argument:
         value = project(arg.value, target, s.field)
     except ValueError as exc:
         raise Wait("source_shape") from exc
-    return Argument(value=value, origins=arg.origins, uses=arg.uses)
+    return narrow(arg, field=s.field).model_copy(update={"value": value})
 
 
 @dataclass(frozen=True)
@@ -69,8 +70,18 @@ def bind(
         selected.append((r.column, take(available, r.source, use, b.target)))
     if not selected:
         raise Wait("no_route")
-    for _, arg in selected:
+    control = set(origins)
+    slices = []
+    for column, arg in selected:
         origins.extend(arg.origins)
+        if column:
+            slices.extend(
+                Slice(origin=ref, column=column)
+                for ref in arg.origins
+                if ref not in control
+            )
+        else:
+            slices.extend(s for s in arg.slices if s.origin not in control)
     if selected[0][0] is None:
         if len(selected) != 1:
             raise Wait("ambiguous_route")
@@ -96,7 +107,12 @@ def bind(
     permitted: tuple[Use, ...] = tuple(
         u for u in selected[0][1].uses if all(u in a.uses for _, a in selected)
     )
-    return Argument(value=value, origins=tuple(dict.fromkeys(origins)), uses=permitted)
+    return Argument(
+        value=value,
+        origins=tuple(dict.fromkeys(origins)),
+        uses=permitted,
+        slices=tuple(slices),
+    )
 
 
 def one(arg: Argument, row: Row, port: Port) -> Argument:
@@ -105,7 +121,7 @@ def one(arg: Argument, row: Row, port: Port) -> Argument:
         verify_value(port, value)
     except ValueError as exc:
         raise Wait("invalid_item") from exc
-    return Argument(value=value, origins=arg.origins, uses=arg.uses)
+    return narrow(arg, identity=row.identity).model_copy(update={"value": value})
 
 
 def collect(
@@ -113,10 +129,17 @@ def collect(
 ) -> Argument:
     rows = []
     refs = list(collection.origins)
+    slices = [s.model_copy(update={"column": None}) for s in collection.slices]
     allowed: set[Use] = {"bind", "branch", "return", "deliver"}
     for identity, child in items:
         rows.append(child.value.rows[0].model_copy(update={"identity": identity}))
         refs.extend(child.origins)
+        slices.extend(Slice(origin=ref, object_id=identity) for ref in child.origins)
         allowed.intersection_update(child.uses)
     value = Value(key=output, rows=tuple(rows), coverage=collection.value.coverage)
-    return Argument(value=value, origins=tuple(refs), uses=tuple(sorted(allowed)))
+    return Argument(
+        value=value,
+        origins=tuple(refs),
+        uses=tuple(sorted(allowed)),
+        slices=tuple(slices),
+    )

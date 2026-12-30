@@ -8,6 +8,7 @@ from app.domain.method_contract.model import Binding, MemberRule, Method, Port
 from app.domain.method_contract.values import Evidence, Value, project
 
 from .flow import Values, Wait, check_guard
+from .provenance import narrow
 from .records import Argument, Use
 
 type SeriesMap = dict[tuple[str, str], Series]
@@ -39,7 +40,7 @@ class Series:
         for row in v.rows:
             if not row.identity or row.identity in parts:
                 raise Wait("invalid_identity")
-            parts[row.identity] = aggregate.model_copy(
+            parts[row.identity] = narrow(aggregate, identity=row.identity).model_copy(
                 update={"value": v.model_copy(update={"rows": (row,)})}
             )
         return cls(tuple(parts), v.coverage, aggregate.origins, parts, {})
@@ -63,7 +64,7 @@ class Series:
             row = arg.value.rows[0].model_copy(update={"identity": identity})
             parts[identity] = Argument(
                 value=Value(key=output, rows=(row,), coverage=coverage),
-                origins=(*collection.origins, *arg.origins),
+                origins=(*narrow(collection, identity=identity).origins, *arg.origins),
                 uses=arg.uses,
             )
         return cls(expected, coverage, collection.origins, parts, failed)

@@ -9,9 +9,11 @@ from app.domain.method_contract.values import Value, verify_value
 
 from .delivery import Exclusion, Series, SeriesMap, exported_members, review_outputs
 from .flow import GuardCheck, Values, Wait, bind, check_guard, collect, one
+from .intents import intent
 from .output import ReturnRequest
+from .provenance import read_inputs
 from .purpose import still_needed
-from .records import Access, Argument, Examination, Invocation, Journal, Product
+from .records import Access, Argument, Examination, Input, Invocation, Journal, Product
 
 
 @dataclass
@@ -26,6 +28,7 @@ class Frontier:
     members: dict[tuple[str, str], Product] = field(default_factory=dict)
     exclusions: dict[str, Exclusion] = field(default_factory=dict)
     signed_members: set[tuple[str, str]] = field(default_factory=set)
+    reused: dict[str, tuple[str, ...]] = field(default_factory=dict)
     waiting: dict[str, str] = field(default_factory=dict)
     decisions: dict[str, GuardCheck] = field(default_factory=dict)
     outstanding: tuple[str, ...] = ()
@@ -56,10 +59,18 @@ class Frame:
 
 class Run:
     def __init__(
-        self, methods: dict[Version, Method], journal: Journal, access: Access, now: int
+        self,
+        methods: dict[Version, Method],
+        journal: Journal,
+        access: Access,
+        now: int,
+        *,
+        additions: tuple[Input, ...] = (),
     ):
         self.methods = methods
         self.log = journal
+        self.inputs = (*journal.input_history, *additions)
+        self.planned: dict[str, Invocation] = {}
         self.auth = access
         self.now = now
         self.commission = journal.commission
@@ -72,7 +83,15 @@ class Run:
         self.loads = Counter(
             r for d in journal.dispatches for r in resources(d.invocation.required)
         )
-        self.sent = {d.invocation.path: d.invocation for d in journal.dispatches}
+        self.issued = {d.invocation.path: d for d in journal.dispatches}
+        self.sent = {p: d.invocation for p, d in self.issued.items()}
+        self.change = (
+            journal.amendments[-1].fingerprint() if journal.amendments else None
+        )
+        self.observed: set[str] = set()
+        self.history = (
+            {p.fingerprint(): p for p in journal.products} if journal.amendments else {}
+        )
         self.receipts = {r.action: r for r in journal.receipts}
         self.produced = {c.action: c for c in journal.submissions}
         self.assessed = {p.examination.fingerprint(): p for p in journal.products}
@@ -117,15 +136,11 @@ class Run:
                 self.out.waiting[inv.path] = "charge_discrepancy"
                 return self.out
         method = self.methods[self.commission.version]
-        inputs = {}
-        for supplied in self.log.inputs:
-            key = supplied.value.key
-            if key in a.allowed_inputs and visible(supplied.value, a):
-                inputs[key] = Argument(
-                    value=supplied.value,
-                    origins=(supplied.fingerprint(),),
-                    uses=("bind", "branch"),
-                )
+        inputs = {
+            key: arg
+            for key, arg in read_inputs(self.inputs).items()
+            if key in a.allowed_inputs and visible(arg.value, a)
+        }
         for port in method.inputs:
             if port.key not in inputs:
                 self.out.waiting[f"root:{port.key}"] = "input_or_access"
@@ -288,40 +303,19 @@ class Run:
     def leaf(self, f: Frame) -> dict[str, Argument]:
         m = f.method
         assert m.tool
-        sent = self.sent.get(f.path)
-        retry = sent and any(r.action == sent.fingerprint() for r in self.log.retries)
-        attempt = (sent.attempt if sent else 0) + (1 if retry or not sent else 0)
-        original_rules = sent.approvals if sent and not retry else ()
-        approval_rules = (
-            original_rules
-            if sent and not retry
-            else tuple(
-                dict.fromkeys((*f.approvals, *m.approvals, *self.auth.extra_approvals))
-            )
-        )
-        inv = Invocation(
-            commission=self.token,
-            path=f.path,
-            method=m.version,
-            implementation=m.tool,
-            attempt=attempt,
-            arguments=tuple(f.inputs[p.key] for p in m.inputs),
-            dependencies=f.causes,
-            required=m.rights,
-            approvals=approval_rules,
-            reserve=m.reserve,
-            currency=m.limits.currency,
-        )
-        action = inv.fingerprint()
-        if sent and not retry and sent != inv:
-            self.out.waiting[f.path] = "changed_request"
+        try:
+            inv, upcoming = intent(self, f)
+        except Wait as issue:
+            self.out.waiting[f.path] = issue.why
             return {}
+        action = inv.fingerprint()
         if any(
             not any(grant.covers(r) for grant in self.auth.rights) for r in m.rights
         ):
             self.out.waiting[f.path] = "resource_access"
             return {}
-        if not sent or retry:
+        if upcoming:
+            self.planned[inv.path] = inv
             valid = {
                 a.rule
                 for a in self.log.approvals
@@ -341,7 +335,7 @@ class Run:
         receipt = self.receipts.get(action)
         if receipt and (
             receipt.outcome == "failed"
-            or (receipt.outcome == "no_effect" and sent.attempt >= m.max_attempts)
+            or (receipt.outcome == "no_effect" and inv.attempt >= m.max_attempts)
         ):
             self.terminal.add(f.path)
         if not receipt or receipt.outcome != "successful":
@@ -352,6 +346,7 @@ class Run:
         ):
             self.out.waiting[f.path] = "source_revoked"
             return {}
+        self.observed.add(action)
         item = self.produced.get(action)
         if not item:
             assert receipt.artifact

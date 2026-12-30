@@ -10,9 +10,11 @@ from app.domain.method_contract.review import review
 from app.domain.method_contract.values import verify_value
 from app.domain.method_contract.wire import decode
 
+from .changes import RECOMPUTE, preview
 from .extraction import InvalidExtraction, verify_candidate
 from .records import (
     Access,
+    Amendment,
     Approval,
     Candidate,
     Commission,
@@ -20,6 +22,7 @@ from .records import (
     Correction,
     Delivery,
     Dispatch,
+    Impact,
     Input,
     Journal,
     Product,
@@ -29,6 +32,7 @@ from .records import (
     Submission,
     Verdict,
 )
+from .reuse import verified
 from .runtime import Frontier, Run, visible
 
 
@@ -95,7 +99,7 @@ class Engine:
         self, j: Journal, value: Input, a: Access, now: int, *, expected: int
     ) -> Journal:
         self._check(j, expected)
-        if _duplicate(j.inputs, value):
+        if _duplicate(j.input_history, value):
             return j
         port = next((p for p in self.root.inputs if p.key == value.value.key), None)
         if (
@@ -115,6 +119,64 @@ class Engine:
             update={"revision": expected + 1, "inputs": (*j.inputs, value)}
         )
 
+    def preview(
+        self, j: Journal, replacements: tuple[Input, ...], a: Access, now: int
+    ) -> Impact:
+        """Inspect one authorized replacement against this exact saved snapshot."""
+        self._check(j, j.revision)
+        run = Run(self.methods, j, a, now)
+        view = run.evaluate()
+        if (
+            not j.active
+            or not a.may_amend
+            or now < 0
+            or view.waiting.get("root") in {"access", "method_access"}
+            or "charge_discrepancy" in view.waiting.values()
+        ):
+            raise Refused("amendment_forbidden")
+        ports = {p.key: p for p in self.root.inputs}
+        previous = {i.value.key: i for i in j.input_history}
+        known = {i.receipt for i in j.input_history}
+        seen: set[str] = set()
+        for item in replacements:
+            key = item.value.key
+            if (
+                key not in previous
+                or key in seen
+                or item.receipt in known
+                or key not in a.allowed_inputs
+                or not visible(item.value, a)
+                or not visible(previous[key].value, a)
+                or previous[key].value == item.value
+            ):
+                raise Refused("invalid_replacement")
+            verify_value(ports[key], item.value, origin=True)
+            seen.add(key)
+            known.add(item.receipt)
+        if not seen:
+            raise Refused("empty_amendment")
+        prospective = Run(self.methods, j, a, now, additions=replacements)
+        prospective.evaluate()
+        return preview(run, prospective, replacements)
+
+    def amend(
+        self, j: Journal, item: Amendment, a: Access, now: int, *, expected: int
+    ) -> Journal:
+        """Record a confirmed input revision. No send, approval, charge or new signoff."""
+        self._check(j, expected)
+        if _duplicate(j.amendments, item):
+            return j
+        if (
+            item.authorization != a.authorization
+            or self.preview(j, item.replacements, a, now) != item.preview
+        ):
+            raise Refused("stale_preview")
+        if item.preview.unresolved:
+            raise Refused("reconcile_original")
+        return j.model_copy(
+            update={"revision": expected + 1, "amendments": (*j.amendments, item)}
+        )
+
     def approve(
         self, j: Journal, item: Approval, a: Access, now: int, *, expected: int
     ) -> Journal:
@@ -125,6 +187,7 @@ class Engine:
         if (
             not action
             or item.rule not in action.approvals
+            or (action.amendment and item.rule == RECOMPUTE and not a.may_amend)
             or item.authorization != a.authorization
             or item.expires <= now
         ):
@@ -152,6 +215,7 @@ class Engine:
         intent = Dispatch(
             invocation=inv,
             capacity_revision=a.capacity.revision,
+            recomputable=inv.implementation in a.recomputable,
             authorization=a.authorization,
             approvals=ids,
             at=now,
@@ -284,6 +348,12 @@ class Engine:
         if not target or target.rule != item.rule or item.expires <= now:
             raise Refused("wrong_examination")
         product = Product(examination=target, verdict=item)
+        if item.carry and (
+            not j.amendments
+            or not self.methods[target.method].reusable
+            or not verified(j, product, a, now)
+        ):
+            raise Refused("invalid_reuse")
         return j.model_copy(
             update={"revision": expected + 1, "products": (*j.products, product)}
         )

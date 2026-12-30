@@ -48,6 +48,19 @@ class Access(Closed, frozen=True):
     revoked_products: tuple[Digest, ...] = ()
     denied_sources: tuple[Version, ...] = ()
     extra_approvals: tuple[Key, ...] = ()
+    # Registry attestations for effect-free computations. A grant to read
+    # or send is not a grant to repeat an operation.
+    recomputable: tuple[Version, ...] = ()
+    may_amend: bool = False
+
+
+class Slice(Closed, frozen=True):
+    """A source that follows a particular field, object or whole list."""
+
+    origin: Digest
+    object_id: Key | None = None
+    column: Key | None = None
+    roster: bool = False
 
 
 class Argument(Closed, frozen=True):
@@ -55,11 +68,46 @@ class Argument(Closed, frozen=True):
     # Exact upstream accepted products or original caller receipts.
     origins: tuple[Digest, ...] = Field(min_length=1)
     uses: tuple[Use, ...]
+    slices: tuple[Slice, ...] = ()
 
 
 class Input(Closed, frozen=True):
     receipt: Key
     value: Value
+
+
+class ImpactLine(Closed, frozen=True):
+    kind: Literal["action", "product", "new_action"]
+    original: Digest
+    path: Path
+    output: Key | None = None
+    object_id: Key | None = None
+    disposition: Literal["reuse", "review", "recalculate", "decision"]
+    reason: Key
+    signoffs: tuple[Key, ...] = ()
+    reserve: Fee = 0
+
+
+class Impact(Closed, frozen=True):
+    journal: Digest
+    access: Digest
+    inputs: tuple[Digest, ...]
+    lines: tuple[ImpactLine, ...]
+    unresolved: tuple[Digest, ...]
+    currency: Key
+    available: Fee
+
+    @property
+    def additional(self) -> int:
+        """Reservations for affected and newly reachable calls. Check later steps afresh."""
+        return sum(line.reserve for line in self.lines)
+
+
+class Amendment(Closed, frozen=True):
+    receipt: Key
+    authorization: Key
+    preview: Impact
+    replacements: tuple[Input, ...] = Field(min_length=1, max_length=64)
 
 
 class Invocation(Closed, frozen=True):
@@ -70,6 +118,7 @@ class Invocation(Closed, frozen=True):
     attempt: int = Field(ge=1, le=3)
     arguments: tuple[Argument, ...]
     dependencies: tuple[Digest, ...]
+    amendment: Digest | None = None
     required: tuple[Right, ...]
     approvals: tuple[Key, ...]
     reserve: Fee
@@ -87,6 +136,7 @@ class Approval(Closed, frozen=True):
 class Dispatch(Closed, frozen=True):
     invocation: Invocation
     capacity_revision: Key
+    recomputable: bool
     authorization: Key
     approvals: tuple[Key, ...]
     at: Instant
@@ -169,6 +219,13 @@ class Examination(Closed, frozen=True):
     origins: tuple[Digest, ...] = Field(min_length=1)
 
 
+class Carry(Closed, frozen=True):
+    previous: Digest
+    consumer: Digest
+    authorization: Key
+    evidence: Digest
+
+
 class Verdict(Closed, frozen=True):
     """Separate, authoritative decision on one exact candidate for explicit uses."""
 
@@ -177,6 +234,7 @@ class Verdict(Closed, frozen=True):
     rule: Version
     evidence: Digest
     permitted: tuple[Use, ...]
+    carry: tuple[Carry, ...] = Field(default=(), max_length=100)
     expires: Instant
 
 
@@ -227,6 +285,7 @@ class Journal(Closed, frozen=True):
     commission: Commission
     revision: int = Field(default=0, ge=0)
     inputs: tuple[Input, ...] = ()
+    amendments: tuple[Amendment, ...] = ()
     controls: tuple[Control, ...] = ()
     approvals: tuple[Approval, ...] = ()
     dispatches: tuple[Dispatch, ...] = ()
@@ -239,6 +298,13 @@ class Journal(Closed, frozen=True):
     @property
     def active(self) -> bool:
         return not self.controls or self.controls[-1].action == "resume"
+
+    @property
+    def input_history(self) -> tuple[Input, ...]:
+        return (
+            *self.inputs,
+            *(i for edit in self.amendments for i in edit.replacements),
+        )
 
     def charges(self) -> tuple[int, int]:
         latest = {r.action: r for r in self.receipts}
