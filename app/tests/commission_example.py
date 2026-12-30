@@ -11,6 +11,7 @@ from app.domain.execution.records import (
     Receipt,
     Verdict,
 )
+from app.domain.execution.rights import CurrentUse, Entitlement, MethodUse
 from app.domain.method_contract.model import (
     Check,
     Definition,
@@ -90,12 +91,55 @@ def admitted(*, multiple: bool = False) -> Definition:
     )
 
 
+def uses(
+    e: Engine,
+    c: Commission,
+    *,
+    collection: str | None = None,
+    reservation: str | None = None,
+) -> tuple[CurrentUse, ...]:
+    result = []
+
+    def visit(method: Method, site: tuple[str, ...], parent: str | None) -> None:
+        right = (
+            c.entitlement
+            if not site
+            else Entitlement(
+                kind="included",
+                registration=method.version.fingerprint(),
+                reference=f"package.{len(result)}",
+            )
+        )
+        use = MethodUse(
+            commission=c.fingerprint(),
+            beneficiary=c.beneficiary,
+            method=method.version,
+            site=site,
+            parent=parent,
+            entitlement=right,
+            collection=collection if not site else None,
+            reservation=reservation if not site else None,
+        )
+        result.append(
+            CurrentUse(use=use, receipt=f"permission.{len(result)}", expires=500)
+        )
+        for call in method.calls:
+            visit(e.methods[call.method], (*site, call.key), use.fingerprint())
+
+    visit(e.root, (), None)
+    return tuple(result)
+
+
 def start(
     d: Definition, identity: str = "case1", limit: int = 100
 ) -> tuple[Engine, Journal, Access]:
     e = Engine(d.model_dump_json().encode(), registered_digest=d.fingerprint())
     c = Commission(
         identity=identity,
+        beneficiary="buyer",
+        entitlement=Entitlement(
+            kind="own", registration=d.fingerprint(), reference="self"
+        ),
         owner="buyer",
         purpose=e.root.purpose,
         version=e.root.version,
@@ -118,7 +162,7 @@ def start(
         commission=identity,
         owner="buyer",
         authorization="epoch",
-        versions=tuple(e.methods),
+        methods=uses(e, c),
         rights=e.root.rights,
         allowed_inputs=tuple(p.key for p in e.root.inputs),
         allowed_outputs=tuple(p.key for p in e.root.outputs),

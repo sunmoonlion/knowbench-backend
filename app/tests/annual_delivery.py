@@ -32,6 +32,8 @@ def check_annual(definition: Definition) -> None:
         source = version("report." + year)
         query = ReadRequest(
             commission=j.commission.fingerprint(),
+            use=read.chain[-1],
+            path=read.path,
             method=read.method,
             direction="output",
             port="years",

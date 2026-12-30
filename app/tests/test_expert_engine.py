@@ -86,7 +86,7 @@ def test_recheck_before_claiming_and_no_cross_account_or_input_edits():
     assert not e.inspect(j, a, 8).ready
     for change in (
         {"rights": ()},
-        {"versions": ()},
+        {"methods": ()},
         {"allowed_inputs": ()},
         {"authorization": "another"},
         {"denied_paths": ("root",)},

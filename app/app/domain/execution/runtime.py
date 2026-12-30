@@ -1,7 +1,7 @@
 """Rebuild the ready frontier from an admitted definition and accepted facts only."""
 
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from app.domain.method_contract.capacity import resources
 from app.domain.method_contract.model import Call, Method, Port, Version
@@ -15,6 +15,7 @@ from .provenance import read_inputs
 from .purpose import still_needed
 from .readings import Readings
 from .records import Access, Argument, Examination, Input, Invocation, Journal, Product
+from .rights import Authority
 
 
 @dataclass
@@ -49,6 +50,8 @@ class Frame:
     causes: tuple[str, ...]
     enclosing_batch: int = 0
     member: str | None = None
+    site: tuple[str, ...] = ()
+    chain: tuple[str, ...] = ()
 
 
 class Run:
@@ -63,7 +66,8 @@ class Run:
     ):
         self.methods = methods
         self.log = journal
-        self.reads = Readings(journal, access, now)
+        self.authority = Authority(journal, access, now)
+        self.reads = Readings(journal, access, now, self.authority)
         self.inputs = (*journal.input_history, *additions)
         self.planned: dict[str, Invocation] = {}
         self.auth = access
@@ -190,12 +194,13 @@ class Run:
         return self.out
 
     def visit(self, f: Frame) -> dict[str, Argument]:
-        if (
-            f.path in self.auth.denied_paths
-            or f.method.version not in self.auth.versions
-        ):
-            self.out.waiting[f.path] = "method_access"
+        grant, error = self.authority.check(
+            f.site, f.path, f.method.version, f.chain[-1] if f.chain else None
+        )
+        if not grant:
+            self.out.waiting[f.path] = error or "method_access"
             return {}
+        f = replace(f, chain=(*f.chain, grant))
         if any(
             p.key in f.inputs
             and not self.reads.visible(f.inputs[p.key].value, p, f.member)
@@ -421,6 +426,8 @@ class Run:
                     tuple(causes),
                     f.enclosing_batch,
                     f.member,
+                    (*f.site, c.key),
+                    f.chain,
                 )
             )
         column = args[c.each]
@@ -441,6 +448,8 @@ class Run:
                     tuple(causes),
                     max(f.enclosing_batch, len(column.value.rows)),
                     row.identity,
+                    (*f.site, c.key),
+                    f.chain,
                 )
             )
             member_path = f"{path}[{row.identity}]"

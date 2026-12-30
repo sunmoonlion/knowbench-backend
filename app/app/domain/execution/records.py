@@ -17,6 +17,7 @@ from app.domain.method_contract.model import (
 from app.domain.method_contract.values import Evidence, Value
 
 from .editions import ReadGrant, Reading, ReadUse
+from .rights import CurrentUse, Entitlement
 
 Path = Annotated[str, Field(min_length=1, max_length=4096)]
 Instant = Annotated[int, Field(ge=0)]
@@ -26,6 +27,8 @@ type Use = Literal["bind", "branch", "return", "deliver"]
 class Commission(Closed, frozen=True):
     identity: Key
     owner: Key
+    beneficiary: Key
+    entitlement: Entitlement
     purpose: Key
     version: Version
     definition: Digest
@@ -40,7 +43,7 @@ class Access(Closed, frozen=True):
     owner: Key
     authorization: Key
     capacity: Capacity
-    versions: tuple[Version, ...]
+    methods: tuple[CurrentUse, ...] = Field(max_length=4096)
     rights: tuple[Right, ...]
     allowed_inputs: tuple[Key, ...]
     allowed_outputs: tuple[Key, ...]
@@ -55,6 +58,13 @@ class Access(Closed, frozen=True):
     recomputable: tuple[Version, ...] = ()
     may_amend: bool = False
     reads: tuple[ReadGrant, ...] = ()
+
+    @model_validator(mode="after")
+    def unambiguous(self) -> Self:
+        distinct(tuple(g.receipt for g in self.methods))
+        distinct(tuple(g.use for g in self.methods))
+        distinct(tuple(g.receipt for g in self.reads))
+        return self
 
 
 class Slice(Closed, frozen=True):
@@ -121,6 +131,7 @@ class Invocation(Closed, frozen=True):
     attempt: int = Field(ge=1, le=3)
     arguments: tuple[Argument, ...]
     dependencies: tuple[Digest, ...]
+    chain: tuple[Digest, ...] = Field(min_length=1, max_length=17)
     amendment: Digest | None = None
     required: tuple[Right, ...]
     approvals: tuple[Key, ...]
@@ -141,6 +152,7 @@ class Dispatch(Closed, frozen=True):
     capacity_revision: Key
     recomputable: bool
     reads: tuple[ReadUse, ...]
+    methods: tuple[CurrentUse, ...] = Field(min_length=1, max_length=17)
     authorization: Key
     approvals: tuple[Key, ...]
     at: Instant

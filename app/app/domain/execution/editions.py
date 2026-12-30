@@ -30,6 +30,8 @@ class Cycle(Closed, frozen=True):
 
 class ReadRequest(Closed, frozen=True):
     commission: Digest
+    use: Digest
+    path: str = Field(min_length=1, max_length=4096)
     method: Version
     direction: Literal["input", "output"]
     port: Key

@@ -3,6 +3,7 @@
 from typing import TYPE_CHECKING
 
 from .records import Access, Argument, Carry, Invocation, Journal, Product
+from .rights import Authority
 
 if TYPE_CHECKING:
     from .runtime import Run
@@ -29,6 +30,7 @@ def verified(j: Journal, product: Product, access: Access, now: int) -> bool:
     latest = {d.invocation.path: d.invocation for d in j.dispatches}
     actions = {i.fingerprint(): i for i in latest.values()}
     effects = {r.action: r for r in j.receipts}
+    authority = Authority(j, access, now)
     for proof in product.verdict.carry:
         earlier = past.get(proof.previous)
         used = actions.get(proof.consumer)
@@ -40,7 +42,7 @@ def verified(j: Journal, product: Product, access: Access, now: int) -> bool:
             or receipt.outcome != "successful"
             or receipt.charge is None
             or used.path in access.denied_paths
-            or used.method not in access.versions
+            or not authority.current(used.chain, used.path)
             or not any(a.origins == (proof.previous,) for a in used.arguments)
             or not supports(earlier, product, proof, access, now)
         ):

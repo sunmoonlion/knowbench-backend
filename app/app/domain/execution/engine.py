@@ -35,6 +35,7 @@ from .records import (
     Verdict,
 )
 from .reuse import verified
+from .rights import Authority
 from .runtime import Frontier, Run
 
 
@@ -64,7 +65,8 @@ class Engine:
 
     def start(self, c: Commission) -> Journal:
         if (
-            c.definition != self.pin
+            c.entitlement.kind == "included"
+            or c.definition != self.pin
             or c.version != self.root.version
             or c.purpose != self.root.purpose
             or c.currency != self.root.limits.currency
@@ -168,7 +170,14 @@ class Engine:
             not j.active
             or not a.may_amend
             or now < 0
-            or view.waiting.get("root") in {"access", "method_access"}
+            or view.waiting.get("root")
+            in {
+                "access",
+                "method_access",
+                "collection_pending",
+                "reservation_pending",
+                "use_changed",
+            }
             or "charge_discrepancy" in view.waiting.values()
         ):
             raise Refused("amendment_forbidden")
@@ -251,11 +260,13 @@ class Engine:
             and p.authorization == a.authorization
             and p.expires > now
         )
+        authority = Authority(j, a, now)
         intent = Dispatch(
             invocation=inv,
             capacity_revision=a.capacity.revision,
             recomputable=inv.implementation in a.recomputable,
             reads=Readings(j, a, now).uses(inv),
+            methods=tuple(authority.by_id[i] for i in inv.chain),
             authorization=a.authorization,
             approvals=ids,
             at=now,

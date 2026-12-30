@@ -14,6 +14,7 @@ from .editions import (
     select,
 )
 from .records import Access, Invocation, Journal
+from .rights import Authority
 
 
 def _grant(
@@ -23,6 +24,7 @@ def _grant(
     edition: Edition,
     a: Access,
     now: int,
+    authority: Authority,
 ) -> ReadGrant | None:
     c = j.commission
     if (
@@ -31,7 +33,7 @@ def _grant(
         or a.owner != c.owner
         or a.expires <= now
         or edition.version in a.denied_sources
-        or q.method not in a.versions
+        or not authority.permits(q.use, q.path, q.method)
     ):
         return None
     request = q.fingerprint()
@@ -42,7 +44,7 @@ def _grant(
             if g.request == request
             and g.expires > now
             and g.purpose == c.purpose
-            and g.beneficiary == c.owner
+            and g.beneficiary == c.beneficiary
             and g.version == edition.version
             and set(rule.formats) <= set(g.formats)
             and set(edition.locations) <= set(g.locations)
@@ -80,7 +82,7 @@ def resolve(
     ):
         raise Unavailable("original_selection_pinned")
     selected = select(q, facts, policy, now)
-    grant = _grant(j, q, policy, selected, a, now)
+    grant = _grant(j, q, policy, selected, a, now, Authority(j, a, now))
     if not grant:
         raise Unavailable("read_not_granted")
     return Reading(
@@ -98,14 +100,17 @@ def resolve(
 
 
 class Readings:
-    def __init__(self, j: Journal, a: Access, now: int):
+    def __init__(
+        self, j: Journal, a: Access, now: int, authority: Authority | None = None
+    ):
+        authority = authority or Authority(j, a, now)
         self.denied = set(a.denied_sources)
         self.available = {}
         self.authority = {}
         for r in j.readings:
             if r.selected_at > now:
                 continue
-            if grant := _grant(j, r.request, r.policy, r.edition, a, now):
+            if grant := _grant(j, r.request, r.policy, r.edition, a, now, authority):
                 self.available[r.receipt] = r
                 self.authority[r.receipt] = grant.receipt
 

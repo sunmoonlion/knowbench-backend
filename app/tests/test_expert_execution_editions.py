@@ -61,6 +61,8 @@ def arrange(mode="latest", at=40, *, identity="first", original=False):
     e, j, a = start(defined(original=original), identity)
     req = ReadRequest(
         commission=j.commission.fingerprint(),
+        use=a.methods[0].use.fingerprint(),
+        path="root",
         method=e.root.version,
         direction="input",
         port="order",

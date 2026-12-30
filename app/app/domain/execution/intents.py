@@ -17,6 +17,8 @@ def intent(run: "Run", f: "Frame") -> tuple[Invocation, bool]:
     last = run.sent.get(f.path)
     args = tuple(f.inputs[p.key] for p in m.inputs)
     if last:
+        if last.chain != f.chain:
+            raise Wait("use_changed")
         retry = any(r.action == last.fingerprint() for r in run.log.retries)
         revised = last.arguments != args or last.dependencies != f.causes
         if not retry and (
@@ -50,6 +52,7 @@ def intent(run: "Run", f: "Frame") -> tuple[Invocation, bool]:
         attempt=last.attempt + 1 if last else 1,
         arguments=args,
         dependencies=f.causes,
+        chain=f.chain,
         required=m.rights,
         approvals=tuple(dict.fromkeys(rule_ids)),
         reserve=m.reserve,
