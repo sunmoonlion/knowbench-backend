@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from graphlib import CycleError, TopologicalSorter
 from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -216,10 +217,20 @@ class Call(Closed, frozen=True):
     each: Key | None = None  # lift this single input over its bounded collection
 
 
+class MemberRule(Closed, frozen=True):
+    """Independent object review and a separate, optional partial acceptance floor."""
+
+    rule: Version
+    early: bool
+    minimum_accepted: int | None = Field(default=None, ge=1, le=100)
+
+
 class Check(Closed, frozen=True):
     output: Key
     rule: Version
     independent: bool = False  # can be delivered while other exports are pending
+    members: MemberRule | None = None
+    requires: tuple[Key, ...] = Field(default=(), max_length=63)
 
 
 class Agreement(Closed, frozen=True):
@@ -269,6 +280,29 @@ class Method(Closed, frozen=True):
         distinct(tuple(c.output for c in self.checks))
         if {c.output for c in self.checks} != {p.key for p in self.outputs}:
             raise ValueError("each output needs exactly one acceptance rule")
+        outputs = {p.key: p for p in self.outputs}
+        for check in self.checks:
+            distinct(check.requires)
+            if not set(check.requires) <= outputs.keys():
+                raise ValueError("unknown joint acceptance condition")
+            if check.members:
+                batch = outputs[check.output].batch
+                if not batch:
+                    raise ValueError("individual acceptance requires a collection")
+                minimum = check.members.minimum_accepted
+                if (
+                    minimum is not None
+                    and not batch.minimum <= minimum <= batch.maximum
+                ):
+                    raise ValueError("partial coverage cannot weaken a guarantee")
+        try:
+            tuple(
+                TopologicalSorter(
+                    {c.output: c.requires for c in self.checks}
+                ).static_order()
+            )
+        except CycleError as exc:
+            raise ValueError("circular acceptance criteria") from exc
         if (self.max_attempts > 1) != (self.attempt_cost is not None):
             raise ValueError("retry policy must specify a per-attempt reservation")
         if self.tool is None:

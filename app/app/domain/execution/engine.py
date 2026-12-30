@@ -18,6 +18,7 @@ from .records import (
     Commission,
     Control,
     Correction,
+    Delivery,
     Dispatch,
     Input,
     Journal,
@@ -330,13 +331,17 @@ class Engine:
         self, j: Journal, item: Signoff, a: Access, now: int, *, expected: int
     ) -> Journal:
         self._check(j, expected)
-        if _duplicate(j.signoffs, item) or _duplicate(j.signoffs, item, "product"):
-            return j
-        if not any(
-            p.fingerprint() == item.product
-            for p in self.inspect(j, a, now).deliverable.values()
-        ):
+        view = self.inspect(j, a, now)
+        target = item.target
+        product = (
+            view.deliverable.get(target.output)
+            if target.object_id is None
+            else view.members.get((target.output, target.object_id))
+        )
+        if not product or target != Delivery.of(product):
             raise Refused("not_deliverable")
+        if _duplicate(j.signoffs, item) or any(s.target == target for s in j.signoffs):
+            return j
         return j.model_copy(
             update={"revision": expected + 1, "signoffs": (*j.signoffs, item)}
         )

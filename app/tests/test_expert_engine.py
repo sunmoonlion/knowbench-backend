@@ -19,6 +19,7 @@ from app.domain.execution.records import (
     Access,
     Approval,
     Control,
+    Delivery,
     Invocation,
     Journal,
     Receipt,
@@ -227,7 +228,13 @@ def test_no_acceptance_without_matching_verdict_and_current_use():
     ):
         changed = a.model_copy(update=delta)
         assert not e.inspect(j, changed, 2).deliverable
-    j = e.sign(j, Signoff(product=proof, receipt="accept"), a, 2, expected=j.revision)
+    j = e.sign(
+        j,
+        Signoff(target=Delivery.of(v.deliverable["count"]), receipt="accept"),
+        a,
+        2,
+        expected=j.revision,
+    )
     assert e.inspect(j, a, 2).signed
 
 
@@ -430,9 +437,12 @@ def test_oversized_settlement_is_retained_but_cannot_unlock_delivery():
     assert e.record(j, late, expected=j.revision) is j
 
 
-@pytest.mark.parametrize("independent", [True, False])
+@pytest.mark.parametrize(
+    ("independent", "requires"), [(True, ()), (False, ()), (True, ("count",))]
+)
 def test_failed_parallel_path_preserves_only_promised_independent_work(
     independent: bool,
+    requires: tuple[str, ...],
 ):
     d = admitted(multiple=True)
     first, other = d.methods[0].outputs
@@ -461,7 +471,9 @@ def test_failed_parallel_path_preserves_only_promised_independent_work(
         rights=left.rights,
         checks=(
             left.checks[0],
-            right.checks[0].model_copy(update={"independent": independent}),
+            right.checks[0].model_copy(
+                update={"independent": independent, "requires": requires}
+            ),
         ),
         limits=model.Limits(currency="CNY", cost=40),
         calls=tuple(
@@ -506,7 +518,7 @@ def test_failed_parallel_path_preserves_only_promised_independent_work(
     j = e.record(j, refused, expected=j.revision)
     after = e.inspect(j, a, 1)
     assert after.paid == 1 and not after.complete
-    assert bool(after.ready) == independent
+    assert bool(after.ready) == (independent and not requires)
     assert len(j.dispatches) == 1 and j.receipts == (refused,)
 
 

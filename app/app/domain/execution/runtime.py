@@ -7,6 +7,7 @@ from app.domain.method_contract.capacity import resources
 from app.domain.method_contract.model import Call, Method, Port, Version
 from app.domain.method_contract.values import Value, verify_value
 
+from .delivery import Exclusion, Series, SeriesMap, exported_members, review_outputs
 from .flow import GuardCheck, Values, Wait, bind, check_guard, collect, one
 from .output import ReturnRequest
 from .purpose import still_needed
@@ -22,6 +23,9 @@ class Frontier:
     requests: dict[str, ReturnRequest] = field(default_factory=dict)
     checks: dict[str, Examination] = field(default_factory=dict)
     deliverable: dict[str, Product] = field(default_factory=dict)
+    members: dict[tuple[str, str], Product] = field(default_factory=dict)
+    exclusions: dict[str, Exclusion] = field(default_factory=dict)
+    signed_members: set[tuple[str, str]] = field(default_factory=set)
     waiting: dict[str, str] = field(default_factory=dict)
     decisions: dict[str, GuardCheck] = field(default_factory=dict)
     outstanding: tuple[str, ...] = ()
@@ -74,6 +78,7 @@ class Run:
         self.assessed = {p.examination.fingerprint(): p for p in journal.products}
         self.terminal: set[str] = set()
         self.accepted: dict[str, Product] = {}
+        self.series: SeriesMap = {}
         actions = [d.invocation.fingerprint() for d in journal.dispatches]
         paid, held = journal.charges()
         self.out = Frontier(
@@ -126,12 +131,35 @@ class Run:
                 self.out.waiting[f"root:{port.key}"] = "input_or_access"
         values = self.visit(Frame("root", method, inputs, (), ()))
         self.check_frontier()
+        for path in self.out.exclusions:
+            if self.out.waiting.get(path) in ("no_effect", "failed"):
+                del self.out.waiting[path]
         done = len(values) == len(method.outputs) and not self.out.waiting
         for check in method.checks:
+            if check.output in a.allowed_outputs:
+                series = self.series.get(("root", check.output))
+                if series:
+                    for identity, member in series.items.items():
+                        if (
+                            "deliver" in member.uses
+                            and (check.output, identity) not in a.withheld_items
+                        ):
+                            self.out.members[check.output, identity] = self.accepted[
+                                member.origins[0]
+                            ]
             arg = values.get(check.output)
             if not arg or not (done or check.independent):
                 continue
-            if check.output in a.allowed_outputs and "deliver" in arg.uses:
+            withheld = any(
+                (check.output, row.identity) in a.withheld_items
+                for row in arg.value.rows
+                if row.identity
+            )
+            if (
+                check.output in a.allowed_outputs
+                and "deliver" in arg.uses
+                and not withheld
+            ):
                 self.out.deliverable[check.output] = self.accepted[arg.origins[0]]
             else:
                 self.out.waiting[f"root:{check.output}"] = "delivery_right"
@@ -141,7 +169,10 @@ class Run:
             and not self.out.outstanding
             and not self.out.unsettled
         )
-        signed = {s.product for s in self.log.signoffs}
+        signed = {s.target.product for s in self.log.signoffs}
+        self.out.signed_members = {
+            k for k, p in self.out.members.items() if p.fingerprint() in signed
+        }
         self.out.signed = self.out.complete and all(
             p.fingerprint() in signed for p in self.out.deliverable.values()
         )
@@ -162,9 +193,27 @@ class Run:
         return self.expert(f)
 
     def examine(
-        self, f: Frame, p: Port, value: Value, refs: tuple[str, ...]
+        self,
+        f: Frame,
+        p: Port,
+        value: Value,
+        refs: tuple[str, ...],
+        identity: str | None,
     ) -> Argument | None:
         at = f"{f.path}:{p.key}"
+        rule = next(c for c in f.method.checks if c.output == p.key)
+        criterion = rule.rule
+        if identity is not None:
+            assert rule.members and p.batch
+            at += f"[{identity}]"
+            criterion = rule.members.rule
+            p = p.model_copy(
+                update={
+                    "batch": p.batch.model_copy(
+                        update={"minimum": 1, "maximum": 1, "required_ids": (identity,)}
+                    )
+                }
+            )
         try:
             verify_value(p, value)
         except ValueError:
@@ -173,12 +222,12 @@ class Run:
         if not visible(value, self.auth):
             self.out.waiting[at] = "source_revoked"
             return None
-        rule = next(c.rule for c in f.method.checks if c.output == p.key)
         check = Examination(
             commission=self.token,
             path=f.path,
             method=f.method.version,
-            rule=rule,
+            rule=criterion,
+            object_id=identity,
             value=value,
             origins=refs,
         )
@@ -315,25 +364,29 @@ class Run:
             self.out.waiting[f.path] = "candidate"
             return {}
         outputs = {v.key: v for v in item.candidate.values}
-        results: dict[str, Argument] = {}
+        raw = {}
         for p in m.outputs:
             if p.key not in outputs:
                 self.out.waiting[f"{f.path}:{p.key}"] = "missing_result"
-            elif arg := self.examine(
-                f, p, outputs[p.key], (action, item.fingerprint())
-            ):
-                results[p.key] = arg
-        return self.releasable(m, results)
+            else:
+                raw[p.key] = Argument(
+                    value=outputs[p.key], origins=(action, item.fingerprint()), uses=()
+                )
+        return self.review_outputs(f, raw, {})
 
-    @staticmethod
-    def releasable(m: Method, values: dict[str, Argument]) -> dict[str, Argument]:
-        if len(values) == len(m.outputs):
-            return values
-        return {
-            c.output: values[c.output]
-            for c in m.checks
-            if c.independent and c.output in values
-        }
+    def review_outputs(
+        self, f: Frame, raw: dict[str, Argument], pieces: dict[str, Series]
+    ) -> dict[str, Argument]:
+        return review_outputs(
+            f.method,
+            f.path,
+            raw,
+            pieces,
+            assess=lambda p, v, refs, identity: self.examine(f, p, v, refs, identity),
+            published=self.series,
+            waiting=self.out.waiting,
+            exclusions=self.out.exclusions,
+        )
 
     def child(
         self, f: Frame, c: Call, available: Values, done: dict[str, tuple[str, ...]]
@@ -367,6 +420,7 @@ class Run:
         items: dict[str, list[tuple[str, Argument]]] = {
             p.key: [] for p in child.outputs
         }
+        failures: dict[str, Exclusion] = {}
         for row in column.value.rows:
             if not row.identity:
                 raise Wait("missing_identity")
@@ -381,22 +435,31 @@ class Run:
                     max(f.enclosing_batch, len(column.value.rows)),
                 )
             )
-            if f"{path}[{row.identity}]" in self.terminal:
+            member_path = f"{path}[{row.identity}]"
+            if member_path in self.terminal:
                 self.terminal.add(path)
+                dispatch = self.sent.get(member_path)
+                fact = self.receipts.get(dispatch.fingerprint()) if dispatch else None
+                if fact and fact.outcome in ("failed", "no_effect"):
+                    failures[row.identity] = Exclusion(member_path, fact.fingerprint())
             for name, arg in result.items():
                 items[name].append((row.identity, arg))
+        for key, group in items.items():
+            self.series[path, key] = Series.collected(key, column, group, failures)
         return {
             k: collect(k, column, group)
             for k, group in items.items()
             if len(group) == len(column.value.rows)
         }
 
-    def withdraw_unused(self, f: Frame, available: Values) -> None:
+    def withdraw_unused(
+        self, f: Frame, available: Values, pieces: dict[str, Series]
+    ) -> None:
         prefix = f.path + "/"
         failed = {c.key for c in f.method.calls if prefix + c.key in self.terminal}
         if not failed:
             return
-        keep = still_needed(f.method, available, failed)
+        keep = still_needed(f.method, available, failed, pieces)
         if not keep:
             self.terminal.add(f.path)
         for upcoming in (self.out.ready, self.out.approval):
@@ -433,16 +496,19 @@ class Run:
                 self.out.waiting.update(blocked)
                 break
             pending = later
-        self.withdraw_unused(f, available)
-        values: dict[str, Argument] = {}
+        raw: dict[str, Argument] = {}
+        pieces: dict[str, Series] = {}
         ports = {p.key: p for p in f.method.outputs}
+        per_object = {check.output for check in f.method.checks if check.members}
         for b in f.method.exports:
-            p = ports[b.target]
             try:
-                received = bind(available, b, p, "return")
+                if b.target in per_object:
+                    group = exported_members(self.series, f.path, available, b)
+                    if group is not None:
+                        pieces[b.target] = group
+                        continue
+                raw[b.target] = bind(available, b, ports[b.target], "return")
             except Wait as exc:
-                self.out.waiting[f"{f.path}:{p.key}"] = exc.why
-                continue
-            if approved := self.examine(f, p, received.value, received.origins):
-                values[p.key] = approved
-        return self.releasable(f.method, values)
+                self.out.waiting[f"{f.path}:{b.target}"] = exc.why
+        self.withdraw_unused(f, available, pieces)
+        return self.review_outputs(f, raw, pieces)

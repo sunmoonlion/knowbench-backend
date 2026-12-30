@@ -42,6 +42,7 @@ class Access(Closed, frozen=True):
     rights: tuple[Right, ...]
     allowed_inputs: tuple[Key, ...]
     allowed_outputs: tuple[Key, ...]
+    withheld_items: tuple[tuple[Key, Key], ...] = ()
     expires: Instant
     denied_paths: tuple[Path, ...] = ()
     revoked_products: tuple[Digest, ...] = ()
@@ -159,6 +160,7 @@ class Submission(Closed, frozen=True):
 
 
 class Examination(Closed, frozen=True):
+    object_id: Key | None = None
     commission: Digest
     path: Path
     method: Version
@@ -183,8 +185,29 @@ class Product(Closed, frozen=True):
     verdict: Verdict
 
 
-class Signoff(Closed, frozen=True):
+class Delivery(Closed, frozen=True):
+    commission: Digest
+    method: Version
+    output: Key
+    object_id: Key | None
     product: Digest
+
+    @classmethod
+    def of(cls, p: Product) -> Self:
+        item = p.examination
+        if item.path != "root":
+            raise ValueError("only a root delivery can be signed")
+        return cls(
+            commission=item.commission,
+            method=item.method,
+            output=item.value.key,
+            object_id=item.object_id,
+            product=p.fingerprint(),
+        )
+
+
+class Signoff(Closed, frozen=True):
+    target: Delivery
     receipt: Key
 
 

@@ -9,6 +9,7 @@ from app.domain.execution.records import (
     Approval,
     Citation,
     Control,
+    Delivery,
     Invocation,
     Signoff,
 )
@@ -174,7 +175,7 @@ def exercise(
     assert frontier.paid == len(j.dispatches) and not frontier.reserved
     j = e.sign(
         j,
-        Signoff(product=product.fingerprint(), receipt="signed"),
+        Signoff(target=Delivery.of(product), receipt="signed"),
         a,
         1,
         expected=j.revision,
