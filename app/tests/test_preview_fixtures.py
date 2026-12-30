@@ -46,6 +46,7 @@ from test_workbench_routes import make_client as make_client  # noqa: F401
 from turn_model_fixture import turn_body
 
 from app.bootstrap.workbench import build_runner
+from app.domain.workbench.engine_release import CODEX_VERSION, LINK_VERSION
 from app.infrastructure.workbench.provisioner import HttpProvisioner, ProvisionerConfig
 from app.infrastructure.workbench.publisher import RedisPublisher
 from app.interfaces.endpoints.workbench_routes import (
@@ -267,13 +268,13 @@ class World:
             json_body={
                 "name": name,
                 "roots": [WORKSPACE, "/home/demo/notes"],
-                "agent_version": "0.1.0",
-                "codex_version": "0.155.1",
+                "agent_version": LINK_VERSION,
+                "codex_version": CODEX_VERSION,
             },
         )
         self.environment = made["environment_id"]
         await self.http.seed_sandbox(
-            f"ws://127.0.0.1:{self.fake.port}", "inline:preview", "0.170.0"
+            f"ws://127.0.0.1:{self.fake.port}", "inline:preview", CODEX_VERSION
         )
         await self.rec.call(
             self.http,

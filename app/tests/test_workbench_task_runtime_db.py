@@ -18,6 +18,7 @@ from websockets.asyncio.server import serve
 from app.application.workbench.acceptance import judge
 from app.application.workbench.ledger import Ledger
 from app.bootstrap.workbench import build_runner
+from app.domain.workbench.engine_release import CODEX_VERSION, LINK_VERSION
 from app.domain.workbench.models import HandoverRequest
 from app.domain.workbench.packs import SMOKE, AcceptanceRule, find_pack
 from app.domain.workbench.states import TaskState
@@ -165,8 +166,8 @@ async def seed(db, fake, *, profile="SMOKE", budget="10", version=None):
                 device_id=str(uuid.uuid4()),
                 owner_actor_id=OWNER,
                 name="pc",
-                agent_version="0.1.0",
-                codex_version="0.155.1",
+                agent_version=LINK_VERSION,
+                codex_version=CODEX_VERSION,
                 roots=["/home/u/research"],
                 ceiling={},
             )
@@ -174,7 +175,7 @@ async def seed(db, fake, *, profile="SMOKE", budget="10", version=None):
                 owner_actor_id=OWNER,
                 app_server_url=f"ws://127.0.0.1:{fake.port}",
                 token_ref="inline:t",
-                codex_version="0.155.1",
+                codex_version=CODEX_VERSION,
             )
         sid = (
             await seed_bound_session(

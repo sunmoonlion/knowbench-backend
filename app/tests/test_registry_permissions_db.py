@@ -8,6 +8,7 @@ from test_workbench_ledger_db import db as db
 
 from app.application.workbench.ledger import Ledger
 from app.bootstrap.workbench import build_runner
+from app.domain.workbench.engine_release import CODEX_VERSION, LINK_VERSION
 from app.domain.workbench.native_permissions import permission_profile
 from app.infrastructure.workbench.publisher import RedisPublisher
 from app.infrastructure.workbench.repository import WorkbenchRepository
@@ -153,6 +154,8 @@ def test_permission_profile_obeys_local_ceiling_and_concrete_paths():
     env = {
         "roots": ["/work"],
         "status": "online",
+        "agent_version": LINK_VERSION,
+        "codex_version": CODEX_VERSION,
         "ceiling": {"sandbox": "read-only", "network": True},
     }
     network = {"network": {"enabled": True}}

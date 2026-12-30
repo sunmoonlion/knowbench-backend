@@ -12,6 +12,8 @@ from test_workbench_runner_db import FakeAppServer, _started
 
 from app.application.workbench import collaboration_runtime as upper
 from app.application.workbench.runner_observation import RunnerObservation, snapshot
+from app.domain.workbench.engine_observation import EnginePulse, Handshake
+from app.domain.workbench.engine_release import CODEX_VERSION, LINK_VERSION
 from app.infrastructure.workbench.repository import (
     SqlWorkbenchStores,
     WorkbenchRepository,
@@ -35,6 +37,7 @@ async def test_poll_loop_connections_and_shutdown(db, monkeypatch):
 
     monkeypatch.setattr(RunnerObservation, "_report", observed)
     before = await read(db)
+    assert before.engine.reported == [] and before.engine.last_handshake is None
     assert before.definition == "knowbench.default" and before.version == "1"
     assert (
         before.last_report is None and before.connections is None and not before.polling
@@ -46,6 +49,11 @@ async def test_poll_loop_connections_and_shutdown(db, monkeypatch):
     try:
         await asyncio.wait_for(committed.wait(), 6)
         report = await read(db)
+        assert report.engine.expected == CODEX_VERSION
+        assert report.engine.expected_link == LINK_VERSION
+        assert report.engine.reported == [CODEX_VERSION]
+        assert report.engine.last_handshake <= report.checked_at
+        assert not report.engine.rejected and not report.engine.unidentified
         assert report.connections == report.live_leases == report.polling == 1
         assert report.last_report and report.last_report <= report.checked_at
         assert not report.claimed and not report.waiting and not report.needs_check
@@ -74,7 +82,7 @@ async def test_mismatched_stalled_and_missing_definition(db, monkeypatch):
                     definition="knowbench.default",
                     version=version,
                     successful=ok,
-                    connections=7,
+                    engine=EnginePulse.collect([(True, None)] * 7),
                     valid_seconds=30,
                 )
                 if not i:
@@ -118,13 +126,13 @@ async def test_unavailable_never_masks_failures_or_holds_a_lease(
         raise RuntimeError("private")
 
     monkeypatch.setattr(WorkbenchRepository, "record_runner_poll", broken)
-    observer.completed(successful=True, connections=1)
+    observer.completed(successful=True, engine=EnginePulse.collect([(True, None)]))
     await observer.writer
     assert observer.unavailable and "runner_observation_unavailable" in caplog.messages
     assert (await read(db)).last_report is None
     monkeypatch.setattr(WorkbenchRepository, "record_runner_poll", original)
     observer.next_report = 0
-    observer.completed(successful=False, connections=0)
+    observer.completed(successful=False, engine=EnginePulse.collect([]))
     await observer.writer
     assert not observer.unavailable
     report = await read(db)
@@ -203,3 +211,55 @@ async def test_platform_screen_read_only_and_no_queue_inference(db, monkeypatch)
             failure = await client.get(path)
             assert failure.status_code == 503 and "private service" not in failure.text
             assert "no-store" in failure.headers["Cache-Control"]
+
+
+async def test_mix_of_old_unidentified_and_disconnected_hosts_is_not_qualified(db):
+    pulse = EnginePulse.collect(
+        [
+            (False, Handshake.read({"userAgent": "private/0.155.1 (Linux; private)"})),
+            (False, Handshake.read({"userAgent": "private/secret"})),
+            (False, Handshake.read({"userAgent": "private/" + CODEX_VERSION})),
+        ]
+    )
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        async with repo.transaction():
+            await repo.record_runner_poll(
+                uuid4(),
+                definition="knowbench.default",
+                version="1",
+                successful=True,
+                engine=pulse,
+                valid_seconds=30,
+            )
+            await session.execute(
+                text("UPDATE workbench_runner_observations SET engine_revision='prior'")
+            )
+            await session.execute(
+                text("""INSERT INTO workbench_runner_observations
+              (instance,definition,version,observed_at,valid_until,successful,connections)
+              VALUES (:key,'knowbench.default','1',now(),now()+interval '1 minute',true,1)"""),
+                {"key": uuid4()},
+            )
+    result = await read(db)
+    assert result.engine.reported == ["0.155.1"]
+    assert result.engine.different_release == result.engine.missing_release == 1
+    assert result.engine.rejected == result.engine.unidentified == 1
+    assert result.connections == 1
+    assert (
+        "private" not in result.model_dump_json()
+        and "secret" not in result.model_dump_json()
+    )
+    async with db() as session:
+        async with session.begin():
+            await session.execute(
+                text(
+                    """UPDATE workbench_runner_observations SET observed_at=now()-interval '2 minutes',valid_until=now()-interval '1 minute'"""
+                )
+            )
+    expired = await read(db)
+    assert (
+        expired.engine.reported == []
+        and not expired.engine.rejected
+        and not expired.engine.last_handshake
+    )

@@ -15,6 +15,7 @@ from test_workbench_ledger_db import db as db
 
 from app.bootstrap.api import create_app
 from app.domain.security import Principal
+from app.domain.workbench.engine_release import CODEX_VERSION, LINK_VERSION
 from app.infrastructure.security.relation_auth import (
     ServiceCaller,
     require_testrun_service,
@@ -129,8 +130,8 @@ async def authors_computer(db) -> None:  # noqa: F811
                 device_id=str(uuid.uuid4()),
                 owner_actor_id=OWNER,
                 name="我的电脑",
-                agent_version="0.5.3",
-                codex_version="0.155.1",
+                agent_version=LINK_VERSION,
+                codex_version=CODEX_VERSION,
                 roots=[ROOT],
                 ceiling={},
             )

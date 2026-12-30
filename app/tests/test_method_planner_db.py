@@ -14,6 +14,8 @@ from app.application.workbench.ledger import Ledger
 from app.application.workbench.method_planner import MethodPlanner
 from app.application.workbench.plan_receipts import read_plan
 from app.application.workbench.turn import TurnResult
+from app.domain.workbench.engine_observation import Handshake
+from app.domain.workbench.engine_release import CODEX_VERSION
 from app.domain.workbench.errors import MethodPlanInvalid
 from app.domain.workbench.method_plan import MethodPlan
 from app.domain.workbench.states import AttemptState, TaskState
@@ -169,6 +171,8 @@ async def test_cancel_during_planning_accounts_late_cost_once_and_never_accepts(
                 (tid, str(row["active_attempt_id"])),
                 row["thread_id"],
                 assignment=None,
+                uses_device=False,
+                handshake=Handshake.read({"userAgent": f"test/{CODEX_VERSION}"}),
                 linked=None,
             )
             await Ledger(repo).request_cancel(

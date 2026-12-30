@@ -1,12 +1,12 @@
 """Release history cannot enable a live executor."""
 
+from app.domain.workbench.engine_observation import Handshake
 from app.domain.workbench.engine_release import CODEX_VERSION, PROBE_PROFILES
 from app.domain.workbench.formal_model import (
     PROBE_CONFIG,
     PROBE_ISOLATION,
     verified_probe_profile,
 )
-from app.domain.workbench.native_target import pinned_runtime
 
 
 def test_frozen_evidence_distinguishes_exact_configuration_and_current_admission():
@@ -22,9 +22,9 @@ def test_frozen_evidence_distinguishes_exact_configuration_and_current_admission
     assert not verified_probe_profile({**profile, "codex_version": None})
     assert not verified_probe_profile({**profile, "codex_version": []})
     assert not verified_probe_profile({**profile, "applied_config": None})
-    assert pinned_runtime({"userAgent": f"runtime/{CODEX_VERSION} (Linux)"})
+    assert Handshake.read({"userAgent": f"runtime/{CODEX_VERSION} (Linux)"}).accepted
     for version in PROBE_PROFILES.keys() - {CODEX_VERSION}:
-        assert not pinned_runtime({"userAgent": f"runtime/{version} (Linux)"})
+        assert not Handshake.read({"userAgent": f"runtime/{version} (Linux)"}).accepted
         assert not verified_probe_profile({**profile, "codex_version": version})
 
 

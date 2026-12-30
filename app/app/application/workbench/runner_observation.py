@@ -14,6 +14,8 @@ from app.application.ports.workbench import (
     WorkbenchStores,
 )
 from app.application.workbench import collaboration_runtime
+from app.domain.workbench.engine_observation import EnginePulse
+from app.domain.workbench.engine_release import CODEX_VERSION, LINK_VERSION
 
 log = logging.getLogger(__name__)
 
@@ -27,16 +29,16 @@ class RunnerObservation:
         self.writer: asyncio.Task | None = None
         self.unavailable = False
 
-    def completed(self, *, successful: bool, connections: int) -> None:
+    def completed(self, *, successful: bool, engine: EnginePulse) -> None:
         now = asyncio.get_running_loop().time()
         if now < self.next_report or (self.writer and not self.writer.done()):
             return
         self.next_report = now + 5
         self.writer = asyncio.create_task(
-            self._report(successful, connections), name="runner-observation"
+            self._report(successful, engine), name="runner-observation"
         )
 
-    async def _report(self, successful: bool, connections: int) -> None:
+    async def _report(self, successful: bool, engine: EnginePulse) -> None:
         active = collaboration_runtime.runtime.default
         try:
             async with asyncio.timeout(2), self.stores() as repo, repo.transaction():
@@ -45,7 +47,7 @@ class RunnerObservation:
                     definition=active.definition_id if active else None,
                     version=active.version if active else None,
                     successful=successful,
-                    connections=connections,
+                    engine=engine,
                     valid_seconds=self.valid_seconds,
                 )
         except Exception:
@@ -69,6 +71,18 @@ class RunnerObservation:
             log.warning("runner_observation_expiry_pending")
 
 
+class EngineActivity(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected: str
+    expected_link: str
+    reported: list[str]
+    last_handshake: datetime | None
+    rejected: int
+    unidentified: int
+    different_release: int
+    missing_release: int
+
+
 class PlatformActivity(BaseModel):
     model_config = ConfigDict(extra="forbid")
     definition: str | None
@@ -88,6 +102,7 @@ class PlatformActivity(BaseModel):
     needs_check: int
     oldest_seconds: int
     claim_batch: int
+    engine: EngineActivity
 
 
 async def snapshot(repo: WorkbenchStore) -> PlatformActivity:
@@ -105,5 +120,20 @@ async def snapshot(repo: WorkbenchStore) -> PlatformActivity:
         ),
         compatible_from=sorted(active.compatible_from) if active else [],
         claim_batch=COMMAND_BATCH,
+        engine=EngineActivity(
+            expected=CODEX_VERSION,
+            expected_link=LINK_VERSION,
+            **{
+                k: activity.pop(k)
+                for k in (
+                    "reported",
+                    "last_handshake",
+                    "rejected",
+                    "unidentified",
+                    "different_release",
+                    "missing_release",
+                )
+            },
+        ),
         **activity,
     )

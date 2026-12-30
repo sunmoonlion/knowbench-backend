@@ -31,7 +31,10 @@ from turn_model_fixture import platform_turn  # noqa: E402
 
 from app.application.workbench.session_service import SessionService  # noqa: E402
 from app.bootstrap.workbench import build_runner  # noqa: E402
-from app.domain.workbench.engine_release import CODEX_VERSION  # noqa: E402
+from app.domain.workbench.engine_release import (  # noqa: E402
+    CODEX_VERSION,
+    LINK_VERSION,
+)
 from app.domain.workbench.errors import WheelHeldByOther  # noqa: E402
 from app.domain.workbench.models import HandoverRequest  # noqa: E402
 from app.domain.workbench.step_view import amount as step_amount  # noqa: E402
@@ -157,7 +160,7 @@ async def main() -> int:
                     device_id=device,
                     owner_actor_id=OWNER,
                     name="this-box",
-                    agent_version="0.1.0",
+                    agent_version=LINK_VERSION,
                     codex_version=CODEX_VERSION,
                     roots=[root],
                     ceiling={"sandbox": "workspace-write", "network": False},

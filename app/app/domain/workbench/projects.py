@@ -10,6 +10,7 @@ import re
 from enum import StrEnum
 from typing import Any
 
+from app.domain.workbench.engine_compatibility import approved_release
 from app.domain.workbench.errors import ProjectPathInvalid
 
 MAX_TITLE_CHARS = 200
@@ -59,6 +60,13 @@ def link_online(environment: dict[str, Any]) -> bool:
         environment.get("status") == "online"
         and isinstance(device, str)
         and bool(device.strip())
+    )
+
+
+def command_link_ready(environment: dict[str, Any]) -> bool:
+    """Native commands require this release. Service streams have separate checks."""
+    return link_online(environment) and approved_release(
+        environment.get("agent_version"), environment.get("codex_version")
     )
 
 

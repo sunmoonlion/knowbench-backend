@@ -22,6 +22,7 @@ from app.application.workbench.runner import event_kind
 from app.application.workbench.session_service import SessionService
 from app.bootstrap.workbench import build_runner
 from app.domain.workbench.ai_roles import EXECUTOR
+from app.domain.workbench.engine_release import CODEX_VERSION, LINK_VERSION
 from app.domain.workbench.native_target import thread_id_of
 from app.infrastructure.workbench.publisher import RedisPublisher
 from app.infrastructure.workbench.repository import WorkbenchRepository
@@ -529,8 +530,8 @@ async def seed(db, fake, *, kind="work"):
                 device_id=str(uuid.uuid4()),
                 owner_actor_id=OWNER,
                 name="pc",
-                agent_version="0.1.0",
-                codex_version="0.170.0",
+                agent_version=LINK_VERSION,
+                codex_version=CODEX_VERSION,
                 roots=["/home/u/research"],
                 ceiling={"sandbox": "workspace-write", "network": False},
             )
@@ -538,7 +539,7 @@ async def seed(db, fake, *, kind="work"):
                 owner_actor_id=OWNER,
                 app_server_url=f"ws://127.0.0.1:{fake.port}",
                 token_ref=f"inline:{TOKEN}",
-                codex_version="0.170.0",
+                codex_version=CODEX_VERSION,
             )
         sid = (
             await seed_bound_session(

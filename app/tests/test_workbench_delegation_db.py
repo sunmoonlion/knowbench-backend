@@ -17,6 +17,7 @@ from test_workbench_task_runtime_db import ScriptedAppServer, close, drive
 
 from app.application.workbench.expert_desk import ExpertDesk
 from app.bootstrap.workbench import build_runner
+from app.domain.workbench.engine_release import CODEX_VERSION, LINK_VERSION
 from app.infrastructure.workbench.publisher import RedisPublisher
 from app.infrastructure.workbench.repository import WorkbenchRepository
 
@@ -47,8 +48,8 @@ async def test_a_new_conversation_gets_its_thread_and_the_expert_finishes(db):
                     device_id=str(uuid.uuid4()),
                     owner_actor_id=OWNER,
                     name="pc",
-                    agent_version="0.1.0",
-                    codex_version="0.155.1",
+                    agent_version=LINK_VERSION,
+                    codex_version=CODEX_VERSION,
                     roots=[WORKSPACE],
                     ceiling={},
                 )
@@ -56,7 +57,7 @@ async def test_a_new_conversation_gets_its_thread_and_the_expert_finishes(db):
                     owner_actor_id=OWNER,
                     app_server_url=f"ws://127.0.0.1:{fake.port}",
                     token_ref="inline:t",
-                    codex_version="0.155.1",
+                    codex_version=CODEX_VERSION,
                 )
             project = await seed_bound_project(
                 repo,

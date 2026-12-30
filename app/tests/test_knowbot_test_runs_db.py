@@ -30,6 +30,7 @@ from app.application.workbench.test_runs import (
     KnowbotTestService,
 )
 from app.bootstrap.workbench import build_runner, workbench_stores
+from app.domain.workbench.engine_release import CODEX_VERSION, LINK_VERSION
 from app.domain.workbench.errors import (
     KnowbotInvalid,
     KnowbotTestConflict,
@@ -216,8 +217,8 @@ async def setup_test_computer(db, fake) -> None:
                 device_id=str(uuid.uuid4()),
                 owner_actor_id=OWNER,
                 name="knowbot-test",
-                agent_version="0.4.1",
-                codex_version="0.155.1",
+                agent_version=LINK_VERSION,
+                codex_version=CODEX_VERSION,
                 roots=[WORKSPACE],
                 ceiling={},
             )
@@ -229,7 +230,7 @@ async def setup_test_computer(db, fake) -> None:
                 owner_actor_id=OWNER,
                 app_server_url=f"ws://127.0.0.1:{fake.port}",
                 token_ref="inline:t",
-                codex_version="0.155.1",
+                codex_version=CODEX_VERSION,
             )
 
 
@@ -630,8 +631,8 @@ async def test_tests_elsewhere_do_not_wait(db):
                     device_id=str(uuid.uuid4()),
                     owner_actor_id=OWNER,
                     name="另一台",
-                    agent_version="0.5.3",
-                    codex_version="0.155.1",
+                    agent_version=LINK_VERSION,
+                    codex_version=CODEX_VERSION,
                     roots=["/elsewhere"],
                     ceiling={},
                 )
@@ -838,8 +839,8 @@ async def test_an_offline_test_computer_never_starts_and_says_who_is_online(db, 
                     device_id=str(uuid.uuid4()),
                     owner_actor_id=OWNER,
                     name="zymun",
-                    agent_version="0.5.0",
-                    codex_version="0.155.1",
+                    agent_version=LINK_VERSION,
+                    codex_version=CODEX_VERSION,
                     roots=["C:\\Users\\zymun\\Desktop"],
                     ceiling={},
                 )
@@ -1431,8 +1432,8 @@ async def users_computer(db, fake) -> str:
                 device_id=str(uuid.uuid4()),
                 owner_actor_id=USER,
                 name="我的电脑",
-                agent_version="0.5.3",
-                codex_version="0.155.1",
+                agent_version=LINK_VERSION,
+                codex_version=CODEX_VERSION,
                 roots=[USER_ROOT],
                 ceiling={},
             )
@@ -1440,7 +1441,7 @@ async def users_computer(db, fake) -> str:
                 owner_actor_id=USER,
                 app_server_url=f"ws://127.0.0.1:{fake.port}",
                 token_ref="inline:t",
-                codex_version="0.155.1",
+                codex_version=CODEX_VERSION,
             )
         async with repo.transaction():
             await s.execute(

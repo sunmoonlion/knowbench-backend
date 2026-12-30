@@ -59,7 +59,7 @@ from app.domain.workbench.models import Budget, HandoverRequest, InteractionProm
 from app.domain.workbench.ordinary_expert import ConsumerPlan
 from app.domain.workbench.packs import current_pack_version
 from app.domain.workbench.projects import (
-    link_online,
+    command_link_ready,
     matches_project_directory,
     workspace_allowed,
 )
@@ -438,7 +438,7 @@ class Ledger:
                     owner_actor_id=owner_actor_id,
                     for_update=True,
                 )
-                if not link_online(environment):
+                if not command_link_ready(environment):
                     raise EnvironmentOffline(
                         "the machine of this project is offline; the expert works on it",
                         environment_id=str(session["environment_id"]),
@@ -940,7 +940,7 @@ class Ledger:
         environment = await self.repo.get_environment(
             environment_id, owner_actor_id=owner, for_update=lock
         )
-        if not link_online(environment):
+        if not command_link_ready(environment):
             return None
         task = await self.repo.get_task(task_id, owner_actor_id=owner, for_update=lock)
         if (

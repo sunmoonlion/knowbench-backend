@@ -23,6 +23,7 @@ from app.application.ports.workbench import (
     AppServerConnector,
     AppServerError,
     EventPublisher,
+    HandshakeRefused,
     WorkbenchStore,
     WorkbenchStores,
 )
@@ -75,6 +76,7 @@ from app.domain.workbench.data_planning import (
     DataPlanningGuard,
 )
 from app.domain.workbench.deliverables import changed_paths
+from app.domain.workbench.engine_observation import EnginePulse, Handshake
 from app.domain.workbench.engine_release import CODEX_VERSION
 from app.domain.workbench.errors import (
     StaleStateVersion,
@@ -107,7 +109,7 @@ from app.domain.workbench.pricing import (
 )
 from app.domain.workbench.projects import (
     ExecutionScene,
-    link_online,
+    command_link_ready,
     mode_note,
     mode_of,
 )
@@ -156,6 +158,10 @@ def event_kind(method: str) -> str:
         if method.startswith(prefix):
             return kind
     return "other"
+
+
+class EngineWithheld(RouteWithheld):
+    """The initial handshake explicitly rejected this unsent message."""
 
 
 def _unsent_turn(
@@ -233,6 +239,7 @@ class SandboxLink:
         self.pending_bindings: dict[str, str] = {}
         self._observed_turns: dict[tuple[str, str], None] = {}
         self.client: AppServerConnection | None = None
+        self.handshake: Handshake | None = None
         self.threads: dict[str, str] = {}  # thread_id -> session_id
         self.session_targets: dict[
             str, str
@@ -363,6 +370,8 @@ class SandboxLink:
                 self.client = None
                 await client.close()
                 raise
+            finally:
+                self.handshake = client.handshake
             log.info(
                 "sandbox link up sandbox=%s url=%s",
                 self.sandbox_id,
@@ -1257,6 +1266,7 @@ class SandboxLink:
             self.models[thread_id] = plan.access.model
         if expected_attempt:
             from app.application.workbench.commission_control import (
+                DeviceUnavailable,
                 ScheduleChanged,
                 admit_turn,
             )
@@ -1269,8 +1279,14 @@ class SandboxLink:
                         thread_id,
                         assignment=assignment,
                         linked=self.sandbox,
+                        uses_device=plan.access.environment_key is not None,
+                        handshake=client.handshake,
                     ):
                         raise ScheduleChanged()
+            except DeviceUnavailable:
+                return _unsent_turn(
+                    "原电脑连接、版本或目录授权已变化，这一步还没开始。请到本机连接设置核对。"
+                )
             except RouteWithheld:
                 return _unsent_turn()
         # Register on the reply frame itself: the same socket can already have
@@ -2051,6 +2067,13 @@ class Runner:
         link.bind_session(session)
         return link
 
+    def engine_pulse(self) -> EnginePulse:
+        return EnginePulse.collect(
+            (bool(link.client and link.client.connected), link.handshake)
+            for sid, link in self.links.items()
+            if sid in self.leased
+        )
+
     async def run_forever(self) -> None:
         log.info("workbench runner starting id=%s", self.runner_id)
         activity = runner_observation.RunnerObservation(self.stores, self.poll_seconds)
@@ -2063,18 +2086,12 @@ class Runner:
                     n = await self.run_once()
                 except Exception:  # noqa: BLE001
                     log.exception("runner iteration failed")
-                    activity.completed(successful=False, connections=0)
+                    activity.completed(successful=False, engine=EnginePulse.collect([]))
                     n = 0
                 else:
                     activity.completed(
                         successful=not self.reconcile_failures,
-                        connections=sum(
-                            1
-                            for sid, link in self.links.items()
-                            if sid in self.leased
-                            and link.client
-                            and link.client.connected
-                        ),
+                        engine=self.engine_pulse(),
                     )
                 if n == 0:
                     try:
@@ -2600,6 +2617,8 @@ class Runner:
                     refusal = "resource_budget"
                 if isinstance(exc, threads.HistoryRequired):
                     refusal = "history_unavailable"
+                if isinstance(exc, EngineWithheld):
+                    refusal = "engine_unverified"
                 if not withheld:
                     # The engine can echo prompts, private paths or a provider
                     # response in an error. Persist the failure class only.
@@ -2641,7 +2660,12 @@ class Runner:
                                 "reason": "continuation_blocked"
                                 if cmd["payload"].get("operation_need")
                                 else refusal
-                                if refusal in {"resource_budget", "history_unavailable"}
+                                if refusal
+                                in {
+                                    "resource_budget",
+                                    "history_unavailable",
+                                    "engine_unverified",
+                                }
                                 else "model_selection_changed",
                             },
                         )
@@ -2705,7 +2729,7 @@ class Runner:
         async with self.stores() as repo:
             async with repo.transaction():
                 current = await repo.get_session(session_id, for_update=True)
-                await repo.require_dispatch(cmd)
+                await repo.verify_start_receipt(cmd, start.thread_id)
                 ev = await repo.append_event(
                     session_id=session_id,
                     kind="turn",
@@ -2841,7 +2865,12 @@ class Runner:
             and not session["thread_id"]
         ):
             raise operation_needs.ContinuationWithheld("replaced")
-        client = await link.ensure_connected()
+        try:
+            client = await link.ensure_connected()
+        except HandshakeRefused as exc:
+            if kind == "turn.start" and not payload.get("operation_need"):
+                raise EngineWithheld() from exc
+            raise
         if kind == "session.start_thread" or (
             kind == "turn.start" and session["thread_id"] is None
         ):
@@ -3016,7 +3045,7 @@ class Runner:
             online = True
             if session.get("environment_id") is not None:
                 env = await repo.get_environment(str(session["environment_id"]))
-                online = link_online(env)
+                online = command_link_ready(env)
         directory = session.get("project_root")
         facts: dict[str, Any] = {
             "directory": directory,

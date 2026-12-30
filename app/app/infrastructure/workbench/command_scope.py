@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from app.application.workbench import collaboration_runtime
 from app.domain.workbench.ai_roles import INTERACTOR
-from app.domain.workbench.engine_release import CODEX_VERSION
+from app.domain.workbench.engine_release import CODEX_VERSION, LINK_VERSION
 from app.domain.workbench.projects import (
     HANDS_ON,
 )
@@ -129,10 +129,18 @@ def _same_turn(alias: str, thread: str, turn: str) -> str:
     )"""
 
 
+def _device_parameters() -> dict:
+    return {
+        "hands_on": list(HANDS_ON),
+        "native_version": CODEX_VERSION,
+        "link_version": LINK_VERSION,
+    }
+
+
 def _route_parameters() -> dict:
     return {
         "target_fields": list(collaboration_runtime.TARGET_FIELDS),
-        "hands_on": list(HANDS_ON),
+        **_device_parameters(),
         "hold": TURN_HOLD_SECONDS,
         "lookup_profile": LOOKUP_PROFILE,
         "turn_versions": _j(collaboration_runtime.runtime.turn_versions()),
@@ -186,6 +194,7 @@ _DEVICE_AVAILABLE = """
         WHERE p.id=s.project_id AND p.owner_actor_id=s.owner_actor_id
           AND device.id=s.environment_id AND device.owner_actor_id=s.owner_actor_id
           AND device.status='online' AND length(btrim(device.device_id))>0
+          AND device.agent_version=:link_version AND device.codex_version=:native_version
           AND jsonb_typeof(device.roots)='array' AND jsonb_exists(device.roots,p.workspace_root)
     ))
 """
@@ -259,5 +268,4 @@ def _lookup_parameters() -> dict:
     return {
         **_route_parameters(),
         "targets": list(collaboration_runtime.runtime.targets),
-        "native_version": CODEX_VERSION,
     }

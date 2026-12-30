@@ -43,6 +43,12 @@ async def test_incompatible_process_never_receives_first_question(db):
         await question(db, host)
         assert await runner.run_once() == 1
         assert [m["method"] for m in host.requests] == ["initialize"]
+        pulse = runner.engine_pulse()
+        assert (
+            pulse.rejected == 1
+            and pulse.versions == ("0.155.1",)
+            and pulse.connections == 0
+        )
         async with db() as conn:
             assert (
                 await conn.scalar(
@@ -59,13 +65,19 @@ async def test_incompatible_process_never_receives_first_question(db):
                 )
             )
             phase, request_id = state.one()
-            assert phase == "check"
+            assert phase == "cancelled"
+            assert (
+                await conn.scalar(
+                    text(
+                        "SELECT payload->>'reason' FROM workbench_session_events WHERE event_type='turn/cancelled'"
+                    )
+                )
+                == "engine_unverified"
+            )
             receipt = await SessionService(WorkbenchRepository(conn)).lookup_turn(
                 OWNER, request_id
             )
-            assert (
-                receipt["status"] == "verification_required" and not receipt["turn_id"]
-            )
+            assert receipt["status"] == "cancelled" and not receipt["turn_id"]
         host.old = False
         assert await runner.run_once() == 0
         assert [m["method"] for m in host.requests] == ["initialize"]
@@ -183,7 +195,7 @@ async def test_unverified_handshake_does_not_deliver_callbacks(info):
             with pytest.raises(ConnectionError, match="Codex version"):
                 await asyncio.wait_for(handshake, 3)
             assert client.closed.is_set() and not client.connected
-            assert not client.server_info
+            assert client.handshake is not None and not client.handshake.accepted
         finally:
             release.set()
             await client.close()

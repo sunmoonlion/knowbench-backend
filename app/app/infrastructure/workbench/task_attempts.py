@@ -13,14 +13,12 @@ from app.domain.workbench.errors import (
     ProjectBusy,
     StaleStateVersion,
 )
-from app.domain.workbench.projects import (
-    HANDS_ON,
-)
 from app.domain.workbench.scheduling import LOOKUP_PROFILE, ProjectLane
 from app.domain.workbench.states import TURN_HOLD_SECONDS
 from app.infrastructure.workbench.command_scope import (
     _DEVICE_AVAILABLE,
     _OCCUPYING,
+    _device_parameters,
 )
 from app.infrastructure.workbench.commission_budget import (
     pending_script,
@@ -264,7 +262,7 @@ class TaskAttempts:
             {
                 "env": environment_id,
                 "owner": owner_actor_id,
-                "hands_on": list(HANDS_ON),
+                **_device_parameters(),
             },
         )
         queued = 0

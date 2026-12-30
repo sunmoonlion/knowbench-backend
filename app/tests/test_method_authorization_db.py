@@ -27,6 +27,8 @@ from app.domain.workbench.capabilities import (
     digest,
     tool_key,
 )
+from app.domain.workbench.engine_observation import Handshake
+from app.domain.workbench.engine_release import CODEX_VERSION
 from app.domain.workbench.errors import BudgetExhausted, NotFound, StaleStateVersion
 from app.domain.workbench.states import AttemptState, TaskState
 from app.infrastructure.workbench.repository import (
@@ -500,7 +502,13 @@ async def test_cancel_after_revocation_preserves_late_unknown_usage(db, not_star
                 ) or "cancel-thread"
                 await repo.set_session_thread(sid, thread)
             assert await admit_turn(
-                repo, (tid, opened["attempt_id"]), thread, assignment=None, linked=None
+                repo,
+                (tid, opened["attempt_id"]),
+                thread,
+                assignment=None,
+                uses_device=False,
+                handshake=Handshake.read({"userAgent": f"test/{CODEX_VERSION}"}),
+                linked=None,
             )
         selection = await svc.choices.selection(OWNER, sid)
         await decide_current(
@@ -550,3 +558,59 @@ async def test_cancel_after_revocation_preserves_late_unknown_usage(db, not_star
         else:
             assert not task["original_input"]["client_context"].get("turn_open")
         assert task["active_interaction_id"] is None
+
+
+@pytest.mark.parametrize("blocked", ["link", "sandbox", None])
+async def test_method_admission_binds_only_compatible_engine_evidence(db, blocked):
+    from app.application.workbench.commission_control import (
+        DeviceUnavailable,
+        admit_turn,
+    )
+    from app.application.workbench.turn_models import RouteWithheld
+    from app.domain.workbench.engine_release import ENGINE_REVISION, LINK_VERSION
+
+    tid, sid, _, _, _, opened = await setup(db)
+    aid = opened["attempt_id"]
+    async with db() as s:
+        repo = WorkbenchRepository(s)
+        async with repo.transaction():
+            thread = (await repo.get_session(sid)).get("thread_id") or "method-first"
+            await repo.set_session_thread(sid, thread)
+            if blocked == "link":
+                await s.execute(
+                    text("UPDATE workbench_environments SET codex_version='0.155.1'")
+                )
+        handshake = Handshake.read(
+            {
+                "userAgent": "isolated/"
+                + ("0.155.1" if blocked == "sandbox" else CODEX_VERSION)
+            }
+        )
+
+        async def send():
+            return await admit_turn(
+                repo,
+                (tid, aid),
+                thread,
+                assignment=None,
+                uses_device=True,
+                handshake=handshake,
+                linked=None,
+            )
+
+        if blocked:
+            with pytest.raises(
+                DeviceUnavailable if blocked == "link" else RouteWithheld
+            ):
+                await send()
+            refs = (await repo.get_attempt(aid))["refs"]
+            assert "engine_use" not in refs and "native_dispatch_revision" not in refs
+        else:
+            assert await send()
+            refs = (await repo.get_attempt(aid))["refs"]
+            assert refs["engine_use"] == {
+                "codex": CODEX_VERSION,
+                "release": ENGINE_REVISION,
+                "link": LINK_VERSION,
+                "handshake_at": handshake.at.isoformat(),
+            }

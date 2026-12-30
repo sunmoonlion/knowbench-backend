@@ -23,6 +23,7 @@ from app.application.workbench.ledger import Ledger
 from app.application.workbench.records import ProjectRecords
 from app.application.workbench.session_service import SessionService
 from app.bootstrap.workbench import build_runner
+from app.domain.workbench.engine_release import CODEX_VERSION, LINK_VERSION
 from app.domain.workbench.errors import NotFound, RecordsRefused
 from app.infrastructure.workbench.publisher import RedisPublisher
 from app.infrastructure.workbench.repository import WorkbenchRepository
@@ -77,8 +78,8 @@ async def world(db, replies, *, records=False):
                 device_id=str(uuid.uuid4()),
                 owner_actor_id=OWNER,
                 name="pc",
-                agent_version="0.1.0",
-                codex_version="0.155.1",
+                agent_version=LINK_VERSION,
+                codex_version=CODEX_VERSION,
                 roots=[WORKSPACE],
                 ceiling={},
             )
@@ -86,7 +87,7 @@ async def world(db, replies, *, records=False):
                 owner_actor_id=OWNER,
                 app_server_url=f"ws://127.0.0.1:{fake.port}",
                 token_ref="inline:t",
-                codex_version="0.155.1",
+                codex_version=CODEX_VERSION,
             )
         hengrui = await seed_bound_project(
             repo,

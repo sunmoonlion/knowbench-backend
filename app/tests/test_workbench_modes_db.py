@@ -22,6 +22,7 @@ from app.application.workbench.session_service import SessionService
 from app.application.workbench.work_conversion import WorkConversion
 from app.bootstrap.workbench import build_runner
 from app.domain.workbench.capabilities import disabled_mcp_config
+from app.domain.workbench.engine_release import CODEX_VERSION, LINK_VERSION
 from app.domain.workbench.errors import ConversationChangeRefused
 from app.domain.workbench.models import HandoverRequest
 from app.infrastructure.workbench.publisher import RedisPublisher
@@ -51,8 +52,8 @@ async def setup(db, fake, *, approval="untrusted"):
                 owner_actor_id=OWNER,
                 name="pc",
                 device_id="modes-pc",
-                agent_version="0.1.0",
-                codex_version="0.155.1",
+                agent_version=LINK_VERSION,
+                codex_version=CODEX_VERSION,
                 roots=[WORKSPACE],
                 ceiling={"sandbox": "workspace-write", "network": False},
             )
@@ -60,7 +61,7 @@ async def setup(db, fake, *, approval="untrusted"):
                 owner_actor_id=OWNER,
                 app_server_url=f"ws://127.0.0.1:{fake.port}",
                 token_ref=f"inline:{TOKEN}",
-                codex_version="0.155.1",
+                codex_version=CODEX_VERSION,
             )
             await set_roles(repo, OWNER, approval_policy=approval)
         project = await seed_bound_project(

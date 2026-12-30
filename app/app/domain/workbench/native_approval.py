@@ -7,7 +7,7 @@ from typing import Any
 
 from app.domain.workbench.native_permissions import inside
 from app.domain.workbench.native_target import target_agrees
-from app.domain.workbench.projects import link_online
+from app.domain.workbench.projects import command_link_ready
 
 COMMAND = "item/commandExecution/requestApproval"
 FILE = "item/fileChange/requestApproval"
@@ -198,7 +198,7 @@ def task_scope(session, task, attempt, env, summary, step) -> dict | None:
         or task.get("environment_id") != session["environment_id"]
         or task.get("project_root") != root
         or not root
-        or not link_online(env)
+        or not command_link_ready(env)
         or env["owner_actor_id"] != session["owner_actor_id"]
         or env["id"] != session["environment_id"]
         or not any(inside(root, base) for base in env["roots"])

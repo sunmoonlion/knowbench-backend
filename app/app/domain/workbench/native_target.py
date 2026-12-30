@@ -3,16 +3,16 @@
 import re
 from typing import Any
 
-from app.domain.workbench.engine_release import CODEX_VERSION
 
-
-def pinned_runtime(info: object) -> bool:
-    """Check protocol compatibility after the endpoint and its lease were selected."""
+def reported_version(info: object) -> str | None:
+    """Discard the client, operating system and all non-version metadata."""
     agent = info.get("userAgent") if isinstance(info, dict) else None
-    return (
-        isinstance(agent, str)
-        and re.match(rf"^[^\s/]+/{re.escape(CODEX_VERSION)}(?:\s|$)", agent) is not None
+    if not isinstance(agent, str):
+        return None
+    match = re.match(
+        r"^[^\s/]{1,128}/([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})(?:\s|$)", agent
     )
+    return match[1] if match else None
 
 
 def _consistent(values: list[Any]) -> bool:

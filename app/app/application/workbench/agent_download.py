@@ -4,13 +4,6 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Protocol
 
-from app.domain.workbench.engine_release import CODEX_VERSION, LINK_VERSION
-
-
-def approved_release(version: str, codex_version: str) -> bool:
-    """Check new offers only. An issued ticket retains its original immutable object."""
-    return version == LINK_VERSION and codex_version == CODEX_VERSION
-
 
 class ReleaseUnavailable(Exception):
     pass

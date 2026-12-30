@@ -158,7 +158,7 @@ async def test_interrupted_socket_never_replays_the_turn_request():
     )
     client._ws = AsyncMock()
     client._ws.send.side_effect = websockets.ConnectionClosed(None, None)
-    client.server_info = {"userAgent": "test"}
+    client._initialized = True
     client.closed.clear()
     with pytest.raises(ConnectionError, match="unconfirmed"):
         await client.request(

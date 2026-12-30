@@ -10,6 +10,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.application.ports.workbench import WorkbenchStore
+from app.domain.workbench.engine_observation import EngineUse, Handshake
 from app.domain.workbench.errors import IdempotencyConflict, StaleStateVersion
 from app.domain.workbench.match_requirements import digest
 
@@ -54,6 +55,10 @@ def dispatch_attempts(attempts):
     return [a for a in attempts if a.get("failure_code") != UNSENT_TURN]
 
 
+class DeviceUnavailable(RuntimeError):
+    """The original device no longer meets this step's command requirements."""
+
+
 async def admit_turn(
     repo: WorkbenchStore,
     expected: tuple[str, str],
@@ -61,6 +66,8 @@ async def admit_turn(
     *,
     assignment: Assignment | None,
     linked: dict[str, Any] | None,
+    uses_device: bool,
+    handshake: Handshake | None,
 ) -> bool:
     """Last durable decision before turn/start. Never retry an admitted attempt."""
     from app.application.workbench.ledger import Ledger
@@ -97,9 +104,32 @@ async def admit_turn(
                 task_id, TaskState.QUEUED, reason={"code": UNSENT_TURN}
             )
             return False
+        from app.application.workbench.turn_models import RouteWithheld
+
+        if not handshake or not handshake.accepted:
+            raise RouteWithheld()
+        if uses_device:
+            from app.domain.workbench.projects import (
+                command_link_ready,
+                matches_project_directory,
+                workspace_allowed,
+            )
+
+            owner = str(session["owner_actor_id"])
+            project = await repo.get_project(
+                str(session["project_id"]), owner_actor_id=owner, for_update=True
+            )
+            env = await repo.get_environment(
+                str(session["environment_id"]), owner_actor_id=owner, for_update=True
+            )
+            if not (
+                command_link_ready(env)
+                and matches_project_directory(session, project)
+                and workspace_allowed(env, project["workspace_root"])
+            ):
+                raise DeviceUnavailable()
         if is_formal_model(task) or "formal_model_probe" in refs:
             from app.application.workbench.trial_models import require_probe_route
-            from app.application.workbench.turn_models import RouteWithheld
 
             if (
                 not assignment
@@ -110,7 +140,12 @@ async def admit_turn(
                 raise RouteWithheld()
             await require_probe_route(repo, task, session, assignment, linked)
         await repo.update_attempt(
-            aid, refs={**refs, "native_dispatch_revision": task["control_revision"]}
+            aid,
+            refs={
+                **refs,
+                "native_dispatch_revision": task["control_revision"],
+                "engine_use": EngineUse(handshake, uses_device).record(),
+            },
         )
         return True
 

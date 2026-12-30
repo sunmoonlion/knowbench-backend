@@ -159,7 +159,9 @@ async def test_probe_never_turns_native_questions_into_operation_approval(method
 async def test_probe_requires_exact_handshake_version_before_configuration(version):
     link = object.__new__(SandboxLink)
     client = AsyncMock()
-    client.server_info = version or {}
+    from app.domain.workbench.engine_observation import Handshake
+
+    client.handshake = Handshake.read(version)
     link.live_threads = set()
     link.search_scopes = {}
     link.provider = "test"

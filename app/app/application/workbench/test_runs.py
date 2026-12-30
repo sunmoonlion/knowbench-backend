@@ -82,7 +82,7 @@ from app.domain.workbench.formal_method_execution_generated import (
 )
 from app.domain.workbench.models import HandoverRequest
 from app.domain.workbench.native_approval import approval_options
-from app.domain.workbench.projects import link_online
+from app.domain.workbench.projects import command_link_ready, link_online
 from app.domain.workbench.states import TASK_TERMINAL, TaskState, WaitingReason
 from app.domain.workbench.test_runs import (
     CONTRACT,
@@ -458,7 +458,7 @@ class KnowbotTestService:
                 "environment_id": str(e["id"]),
                 "name": str(e.get("name") or ""),
                 "os": e.get("os"),
-                "online": link_online(e),
+                "online": command_link_ready(e),
                 "roots": list(e.get("roots") or []),
             }
             for e in await self.repo.list_environments(owner_actor_id=actor)
@@ -952,7 +952,7 @@ class KnowbotTestConductor:
             environment_id=str(env["id"]),
             project_id=project_id,
             root=root,
-            online=link_online(env),
+            online=command_link_ready(env),
             others_online=others,
         )
 

@@ -51,7 +51,7 @@ from app.domain.workbench.incubations import (
 )
 from app.domain.workbench.models import HandoverRequest
 from app.domain.workbench.packs import INCUBATE
-from app.domain.workbench.projects import link_online
+from app.domain.workbench.projects import command_link_ready
 from app.domain.workbench.states import TASK_TERMINAL, TaskState, WaitingReason
 
 log = logging.getLogger(__name__)
@@ -262,7 +262,7 @@ class AgentIncubationFolders:
                 not env
                 or str(env["id"]) != environment_id
                 or env.get("device_id") != device_id
-                or not link_online(env)
+                or not command_link_ready(env)
                 or root not in (env.get("roots") or [])
             ):
                 return False
@@ -372,7 +372,7 @@ class IncubationConductor:
             return
         waited = (now - row["created_at"]).total_seconds()
         root = request.runner.workspace_root
-        if not link_online(env):
+        if not command_link_ready(env):
             # 那台电脑不在线不开跑，免得委托落到他名下别的电脑上（同测试，账 133）
             await self._wait(repo, row, "computer_offline")
             if waited > row["timeout_seconds"]:
@@ -416,7 +416,7 @@ class IncubationConductor:
                     str(env["id"]), owner_actor_id=actor, for_update=True
                 )
                 if (
-                    not link_online(current)
+                    not command_link_ready(current)
                     or root not in (current.get("roots") or [])
                     or current.get("device_id") != env.get("device_id")
                     or (current.get("ceiling") or {}).get("sandbox") == "read-only"

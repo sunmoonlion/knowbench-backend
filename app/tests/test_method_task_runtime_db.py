@@ -19,6 +19,8 @@ from app.application.workbench.method_planner import MethodPlanner
 from app.application.workbench.plan_receipts import read_plan_version
 from app.application.workbench.task_runtime import StepAssessment, TaskRuntime
 from app.application.workbench.turn import STEP_TIMEOUT_SECONDS, TurnResult
+from app.domain.workbench.engine_observation import Handshake
+from app.domain.workbench.engine_release import CODEX_VERSION
 from app.domain.workbench.method_plan import PLAN_STEP, output_name
 from app.domain.workbench.models import InteractionPrompt
 from app.domain.workbench.states import AttemptState, TaskState, WaitingReason
@@ -261,6 +263,8 @@ async def test_cancel_during_remote_validation_is_not_blocked_and_accepts_no_res
                     (tid, str(row["active_attempt_id"])),
                     thread_id,
                     assignment=None,
+                    uses_device=False,
+                    handshake=Handshake.read({"userAgent": f"test/{CODEX_VERSION}"}),
                     linked=None,
                 )
             result = await super().run_turn(thread_id, text, timeout=timeout)

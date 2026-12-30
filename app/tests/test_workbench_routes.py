@@ -16,6 +16,7 @@ from turn_model_fixture import turn_body, turn_preview
 
 from app.bootstrap.api import create_app
 from app.domain.security import Principal
+from app.domain.workbench.engine_release import CODEX_VERSION, LINK_VERSION
 from app.infrastructure.storage.postgres import get_db_session
 from app.infrastructure.workbench.repository import WorkbenchRepository
 from app.interfaces.endpoints.workbench_routes import require_workbench_enabled
@@ -147,7 +148,8 @@ async def bootstrap(http):
             json={
                 "name": "pc",
                 "roots": ["/home/u/research"],
-                "codex_version": "0.155.1",
+                "agent_version": LINK_VERSION,
+                "codex_version": CODEX_VERSION,
             },
         )
     ).json()["environment_id"]

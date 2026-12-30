@@ -219,3 +219,67 @@ async def test_missing_history_never_silently_changes_thread(db, completed):
     finally:
         await _close(runner)
         await host.close()
+
+
+async def test_version_change_after_dispatch_preserves_original_receipt_and_stop(db):
+    from app.domain.workbench.engine_release import (
+        CODEX_VERSION,
+        ENGINE_REVISION,
+        LINK_VERSION,
+    )
+
+    class ChangeAfterDelivery(RestartedServer):
+        async def handle(self, ws, msg):
+            if msg["method"] == "turn/start":
+                async with db() as conn:
+                    await conn.execute(
+                        text(
+                            "UPDATE workbench_environments SET codex_version='0.155.1'"
+                        )
+                    )
+                    await conn.commit()
+            await super().handle(ws, msg)
+
+    host = ChangeAfterDelivery()
+    await host.start()
+    runner, _, sid, original = await _started(db, host)
+    request = "receipt-after-release"
+    try:
+        async with db() as conn:
+            await platform_turn(
+                SessionService(WorkbenchRepository(conn)),
+                sid,
+                OWNER,
+                "question",
+                request,
+            )
+        assert await runner.run_once() == 1
+        async with db() as conn:
+            repo = WorkbenchRepository(conn)
+            service = SessionService(repo)
+            assert (await service.lookup_turn(OWNER, request))["status"] == "started"
+            evidence = await conn.scalar(
+                text(
+                    "SELECT engine_use FROM workbench_turn_claims WHERE request_id=:request"
+                ),
+                {"request": request},
+            )
+            assert evidence.pop("handshake_at")
+            assert evidence == {
+                "thread": original,
+                "codex": CODEX_VERSION,
+                "release": ENGINE_REVISION,
+                "link": LINK_VERSION,
+            }
+            stop = await service.interrupt_user_turn(
+                sid, OWNER, "one", request_id=request, operation_id=str(uuid4())
+            )
+            assert stop["status"] == "pending"
+        assert await runner.run_once() == 1
+        assert [
+            m["params"] for m in host.requests if m["method"] == "turn/interrupt"
+        ] == [{"threadId": original, "turnId": "one"}]
+        assert sum(m["method"] == "turn/start" for m in host.requests) == 1
+    finally:
+        await _close(runner)
+        await host.close()

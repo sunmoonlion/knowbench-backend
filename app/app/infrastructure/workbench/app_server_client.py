@@ -20,10 +20,11 @@ from websockets.asyncio.client import ClientConnection, connect
 
 from app.application.ports.workbench import (
     AppServerError,
+    HandshakeRefused,
     NotificationHandler,
     ServerRequestHandler,
 )
-from app.domain.workbench.native_target import pinned_runtime
+from app.domain.workbench.engine_observation import Handshake
 from app.infrastructure.workbench.engine_access import require_request
 
 __all__ = [
@@ -82,7 +83,8 @@ class AppServerClient:
         self._handlers: set[asyncio.Task] = set()
         self.closed = asyncio.Event()
         self.closed.set()
-        self.server_info: dict[str, Any] = {}
+        self._initialized = False
+        self.handshake: Handshake | None = None
 
     @classmethod
     def instruction_worker(cls, address, token, **handlers):
@@ -96,10 +98,11 @@ class AppServerClient:
 
     @property
     def connected(self) -> bool:
-        return bool(self.server_info) and not self.closed.is_set()
+        return self._initialized and not self.closed.is_set()
 
     async def connect(self) -> None:
-        self.server_info = {}
+        self._initialized = False
+        self.handshake = None
         sock = None
         try:
             if self._worker_address is not None:
@@ -144,10 +147,11 @@ class AppServerClient:
                     "capabilities": {"experimentalApi": not self._history_only},
                 },
             )
-            if not pinned_runtime(result):
-                raise ConnectionError("Unverified Codex version")
+            self.handshake = Handshake.read(result)
+            if not self.handshake.accepted:
+                raise HandshakeRefused("Unverified Codex version")
             await self.notify("initialized", {})
-            self.server_info = result
+            self._initialized = True
         except BaseException:
             await self.close()
             raise

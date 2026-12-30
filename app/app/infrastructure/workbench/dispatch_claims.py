@@ -9,11 +9,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.ports.workbench import COMMAND_BATCH
 from app.application.workbench import collaboration_runtime
+from app.domain.workbench.engine_observation import EngineUse
 from app.domain.workbench.errors import (
     StaleStateVersion,
 )
 from app.infrastructure.workbench.command_scope import (
     _DISPATCHABLE,
+    _EXECUTABLE,
     _LOOKUP_BOUND,
     _LOOKUP_DUE,
     _LOOKUP_SOURCE,
@@ -108,6 +110,52 @@ class DispatchClaims:
         )
         if row is None:
             raise StaleStateVersion("Command claim expired or target changed")
+
+    async def bind_turn_engine(
+        self, cmd: dict, thread_id: str, engine: EngineUse
+    ) -> None:
+        ordinal = await self.session.scalar(
+            text("""
+            UPDATE workbench_turn_claims SET engine_use=cast(:evidence as jsonb)
+            WHERE command_id=:id AND session_id=:session_id AND generation=:lease_generation
+              AND claimed_at=:claimed_at AND dispatch_started_at IS NOT NULL
+              AND closed_at IS NULL AND engine_use IS NULL
+            RETURNING ordinal
+        """),
+            {**cmd, "evidence": _j({**engine.record(), "thread": thread_id})},
+        )
+        if not ordinal:
+            raise StaleStateVersion("Original turn claim changed before submission")
+
+    async def verify_start_receipt(self, cmd: dict, thread_id: str) -> None:
+        # A late acknowledgement cannot start anything. Keep all original identity
+        # and lease fences without requiring the computer to stay connected.
+        await self._lock_claimed_command(cmd["id"])
+        verified = await self.session.scalar(
+            text(f"""
+            SELECT 1 FROM workbench_commands c
+              JOIN workbench_sandbox_leases l ON l.sandbox_id=c.sandbox_id AND l.generation=c.lease_generation
+              JOIN workbench_sessions s ON s.id=c.session_id AND s.sandbox_id=c.sandbox_id AND s.agent_target=c.agent_target
+              JOIN workbench_turn_claims h ON h.command_id=c.id AND h.session_id=c.session_id
+                AND h.generation=c.lease_generation AND h.claimed_at=c.claimed_at AND h.closed_at IS NULL
+                AND h.owner_actor_id=s.owner_actor_id AND h.request_id=c.payload->>'request_id'
+                AND h.sandbox_id=c.sandbox_id AND h.agent_target=c.agent_target
+                AND h.dispatch_started_at=c.dispatched_at AND h.engine_use->>'thread'=s.thread_id
+            WHERE c.id=:id AND c.status='claimed' AND c.kind='turn.start' AND c.dispatch_state='sent'
+                AND c.session_id=:session_id AND c.sandbox_id=:sandbox_id AND s.thread_id=:thread
+                AND c.payload=cast(:body as jsonb) AND c.agent_target=:agent_target
+                AND c.claimed_at=:claimed_at AND c.lease_generation=:lease_generation AND c.claimed_by=:claimed_by
+                AND l.runner_id=c.claimed_by AND l.expires_at>clock_timestamp() AND {_EXECUTABLE}
+        """),
+            {
+                **cmd,
+                **_route_parameters(),
+                "thread": thread_id,
+                "body": _j(cmd["payload"]),
+            },
+        )
+        if not verified:
+            raise StaleStateVersion("Original turn is no longer bound to this claim")
 
     async def bind_native_turn(self, cmd: dict, binding: dict) -> None:
         # require_dispatch already checked and locked this exact claim.

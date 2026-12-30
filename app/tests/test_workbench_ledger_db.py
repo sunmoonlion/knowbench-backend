@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.session_service import SessionService
 from app.domain.workbench.ai_roles import NO_AI
+from app.domain.workbench.engine_release import CODEX_VERSION, LINK_VERSION
 from app.domain.workbench.errors import (
     IdempotencyConflict,
     InteractionRejected,
@@ -150,8 +151,8 @@ async def seed(
                 owner_actor_id=owner,
                 name="laptop",
                 device_id=device_id or str(uuid.uuid4()),
-                agent_version="0.1.0",
-                codex_version="0.170.0",
+                agent_version=LINK_VERSION,
+                codex_version=CODEX_VERSION,
                 roots=["/home/u/research"],
                 ceiling={"sandbox": "workspace-write", "network": False},
             )
@@ -159,7 +160,7 @@ async def seed(
                 owner_actor_id=owner,
                 app_server_url="ws://sandbox:47800",
                 token_ref="secret/x",
-                codex_version="0.170.0",
+                codex_version=CODEX_VERSION,
             )
         sid = (
             await seed_bound_session(

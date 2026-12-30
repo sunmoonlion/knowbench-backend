@@ -5,8 +5,8 @@ from pathlib import PurePosixPath, PureWindowsPath
 from app.domain.workbench.errors import ProjectPathInvalid
 from app.domain.workbench.projects import (
     clean_relative_path,
+    command_link_ready,
     is_windows_root,
-    link_online,
 )
 
 
@@ -33,7 +33,7 @@ def permission_profile(request, project, environment):
     if not isinstance(request, dict) or set(request) - {"network", "fileSystem"}:
         return None
     ceiling = environment.get("ceiling") or {}
-    if not link_online(environment) or not any(
+    if not command_link_ready(environment) or not any(
         inside(project, root) for root in environment.get("roots") or []
     ):
         return None

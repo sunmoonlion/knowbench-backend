@@ -24,7 +24,6 @@ from app.application.workbench.agent_download import (
     InvalidRange,
     ReleaseIdentity,
     ReleaseUnavailable,
-    approved_release,
     byte_range,
 )
 from app.application.workbench.agent_service import (
@@ -80,6 +79,7 @@ from app.bootstrap.workbench import (
     web_workbench_store as workbench_store,
 )
 from app.domain.security import Principal
+from app.domain.workbench.engine_compatibility import approved_release, command_release
 from app.domain.workbench.errors import (
     MachineNotConnected,
     StaleStateVersion,
@@ -316,6 +316,11 @@ def _http(exc: WorkbenchError) -> AppException:
 
 
 # ---------------- environments / sandboxes ----------------
+def _machine(env):
+
+    return {**_plain(env), "command_release": command_release(env)}
+
+
 @router.get("/environments")
 async def list_environments(
     principal: Principal = Depends(get_web_current_user),
@@ -325,7 +330,7 @@ async def list_environments(
     return {
         "contract_version": CONTRACT_VERSION,
         "environments": [
-            _plain(e)
+            _machine(e)
             for e in await repo.list_environments(owner_actor_id=_actor(principal))
         ],
     }
@@ -360,7 +365,7 @@ async def local_link(
     )
     return {
         "contract_version": CONTRACT_VERSION,
-        "assigned": _plain(env) if env else None,
+        "assigned": _machine(env) if env else None,
         "copied": copied,
         "token_expires_at": expires_at,
     }

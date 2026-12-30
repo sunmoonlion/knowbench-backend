@@ -18,7 +18,6 @@ from app.application.workbench.agent_download import (
     InvalidRange,
     ReleaseIdentity,
     ReleaseUnavailable,
-    approved_release,
     byte_range,
 )
 from app.application.workbench.agent_onboarding import (
@@ -28,6 +27,7 @@ from app.application.workbench.agent_onboarding import (
     new_install_credential,
 )
 from app.domain.security import Principal
+from app.domain.workbench.engine_compatibility import approved_release
 from app.domain.workbench.errors import (
     AgentInstallUnavailable,
     AgentPairingSlowDown,

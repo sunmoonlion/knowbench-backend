@@ -22,6 +22,7 @@ from app.application.workbench.session_service import SessionService
 from app.application.workbench.turn_models import (
     require_turn_route,
 )
+from app.domain.workbench.engine_observation import EngineUse
 from app.domain.workbench.engine_release import CODEX_VERSION
 from app.domain.workbench.errors import (
     StaleStateVersion,
@@ -152,6 +153,18 @@ async def prepare_start(
             await operation_needs.require_prepared(
                 runner.capabilities(repo), current, payload, prepared_scope
             )
+        if (
+            not client.handshake
+            or not client.handshake.accepted
+            or link.client is not client
+        ):
+            raise StaleStateVersion("The original connection changed")
+        access = plan.access.without_device() if restricted else plan.access
+        await repo.bind_turn_engine(
+            cmd,
+            session["thread_id"],
+            EngineUse(client.handshake, access.environment_key is not None),
+        )
         # A plain reply can still be verified if the only optional tool
         # could propose a need. Native history rejects any actual tool item.
         if (
@@ -178,7 +191,7 @@ async def prepare_start(
         client=client,
         thread_id=session["thread_id"],
         inputs=capability_inputs,
-        access=plan.access.without_device() if restricted else plan.access,
+        access=access,
         scope=prepared_scope,
         tools=execution_tools,
         mounted=mounted,

@@ -6,6 +6,8 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.domain.workbench.engine_observation import EnginePulse
+from app.domain.workbench.engine_release import ENGINE_REVISION
 from app.infrastructure.workbench.action_projection import (
     INSTRUCTION_CLEANUP,
 )
@@ -30,19 +32,23 @@ class RunnerLeases:
         definition: str | None,
         version: str | None,
         successful: bool,
-        connections: int,
+        engine: EnginePulse,
         valid_seconds: int,
     ) -> None:
         await self.session.execute(
             text("""
             INSERT INTO workbench_runner_observations
-                (instance, definition, version, observed_at, valid_until, successful, connections)
+                (instance, definition, version, observed_at, valid_until, successful, connections,
+                 engine_revision, engine_versions, handshake_at, rejected, unidentified)
             VALUES (:instance, :definition, :version, statement_timestamp(),
-                statement_timestamp()+make_interval(secs => :ttl), :ok, :connections)
+                statement_timestamp()+make_interval(secs => :ttl), :ok, :connections,
+                :revision, :versions, :handshake, :rejected, :unidentified)
             ON CONFLICT (instance) DO UPDATE SET
                 definition=excluded.definition, version=excluded.version,
                 observed_at=excluded.observed_at, valid_until=excluded.valid_until,
-                successful=excluded.successful, connections=excluded.connections
+                successful=excluded.successful, connections=excluded.connections,
+                engine_revision=excluded.engine_revision, engine_versions=excluded.engine_versions,
+                handshake_at=excluded.handshake_at, rejected=excluded.rejected, unidentified=excluded.unidentified
         """),
             dict(
                 instance=instance,
@@ -50,7 +56,12 @@ class RunnerLeases:
                 version=version,
                 ttl=valid_seconds,
                 ok=successful,
-                connections=connections,
+                connections=engine.connections,
+                revision=ENGINE_REVISION,
+                versions=list(engine.versions),
+                handshake=engine.last_handshake,
+                rejected=engine.rejected,
+                unidentified=engine.unidentified,
             ),
         )
         await self.session.execute(
@@ -75,7 +86,8 @@ class RunnerLeases:
         result = await self.session.execute(
             text(f"""
             WITH pulses AS (
-                SELECT observed_at, connections, successful,
+                SELECT observed_at, connections, successful, engine_revision, engine_versions,
+                       handshake_at, rejected, unidentified,
                        valid_until > statement_timestamp() AS recent,
                        (definition=:definition AND version=:version) IS TRUE AS matches
                 FROM workbench_runner_observations
@@ -87,6 +99,18 @@ class RunnerLeases:
                        count(*) FILTER (WHERE NOT recent) AS stale,
                        sum(connections) FILTER (WHERE recent AND matches AND successful) AS connections
                 FROM pulses
+            ), active AS (
+                SELECT * FROM pulses WHERE recent AND matches AND successful
+            ), engines AS (
+                SELECT max(handshake_at) AS last_handshake,
+                       coalesce(sum(rejected),0) AS rejected,
+                       coalesce(sum(unidentified),0) AS unidentified,
+                       count(*) FILTER (WHERE engine_revision<>:revision) AS different_release,
+                       count(*) FILTER (WHERE engine_revision IS NULL) AS missing_release,
+                       ARRAY(SELECT DISTINCT v FROM active a,unnest(a.engine_versions) v
+                             WHERE v ~ '^[0-9]{{1,6}}[.][0-9]{{1,6}}[.][0-9]{{1,6}}$'
+                             ORDER BY v LIMIT 8) AS reported
+                FROM active
             ), commands AS (
                 SELECT count(*) FILTER (WHERE status='pending' AND dispatch_state='ready') AS waiting,
                        count(*) FILTER (WHERE status='claimed' AND dispatch_state IN ('ready','sent')) AS claimed,
@@ -95,13 +119,13 @@ class RunnerLeases:
                 FROM workbench_commands
                 WHERE status IN ('pending','claimed') OR {_DISPATCH_HOLD}
             )
-            SELECT statement_timestamp() AS checked_at, service.*, waiting, claimed, needs_check,
+            SELECT statement_timestamp() AS checked_at, service.*, engines.*, waiting, claimed, needs_check,
                 greatest(0, floor(extract(epoch FROM statement_timestamp()-first_wait)))::bigint AS oldest_seconds,
                 (SELECT count(*) FROM workbench_sandbox_leases
                  WHERE expires_at > statement_timestamp()) AS live_leases
-            FROM service CROSS JOIN commands
+            FROM service CROSS JOIN engines CROSS JOIN commands
         """),
-            dict(definition=definition, version=version),
+            dict(definition=definition, version=version, revision=ENGINE_REVISION),
         )
         return dict(result.mappings().one())
 

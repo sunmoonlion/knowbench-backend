@@ -31,8 +31,8 @@ from app.domain.workbench.projects import (
     HANDS_ON,
     ConversationKind,
     clean_title,
+    command_link_ready,
     default_title,
-    link_online,
     matches_project_directory,
     project_dir,
     workspace_allowed,
@@ -71,7 +71,7 @@ class SessionService:
         environment = await self.repo.get_environment(
             env_id, owner_actor_id=owner, for_update=True
         )
-        if not link_online(environment):
+        if not command_link_ready(environment):
             raise EnvironmentOffline(
                 "reconnect the selected computer", environment_id=env_id
             )

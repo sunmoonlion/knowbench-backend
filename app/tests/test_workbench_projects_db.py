@@ -26,6 +26,7 @@ from app.application.workbench.ledger import Ledger
 from app.application.workbench.project_service import ProjectService
 from app.application.workbench.session_service import SessionService
 from app.application.workbench.work_conversion import WorkConversion
+from app.domain.workbench.engine_release import CODEX_VERSION, LINK_VERSION
 from app.domain.workbench.errors import (
     ConversationChangeRefused,
     MachineNotConnected,
@@ -66,8 +67,8 @@ async def machine(
                 owner_actor_id=owner,
                 name="laptop",
                 device_id=device_id,
-                agent_version="0.1.0",
-                codex_version="0.155.1",
+                agent_version=LINK_VERSION,
+                codex_version=CODEX_VERSION,
                 roots=list(roots),
                 ceiling={"sandbox": "workspace-write", "network": False},
             )
@@ -77,7 +78,7 @@ async def machine(
                     owner_actor_id=owner,
                     app_server_url="ws://sandbox:47800",
                     token_ref="secret/x",
-                    codex_version="0.155.1",
+                    codex_version=CODEX_VERSION,
                 )
         return env, sb
 
@@ -1201,7 +1202,17 @@ async def test_turn_waits_for_new_project_owner_before_dispatch(db, claimed):
 
 
 @pytest.mark.parametrize("claimed", [False, True])
-@pytest.mark.parametrize("fault", ["offline", "unidentified", "withdrawn"])
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "offline",
+        "unidentified",
+        "withdrawn",
+        "old_codex",
+        "old_link",
+        "missing_release",
+    ],
+)
 async def test_queued_work_waits_for_its_device_and_directory(db, claimed, fault):
     from app.domain.workbench.errors import StaleStateVersion
 
@@ -1240,6 +1251,9 @@ async def test_queued_work_waits_for_its_device_and_directory(db, claimed, fault
                         "offline": "update workbench_environments set status='offline' where id=:env",
                         "unidentified": "update workbench_environments set device_id=null where id=:env",
                         "withdrawn": "update workbench_environments set roots='[]' where id=:env",
+                        "old_codex": "update workbench_environments set codex_version='0.155.1' where id=:env",
+                        "old_link": "update workbench_environments set agent_version='0.1.0' where id=:env",
+                        "missing_release": "update workbench_environments set agent_version=null where id=:env",
                     }[fault]
                 ),
                 {"env": env},
@@ -1271,9 +1285,15 @@ async def test_queued_work_waits_for_its_device_and_directory(db, claimed, fault
             )
             await session.execute(
                 text(
-                    "update workbench_environments set status='online',device_id=:device,roots=jsonb_build_array(cast(:root as text)) where id=:env"
+                    "update workbench_environments set status='online',device_id=:device,agent_version=:link,codex_version=:codex,roots=jsonb_build_array(cast(:root as text)) where id=:env"
                 ),
-                {"env": env, "device": LAPTOP, "root": WORKSPACE},
+                {
+                    "env": env,
+                    "device": LAPTOP,
+                    "root": WORKSPACE,
+                    "link": LINK_VERSION,
+                    "codex": CODEX_VERSION,
+                },
             )
         assert (await service.lookup_turn(OWNER, key))["status"] == "accepted"
         async with repo.transaction():

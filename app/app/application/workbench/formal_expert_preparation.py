@@ -419,12 +419,12 @@ async def prepare(
             from app.application.workbench.business_actions import offer_actions
 
             if not unavailable:
-                from app.domain.workbench.projects import link_online
+                from app.domain.workbench.projects import command_link_ready
 
                 environment = await repo.get_environment(
                     str(task["environment_id"]), owner_actor_id=owner
                 )
-                if not link_online(environment):
+                if not command_link_ready(environment):
                     unavailable = "environment_offline"
             preview["dispatch_gap"] = unavailable
             from app.application.workbench.execution_permissions import offer_scopes

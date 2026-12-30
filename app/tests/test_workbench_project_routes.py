@@ -15,6 +15,8 @@ from test_workbench_routes import A, B
 from test_workbench_routes import make_client as make_client  # noqa: F401
 from turn_model_fixture import turn_body, turn_preview
 
+from app.domain.workbench.engine_release import CODEX_VERSION, LINK_VERSION
+
 pytestmark = pytest.mark.usefixtures("builtin_packs_on_offer")
 
 ROOT = "/home/u/research"
@@ -38,7 +40,12 @@ async def machine(http, *, sandbox=True):
     env = (
         await http.post(
             "/api/workbench/environments",
-            json={"name": "pc", "roots": [ROOT, "/home/u/notes"]},
+            json={
+                "name": "pc",
+                "roots": [ROOT, "/home/u/notes"],
+                "agent_version": LINK_VERSION,
+                "codex_version": CODEX_VERSION,
+            },
         )
     ).json()["environment_id"]
     await http.seed_directory_reader(env)

@@ -245,9 +245,8 @@ async def isolate_probe(
         verify_probe_inventory,
     )
     from app.domain.workbench.formal_model import PROBE_CONFIG, PROBE_SERVER
-    from app.domain.workbench.native_target import pinned_runtime
 
-    if not pinned_runtime(getattr(client, "server_info", None)):
+    if not client.handshake or not client.handshake.accepted:
         raise RuntimeError("Unverified Codex version for candidate isolation")
     await require_idle(client, thread_id, active)
     features = await client.request("experimentalFeature/list", {}, timeout=10)

@@ -23,6 +23,7 @@ from app.application.ports.resource_center import ResourceCenterStore
 from app.domain.workbench.collaboration_rules import CollaborationRules
 from app.domain.workbench.commission_budget import CommissionBudget
 from app.domain.workbench.connection_credentials import Credential
+from app.domain.workbench.engine_observation import EnginePulse, EngineUse, Handshake
 from app.domain.workbench.link_operations import Begin
 from app.domain.workbench.model_connections import (
     CreateConnection,
@@ -52,6 +53,10 @@ class ActivityPage:
     before: tuple[datetime, str] | None
 
 
+class HandshakeRefused(ConnectionError):
+    """The peer failed the release check before any work could be delivered."""
+
+
 class AppServerError(RuntimeError):
     """沙箱里的 app-server 对一次请求答复了错误。"""
 
@@ -66,6 +71,9 @@ class AppServerConnection(Protocol):
 
     @property
     def connected(self) -> bool: ...
+
+    @property
+    def handshake(self) -> Handshake | None: ...
 
     async def connect(self) -> None: ...
 
@@ -480,7 +488,7 @@ class WorkbenchStore(
         definition: str | None,
         version: str | None,
         successful: bool,
-        connections: int,
+        engine: EnginePulse,
         valid_seconds: int,
     ) -> None: ...
 
@@ -1391,6 +1399,12 @@ class WorkbenchStore(
     async def require_dispatch(
         self, cmd: dict, *, begin: bool = False, scope: str | None = None
     ) -> None: ...
+
+    async def bind_turn_engine(
+        self, cmd: dict, thread_id: str, engine: EngineUse
+    ) -> None: ...
+
+    async def verify_start_receipt(self, cmd: dict, thread_id: str) -> None: ...
 
     async def bind_native_turn(self, cmd: dict, binding: dict) -> None: ...
 
