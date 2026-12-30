@@ -15,6 +15,8 @@ import secrets
 from datetime import UTC, datetime
 from typing import Any
 
+from cryptography.fernet import InvalidToken
+
 from app.application.ports.workbench import (
     Cipher,
     Provisioner,
@@ -421,6 +423,10 @@ class SandboxProvisioning:
         identity = await self.repo.get_relay_identity(owner)
         if identity is None:
             return {"status": "absent", "ready": False}
+        try:
+            metadata = self.identity_metadata(identity)
+        except (InvalidToken, UnicodeDecodeError):
+            raise SandboxChanged("Check the original sandbox identity") from None
         sandbox = next(
             (
                 row
@@ -437,7 +443,7 @@ class SandboxProvisioning:
             if sandbox
             else None,
             "relay_user": identity["relay_user"],
-            **self.identity_metadata(identity),
+            **metadata,
         }
 
     async def _observed_status(

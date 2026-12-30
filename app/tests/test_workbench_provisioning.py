@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from unittest.mock import AsyncMock
 
 import httpx
 from cryptography.fernet import Fernet
@@ -223,6 +224,21 @@ async def test_provision_flow(make_client, db, monkeypatch):  # noqa: F811
             )
         ).scalar_one()
     assert stored == "inline:" + fake_api.token
+
+    # 原身份读不出时，不能先向供给器查状态、更新沙箱再报错。
+    with monkeypatch.context() as unreadable:
+        poll = AsyncMock(return_value={"status": "absent", "ready": False})
+        unreadable.setattr(provisioner, "status", poll)
+        unreadable.setitem(
+            app.dependency_overrides,
+            credential_cipher,
+            lambda: Fernet(Fernet.generate_key()),
+        )
+        rejected = await http.get("/api/workbench/sandboxes/provisioned")
+        assert (
+            rejected.status_code == 409 and rejected.json()["code"] == "sandbox_changed"
+        )
+        poll.assert_not_awaited()
 
     # 再拉一次：不再回代理令牌；沙箱行复用；会合点再次登记同一对令牌
     old = (await http.get("/api/workbench/sandboxes/provisioned")).json()
