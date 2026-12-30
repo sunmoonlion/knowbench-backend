@@ -14,6 +14,7 @@ from app.domain.workbench.capabilities import (
     require_open_protocol,
 )
 from app.domain.workbench.errors import WorkbenchError
+from app.domain.workbench.incubation_tools import DispatchGrants
 from app.domain.workbench.skill_execution import execution_input, public_call
 from app.domain.workbench.upstream_capacity import UPSTREAM_BUSY
 
@@ -119,7 +120,7 @@ async def check_control(
 
 
 async def _verify(
-    svc: Capabilities, owner: str, call: dict[str, Any], grants: dict[str, Any]
+    svc: Capabilities, owner: str, call: dict[str, Any], grants: DispatchGrants
 ) -> tuple[dict[str, Any], dict[str, Any] | None, dict[str, Any] | None]:
     intent = call["detail"]
     approval = call.get("business_decision") or {}

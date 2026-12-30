@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
+from app.application.ports.workbench import WorkbenchStore
 from app.domain.method_contract.conditions import Decision
 from app.domain.workbench.capabilities import CapabilityError, digest
+from app.domain.workbench.formal_method_generated import (
+    MethodStep,
+    Orchestration,
+    ToolProcedure,
+)
 from app.domain.workbench.formal_method_plan_generated import evaluate_artifact_guard
 
 type Row = dict[str, Any]
@@ -21,8 +28,16 @@ def frontier(task: Row) -> Row:
     }
 
 
-def evaluate(task: Row, steps, step, outputs: Row, versions: list[Row]) -> Row:
+def evaluate(
+    task: Row,
+    steps: Sequence[MethodStep],
+    step: MethodStep,
+    outputs: Row,
+    versions: list[Row],
+) -> Row:
     guard = step.artifact_guard
+    if guard is None:
+        raise CapabilityError("Missing condition for step")
     source = next((s for s in steps if s.id == guard.step), None)
     evidence = [v for v in versions if v["step_id"] == guard.step]
     if not source or guard.step not in step.depends_on or step.always_required:
@@ -49,7 +64,13 @@ def evaluate(task: Row, steps, step, outputs: Row, versions: list[Row]) -> Row:
     )
 
 
-def confirmed(task: Row, steps, step, outputs: Row, versions: list[Row]) -> bool:
+def confirmed(
+    task: Row,
+    steps: Sequence[MethodStep],
+    step: MethodStep,
+    outputs: Row,
+    versions: list[Row],
+) -> bool:
     """Return whether this step was included. Unknown facts prevent recovery."""
     original = frontier(task)["conditions"].get(step.id)
     if not step.artifact_guard:
@@ -62,7 +83,9 @@ def confirmed(task: Row, steps, step, outputs: Row, versions: list[Row]) -> bool
     return current["state"] == "met"
 
 
-def verify_path(task: Row, steps, outputs: Row, versions: list[Row]) -> None:
+def verify_path(
+    task: Row, steps: Sequence[MethodStep], outputs: Row, versions: list[Row]
+) -> None:
     saved = frontier(task)
     if set(saved["conditions"]) != {s.id for s in steps if s.artifact_guard}:
         raise CapabilityError("Incomplete branch evidence")
@@ -84,8 +107,7 @@ def summary(choices: Row) -> list[Row]:
     ]
 
 
-def coverage(procedure, cases) -> bool:
-    from app.domain.workbench.formal_method_generated import Orchestration
+def coverage(procedure: Orchestration | ToolProcedure, cases: Sequence[Row]) -> bool:
 
     if not isinstance(procedure, Orchestration):
         return True
@@ -103,7 +125,7 @@ def coverage(procedure, cases) -> bool:
     )
 
 
-async def record(repo, task: Row, decision: Row) -> None:
+async def record(repo: WorkbenchStore, task: Row, decision: Row) -> None:
     data = frontier(task)
     previous = data["conditions"].get(decision["step"])
     if previous is not None:

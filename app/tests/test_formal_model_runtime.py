@@ -28,6 +28,8 @@ def test_only_the_candidate_can_be_visible():
         [candidate(), {"name": "other", "tools": {"read": {"name": "read"}}}],
         [{**candidate(), "toolsError": "offline"}],
         [{**candidate(), "tools": {}}],
+        [{**candidate(), "tools": {PROBE_TOOL: None}}],
+        [{**candidate(), "tools": {PROBE_TOOL: {"name": []}}}],
     ):
         with pytest.raises(RuntimeError):
             verify_probe_inventory(rows)

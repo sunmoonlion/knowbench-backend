@@ -1,5 +1,13 @@
 """A formal method read through the registered KnowBase function and its owner consent."""
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
+
+
 import hashlib
 from datetime import UTC, datetime
 from typing import Literal
@@ -90,7 +98,9 @@ def verify_material(content, binding):
         ) from exc
 
 
-async def pending_read(svc, owner, call_id, *, for_consent=False):
+async def pending_read(
+    svc: Capabilities, owner: str, call_id: UUID, *, for_consent: bool = False
+) -> dict[str, Any]:
 
     async with svc.repo.transaction(independent=True):
         call = await svc.repo.capability_call(owner, str(call_id))

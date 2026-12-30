@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING, Any, Protocol
 from uuid import UUID
 
 from app.application.ports.workbench import (
-    AppServerConnection,
     AppServerError,
     WorkbenchStore,
     WorkbenchStores,
@@ -17,6 +16,7 @@ from app.application.ports.workbench import (
 from app.application.workbench.budget_decisions import wait_for_budget
 from app.application.workbench.default_agent import verify_instruction_duty
 from app.application.workbench.engine.instructions import (
+    InstructionConnector,
     InstructionOutputError,
     read_instruction_turn,
     run_instruction_turn,
@@ -98,7 +98,7 @@ class InstructionRunner:
         stores: WorkbenchStores,
         formal: Callable[[WorkbenchStore], FormalMethods],
         units: InstructionUnits | None,
-        connector: Callable[..., AppServerConnection],
+        connector: InstructionConnector,
         issuer: TokenIssuer | None,
         *,
         routes: tuple[InstructionRoute, ...],

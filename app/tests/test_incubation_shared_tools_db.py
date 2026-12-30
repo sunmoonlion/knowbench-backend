@@ -42,7 +42,9 @@ def market_for(repo, resolve):
     return market_client(handle)
 
 
-@pytest.mark.parametrize("change", ["none", "revoke", "rebind", "before_send"])
+@pytest.mark.parametrize(
+    "change", ["none", "revoke", "rebind", "before_send", "pause_during_lookup"]
+)
 async def test_cross_author_reference_uses_consumers_account(db, change):
     ctx = await setup_plan(db, accept=False, public_leaf=True)
     pub = ctx.leaf
@@ -105,11 +107,45 @@ async def test_cross_author_reference_uses_consumers_account(db, change):
     async with db() as sql:
         repo = WorkbenchRepository(sql)
         svc = factory(repo).formal_sources
+        from unittest.mock import patch
+
+        from app.domain.workbench.errors import Forbidden
+
+        async with repo.transaction():
+            with patch.object(
+                repo, "capability_assets", wraps=repo.capability_assets
+            ) as assets:
+                with pytest.raises(Forbidden, match="author account"):
+                    await svc.binding_options(str(uuid4()), pub)
+                assets.assert_not_awaited()
         assert not (await svc.shared_tools("other"))["items"]
         buyer_asset = await service(repo).library.create_connection(
             OTHER, body().model_copy(update={"token": "only-consumer-token"})
         )
         assert buyer_asset["id"] != str(pub.draft.source.asset_id)
+        if change == "pause_during_lookup":
+            from connection_change_fixture import confirm
+
+            market.pause_after = 1
+            lookup = asyncio.create_task(
+                svc.shared_tools("other", reference=pub.reference)
+            )
+            try:
+                await asyncio.wait_for(market.entered.wait(), timeout=5)
+                async with db() as peer:
+                    receipt = await confirm(
+                        service(WorkbenchRepository(peer)),
+                        OTHER,
+                        buyer_asset["id"],
+                        "pause",
+                        1,
+                    )
+                    assert receipt.status == "disabled"
+            finally:
+                market.resume.set()
+            assert (await lookup)["items"] == []
+            assert ctx.remote.calls == []
+            return
         tools = await svc.shared_tools("other", reference=pub.reference)
         assert tools["items"][0]["definition"] == pub.draft.definition.model_dump(
             mode="json", by_alias=True

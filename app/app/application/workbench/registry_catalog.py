@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 from uuid import UUID
 
@@ -10,16 +11,18 @@ from app.domain.workbench.capabilities import (
     CapabilityError,
     require_open_protocol,
 )
-from app.domain.workbench.errors import NotFound
+from app.domain.workbench.errors import Forbidden, NotFound
 from app.domain.workbench.formal_method_admission_generated import (
     FormalMethodSource,
     FrozenFormalMethod,
     OperationInterface,
 )
 from app.domain.workbench.formal_method_generated import (
+    CapabilityDeclaration,
     FormalMethodDefinition,
     MethodRef,
 )
+from app.domain.workbench.incubation_tools import CompositionGrants, TaskGrants
 from app.domain.workbench.method_capabilities import (
     ProgramInterface,
     SampleComparison,
@@ -28,6 +31,8 @@ from app.domain.workbench.method_capabilities import (
 from app.domain.workbench.method_search import positive_fields, search_terms
 from app.domain.workbench.registry_sources import RegisteredSource, SourceRevision
 from app.domain.workbench.script_pricing import ScriptOperation
+
+type Installation = tuple[FormalMethodSource, str, str | None]
 
 
 def _catalog_source(src: FormalMethodSource) -> FormalMethodSource:
@@ -904,7 +909,11 @@ class SceneRegistry:
                 return grant
         return None
 
-    async def _read_grants(self, subject, refs):
+    async def _read_grants(
+        self, subject: str | None, refs: Iterable[MethodRef]
+    ) -> CompositionGrants:
+        if not subject:
+            return {}
         grants = {}
         for ref in refs:
             grant = await self.shared_grant(subject, ref)
@@ -954,7 +963,13 @@ class SceneRegistry:
                 pending = children - seen
         return await self._read_grants(subject, missing)
 
-    async def task_grants(self, task_id, *, owner=None, replay_attempt=None):
+    async def task_grants(
+        self,
+        task_id: str,
+        *,
+        owner: str | None = None,
+        replay_attempt: str | None = None,
+    ) -> TaskGrants:
         """Use only shared pins already bound to this exact execution snapshot."""
         from app.domain.workbench.formal_execution import snapshot_for_task
 
@@ -998,7 +1013,7 @@ class SceneRegistry:
             eligible = await self.market.planning_formal_refs(
                 subject, [r.model_dump(mode="json") for r in refs]
             )
-            return {"ordinary_refs": eligible}
+            return frozenset(eligible)
         return await self._read_grants(
             subject, (binding.reference for binding in snapshot.bindings)
         )
@@ -1034,16 +1049,32 @@ class SceneRegistry:
         self.methods.require_supported_graph(frozen.draft)
         return frozen, grant
 
+    async def binding_sources(
+        self, owner: str, *, expected_subject: str | None = None
+    ) -> list[Installation]:
+        subject = await self.repo.subject_of_actor(owner)
+        if not subject or (
+            expected_subject is not None and expected_subject != subject
+        ):
+            raise Forbidden("The author account is unavailable")
+        now = self.methods.now()
+        return [
+            (source, asset["name"], asset["detail"].get("account_label"))
+            for asset in await self.repo.capability_assets(owner)
+            for source in self.methods._sources(asset, subject, now=now)
+            if source.license_basis != "pending" and source.asset_id is not None
+        ]
+
     async def shared_tools(
         self,
-        subject,
+        subject: str,
         *,
-        reference=None,
-        after=None,
-        limit=30,
-        declaration=None,
-        goal=None,
-    ):
+        reference: MethodRef | None = None,
+        after: str | None = None,
+        limit: int = 30,
+        declaration: CapabilityDeclaration | None = None,
+        goal: str | None = None,
+    ) -> dict[str, Any]:
         from app.application.workbench.formal_method_catalog import FormalMethodCatalog
         from app.domain.workbench.errors import WorkbenchError
 
@@ -1061,24 +1092,6 @@ class SceneRegistry:
             goal or "", *(positive_fields(declaration) if declaration else ())
         )
         search = {"topic_terms": terms} if goal else {}
-        installed_digests = None
-        preloaded_sources = None
-        async with self.repo.transaction():
-            now_at = self.methods.now()
-            preloaded_sources = [
-                (source, asset["name"], asset["detail"].get("account_label"))
-                for asset in await self.repo.capability_assets(owner)
-                for source in self.methods._sources(asset, subject, now=now_at)
-                if source.license_basis != "pending"
-            ]
-        if goal:
-            installed_digests = {
-                source.digest
-                for source, _, _ in preloaded_sources
-                if source.kind in ("mcp", "skill_script")
-            }
-            if not installed_digests:
-                return {"items": [], "next": None, "partial": False}
         page = await self.market.incubation_tools(
             subject,
             reference=reference,
@@ -1102,6 +1115,20 @@ class SceneRegistry:
                 grants.extend(page.items)
                 pages_fetched += 1
             market_truncated = bool(page.next)
+        # A pause, withdrawal or account change can commit while we wait for the
+        # market. Read the buyer's installations once, after the last remote page.
+        async with self.repo.transaction(independent=True):
+            preloaded_sources = await self.binding_sources(
+                owner, expected_subject=subject
+            )
+        if goal:
+            installed_digests = {
+                source.digest
+                for source, _, _ in preloaded_sources
+                if source.kind in ("mcp", "skill_script")
+            }
+            if not installed_digests:
+                return {"items": [], "next": None, "partial": False}
             by_ref = {grant.reference: grant for grant in grants}
             async with self.repo.transaction():
                 rows = await self.repo.registry_method_candidates(

@@ -6,7 +6,11 @@ this frozen spec again before requesting and consuming each owner's approval.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
+
 
 from app.application.workbench.formal_method_catalog import FormalMethodCatalog
 from app.domain.workbench.capabilities import CapabilityError
@@ -18,13 +22,19 @@ from app.domain.workbench.tool_registry import formal_tool_key as formal_tool_ke
 
 
 class FormalSessionTools:
-    def __init__(self, capabilities):
+    def __init__(self, capabilities: Capabilities) -> None:
         self.capabilities, self.repo = capabilities, capabilities.repo
         self.catalog = FormalMethodCatalog(
             self.repo, capabilities.formal_sources, capabilities.operations
         )
 
-    async def resolve(self, owner, reference, *, eligible=None):
+    async def resolve(
+        self,
+        owner: str,
+        reference: MethodRef | dict[str, Any],
+        *,
+        eligible: set[MethodRef] | None = None,
+    ) -> dict[str, Any]:
         reference = MethodRef.model_validate(reference)
         if eligible is None:
             await self.capabilities.choices.require_formal_use(
@@ -72,7 +82,13 @@ class FormalSessionTools:
             },
         }
 
-    async def issues(self, owner, references, *, eligible=None):
+    async def issues(
+        self,
+        owner: str,
+        references: list[dict[str, Any]],
+        *,
+        eligible: set[MethodRef] | None = None,
+    ) -> list[dict[str, str]]:
         issues = []
         if eligible is None:
             eligible = await self.capabilities.choices.eligible_formal_refs(

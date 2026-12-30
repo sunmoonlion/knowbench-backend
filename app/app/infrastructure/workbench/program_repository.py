@@ -1,6 +1,10 @@
 """KnowBench-owned program versions and private environment applications."""
 
+from __future__ import annotations
+
 import json
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 from sqlalchemy import text
 
@@ -263,7 +267,9 @@ class ProgramRepositoryMixin(
             .one()
         )
 
-    async def platform_editions(self, pins, *, lock=False):
+    async def platform_editions(
+        self, pins: Sequence[Mapping[str, str | int]], *, lock: bool = False
+    ) -> Sequence[Mapping[str, Any]]:
         """Only reviewed, enabled editions. No source code crosses this boundary."""
         if not pins:
             return []
@@ -283,7 +289,7 @@ class ProgramRepositoryMixin(
             """),
             {"pins": json.dumps(pins)},
         )
-        return rows.mappings().all()
+        return [dict(row) for row in rows.mappings()]
 
     async def platform_revision(self, source, release):
         row = (

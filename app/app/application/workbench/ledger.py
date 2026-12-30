@@ -200,7 +200,7 @@ def _turn_open(task: dict[str, Any], attempt_id: Any) -> dict[str, Any]:
 
 
 class Ledger:
-    def __init__(self, repo: WorkbenchStore):
+    def __init__(self, repo: WorkbenchStore) -> None:
         self.repo = repo
         self.turn_meter = TurnMeter(repo)
 

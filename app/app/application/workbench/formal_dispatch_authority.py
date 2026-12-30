@@ -10,6 +10,8 @@ from app.application.workbench.script_budget import check_reservation
 from app.application.workbench.tool_registry import registered_call
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.formal_host import host_intent_digest
+from app.domain.workbench.formal_method_generated import MethodRef
+from app.domain.workbench.incubation_tools import DispatchGrants
 from app.domain.workbench.method_authorization import (
     MethodAuthorization,
     check_delegation,
@@ -26,7 +28,7 @@ async def check_formal_dispatch(
     call: dict[str, Any],
     intent: dict[str, Any],
     *,
-    grants: dict[str, Any] | None = None,
+    grants: DispatchGrants | None = None,
     collecting: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     repo = svc.repo
@@ -34,10 +36,15 @@ async def check_formal_dispatch(
 
     host = intent.get("formal_host") or intent.get("formal_probe")
     if intent.get("execution_kind") == "formal_method_model":
-        if (grants or {}).get("qualified_reference") != intent["formal_method"][
-            "reference"
-        ]:
+        if (
+            host
+            or not isinstance(grants, MethodRef)
+            or grants.model_dump(mode="json") != intent["formal_method"]["reference"]
+        ):
             raise CapabilityError("Formal method qualification changed")
+        grants = None
+    elif isinstance(grants, MethodRef):
+        raise CapabilityError("Conversation permission cannot authorize a task")
     if call.get("interaction_id") or intent.get("business_approval_ref"):
         from app.domain.workbench.formal_model import model_intent_digest
 

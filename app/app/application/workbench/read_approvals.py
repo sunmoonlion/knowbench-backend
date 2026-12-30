@@ -1,5 +1,13 @@
 """Revoke exactly one approval. Never infer the target from resource equality."""
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
+
+
 from datetime import UTC, datetime
 
 from app.domain.workbench.capabilities import digest
@@ -81,7 +89,9 @@ async def read_withdrawal(repo, owner, approval_id, operation_id):
     return receipt
 
 
-async def withdraw_read(svc, owner, approval_id, body: ReadWithdrawal):
+async def withdraw_read(
+    svc: Capabilities, owner: str, approval_id: str, body: ReadWithdrawal
+) -> ReadWithdrawalReceipt:
     repo = svc.repo
     peek = await _owned(repo, owner, approval_id)
     async with repo.transaction():

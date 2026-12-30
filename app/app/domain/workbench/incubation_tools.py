@@ -20,3 +20,10 @@ class IncubationGrants(Strict):
     subject: str
     items: tuple[IncubationGrant, ...] = Field(max_length=100)
     next: UUID | None
+
+
+# The market answers three different questions. No bare method reference
+# carries permission to include it in another author's definition.
+type CompositionGrants = dict[tuple[str, MethodRef], IncubationGrant]
+type TaskGrants = CompositionGrants | frozenset[MethodRef]
+type DispatchGrants = TaskGrants | MethodRef

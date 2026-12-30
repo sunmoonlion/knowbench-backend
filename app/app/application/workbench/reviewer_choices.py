@@ -19,6 +19,8 @@ from app.domain.workbench.review_routes import (
     preview_routes,
 )
 
+type ReviewRequirement = Literal["isolated_reviewer", "different_model_family"]
+
 
 @dataclass
 class ReviewerChoices:
@@ -34,9 +36,7 @@ class ReviewerChoices:
         self,
         repo: WorkbenchStore,
         owner: str,
-        requirement: Literal[
-            "isolated_reviewer", "different_model_family"
-        ] = "isolated_reviewer",
+        requirement: ReviewRequirement = "isolated_reviewer",
         *,
         sandbox: str | None = None,
         producer_route: RouteKey | None = None,

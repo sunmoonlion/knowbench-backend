@@ -15,6 +15,7 @@ from typing import Any, Protocol
 from uuid import UUID
 
 from app.application.ports.connection_store import ConnectionStore
+from app.application.ports.formal_registrations import FormalRegistrations
 from app.application.ports.operation_requests import OperationRequests
 from app.application.ports.program_assistance import ProgramAssistanceStore
 from app.application.ports.program_choices import ProgramChoices
@@ -183,6 +184,7 @@ class AppServerConnector(Protocol):
 class WorkbenchStore(
     OperationRequests,
     ConnectionStore,
+    FormalRegistrations,
     ProgramChoices,
     ResourceCenterStore,
     ProgramAssistanceStore,
@@ -1059,6 +1061,12 @@ class WorkbenchStore(
     async def lock_active_credential(
         self, owner_actor_id: str, credential_id: str
     ) -> bool: ...
+
+    async def model_request_credential(
+        self, owner: str, credential_id: str
+    ) -> dict[str, Any] | None:
+        """Hold the active connection revision until this claim is committed."""
+        ...
 
     async def instruction_credential(
         self, owner: str, credential_id: str, sandbox_id: str

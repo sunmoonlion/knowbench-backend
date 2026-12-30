@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from app.application.ports.workbench import WorkbenchStore
+from app.application.workbench.reviewer_choices import ReviewRequirement
 from app.domain.workbench.ai_roles import EXECUTOR, REVIEWER, Role
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.ordinary_expert import TaskModel
@@ -169,7 +170,7 @@ async def resolve_models(
     session: dict[str, Any],
     currency: str,
     *,
-    requirement: str | None = None,
+    requirement: ReviewRequirement | None = None,
     selections: dict[str, dict[str, Any]] | None = None,
     frozen: dict[str, dict[str, Any]] | None = None,
 ) -> InstructionModels:
@@ -209,7 +210,7 @@ async def resolve_models(
         catalog = await policy.choices(
             svc.repo,
             owner,
-            requirement or "isolated_reviewer",
+            requirement,
             sandbox=session["sandbox_id"],
             producer_route=RouteKey(provider=base["provider"], model=base["model"]),
             prices=svc.prices,

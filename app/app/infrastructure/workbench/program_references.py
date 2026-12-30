@@ -1,6 +1,11 @@
 """Reverse joins on owner-visible references, excluding code and session content."""
 
+from __future__ import annotations
+
 import json
+from collections.abc import Mapping, Sequence
+from typing import Any
+from uuid import UUID
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -108,8 +113,14 @@ class ProgramReferenceRepository:
     session: AsyncSession
 
     async def program_checks(
-        self, owner, subject, request_id, method_id, workdraft_id, after
-    ):
+        self,
+        owner: str,
+        subject: str,
+        request_id: UUID,
+        method_id: UUID,
+        workdraft_id: UUID,
+        after: UUID | None,
+    ) -> Sequence[Mapping[str, Any]]:
         # Scope both sides of the cursor, including when an author has several
         # tools in one incubation. A governance-only check has no test run.
         rows = await self.session.execute(
@@ -143,7 +154,7 @@ class ProgramReferenceRepository:
                 after=after,
             ),
         )
-        return rows.mappings().all()
+        return [dict(row) for row in rows.mappings()]
 
     async def program_references(
         self, owner: str, target: ProgramPin

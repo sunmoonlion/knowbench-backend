@@ -456,12 +456,20 @@ async def test_resuming_the_native_thread_never_resumes_the_commission(db, monke
     admitted = commission_control.admit_turn
     checked = []
 
-    async def pause_before_send(repo, expected, thread, *, assignment, linked):
+    async def pause_before_send(
+        repo, expected, thread, *, assignment, linked, uses_device, handshake
+    ):
         if not checked:
             await apply(db, tid, await request(db, tid, "pause"))
-        checked.append((expected, thread, assignment, linked))
+        checked.append((expected, thread, assignment, linked, uses_device, handshake))
         return await admitted(
-            repo, expected, thread, assignment=assignment, linked=linked
+            repo,
+            expected,
+            thread,
+            assignment=assignment,
+            linked=linked,
+            uses_device=uses_device,
+            handshake=handshake,
         )
 
     monkeypatch.setattr(commission_control, "admit_turn", pause_before_send)
@@ -480,7 +488,7 @@ async def test_resuming_the_native_thread_never_resumes_the_commission(db, monke
                 )
         await _pump(runner)
         await runner.wait_drivers(timeout=5)
-        ((expected, thread, _, _),) = checked
+        ((expected, thread, _, _, _, _),) = checked
         link = runner.links[sb]
         assert link.client is not None
         await link.client.close()
@@ -505,6 +513,7 @@ async def test_resuming_the_native_thread_never_resumes_the_commission(db, monke
             prior = await repo.get_attempt(expected[1])
             assert prior["failure_code"] == "paused_before_turn"
             assert "native_dispatch_revision" not in prior["refs"]
+            assert "engine_use" not in prior["refs"]
         assert not await pending(db, tid)
         again = await request(db, tid, "resume")
         assert await apply(db, tid, again) == await apply(db, tid, again)
@@ -518,12 +527,25 @@ async def test_resuming_the_native_thread_never_resumes_the_commission(db, monke
         assert len(checked) == 2 and not fake.approval_decisions
         async with db() as s:
             repo = WorkbenchRepository(s)
-            expected, thread, assignment, linked = checked[1]
+            expected, thread, assignment, linked, uses_device, handshake = checked[1]
             dispatched = await repo.get_attempt(expected[1])
             assert dispatched["refs"]["native_dispatch_revision"] == 2
+            from app.domain.workbench.engine_observation import EngineUse
+
+            assert handshake is not None
+            assert (
+                dispatched["refs"]["engine_use"]
+                == EngineUse(handshake, uses_device).record()
+            )
             with pytest.raises(StaleStateVersion):
                 await admitted(
-                    repo, expected, thread, assignment=assignment, linked=linked
+                    repo,
+                    expected,
+                    thread,
+                    assignment=assignment,
+                    linked=linked,
+                    uses_device=uses_device,
+                    handshake=handshake,
                 )
             await Ledger(repo).request_cancel(
                 tid, control="runtime", owner_actor_id=OWNER

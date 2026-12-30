@@ -20,6 +20,8 @@ from app.domain.workbench.capabilities import (
     CapabilityError,
 )
 from app.domain.workbench.execution_receipts import check_target
+from app.domain.workbench.formal_method_generated import MethodRef
+from app.domain.workbench.incubation_tools import DispatchGrants
 from app.domain.workbench.states import (
     Wheel,
 )
@@ -98,12 +100,12 @@ async def check_managed_action(
 
 async def grants(
     svc: Capabilities, owner: str, intent: dict[str, Any]
-) -> dict[str, Any]:
+) -> DispatchGrants:
     # Remote eligibility probes never run while holding a session lock.
     if intent.get("execution_kind") == "formal_method_model":
         reference = intent["formal_method"]["reference"]
         await svc.choices.require_formal_use(owner, reference)
-        return {"qualified_reference": reference}
+        return MethodRef.model_validate(reference)
     host = intent.get("formal_host")
     if not host:
         return {}
@@ -116,7 +118,7 @@ async def verified_adapter(
     current: dict[str, Any],
     intent: dict[str, Any],
     *,
-    grants: dict[str, Any] | None,
+    grants: DispatchGrants | None,
     collecting: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     selected = await svc.repo.capability_selection(

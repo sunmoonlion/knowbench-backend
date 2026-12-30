@@ -1,5 +1,6 @@
 """Track the exact external cells consumed, including controls and list membership."""
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 from app.domain.method_contract.values import Value
@@ -17,7 +18,7 @@ class Observation:
     value: tuple[object, ...]
 
 
-def _observations(v: Value):
+def _observations(v: Value) -> Iterator[tuple[Coordinate, tuple[object, ...]]]:
     if v.coverage is not None:
         yield (None, None, True), (v.coverage, tuple(row.identity for row in v.rows))
     for row in v.rows:

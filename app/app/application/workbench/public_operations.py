@@ -44,7 +44,9 @@ async def personal_page(
     return await page(svc.repo, svc.operations, spec, revision, basis, q, offset)
 
 
-async def _public_revision(repo, spec, revision, basis):
+async def _public_revision(
+    repo: WorkbenchStore, spec: McpService, revision: int, basis: str | None
+) -> dict[str, Any]:
     row = (await repo.public_mcp_listings([spec])).get(spec.service_id)
     if not row or row["status"] != "complete":
         raise NotFound("No public operations")

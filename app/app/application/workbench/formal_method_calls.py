@@ -17,7 +17,7 @@ from app.application.workbench.call_policy import authorize_operation
 from app.application.workbench.formal_method_catalog import FormalMethodCatalog
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.tool_invocation import verify_tool_invocation
-from app.domain.workbench.capabilities import CapabilityError, digest
+from app.domain.workbench.capabilities import ActionDecision, CapabilityError, digest
 from app.domain.workbench.errors import Forbidden, IdempotencyConflict, NotFound
 from app.domain.workbench.formal_execution import (
     direct_procedure,
@@ -25,6 +25,7 @@ from app.domain.workbench.formal_execution import (
     validate_values,
 )
 from app.domain.workbench.formal_method_admission_generated import FrozenFormalMethod
+from app.domain.workbench.formal_method_calls import FormalMethodCallRequest
 from app.domain.workbench.formal_method_execution_generated import bounded_json
 from app.domain.workbench.formal_model import model_intent_digest
 from app.domain.workbench.method_authorization import (
@@ -148,8 +149,15 @@ class FormalMethodCalls:
         }
         return resolved, intent
 
-    async def request_model(self, session_id, token, key, arguments, *, meta):
-        from app.domain.workbench.formal_method_calls import FormalMethodCallRequest
+    async def request_model(
+        self,
+        session_id: str,
+        token: str,
+        key: str,
+        arguments: dict[str, Any],
+        *,
+        meta: dict[str, Any] | None,
+    ) -> dict[str, str]:
 
         selected = await self.capabilities.gateway.runtime(session_id, token)
         owner = selected["owner_actor_id"]
@@ -242,7 +250,14 @@ class FormalMethodCalls:
         if actual.snapshot() != invocation:
             raise Forbidden("The retained method invocation changed")
 
-    async def _request(self, owner, session_id, body, *, model):
+    async def _request(
+        self,
+        owner: str,
+        session_id: str,
+        body: FormalMethodCallRequest,
+        *,
+        model: dict[str, Any],
+    ) -> dict[str, Any]:
         document = body.model_dump(mode="json", by_alias=True)
         eligible = await self.capabilities.choices.eligible_formal_refs(
             owner, [document["reference"]]
@@ -512,7 +527,9 @@ class FormalMethodCalls:
             )
             return [await self._project(owner, session_id, root) for root in roots]
 
-    async def model_result(self, session_id, token, child_id):
+    async def model_result(
+        self, session_id: str, token: str, child_id: str
+    ) -> dict[str, Any]:
         async with self.repo.transaction():
             selected = await self.capabilities.gateway.runtime(session_id, token)
             owner = selected["owner_actor_id"]
@@ -560,7 +577,9 @@ class FormalMethodCalls:
                 },
             }
 
-    async def decide(self, owner, child_call_id, body):
+    async def decide(
+        self, owner: str, child_call_id: str, body: ActionDecision
+    ) -> dict[str, Any]:
         if getattr(body, "remember_read", False):
             raise CapabilityError("This formal action requires an exact approval")
         peek = await self.repo.capability_call(owner, child_call_id)

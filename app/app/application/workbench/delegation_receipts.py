@@ -1,8 +1,13 @@
 """Record child execution and expose receipt facts separately from private evidence."""
 
-from collections import defaultdict
-from decimal import Decimal
+from __future__ import annotations
 
+from collections import defaultdict
+from collections.abc import Mapping, Sequence
+from decimal import Decimal
+from typing import Any
+
+from app.application.ports.workbench import WorkbenchStore
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.formal_execution import expanded_plan, host_snapshot
 from app.domain.workbench.formal_method_generated import ReviewPhaseStep
@@ -174,9 +179,13 @@ def _versions(receipt, stored):
     return result
 
 
-def _charges(entries, attempts):
+type Row = dict[str, Any]
+type Charges = Mapping[str, tuple[str | None, bool]]
+
+
+def _charges(entries: Sequence[Row], attempts: Sequence[Row]) -> Charges:
     """Project the current charge per attempt without rewriting its business receipt."""
-    costs = defaultdict(Decimal)
+    costs: defaultdict[str, Decimal] = defaultdict(Decimal)
     open_scripts = set()
     metered = set()
     for entry in entries:
@@ -200,7 +209,13 @@ def _charges(entries, attempts):
     }
 
 
-def _round(request, receipts, late, stored, charges):
+def _round(
+    request: Row,
+    receipts: Sequence[Row],
+    late: Sequence[Row],
+    stored: dict[str, Row],
+    charges: Charges,
+) -> Row:
     execution = request["execution_call_id"]
     visible = []
     for row in receipts:
@@ -242,7 +257,9 @@ def _round(request, receipts, late, stored, charges):
     }
 
 
-async def handoffs(repo, owner, task_id):
+async def handoffs(
+    repo: WorkbenchStore, owner: str, task_id: str
+) -> dict[str, list[Row]]:
     async with repo.transaction():
         task = await repo.get_task(task_id, owner_actor_id=owner)
         events = await repo.list_task_events(task_id, types=(ASSIGNED, RETURNED, LATE))

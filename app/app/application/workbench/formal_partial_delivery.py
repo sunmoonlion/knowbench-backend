@@ -1,21 +1,40 @@
 """Author trial handoff of verified outputs from completed or interrupted fixed plans."""
 
-from decimal import InvalidOperation
+from __future__ import annotations
 
+from decimal import InvalidOperation
+from typing import Any
+
+from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench import formal_conditions
 from app.application.workbench.formal_orchestration_evidence import verify_step_evidence
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import WorkbenchError
-from app.domain.workbench.formal_execution import orchestration_plan, recursive_plan
-from app.domain.workbench.formal_method_execution_generated import fingerprint
+from app.domain.workbench.formal_execution import (
+    FormalTaskSnapshot,
+    orchestration_plan,
+    recursive_plan,
+)
+from app.domain.workbench.formal_method_execution_generated import (
+    FormalExecutionCase,
+    FormalMethodExecutionRequest,
+    fingerprint,
+)
 from app.domain.workbench.formal_method_generated import Orchestration
 from app.domain.workbench.formal_recursive import TREE_ADAPTER
 from app.domain.workbench.states import AttemptState, TaskState
 
 
 async def partial_case_delivery(
-    repo, request, task, snapshot, case, repetition, result, attempts
-):
+    repo: WorkbenchStore,
+    request: FormalMethodExecutionRequest,
+    task: dict[str, Any],
+    snapshot: FormalTaskSnapshot | None,
+    case: FormalExecutionCase,
+    repetition: int,
+    result: dict[str, Any],
+    attempts: list[dict[str, Any]],
+) -> dict[str, Any] | None:
     """Seal checked outputs of an incomplete flat join before trial artifacts expire."""
 
     graph = request.draft.definition.procedure

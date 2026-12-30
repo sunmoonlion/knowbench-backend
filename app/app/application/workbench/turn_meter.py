@@ -10,7 +10,7 @@ from app.domain.workbench.states import ATTEMPT_TERMINAL
 
 
 class TurnMeter:
-    def __init__(self, repo: WorkbenchStore):
+    def __init__(self, repo: WorkbenchStore) -> None:
         self.repo = repo
 
     async def receive(self, task_id: str, attempt_id: str, result: TurnResult) -> None:

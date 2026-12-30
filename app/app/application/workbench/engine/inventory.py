@@ -49,7 +49,7 @@ async def thread_inventory(
     raise RuntimeError("Thread tool inventory is incomplete")
 
 
-def verify_probe_inventory(rows):
+def verify_probe_inventory(rows: list[dict[str, Any]]) -> None:
     from app.domain.workbench.formal_model import PROBE_SERVER, PROBE_TOOL
 
     found = False
@@ -71,8 +71,11 @@ def verify_probe_inventory(rows):
             raise RuntimeError("Candidate tool server is not ready")
         found = True
         if (
-            {t.get("name") for t in tools.values()} != {PROBE_TOOL}
-            or len(tools) != 1
+            len(tools) != 1
+            or any(
+                not isinstance(tool, dict) or tool.get("name") != PROBE_TOOL
+                for tool in tools.values()
+            )
             or server.get("resources")
             or server.get("resourceTemplates")
         ):

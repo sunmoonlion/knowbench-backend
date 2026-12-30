@@ -51,11 +51,13 @@ from app.domain.workbench.formal_method_admission_generated import (
     FormalMethodSource,
     FormalMethodValidationReceipt,
     FormalMethodValidationResult,
+    FrozenFormalMethod,
 )
 from app.domain.workbench.formal_method_execution_generated import (
     BranchDelivery,
     FormalExecutionCase,
     FormalExecutionCaseResult,
+    FormalExecutionDecision,
     FormalMethodExecutionRequest,
     FormalMethodExecutionResult,
     PartialReport,
@@ -67,6 +69,7 @@ from app.domain.workbench.formal_method_execution_generated import (
     fingerprint,
 )
 from app.domain.workbench.formal_method_generated import Orchestration
+from app.domain.workbench.incubation_tools import CompositionGrants
 from app.domain.workbench.models import HandoverRequest
 from app.domain.workbench.native_approval import approval_options
 from app.domain.workbench.program_extraction import program_trace
@@ -120,7 +123,7 @@ class FormalExecutions:
     async def reviewed_policy(
         self,
         owner: str,
-        request: FormalMethodExecutionRequest,
+        request: FormalMethodExecutionRequest | FrozenFormalMethod,
         *,
         source: FormalMethodSource | None = None,
     ) -> McpOperation | ScriptOperation:
@@ -579,7 +582,15 @@ class FormalExecutions:
                 )
             return delivery.model_dump(mode="json")
 
-    async def decide(self, subject, run_id, call_id, body, *, caller):
+    async def decide(
+        self,
+        subject: str,
+        run_id: str,
+        call_id: str,
+        body: FormalExecutionDecision,
+        *,
+        caller: str,
+    ) -> dict[str, Any]:
         owner, run, request = await self.load(subject, run_id, caller)
         if body.owner_subject != subject or run["status"] not in ACTIVE:
             raise Forbidden("This execution cannot accept an action decision")
@@ -808,7 +819,7 @@ class FormalExecutions:
         *,
         forced: str | None = None,
         detail: str = "",
-        grants: dict[str, Any] | None = None,
+        grants: CompositionGrants | None = None,
     ) -> None:
         """Caller serializes this run. Retained evidence is sealed only once."""
         run_id, owner = (

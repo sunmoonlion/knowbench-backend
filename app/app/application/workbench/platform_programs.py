@@ -154,6 +154,8 @@ async def trial_authority(
     if not methods or not row["source_id"]:
         return "unknown"
     subject = await methods.repo.subject_of_actor(owner)
+    if not subject:
+        return "unknown"
     for record in methods.source_licenses.issued_to(subject):
         if (
             record.program is None

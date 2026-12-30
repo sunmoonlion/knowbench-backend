@@ -106,6 +106,18 @@ class ProgramStore(Protocol):
         *,
         management: bool = False,
     ) -> Mapping[str, Any]: ...
+    async def platform_editions(
+        self, pins: Sequence[Mapping[str, str | int]], *, lock: bool = False
+    ) -> Sequence[Mapping[str, Any]]: ...
+    async def program_checks(
+        self,
+        owner: str,
+        subject: str,
+        request_id: UUID,
+        method_id: UUID,
+        workdraft_id: UUID,
+        after: UUID | None,
+    ) -> Sequence[Mapping[str, Any]]: ...
     async def platform_revision(
         self, source: RegisteredSource, release: str
     ) -> Mapping[str, Any]: ...

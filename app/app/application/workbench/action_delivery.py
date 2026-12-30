@@ -21,6 +21,7 @@ from app.domain.workbench.capabilities import (
     require_open_protocol,
 )
 from app.domain.workbench.errors import WorkbenchError
+from app.domain.workbench.incubation_tools import DispatchGrants
 from app.domain.workbench.skill_execution import (
     public_call,
 )
@@ -61,7 +62,7 @@ class ActionDelivery:
         call: dict[str, Any],
         intent: dict[str, Any],
         *,
-        grants: dict[str, Any] | None = None,
+        grants: DispatchGrants | None = None,
         collecting: bool = False,
     ) -> None:
         if grants is None:

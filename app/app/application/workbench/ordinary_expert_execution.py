@@ -18,6 +18,7 @@ from app.domain.workbench.formal_method_generated import (
     MethodRef,
 )
 from app.domain.workbench.formal_method_plan_generated import ExpandedPlan
+from app.domain.workbench.incubation_tools import TaskGrants
 from app.domain.workbench.models import HandoverRequest
 from app.domain.workbench.ordinary_expert import (
     CONFIRMED,
@@ -30,6 +31,7 @@ if TYPE_CHECKING:
     from app.application.workbench.formal_expert_preparation import (
         ExecutionConfirmation,
     )
+    from app.application.workbench.formal_methods import FormalMethods
 
 
 def execution_sources(graph, preview, subject, assets, methods, local_sources):
@@ -225,7 +227,15 @@ def replay(
     return receipt
 
 
-async def check_execution(methods, owner, task, plan, grants):
+async def check_execution(
+    methods: FormalMethods,
+    owner: str,
+    task: dict[str, Any],
+    plan: ConsumerPlan,
+    grants: TaskGrants | None,
+) -> None:
+    if grants and not isinstance(grants, frozenset):
+        raise CapabilityError("Composition permission cannot authorize a commission")
     repo = methods.repo
     match = await repo.get_task(str(plan.match_task_id), owner_actor_id=owner)
     receipt = await repo.latest_task_payload(str(plan.match_task_id), CONFIRMED)
@@ -269,7 +279,7 @@ async def check_execution(methods, owner, task, plan, grants):
             )
     else:
         expected[plan.reference] = plan.draft.definition
-    allowed = (grants or {}).get("ordinary_refs", set())
+    allowed = set(grants) if isinstance(grants, frozenset) else set()
     pub_info = (
         None
         if plan.temporary

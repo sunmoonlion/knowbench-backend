@@ -17,6 +17,7 @@ from app.application.workbench.method_calls import root_call
 from app.application.workbench.program_environment_requests import pinned_image
 from app.application.workbench.task_output_reader import TOOL as TASK_OUTPUT_TOOL
 from app.domain.workbench.capabilities import (
+    ActionDecision,
     CapabilityError,
     digest,
     require_open_protocol,
@@ -52,6 +53,7 @@ from app.domain.workbench.formal_model import (
     model_intent_digest,
     probe_context,
 )
+from app.domain.workbench.incubation_tools import TaskGrants
 from app.domain.workbench.method_authorization import (
     MethodAuthorization,
     PermissionGrant,
@@ -120,7 +122,7 @@ class FormalHostCalls:
         attempt_id: str,
         *,
         caller: Literal["host", "model"] = "host",
-        grants: dict[str, Any] | None = None,
+        grants: TaskGrants | None = None,
         extraction_event: dict[str, Any] | None = None,
     ) -> HostContext:
         current = await self._resolve(
@@ -164,7 +166,7 @@ class FormalHostCalls:
         attempt_id: str,
         *,
         caller: Literal["host", "model"],
-        grants: dict[str, Any] | None,
+        grants: TaskGrants | None,
         extraction_event: dict[str, Any] | None,
         discovery: bool,
     ) -> HostContext | ProbeTarget:
@@ -203,6 +205,10 @@ class FormalHostCalls:
                     self.capabilities.formal_sources, owner, task, snapshot, grants
                 )
             else:
+                if isinstance(grants, frozenset):
+                    raise CapabilityError(
+                        "Execution permission cannot authorize composition"
+                    )
                 bindings = []
                 live = await resolve_plan(
                     self.capabilities,
@@ -1125,7 +1131,7 @@ class FormalHostCalls:
         call: dict[str, Any],
         host: dict[str, Any],
         *,
-        grants: dict[str, Any] | None = None,
+        grants: TaskGrants | None = None,
     ) -> HostContext:
         is_model = is_probe_call(call["detail"])
         context = await self.context(
@@ -1163,7 +1169,9 @@ class FormalHostCalls:
             )
         return context
 
-    async def decide(self, owner, peek, body):
+    async def decide(
+        self, owner: str, peek: dict[str, Any], body: ActionDecision
+    ) -> dict[str, Any]:
         if getattr(body, "remember_read", False):
             raise CapabilityError("This formal action requires an exact approval")
         grants = {}

@@ -34,6 +34,7 @@ from app.domain.workbench.formal_execution import (
     allows_instruction_turn,
     host_snapshot,
 )
+from app.domain.workbench.incubation_tools import TaskGrants
 from app.domain.workbench.instruction_requests import (
     InstructionRoute,
     instruction_job,
@@ -184,7 +185,7 @@ class InstructionRequests:
         task: dict[str, Any],
         caller: str,
         *,
-        grants: dict[str, Any] | dict[tuple[str, object], Any] | None = None,
+        grants: TaskGrants | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         if task.get("pack_source") == SKILL_SUGGESTIONS:
             from app.application.workbench.skill_suggestions import (

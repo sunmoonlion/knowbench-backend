@@ -1,7 +1,12 @@
 """An owner's explicit receipt for verified branch artifacts of an interrupted join."""
 
+from __future__ import annotations
+
+from typing import Any
+
 from pydantic import Field
 
+from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench import formal_conditions
 from app.application.workbench.formal_orchestration_execution import accepted_step
 from app.domain.workbench.capabilities import CapabilityError
@@ -25,7 +30,9 @@ class BranchReceipt(Strict):
     step: str = Field(min_length=1, max_length=64)
 
 
-async def partial_delivery(repo, owner, task_id, command=None):
+async def partial_delivery(
+    repo: WorkbenchStore, owner: str, task_id: str, command: BranchReceipt | None = None
+) -> dict[str, Any]:
     async with repo.transaction():
         task = await repo.get_task(
             task_id, owner_actor_id=owner, for_update=command is not None

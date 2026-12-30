@@ -18,6 +18,9 @@ def test_parts_make_one_complete_object():
         ([], "instruction_final_missing"),
         (["null"], "instruction_output_not_object"),
         (['{"row":{"status":1,', '"status":2}}'], "instruction_final_invalid_json"),
+        (['{"x":1e999}'], "instruction_final_invalid_json"),
+        (['{"x":NaN}'], "instruction_final_invalid_json"),
+        (['{"x":"' + "x" * 64000 + '"}'], "instruction_final_invalid_json"),
         (["{}", "{}"], "instruction_final_invalid_json"),
         (["作者私有资料", "{}"], "instruction_final_invalid_json"),
         (["{}", None], "instruction_final_invalid"),
@@ -29,14 +32,48 @@ def test_invalid_final_returns_only_a_bounded_code(parts, code):
     assert str(exc.value) == code
 
 
-@pytest.mark.parametrize("fault", ["page", "turn", "item", None])
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "page",
+        "turn",
+        "item",
+        "incomplete",
+        "malformed",
+        "partial",
+        "error",
+        "root",
+        "phase",
+        None,
+    ],
+)
 async def test_recovery_checks_all_explicit_instruction_targets(fault):
     from app.application.workbench.engine.instructions import read_instruction_turn
     from app.domain.workbench.capabilities import CapabilityError
 
     item = {"type": "agentMessage", "text": '{"answer":"original"}'}
     turn = {"id": "one", "status": "completed", "itemsView": "full", "items": [item]}
+    turn["items"].insert(
+        0,
+        {
+            "type": "agentMessage",
+            "phase": "partial_answer",
+            "text": '{"answer":"incomplete"}',
+        },
+    )
+    if fault == "partial":
+        turn["items"].pop()
+    if fault == "error":
+        turn["error"] = {"message": "not completed"}
+    if fault == "root":
+        turn["rootTurnId"] = "other"
+    if fault == "phase":
+        item["phase"] = []
     page = {"data": [turn]}
+    if fault == "incomplete":
+        page = {"data": [], "nextCursor": "more"}
+    if fault == "malformed":
+        page = {"data": {}}
     if fault == "page":
         page["threadId"] = "replaced"
     if fault == "turn":
@@ -71,7 +108,25 @@ async def test_recovery_checks_all_explicit_instruction_targets(fault):
     assert requests == ["thread/turns/list"]
 
 
-@pytest.mark.parametrize("case", ["start", "turn", "notification", "nested", None])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "start",
+        "missing",
+        "provider",
+        "network",
+        "reused",
+        "cwd",
+        "temporary",
+        "turn",
+        "notification",
+        "nested",
+        "absent",
+        "invalid_phase",
+        "partial_only",
+        None,
+    ],
+)
 async def test_instruction_worker_cannot_change_a_captured_target(case):
     from unittest.mock import AsyncMock
 
@@ -94,11 +149,21 @@ async def test_instruction_worker_cannot_change_a_captured_target(case):
         async def request(self, method, params, *, on_result=None):
             calls.append(method)
             if method == "thread/start":
+                if case == "missing":
+                    return {"thread": {}}
                 return {
                     **params,
-                    "thread": {"id": "expected"},
+                    "thread": {
+                        "id": "expected",
+                        "modelProvider": "other"
+                        if case == "provider"
+                        else "instruction",
+                        "turns": [{"id": "earlier"}] if case == "reused" else [],
+                        "ephemeral": case == "temporary",
+                        "cwd": "/" if case == "cwd" else "/tmp",
+                    },
                     "threadId": "other" if case == "start" else "expected",
-                    "sandbox": {"type": "readOnly"},
+                    "sandbox": {"type": "readOnly", "networkAccess": case == "network"},
                 }
             assert params["threadId"] == "expected"
             on_result(
@@ -110,6 +175,13 @@ async def test_instruction_worker_cannot_change_a_captured_target(case):
                 }
             )
             item = {"type": "agentMessage", "id": "answer", "text": '{"answer":"only"}'}
+            partial = dict(item, phase="partial_answer", id="middle")
+            await self.notice(
+                "item/completed",
+                {"threadId": "expected", "turnId": "one", "item": partial},
+            )
+            if case == "invalid_phase":
+                item["phase"] = {}
             if case == "nested":
                 item["turnId"] = "foreign"
             await self.notice(
@@ -117,7 +189,15 @@ async def test_instruction_worker_cannot_change_a_captured_target(case):
                 {
                     "threadId": "expected",
                     "turnId": "foreign" if case == "notification" else "one",
-                    "turn": {"id": "one", "status": "completed", "items": [item]},
+                    "turn": None
+                    if case == "absent"
+                    else {
+                        "id": "one",
+                        "status": "completed",
+                        "items": [partial]
+                        if case == "partial_only"
+                        else [partial, item],
+                    },
                 },
             )
 
@@ -130,13 +210,22 @@ async def test_instruction_worker_cannot_change_a_captured_target(case):
         bind_turn=bind,
         reject=reject,
     )
-    if case:
+    if case == "partial_only":
+        with pytest.raises(InstructionOutputError, match="instruction_final_missing"):
+            await outcome
+        bind.assert_awaited_once_with("one")
+    elif case:
         with pytest.raises(CapabilityError):
             await outcome
         bind.assert_not_awaited()
     else:
         assert await outcome == {"answer": "only"}
         bind.assert_awaited_once_with("one")
-    if case in ("notification", "nested"):
+    if case in ("notification", "nested", "absent", "invalid_phase"):
         reject.assert_awaited_once_with("expected")
-    assert calls == ["thread/start"] + ([] if case == "start" else ["turn/start"])
+    assert calls == ["thread/start"] + (
+        []
+        if case
+        in {"start", "missing", "provider", "network", "reused", "cwd", "temporary"}
+        else ["turn/start"]
+    )

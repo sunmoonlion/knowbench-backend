@@ -10,8 +10,12 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
+from uuid import UUID
 
-from app.application.workbench.registry_catalog import SceneRegistry
+from app.application.ports.capability_services import MethodMarket
+from app.application.ports.workbench import WorkbenchStore
+from app.application.workbench.registry_catalog import Installation, SceneRegistry
+from app.application.workbench.reviewer_choices import ReviewerChoices
 from app.domain.workbench.capabilities import (
     CapabilityError,
     digest,
@@ -36,16 +40,26 @@ from app.domain.workbench.formal_method_execution_generated import (
     bounded_json,
     fingerprint,
 )
-from app.domain.workbench.formal_method_generated import Orchestration
+from app.domain.workbench.formal_method_generated import (
+    CapabilityDeclaration,
+    MethodRef,
+    Orchestration,
+)
 from app.domain.workbench.formal_method_plan_generated import review_group
+from app.domain.workbench.script_pricing import ScriptTariff
 from app.domain.workbench.skill_execution import is_script_path
 from app.domain.workbench.skill_package import (
     delivery_files,
     skill_manifest_digest,
     verified_instruction,
 )
-from app.domain.workbench.source_licenses import SourceIdentity, SourceLicenseCatalog
-from app.domain.workbench.tool_operations import OperationCatalog
+from app.domain.workbench.source_licenses import (
+    BusinessCoverageReview,
+    SourceIdentity,
+    SourceLicense,
+    SourceLicenseCatalog,
+)
+from app.domain.workbench.tool_operations import McpOperation, OperationCatalog
 from app.domain.workbench.tool_registry import (
     ToolRegistry,
     connection_source,
@@ -56,17 +70,17 @@ from app.domain.workbench.tool_registry import (
 class FormalMethods:
     def __init__(
         self,
-        repo,
+        repo: WorkbenchStore,
         *,
-        operations=(),
-        market=None,
-        script_tariff=None,
-        source_licenses=(),
-        review_policy=None,
-        planning_runtime=None,
-        business_reviews=(),
+        operations: tuple[McpOperation, ...] | OperationCatalog = (),
+        market: MethodMarket | None = None,
+        script_tariff: ScriptTariff | None = None,
+        source_licenses: tuple[SourceLicense, ...] = (),
+        review_policy: ReviewerChoices | None = None,
+        planning_runtime: Callable[[], dict[str, Any]] | None = None,
+        business_reviews: tuple[BusinessCoverageReview, ...] = (),
         now: Callable[[], datetime] | None = None,
-    ):
+    ) -> None:
         self.planning_runtime = planning_runtime
         self.review_policy = review_policy
         self.repo = repo
@@ -194,7 +208,9 @@ class FormalMethods:
                 )
         return self._licensed_sources(entries, subject, now=now)
 
-    def _licensed_sources(self, sources, subject: str, *, now: datetime):
+    def _licensed_sources(
+        self, sources: list[FormalMethodSource], subject: str, *, now: datetime
+    ) -> list[FormalMethodSource]:
         result = []
         for source in sources:
             identity = SourceIdentity.model_validate(
@@ -333,33 +349,21 @@ class FormalMethods:
 
     async def binding_options(
         self,
-        owner,
-        frozen,
+        owner: str,
+        frozen: FrozenFormalMethod,
         *,
-        preloaded_sources: list[tuple[FormalMethodSource, str, str | None]]
-        | None = None,
-    ):
+        preloaded_sources: list[Installation] | None = None,
+    ) -> tuple[dict[UUID, Installation], UUID | None]:
         from app.domain.workbench.formal_execution import same_implementation
 
-        options = {}
-        if preloaded_sources is not None:
-            for source, asset_name, account_label in preloaded_sources:
-                if source.license_basis != "pending" and same_implementation(
-                    frozen.draft.source, source
-                ):
-                    options[source.asset_id] = (source, asset_name, account_label)
-        else:
-            subject = await self.repo.subject_of_actor(owner)
-            for asset in await self.repo.capability_assets(owner):
-                for source in self._sources(asset, subject, now=self.now()):
-                    if source.license_basis != "pending" and same_implementation(
-                        frozen.draft.source, source
-                    ):
-                        options[source.asset_id] = (
-                            source,
-                            asset["name"],
-                            asset["detail"].get("account_label"),
-                        )
+        if preloaded_sources is None:
+            preloaded_sources = await self.registry.binding_sources(owner)
+        options = {
+            source.asset_id: (source, name, account)
+            for source, name, account in preloaded_sources
+            if source.asset_id is not None
+            and same_implementation(frozen.draft.source, source)
+        }
         preferred = await self.repo.incubation_asset(owner, frozen.reference)
         selected = preferred
         if selected is None and len(options) == 1:
@@ -413,14 +417,14 @@ class FormalMethods:
 
     async def shared_tools(
         self,
-        subject,
+        subject: str,
         *,
-        reference=None,
-        after=None,
-        limit=30,
-        declaration=None,
-        goal=None,
-    ):
+        reference: MethodRef | None = None,
+        after: str | None = None,
+        limit: int = 30,
+        declaration: CapabilityDeclaration | None = None,
+        goal: str | None = None,
+    ) -> dict[str, Any]:
         return await self.registry.shared_tools(
             subject,
             reference=reference,

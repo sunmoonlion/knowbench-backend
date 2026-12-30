@@ -111,7 +111,13 @@ async def stack(db, *, setup_case=setup, result=None, **kwargs):
                 )
                 return {
                     **params,
-                    "thread": {"id": units.thread},
+                    "thread": {
+                        "id": units.thread,
+                        "cwd": "/tmp",
+                        "turns": [],
+                        "ephemeral": False,
+                        "modelProvider": "instruction",
+                    },
                     "sandbox": {"type": "readOnly"},
                 }
             assert method == "turn/start" and json.loads(

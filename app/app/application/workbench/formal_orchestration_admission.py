@@ -5,6 +5,8 @@ module additionally reconciles its identities, bindings, grants and outcomes;
 it never fills missing historical fields or confers current resource authority.
 """
 
+from __future__ import annotations
+
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -20,16 +22,20 @@ from app.domain.workbench.formal_execution import (
     invocation_definition,
     validate_values,
 )
+from app.domain.workbench.formal_method_admission_generated import FrozenFormalMethod
 from app.domain.workbench.formal_method_compiler_generated import (
     FrozenMethod,
     compile_method,
 )
 from app.domain.workbench.formal_method_execution_generated import (
+    FormalExecutionCase,
     FormalExecutionCaseResult,
+    FormalMethodExecutionRequest,
     evaluate_assertions,
     fingerprint,
 )
 from app.domain.workbench.formal_method_generated import (
+    MethodStep,
     Orchestration,
     ToolProcedure,
 )
@@ -44,6 +50,7 @@ from app.domain.workbench.formal_method_plan_generated import (
     validate_step_outputs,
 )
 from app.domain.workbench.method_authorization import MethodAuthorization
+from app.domain.workbench.tool_operations import OperationCatalog
 
 OLD_ADAPTER = "knowbench/formal-orchestration-host/v1"
 TREE_ADAPTER = "knowbench/formal-orchestration-tree-host/v1"
@@ -86,20 +93,24 @@ def _identity(identities, kind, value):
     return key[1]
 
 
+type Row = dict[str, Any]
+type Resolved = dict[tuple[UUID, int], FrozenFormalMethod]
+
+
 def verify_leaf_authority(
-    owner,
-    snapshot,
-    result,
-    leaf,
-    step,
-    inputs,
-    item,
-    root_call_id,
-    operations,
-    completed_at,
+    owner: str,
+    snapshot: FormalTaskSnapshot,
+    result: FormalExecutionCaseResult,
+    leaf: FrozenFormalMethod,
+    step: MethodStep,
+    inputs: Row,
+    item: Row,
+    root_call_id: str,
+    operations: OperationCatalog,
+    completed_at: datetime,
     *,
-    tree_host=None,
-):
+    tree_host: Row | None = None,
+) -> tuple[MethodAuthorization, MethodAuthorization]:
     """Strict historical one-level leaf proof; approval is checked at consumption."""
     source = snapshot.execution_source(leaf)
     require(
@@ -269,8 +280,16 @@ def verify_leaf_authority(
 
 
 def _old_case(
-    owner, frozen, request, case, result, item, resolved, identities, operations
-):
+    owner: str,
+    frozen: FrozenFormalMethod,
+    request: FormalMethodExecutionRequest,
+    case: FormalExecutionCase,
+    result: FormalExecutionCaseResult,
+    item: Row,
+    resolved: Resolved,
+    identities: set[tuple[str, str]],
+    operations: OperationCatalog,
+) -> bool:
     snapshot = FormalTaskSnapshot.model_validate(item["snapshot"])
     require(
         snapshot.request_digest == request.fingerprint()
@@ -456,7 +475,15 @@ def _old_case(
     return passed
 
 
-def verify_sealed_plan(owner, frozen, request, evidence, resolved, *, operations):
+def verify_sealed_plan(
+    owner: str,
+    frozen: FrozenFormalMethod,
+    request: FormalMethodExecutionRequest,
+    evidence: Row,
+    resolved: Resolved,
+    *,
+    operations: OperationCatalog,
+) -> None:
     """Qualify historical expert evidence; current source checks belong to closure resolution."""
     require(
         isinstance(frozen.draft.definition.procedure, Orchestration)
@@ -684,8 +711,16 @@ def _tree_artifact(raw, name, identities):
 
 
 def _tree_case(
-    owner, frozen, request, case, result, item, resolved, identities, operations
-):
+    owner: str,
+    frozen: FrozenFormalMethod,
+    request: FormalMethodExecutionRequest,
+    case: FormalExecutionCase,
+    result: FormalExecutionCaseResult,
+    item: Row,
+    resolved: Resolved,
+    identities: set[tuple[str, str]],
+    operations: OperationCatalog,
+) -> bool:
     """Recompute the retained invocation tree, including historical scope versions."""
     from app.domain.workbench.formal_recursive import node_artifact, node_key, node_slot
 

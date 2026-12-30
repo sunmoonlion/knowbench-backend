@@ -5,13 +5,16 @@ from __future__ import annotations
 import uuid
 from dataclasses import asdict
 from decimal import Decimal
+from typing import Any, Literal
 
+from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench import formal_conditions
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.method_calls import root_call
 from app.domain.workbench.ai_roles import NO_AI, instruction_role
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.formal_execution import (
+    FormalTaskSnapshot,
     dependency_for_step,
     execution_slot,
     execution_steps,
@@ -23,8 +26,9 @@ from app.domain.workbench.formal_execution import (
     recursive_plan,
 )
 from app.domain.workbench.formal_host import validate_host_call
+from app.domain.workbench.formal_method_admission_generated import FrozenFormalMethod
 from app.domain.workbench.formal_method_execution_generated import bounded_json
-from app.domain.workbench.formal_method_generated import ReviewPhaseStep
+from app.domain.workbench.formal_method_generated import MethodStep, ReviewPhaseStep
 from app.domain.workbench.formal_method_plan_generated import (
     bind_step_inputs,
     evaluate_v0_checks,
@@ -35,6 +39,7 @@ from app.domain.workbench.formal_method_plan_generated import (
     validate_step_outputs,
 )
 from app.domain.workbench.formal_recursive import node_artifact, node_key
+from app.domain.workbench.ordinary_expert import ConsumerMethod, ConsumerPlan
 from app.domain.workbench.states import (
     ATTEMPT_TERMINAL,
     TASK_TERMINAL,
@@ -138,7 +143,13 @@ async def accepted_step(repo, task, snapshot, index, step, matches):
     return value, versions[0]
 
 
-async def accepted_outputs(repo, task, snapshot, before):
+type TaskSnapshot = FormalTaskSnapshot | ConsumerPlan
+type Row = dict[str, Any]
+
+
+async def accepted_outputs(
+    repo: WorkbenchStore, task: Row, snapshot: TaskSnapshot, before: int
+) -> tuple[dict[str, Row], list[Row], set[str]]:
     """Read exact accepted artifact versions, never a newer artifact with the same name."""
     steps = orchestration_plan(snapshot)
     attempts = await repo.list_attempts(str(task["id"]))
@@ -236,7 +247,9 @@ def check_isolation(attempts, predecessors, refs):
         raise CapabilityError("Review execution no longer matches its isolated handoff")
 
 
-async def step_context(repo, task, attempt):
+async def step_context(
+    repo: WorkbenchStore, task: Row, attempt: Row
+) -> tuple[TaskSnapshot, MethodStep, FrozenFormalMethod | ConsumerMethod, Row]:
     """Resolve the active leaf from the frozen root, not from caller-controlled refs."""
     snapshot = host_snapshot(task)
     steps = execution_steps(snapshot)
@@ -901,7 +914,9 @@ class FormalOrchestrationExecution:
                 return state
         raise CapabilityError("Formal step expansion exceeded its bound")
 
-    async def pending_denial(self, task_id, attempt_id, call_id):
+    async def pending_denial(
+        self, task_id: str, attempt_id: str, call_id: str
+    ) -> tuple[Row, str] | None:
         """Expire invalid authority only while the exact action is undispatched."""
 
         grants = {}
@@ -939,15 +954,15 @@ class FormalOrchestrationExecution:
 
     async def finish(
         self,
-        task_id,
-        attempt_id,
-        outcome,
+        task_id: str,
+        attempt_id: str,
+        outcome: Literal["succeeded", "failed", "unknown", "rejected"],
         *,
-        outputs=None,
-        rejection_code=None,
-        detail="",
-        observed=None,
-    ):
+        outputs: Row | None = None,
+        rejection_code: str | None = None,
+        detail: str = "",
+        observed: Row | None = None,
+    ) -> str:
         async with self.stores() as repo, repo.transaction():
             task = await repo.get_task(task_id, for_update=True)
             attempt = await repo.get_attempt(attempt_id, for_update=True)

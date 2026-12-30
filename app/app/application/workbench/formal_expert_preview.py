@@ -43,18 +43,25 @@ from app.domain.workbench.tool_operations import OperationCatalog
 
 if TYPE_CHECKING:
     from app.application.workbench.find_expert import FindExpertService
+    from app.application.workbench.registry_catalog import SceneRegistry
 
 
 async def fixed_graph(
-    registry, owner, selected, definition, values, *, temporary: bool = False
-):
+    registry: SceneRegistry,
+    owner: str,
+    selected: MethodRef | dict[str, Any],
+    definition: FormalMethodDefinition,
+    values: dict[str, Any],
+    *,
+    temporary: bool = False,
+) -> tuple[ExpandedPlan | None, str | None]:
+    """Resolve only a deterministic graph, one qualified frontier at a time."""
     try:
         definition = select_plan(definition, values)
     except InvalidObjectList:
         return None, "invalid_object_list"
     except UnmatchedCandidate:
         return None, "candidate_unmatched"
-    """Resolve only a deterministic graph, one qualified frontier at a time."""
     root = MethodRef.model_validate(selected)
     frontier = [definition]
     resolved = {}

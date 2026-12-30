@@ -5,8 +5,12 @@ qualifies only complete successful, one-level host executions. Failed and
 partial executions retain their observed step identities without filling gaps.
 """
 
-from decimal import Decimal, InvalidOperation
+from __future__ import annotations
 
+from decimal import Decimal, InvalidOperation
+from typing import Any
+
+from app.application.ports.workbench import WorkbenchStore
 from app.application.workbench.script_budget import task_script_cost
 from app.domain.workbench.capabilities import digest
 from app.domain.workbench.errors import WorkbenchError
@@ -25,6 +29,8 @@ from app.domain.workbench.formal_execution import (
 )
 from app.domain.workbench.formal_host import host_intent_digest
 from app.domain.workbench.formal_method_execution_generated import (
+    FormalExecutionCase,
+    FormalMethodExecutionRequest,
     bounded_json,
     evaluate_assertions,
     fingerprint,
@@ -558,7 +564,13 @@ async def verify_step_evidence(
     )
 
 
-async def collect_plan_evidence(repo, request, case, repetition, result) -> dict:
+async def collect_plan_evidence(
+    repo: WorkbenchStore,
+    request: FormalMethodExecutionRequest,
+    case: FormalExecutionCase,
+    repetition: int,
+    result: dict[str, Any],
+) -> dict[str, Any]:
     evidence = {
         "result": result,
         "governance": None,
@@ -569,7 +581,8 @@ async def collect_plan_evidence(repo, request, case, repetition, result) -> dict
     stage = "root"
     try:
         owner = await repo.actor_for_subject(request.owner_subject)
-        _require(owner is not None and result.get("task_id"), "task_or_owner_missing")
+        if not owner or not result.get("task_id"):
+            raise ValueError("task_or_owner_missing")
         task = await repo.get_task(result["task_id"], owner_actor_id=owner)
         snapshot = snapshot_for_task(task)
         plan = orchestration_plan(snapshot)
@@ -639,6 +652,8 @@ async def collect_plan_evidence(repo, request, case, repetition, result) -> dict
             "plan_snapshot_identity_mismatch",
         )
         run = await repo.get_test_run(str(request.run_id))
+        if run is None:
+            raise ValueError("plan_run_missing")
         matches = await repo.list_test_cases(
             str(request.run_id), case_id=case_key(case.case_id, repetition)
         )
@@ -680,7 +695,8 @@ async def collect_plan_evidence(repo, request, case, repetition, result) -> dict
         root = await repo.call_by_key(
             owner, str(task["session_id"]), "task:" + str(task["id"])
         )
-        _require(root is not None, "plan_root_call_missing")
+        if root is None:
+            raise ValueError("plan_root_call_missing")
         _require(
             root["kind"] == "method"
             and root["origin"] == "method"

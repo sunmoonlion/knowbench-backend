@@ -1,5 +1,13 @@
 """Owner consent to forward pinned task outputs along one real method call path."""
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
+
+
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -242,8 +250,14 @@ async def verify_approval(
 
 
 async def manage(
-    svc, owner, call_id, *, consent=None, restriction=None, node_id: UUID | None = None
-):
+    svc: Capabilities,
+    owner: str,
+    call_id: UUID,
+    *,
+    consent: ArtifactConsent | None = None,
+    restriction: ArtifactRestriction | None = None,
+    node_id: UUID | None = None,
+) -> dict[str, Any]:
 
     repo = svc.repo
     async with repo.transaction(independent=True):

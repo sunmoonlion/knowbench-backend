@@ -5,6 +5,28 @@ real host execution qualification and its current reviewed source and policy.
 Nothing here creates a grant or executes a call.
 """
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+from uuid import UUID
+
+from app.application.ports.workbench import WorkbenchStore
+from app.domain.workbench.formal_execution import IncubationBinding
+from app.domain.workbench.formal_method_admission_generated import (
+    FormalMethodDraft,
+    FrozenFormalMethod,
+)
+from app.domain.workbench.formal_method_generated import (
+    FormalMethodDefinition,
+)
+from app.domain.workbench.incubation_tools import CompositionGrants
+from app.domain.workbench.tool_operations import OperationCatalog
+
+if TYPE_CHECKING:
+    from app.application.workbench.capabilities import Capabilities
+    from app.application.workbench.formal_methods import FormalMethods
+
+
 from app.application.workbench.formal_method_catalog import FormalMethodCatalog
 from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.formal_method_compiler_generated import (
@@ -20,8 +42,15 @@ from app.domain.workbench.formal_method_plan_generated import (
 
 
 async def resolve_plan(
-    capabilities, owner, draft, method_id, *, bindings=None, grants=None, values=None
-):
+    capabilities: Capabilities,
+    owner: str,
+    draft: FormalMethodDraft,
+    method_id: UUID,
+    *,
+    bindings: list[IncubationBinding] | None = None,
+    grants: CompositionGrants | None = None,
+    values: dict[str, Any] | None = None,
+) -> tuple[FrozenFormalMethod, ...]:
     return await resolve_owned_plan(
         capabilities.repo,
         capabilities.formal_sources,
@@ -36,17 +65,17 @@ async def resolve_plan(
 
 
 async def resolve_owned_plan(
-    repo,
-    formal_sources,
-    operations,
-    owner,
-    draft,
-    method_id,
+    repo: WorkbenchStore,
+    formal_sources: FormalMethods,
+    operations: OperationCatalog,
+    owner: str,
+    draft: FormalMethodDraft,
+    method_id: UUID,
     *,
-    bindings=None,
-    grants=None,
-    values=None,
-):
+    bindings: list[IncubationBinding] | None = None,
+    grants: CompositionGrants | None = None,
+    values: dict[str, Any] | None = None,
+) -> tuple[FrozenFormalMethod, ...]:
     catalog = FormalMethodCatalog(repo, formal_sources, operations)
     async with repo.transaction():
         resolved = {}
@@ -54,7 +83,9 @@ async def resolve_owned_plan(
         assets = set()
         shared_bindings = {}
 
-        async def collect(current, ancestors):
+        async def collect(
+            current: FormalMethodDefinition, ancestors: tuple[UUID, ...]
+        ) -> None:
             if not isinstance(current.procedure, Orchestration):
                 return
             if len(ancestors) >= 16:

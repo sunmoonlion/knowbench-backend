@@ -2,6 +2,7 @@
 
 import json
 from typing import Any
+from uuid import UUID
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -9,19 +10,22 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.application.workbench import collaboration_runtime
 from app.domain.workbench.errors import IdempotencyConflict
 from app.domain.workbench.formal_execution import DIRECT_TASK_SOURCES
+from app.domain.workbench.formal_method_generated import MethodRef
 
 
 class FormalMethodRepositoryMixin:
     session: AsyncSession
 
-    async def incubation_asset(self, owner, reference):
+    async def incubation_asset(self, owner: str, reference: MethodRef) -> UUID | None:
         return await self.session.scalar(
             text("""SELECT asset_id FROM workbench_incubation_tool_bindings
         WHERE owner_actor_id=:owner AND method_id=:method_id AND version=:version AND digest=:digest"""),
             {"owner": owner, **reference.model_dump()},
         )
 
-    async def select_incubation_asset(self, owner, reference, asset_id):
+    async def select_incubation_asset(
+        self, owner: str, reference: MethodRef, asset_id: UUID
+    ) -> None:
         await self.session.execute(
             text("""INSERT INTO workbench_incubation_tool_bindings
         (owner_actor_id,method_id,version,digest,asset_id) VALUES(:owner,:method_id,:version,:digest,:asset)
@@ -380,7 +384,7 @@ class FormalMethodRepositoryMixin:
         )
         return dict(row) if row else None
 
-    async def insert_formal_validation(self, record: dict[str, Any]):
+    async def insert_formal_validation(self, record: dict[str, Any]) -> dict[str, Any]:
         row = (
             (
                 await self.session.execute(
@@ -429,7 +433,9 @@ class FormalMethodRepositoryMixin:
             raise IdempotencyConflict("Validation identity was used with other content")
         return dict(existing[0])
 
-    async def formal_method(self, owner: str, method_id: str, version: int):
+    async def formal_method(
+        self, owner: str, method_id: str, version: int
+    ) -> dict[str, Any] | None:
         row = (
             (
                 await self.session.execute(
@@ -505,7 +511,7 @@ class FormalMethodRepositoryMixin:
         version: int,
         *,
         public_only: bool = False,
-    ):
+    ) -> list[dict[str, Any]]:
         visibility_clause = (
             "AND document->>'visibility'='public'" if public_only else ""
         )
@@ -564,7 +570,7 @@ class FormalMethodRepositoryMixin:
         )
         return [dict(row) for row in rows.mappings()]
 
-    async def insert_formal_method(self, record: dict[str, Any]):
+    async def insert_formal_method(self, record: dict[str, Any]) -> dict[str, Any]:
         row = (
             (
                 await self.session.execute(
