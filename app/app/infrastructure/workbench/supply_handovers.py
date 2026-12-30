@@ -6,12 +6,13 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.domain.workbench.errors import IdempotencyConflict
 from app.infrastructure.workbench.owner_visibility import (
     hidden_session,
     hidden_task,
-    retired_task,
 )
 
 # Recover only the historical planner/confirmation race: a confirmed supply
@@ -160,68 +161,79 @@ class SupplyHandovers:
             {"g": grant_id},
         )
 
-    async def add_task_outputs(
-        self, task_id: str, *, run_ref: str, files: dict[str, str | None]
+    async def record_deliveries(
+        self, task_id: str, handback: str, files: list[tuple[str, str | None]]
     ) -> None:
-        """files：成稿路径 → 验收认下时那份的 sha256（没记下是 None）。"""
-        for path, sha256 in files.items():
-            await self.session.execute(
-                text(
-                    """insert into workbench_task_outputs
-                       (task_id, run_ref, path, accepted_sha256)
-                       values (:t, :r, :p, :h) on conflict do nothing"""
-                ),
-                {"t": task_id, "r": run_ref, "p": path, "h": sha256},
-            )
-
-    async def due_task_outputs(
-        self, now: datetime, *, limit: int = 20
-    ) -> list[dict[str, Any]]:
-        r = await self.session.execute(
-            text(
-                f"""select o.*, t.owner_actor_id, t.session_id, t.profile_id,
-                          t.profile_version, t.pack_source,
-                          t.created_at as task_created_at,
-                          t.updated_at as task_updated_at
-                   from workbench_task_outputs o
-                   join workbench_tasks t on t.id = o.task_id
-                   where o.status = 'pending' and o.next_try_at <= :now
-                     and t.state = 'SUCCEEDED' and not {retired_task("t")}
-                   order by o.next_try_at limit :n"""
-            ),
-            {"now": now, "n": limit},
+        # Only the verified attempt can supply the run identity. Keep any
+        # disagreement between the step hash and delivery hash unverified.
+        if not files:
+            return
+        await self.session.execute(
+            text("""
+            INSERT INTO workbench_delivery_files
+             (task_id,run_ref,path,status,artifact_id,handback_id,accepted_sha256)
+            SELECT a.task_id,r.id::text,a.workspace_path,'workspace',a.id,h.id,
+              CASE WHEN r.id IS NOT NULL AND (a.workspace_sha256 IS NULL OR a.workspace_sha256=:sha) THEN :sha END
+            FROM workbench_artifacts a JOIN workbench_artifacts h ON h.task_id=a.task_id
+            LEFT JOIN workbench_attempts r ON r.id=a.attempt_id AND r.task_id=a.task_id AND r.status='COMPLETED'
+            WHERE a.id=:item AND a.task_id=:task AND a.workspace_path IS NOT NULL
+              AND h.id=:handback AND h.name='handback'
+        """),
+            [
+                dict(task=task_id, item=item, handback=handback, sha=sha)
+                for item, sha in files
+            ],
         )
-        return [dict(m) for m in r.mappings().all()]
+
+    async def update_delivery(
+        self,
+        file_id: str,
+        *,
+        status: str,
+        operation: str | None,
+        confirmation_digest: str | None = None,
+        reason: str | None = None,
+        material_id: str | None = None,
+        version_no: int | None = None,
+        sha256: str | None = None,
+    ) -> None:
+        # Caller holds the task lock. No scheduled transition can write a personal file.
+        try:
+            await self.session.execute(
+                text("""
+                UPDATE workbench_delivery_files
+                   SET status=:status,operation=:operation,last_error=:reason,
+                       confirmation_digest=:confirmation_digest,material_id=:material,version_no=:version,sha256=:sha,
+                       written_at=CASE WHEN CAST(:material AS varchar) IS NOT NULL THEN now() END
+                 WHERE id=:id"""),
+                dict(
+                    id=file_id,
+                    status=status,
+                    operation=operation,
+                    reason=reason,
+                    confirmation_digest=confirmation_digest,
+                    material=material_id,
+                    version=version_no,
+                    sha=sha256,
+                ),
+            )
+        except IntegrityError as exc:
+            if getattr(exc.orig, "sqlstate", None) == "23505":
+                raise IdempotencyConflict("Decision already in use") from exc
+            raise
 
     async def list_task_outputs(self, task_id: str) -> list[dict[str, Any]]:
-        """这件委托的成稿写进 knowbase 的账（委托页显示没存进去的原因）。"""
-        r = await self.session.execute(
-            text(
-                """select path, status, last_error, material_id, written_at,
-                          accepted_sha256
-                   from workbench_task_outputs where task_id = :t order by path"""
-            ),
+        rows = await self.session.execute(
+            text("""
+             SELECT f.*,a.version AS file_version,h.version AS delivery_revision,
+                    h.created_at AS delivered_at
+             FROM workbench_delivery_files f
+             LEFT JOIN workbench_artifacts a ON a.id=f.artifact_id
+             LEFT JOIN workbench_artifacts h ON h.id=f.handback_id
+             WHERE f.task_id=:t ORDER BY f.path,f.created_at,f.id"""),
             {"t": task_id},
         )
-        return [dict(m) for m in r.mappings().all()]
-
-    async def update_task_output(self, output_id: str, **fields: Any) -> None:
-        allowed = {
-            "status",
-            "attempts",
-            "next_try_at",
-            "last_error",
-            "material_id",
-            "version_no",
-            "sha256",
-            "written_at",
-        }
-        assert set(fields) <= allowed, set(fields) - allowed
-        sets = ", ".join(f"{name} = :{name}" for name in fields)
-        await self.session.execute(
-            text(f"update workbench_task_outputs set {sets} where id = :id"),
-            {**fields, "id": output_id},
-        )
+        return [dict(r) for r in rows.mappings()]
 
     # ---------- 第四版：解析清单、等数据（SDD 0043 第三节）----------
     async def insert_task_resolution(self, row: dict[str, Any]) -> None:

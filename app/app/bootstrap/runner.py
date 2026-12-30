@@ -22,7 +22,6 @@ from app.bootstrap.workbench import (
     build_grant_releaser,
     build_incubation_conductor,
     build_machine_sync,
-    build_output_writer,
     build_runner,
     build_test_conductor,
     event_publisher,
@@ -143,13 +142,6 @@ async def main() -> None:
     waiting = asyncio.create_task(
         poll(stopping, "data waiter", build_data_waiter(maintenance_sessions).sweep, 15)
     )
-    # 委托交付的成稿替用户写进 knowbase 产出区（SDD 0043 第 2.6 节）
-    outputs = build_output_writer(maintenance_sessions, settings)
-    writing = (
-        asyncio.create_task(poll(stopping, "output writer", outputs.sweep, 30))
-        if outputs
-        else None
-    )
     duties = (
         asyncio.create_task(poll_expert_duties(maintenance_sessions, stopping))
         if settings.workbench_duty_schedule_enabled
@@ -191,11 +183,6 @@ async def main() -> None:
     )
     if receipts is None:
         logger.warning("Billing receiver unavailable, preserving original usage")
-    if writing is None:
-        logger.warning(
-            "output writer is off: WORKBENCH_OUTPUT_WRITE_ENABLED is off,"
-            " or relay or signing key not configured"
-        )
     try:
         await runner.run_forever()
     finally:
@@ -212,8 +199,6 @@ async def main() -> None:
             await duties
         await releasing
         await waiting
-        if writing is not None:
-            await writing
         if syncing is not None:
             await syncing
         await testing

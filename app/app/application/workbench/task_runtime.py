@@ -2028,8 +2028,14 @@ class TaskRuntime:
                 content=handback,
             )
             if fingerprints:
-                await repo.add_task_outputs(
-                    task_id, run_ref=task_id, files=fingerprints
+                await repo.record_deliveries(
+                    task_id,
+                    str(hb["id"]),
+                    [
+                        (str(item["id"]), fingerprints[item["workspace_path"]])
+                        for item in verified
+                        if item.get("workspace_path")
+                    ],
                 )
             if task["state"] == TaskState.QUEUED:
                 await led.transition(task_id, TaskState.RUNNING)
@@ -2044,9 +2050,7 @@ class TaskRuntime:
     async def _fingerprints(
         self, repo: WorkbenchStore, task: dict[str, Any], files: list[str]
     ) -> dict[str, str | None]:
-        """交付那一刻给全部成稿各取一次 sha256（本地 link 的 fs/digest，在用户电脑上算）：
-        写进 knowbase 之前按它核是不是交付的那份（0043 第 2.6 节「出处照实」）。取不到的
-        记 None，写的时候改看 link 报的修改时间（不晚于交付就认）；不挡交付。"""
+        """Pin file contents at delivery. An unavailable digest never implies consent."""
         digest = getattr(self.deliverables, "digest", None)
         if digest is None or not files:
             return dict.fromkeys(files)

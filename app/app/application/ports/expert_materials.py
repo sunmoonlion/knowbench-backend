@@ -26,3 +26,23 @@ class ExpertMaterials(DutyOutputs, Protocol):
     async def is_converted_output(
         self, user_token: str, selected: dict[str, Any], released: dict[str, Any]
     ) -> bool: ...
+
+
+class FilingRefused(Exception):
+    """Explicit pre-transfer refusal, or a definite rejection of the PUT."""
+
+    def __init__(self, code: str) -> None:
+        self.code = code
+        super().__init__(code)
+
+
+class PersonalLibrary(DutyOutputs, Protocol):
+    async def check_delivery(
+        self, source: dict[str, str | int | bool]
+    ) -> dict[str, Any] | None: ...
+    async def personal_receipt(
+        self, subject: str, operation: str
+    ) -> dict[str, Any] | None: ...
+    async def save_delivery(
+        self, operation: str, source: dict[str, str | int | bool], content: bytes
+    ) -> dict[str, Any] | None: ...

@@ -84,6 +84,7 @@ class KnowbaseClient:
         json: Any = None,
         params: dict[str, str] | None = None,
         content: bytes | None = None,
+        expect_json: bool = False,
     ) -> tuple[int, Any, httpx.Headers]:
         url = self._base() + path
         headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
@@ -118,6 +119,6 @@ class KnowbaseClient:
                 answer = None
             code = answer.get("code") if isinstance(answer, dict) else None
             raise KnowbaseRefused(response.status_code, str(code or "knowbase_refused"))
-        if response.status_code == 204 or not response.content:
+        if not expect_json and (response.status_code == 204 or not response.content):
             return response.status_code, None, response.headers
         return response.status_code, response.json(), response.headers

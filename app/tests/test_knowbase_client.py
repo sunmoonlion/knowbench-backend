@@ -84,73 +84,22 @@ async def test_service_calls_use_their_own_relation_and_cache_the_token():
     ]
 
 
-async def test_the_draft_goes_to_the_output_area_with_its_own_relation():
-    """SDD 0043 第 2.6 节：成稿以 knowbench 的服务身份（user-data-output）写进产出区，请求体
-    就是文件、原样的字节，受益用户、任务、运行、名字与出处在查询参数里；上游许可按这件委托
-    的授权 ref 算（独立审 10-30），数据不全的带标记；409 之后能按同样几项查回已写的那份。"""
-
-    def answer(request: httpx.Request) -> httpx.Response:
-        if request.method == "GET":
-            return httpx.Response(
-                200, json={"material_id": "m1", "version_no": 1, "sha256": "a" * 64}
-            )
-        return httpx.Response(
-            201, json={"material_id": "m1", "version_no": 1, "sha256": "a" * 64}
+async def test_historical_outputs_only_lookup_existing_receipts():
+    kb, seen, oidc = client(
+        lambda request: httpx.Response(
+            200, json={"material_id": "m1", "version_no": 1, "sha256": "a" * 64}
         )
-
-    kb, seen, oidc = client(answer)
-    binary = b"%PDF-1.7\n\xff\xfe\x00"
-    written = await kb.write_output(
-        beneficiary="user-123",
-        task_ref="knowbench:task:t1",
-        run_ref="t1",
-        name="成稿.pdf",
-        content=binary,
-        expert_id="k1",
-        expert_version="3",
-        grant_ref="knowbench:k-1",
-        task_started_at="2026-10-30T01:00:00+00:00",
-        task_finished_at="2026-10-30T02:00:00+00:00",
-        incomplete=True,
     )
-    assert written["material_id"] == "m1"
-    await kb.write_output(
-        beneficiary="user-123",
-        task_ref="knowbench:task:t2",
-        run_ref="t2",
-        name="成稿.md",
-        content=b"# x",
-    )
-    found = await kb.find_output(
-        beneficiary="user-123",
-        task_ref="knowbench:task:t1",
-        run_ref="t1",
-        name="成稿.pdf",
-    )
-    assert found["material_id"] == "m1"
-    put, bare, lookup = seen
-    assert put.url.path == "/api/internal/v2/user-data/outputs"
-    assert put.headers["authorization"] == "Bearer svc-knowbase:user-data-output"
-    assert put.headers["content-type"] == "application/octet-stream"
-    assert put.content == binary
-    assert dict(put.url.params) == {
+    identity = {
         "beneficiary": "user-123",
         "task_ref": "knowbench:task:t1",
         "run_ref": "t1",
         "name": "成稿.pdf",
-        "expert_id": "k1",
-        "expert_version": "3",
-        "grant_ref": "knowbench:k-1",
-        "task_started_at": "2026-10-30T01:00:00+00:00",
-        "task_finished_at": "2026-10-30T02:00:00+00:00",
-        "incomplete": "true",
     }
-    assert dict(bare.url.params) == {
-        "beneficiary": "user-123",
-        "task_ref": "knowbench:task:t2",
-        "run_ref": "t2",
-        "name": "成稿.md",
-    }
+    found = await kb.find_output(**identity, require_available=False)
+    assert found["material_id"] == "m1"
+    [lookup] = seen
+    assert dict(lookup.url.params) == identity
     assert (lookup.method, lookup.url.path) == (
         "GET",
         "/api/internal/v2/user-data/outputs/lookup",
@@ -236,6 +185,11 @@ class TradingAuth:
 
 
 async def test_the_web_dependency_trades_this_sessions_token_when_used(monkeypatch):
+    from uuid import uuid4
+
+    from test_workbench_routes import principal
+
+    from app.domain.security import BrowserSession
     from app.interfaces.http.middleware import auth as middleware
     from core.config import Settings
 
@@ -244,15 +198,18 @@ async def test_the_web_dependency_trades_this_sessions_token_when_used(monkeypat
     monkeypatch.setattr(
         middleware,
         "get_settings",
-        lambda: Settings(_env_file=None, knowbase_user_audience="knowbase-client"),
+        lambda: Settings(knowbase_user_audience="knowbase-client"),
     )
     provide = await middleware.get_web_knowbase_token_provider(
-        session=None, session_cookie="sid"
+        session=BrowserSession(principal=principal(str(uuid4())), csrf_token="s" * 32),
+        session_cookie="sid",
     )
     assert trading.calls == []  # 真要用时才换
     assert await provide() == "for-knowbase"
     assert trading.calls == [("sid", "knowbase-client")]
-    monkeypatch.setattr(middleware, "get_settings", lambda: Settings(_env_file=None))
+    monkeypatch.setattr(
+        middleware, "get_settings", lambda: Settings(knowbase_user_audience="")
+    )
     with pytest.raises(ServiceUnavailableError) as caught:
         await provide()
     assert caught.value.code == "knowbase_unconfigured"
@@ -277,3 +234,62 @@ async def test_duty_inputs_require_the_owner_conversion_of_the_exact_released_ou
     assert not await api.is_converted_output(
         "user-token", {**selected, "version_no": 2}, source
     )
+
+
+async def test_personal_filing_previews_and_receipts_never_send_the_file():
+    import json
+
+    kb, seen, oidc = client(lambda r: httpx.Response(200, content=b"null"))
+    source = {
+        "beneficiary": "alice",
+        "incomplete": False,
+        "can_retain": True,
+        "revision": 2,
+        "name": "手稿.md",
+    }
+    assert await kb.check_delivery(source) is None
+    assert await kb.personal_receipt("alice", "case/1") is None
+    await kb.save_delivery("case/1", source, b"draft")
+    check, receipt, upload = seen
+    assert [r.method for r in seen] == ["POST", "GET", "PUT"]
+    assert (
+        check.url.path.endswith("/personal-filings/check")
+        and json.loads(check.content) == source
+    )
+    assert receipt.url.raw_path.endswith(
+        b"/personal-filings/case%2F1?beneficiary=alice"
+    )
+    assert receipt.content == b""
+    assert upload.url.raw_path.split(b"?")[0].endswith(b"/personal-filings/case%2F1")
+    assert dict(upload.url.params) == {
+        "beneficiary": "alice",
+        "incomplete": "false",
+        "can_retain": "true",
+        "revision": "2",
+        "name": "手稿.md",
+    }
+    assert (
+        upload.content == b"draft"
+        and upload.headers["content-type"] == "application/octet-stream"
+    )
+    assert all(
+        r.headers["authorization"] == "Bearer svc-knowbase:user-data-output"
+        for r in seen
+    )
+    assert oidc.calls == ["knowbase:user-data-output"]
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx.Response(200),
+        httpx.Response(200, content=b"[]"),
+        httpx.Response(503),
+        httpx.Response(403, json={"code": "unknown"}),
+    ],
+)
+async def test_unreadable_receipt_is_not_permission_to_upload(response):
+    kb, seen, _ = client(lambda r: response)
+    with pytest.raises(ServiceUnavailableError):
+        await kb.personal_receipt("alice", "case")
+    assert len(seen) == 1 and seen[0].method == "GET"

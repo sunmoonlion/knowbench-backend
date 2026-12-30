@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, Path, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.application.errors.exceptions import ServiceUnavailableError
 from app.application.workbench import (
     business_revocation,
     expert_duties,
@@ -33,8 +34,10 @@ from app.application.workbench.ordinary_partial_delivery import (
     BranchReceipt,
     partial_delivery,
 )
+from app.application.workbench.outputs import DeliveryFiles, FilingDecision, file_view
 from app.application.workbench.temporary_planning import Adoption, PlanningRequest
 from app.bootstrap.workbench import (
+    build_deliverable_reader,
     expert_data,
     find_expert_service,
     knowbase_v2,
@@ -53,8 +56,9 @@ from app.domain.workbench.formal_method_generated import MethodRef
 from app.domain.workbench.match_budget import MatchBudget
 from app.domain.workbench.ordinary_expert import MaterialPin
 from app.domain.workbench.supply_prematch import eta_of
+from app.infrastructure.external.knowbase_client import KnowbaseRefused
 from app.infrastructure.repositories.subscription_index import project_duty
-from app.infrastructure.storage.postgres import get_db_session
+from app.infrastructure.storage.postgres import get_db_session, get_postgres
 from app.interfaces.endpoints.commands_wakeup import publish_commands_wakeup
 from app.interfaces.endpoints.workbench_routes import (
     CONTRACT_VERSION,
@@ -141,17 +145,13 @@ async def task_data(
         raise _http(exc) from exc
     row = await repo.get_task_resolution(task_id)
     pins = await repo.list_task_data(task_id)
-    # 成稿没存进 knowbase 的写明原因（独立审 10-30 第二轮：用户在委托页看得到）
-    outputs = [
-        {"path": o["path"], "reason": o["last_error"]}
-        for o in await repo.list_task_outputs(task_id)
-        if o["status"] == "failed"
-    ]
+    enabled = get_settings().workbench_knowledge_save_enabled
+    outputs = [file_view(o, enabled) for o in await repo.list_task_outputs(task_id)]
     if row is None:
         return {
             "contract_version": CONTRACT_VERSION,
             "listed": False,
-            "outputs_not_saved": outputs,
+            "delivery_files": outputs,
         }
     detail = row.get("detail") or {}
     try:
@@ -186,7 +186,7 @@ async def task_data(
         "contract_version": CONTRACT_VERSION,
         "listed": True,
         "view_digest": view_digest,
-        "outputs_not_saved": outputs,
+        "delivery_files": outputs,
         "status": row["status"],
         # 测试委托：提出的数据由作者在 knowlab 测试页确认（SDD 0046 第三节）
         "confirm_in": "knowlab" if row.get("resolution_id") is None else "here",
@@ -222,6 +222,54 @@ async def task_data(
             for p in pins
         ],
     }
+
+
+def delivery_files(session: AsyncSession = Depends(get_db_session)) -> DeliveryFiles:
+    settings = get_settings()
+    reader = None
+    if (
+        settings.workbench_knowledge_save_enabled
+        and settings.workbench_relay_admin_url
+        and settings.workbench_token_signing_key
+    ):
+        reader = build_deliverable_reader(
+            get_postgres().session_factory,
+            relay_url=settings.workbench_relay_admin_url,
+            signing_key=settings.workbench_token_signing_key,
+            issuer_name=settings.workbench_token_issuer,
+        )
+    return DeliveryFiles(
+        workbench_store(session),
+        knowbase_v2(),
+        enabled=settings.workbench_knowledge_save_enabled,
+        reader=reader,
+    )
+
+
+class FilingCheck(Strict):
+    action: Literal["check"]
+
+
+@router.post("/tasks/{task_id}/files/{item}/filing")
+async def personal_filing(
+    task_id: UUID,
+    item: UUID,
+    decision: FilingDecision | FilingCheck,
+    principal: Principal = Depends(get_web_current_user),
+    files: DeliveryFiles = Depends(delivery_files),
+) -> dict[str, Any]:
+    """Only a confirmed preview can send a file."""
+    try:
+        return await files.check(
+            _actor(principal),
+            str(task_id),
+            str(item),
+            decision if isinstance(decision, FilingDecision) else None,
+        )
+    except WorkbenchError as exc:
+        raise _http(exc) from exc
+    except (KnowbaseRefused, ServiceUnavailableError) as exc:
+        raise _http(UserDataUnavailable("暂时无法核对原文件或收录记录")) from exc
 
 
 @router.post("/tasks/{task_id}/data-requests/confirm")

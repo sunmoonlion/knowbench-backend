@@ -186,7 +186,7 @@
   "data": {
     "contract_version": 2,
     "listed": true,
-    "outputs_not_saved": [],
+    "delivery_files": [],
     "status": "ready",
     "confirm_in": "here",
     "waiting_for": [],

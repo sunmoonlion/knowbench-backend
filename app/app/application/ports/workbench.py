@@ -1506,25 +1506,9 @@ class WorkbenchStore(
         """测试用例委托的授权 ref（knowlab 签测试授权用的 `<run_id>:<case_id>`）。"""
         ...
 
-    # ---------- 成稿写进 knowbase 产出区（SDD 0043 第 2.6 节）----------
-    async def add_task_outputs(
-        self, task_id: str, *, run_ref: str, files: dict[str, str | None]
-    ) -> None:
-        """委托交付了：每份成稿记一行待写，带验收认下时那份的 sha256（同一次交付同一个
-        路径只记一次）。"""
-        ...
-
-    async def due_task_outputs(
-        self, now: datetime, *, limit: int = 20
-    ) -> list[dict[str, Any]]:
-        """到了该写的待写成稿（带委托的 owner_actor_id、session_id、profile_id、
-        profile_version、pack_source）。"""
-        ...
-
-    async def update_task_output(self, output_id: str, **fields: Any) -> None:
-        """改 status、attempts、next_try_at、last_error、material_id、version_no、
-        sha256、written_at。"""
-        ...
+    async def record_deliveries(
+        self, task_id: str, handback: str, files: list[tuple[str, str | None]]
+    ) -> None: ...
 
     # ---------- 第四版：解析清单、等数据（SDD 0043 第三节）----------
     async def insert_task_resolution(self, row: dict[str, Any]) -> None:
@@ -1566,6 +1550,19 @@ class WorkbenchStore(
     async def due_duties(self, now) -> Sequence[Mapping]: ...
     async def delay_duty(self, origin, period, retry_at, problem, state_revision): ...
     async def handoff_versions(self, request, previous, after) -> list[dict]: ...
+
+    async def update_delivery(
+        self,
+        file_id: str,
+        *,
+        status: str,
+        operation: str | None,
+        confirmation_digest: str | None = None,
+        reason: str | None = None,
+        material_id: str | None = None,
+        version_no: int | None = None,
+        sha256: str | None = None,
+    ) -> None: ...
 
     async def list_task_outputs(self, task_id: str) -> list[dict[str, Any]]: ...
 

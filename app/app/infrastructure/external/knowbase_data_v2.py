@@ -2,7 +2,7 @@
 运行授权，会话登记，等数据时的服务路，以及已登记资料函数的调用。
 
 两种身份、拒绝与不可达见公共底子 `knowbase_client.py`：本人令牌（换来的用户令牌，`azp`
-是本应用），服务身份走关系 `user-data-read`；委托交付的成稿替用户写进产出区走关系
+是本应用），服务身份走关系 `user-data-read`；本人确认收入或查原回执走关系
 `user-data-output`（SDD 0043 第 2.6 节）。
 """
 
@@ -14,7 +14,12 @@ from typing import Any
 import httpx
 
 from app.application.errors.exceptions import ServiceUnavailableError
-from app.infrastructure.external.knowbase_client import KnowbaseClient, _segment
+from app.application.ports.expert_materials import FilingRefused
+from app.infrastructure.external.knowbase_client import (
+    KnowbaseClient,
+    KnowbaseRefused,
+    _segment,
+)
 
 BASE_V2 = "/api/internal/v2/user-data"
 READ = "user-data-read"
@@ -262,55 +267,73 @@ class KnowbaseDataV2(KnowbaseClient):
 
     # —— 服务：替用户写产出区（SDD 0043 第 2.6 节）——
 
-    async def write_output(
-        self,
-        *,
-        beneficiary: str,
-        task_ref: str,
-        run_ref: str,
-        name: str,
-        content: bytes,
-        expert_id: str | None = None,
-        expert_version: str | None = None,
-        grant_ref: str | None = None,
-        task_started_at: str | None = None,
-        task_finished_at: str | None = None,
-        incomplete: bool = False,
-    ) -> dict[str, Any]:
-        """只能写进受益用户的产出区；同一次运行同名的重放回原来那份，内容不同 409。
-        回 {material_id, version_no, sha256}。
+    async def check_delivery(
+        self, source: dict[str, str | int | bool]
+    ) -> dict[str, Any] | None:
+        return await self._filing("POST", "check", json=source)
 
-        上游许可的依据（独立审 10-30 两轮定）：`grant_ref` 是这件事的运行授权 ref，knowbase
-        按这个 ref 下签过的授权（含已交还、过期的）与读数留痕算升档上限，ref 下没有任何读取
-        就不设上限；不带的按「只许本人用」。回包回显认下的依据 `provenance_basis`。
-        `task_started_at`、`task_finished_at`（ISO8601）：这件委托的起止，knowbase 把这段
-        时间里受益人经 knowbench 会话授权读过的资料也算进上限（工作台 MCP 的令牌分不出
-        调用来自对话还是委托步骤，委托里的模型可能借别的对话读了数据，宁严勿松）。
-        `incomplete=true`：必需的数据缺了、用户选了照做（0043 第 3.6 节）。"""
-        params: dict[str, str] = {
-            "beneficiary": beneficiary,
-            "task_ref": task_ref,
-            "run_ref": run_ref,
-            "name": name,
-        }
-        given = {
-            "expert_id": expert_id,
-            "expert_version": expert_version,
-            "grant_ref": grant_ref,
-            "task_started_at": task_started_at,
-            "task_finished_at": task_finished_at,
-        }
-        params |= {k: v for k, v in given.items() if v}
-        if incomplete:
-            params["incomplete"] = "true"
-        _, body, _ = await self._send(
-            "POST",
-            "/outputs",
-            await self._service_token(OUTPUT),
-            params=params,
+    async def personal_receipt(
+        self, subject: str, operation: str
+    ) -> dict[str, Any] | None:
+        return await self._filing("GET", operation, params={"beneficiary": subject})
+
+    async def save_delivery(
+        self, operation: str, source: dict[str, str | int | bool], content: bytes
+    ) -> dict[str, Any] | None:
+        return await self._filing(
+            "PUT",
+            operation,
+            params={
+                k: str(v).lower() if isinstance(v, bool) else str(v)
+                for k, v in source.items()
+            },
             content=content,
         )
-        return body
+
+    async def _filing(
+        self,
+        method: str,
+        key: str,
+        *,
+        json: dict[str, str | int | bool] | None = None,
+        params: dict[str, str] | None = None,
+        content: bytes | None = None,
+    ) -> dict[str, Any] | None:
+        try:
+            status, result, _ = await self._send(
+                method,
+                f"/personal-filings/{_segment(key)}",
+                await self._service_token(OUTPUT),
+                expect_json=True,
+                params=params,
+                content=content,
+                json=json,
+            )
+        except KnowbaseRefused as exc:
+            if exc.status in (400, 403, 409, 413, 415, 422) and exc.code in {
+                "retention_denied",
+                "filing_conflict",
+                "quota_exceeded",
+                "type_not_allowed",
+                "content_mismatch",
+                "not_utf8",
+                "too_large",
+                "empty",
+                "name_invalid",
+            }:
+                raise FilingRefused(exc.code) from exc
+            raise ServiceUnavailableError(
+                "Cannot confirm filing", code="knowbase_unavailable"
+            ) from exc
+        except ValueError as exc:
+            raise ServiceUnavailableError(
+                "Unreadable receipt", code="knowbase_unavailable"
+            ) from exc
+        if status != 200 or (result is not None and not isinstance(result, dict)):
+            raise ServiceUnavailableError(
+                "Invalid filing result", code="knowbase_unavailable"
+            )
+        return result
 
     async def find_output(
         self,
@@ -321,8 +344,7 @@ class KnowbaseDataV2(KnowbaseClient):
         name: str,
         require_available: bool = False,
     ) -> dict[str, Any]:
-        """这次运行同名已经写过的那份（写的时候回了 409 `output_exists`，查回来记成已写）：
-        {material_id, version_no, sha256}。"""
+        """Read a historical output receipt. This never creates a personal holding."""
         _, body, _ = await self._send(
             "GET",
             "/outputs/available" if require_available else "/outputs/lookup",
