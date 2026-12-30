@@ -83,7 +83,10 @@ async def test_the_five_parts_of_a_review(db):
         assert full["subject"]["target_state_version"] is not None
         left = full["validity"]["seconds_left"]
         assert 71 * 3600 < left <= 72 * 3600
-        assert "不等于同意" in full["validity"]["after_expiry"]
+        guidance = full["validity"]["after_expiry"]
+        assert "不等于同意" in guidance
+        assert "原事项" in guidance and "不要重复提交" in guidance
+        assert "重新发起" not in guidance
         assert full["decision"] == {
             "decided": False,
             "at": None,

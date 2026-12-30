@@ -12,7 +12,7 @@ from typing import Any
 from app.domain.workbench.native_registry import MCP_TOOL_CALL
 from app.domain.workbench.packs import ExpertPack
 
-AFTER_EXPIRY = "到期后这次确认失效。请从原事项核对进度和回执，结果未明时不要重复提交。"
+AFTER_EXPIRY = "过期不等于同意。请回到原事项核对进度和回执，结果未明时不要重复提交。"
 
 KIND_WORDS = {
     "input": "验收没有通过",
