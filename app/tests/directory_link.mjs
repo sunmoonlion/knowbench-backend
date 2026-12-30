@@ -5,19 +5,21 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 
-const [agent, root, relayUrl, deviceId] = process.argv.slice(2);
+const [agent, root, relayUrl, deviceId, release] = process.argv.slice(2);
 assert.match(relayUrl, /^ws:\/\/127\.0\.0\.1:\d+$/);
 const control = createInterface({ input: process.stdin });
 const [token] = await once(control, "line");
-const { RelayClient } = await import(
-  pathToFileURL(join(agent, "dist/relayClient.js")).href
-);
+const load = (name) =>
+  import(pathToFileURL(join(agent, "dist", name + ".js")).href);
+const { RelayClient } = await load("relayClient");
+const { LINK_VERSION, CODEX_VERSION } = await load("enginePin");
+assert.ok(release === "selected" || release === "mismatch");
 const link = new RelayClient({
   relayUrl,
   userId: "u-1",
   token,
-  codexVersion: "0.170.0",
-  softwareVersion: "directory-test",
+  codexVersion: CODEX_VERSION,
+  softwareVersion: release === "mismatch" ? "directory-test" : LINK_VERSION,
   machineName: () => "laptop",
   localUrl: () => {
     throw new Error("Unexpected execution channel");

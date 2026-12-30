@@ -60,7 +60,7 @@ async def test_link_checks_the_device_even_before_machine_sync(
                 disconnected.set()
 
     @asynccontextmanager
-    async def online(device, requests=1, workspace=root):
+    async def online(device, requests=1, workspace=root, *, release="selected"):
         disconnected.clear()
         proc = await asyncio.create_subprocess_exec(
             "node",
@@ -69,6 +69,7 @@ async def test_link_checks_the_device_even_before_machine_sync(
             str(workspace),
             url,
             device,
+            release,
             env={
                 "PATH": os.environ["PATH"],
                 "HOME": str(tmp_path),
@@ -157,8 +158,15 @@ async def test_link_checks_the_device_even_before_machine_sync(
         # A real heartbeat, disconnection, then the same name, host and path on
         # another installation. MachineSync must not transfer the binding.
         sync = MachineSync(SqlWorkbenchStores(db), WsRelayAdmin(url, admin))
-        async with online(chosen, requests=0):
+        async with online(chosen, requests=0, release="mismatch"):
             await sync.sync_once()
+            detail = (await http.get(f"{projects}/{pid}")).json()["project"]
+            assert detail["environment_id"] == env and detail["online"]
+            blocked = await http.post(
+                sessions, json={"kind": "expert", "project_id": pid}
+            )
+            assert blocked.status_code == 409
+            assert blocked.json()["code"] == "environment_offline"
         await sync.sync_once()
         async with online(other, requests=0):
             for _ in range(2):
@@ -184,6 +192,7 @@ async def test_link_checks_the_device_even_before_machine_sync(
             expert = await http.post(
                 sessions, json={"kind": "expert", "project_id": pid}
             )
+            assert expert.status_code == 201
             expert_id = expert.json()["session_id"]
             await finish_thread_setup(db, expert_id)
             task, _ = await environment_wait(db, env, expert_id)
