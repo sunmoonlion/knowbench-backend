@@ -16,6 +16,7 @@ from app.application.workbench.upstream_dispatch import ClaimChanged, UpstreamBu
 from app.domain.workbench.capabilities import (
     CapabilityError,
     CapabilityOutcomeUnknown,
+    call_trace,
     digest,
     external_account,
     require_open_protocol,
@@ -167,7 +168,9 @@ class ActionDelivery:
             intent["result"] = {"isError": True, "message": exc.message}
         except Exception as exc:
             logging.getLogger(__name__).warning(
-                "Adapter outcome unavailable (%s)", type(exc).__name__
+                "adapter_outcome_unknown call=%s type=%s",
+                call_trace(str(call_id)),
+                type(exc).__name__,
             )
             status = "unknown"
             intent["result"] = {

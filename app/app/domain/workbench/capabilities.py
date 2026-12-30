@@ -188,6 +188,11 @@ def digest(value: Any) -> str:
     ).hexdigest()
 
 
+def call_trace(call_id: str) -> str:
+    """A diagnostic reference only. Never authorizes a lookup or a retry."""
+    return digest(call_id)[:16]
+
+
 def connection_prefix(connection_id: str) -> str:
     return "c_" + connection_id.replace("-", "") + "_"
 

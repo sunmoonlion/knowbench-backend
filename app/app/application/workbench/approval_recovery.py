@@ -8,6 +8,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from app.application.ports.workbench import WorkbenchStore, WorkbenchStores
+from app.domain.workbench.capabilities import call_trace
 from app.domain.workbench.upstream_capacity import BUDGET
 
 if TYPE_CHECKING:
@@ -64,7 +65,12 @@ class ApprovalRecovery:
                         row, "dispatch_check:" + type(exc).__name__[:80], 15
                     )
             except Exception as failure:
-                log.warning("approval_check_deferred type=%s", type(failure).__name__)
+                log.warning(
+                    "approval_check_deferred call=%s dispatch=%s poll=%s",
+                    call_trace(str(row["id"])),
+                    type(exc).__name__,
+                    type(failure).__name__,
+                )
 
     async def drain(self, *, cancel: bool = False) -> None:
         jobs = tuple(self.active.values())

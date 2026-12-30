@@ -283,3 +283,64 @@ async def test_capacity_downgrade_does_not_erase_an_active_reservation_or_receip
             await s.run_sync(migrate, "upgrade")
         assert (await repo.capability_call(OWNER, cid))["status"] == "dispatching"
         assert not await repo.pending_dispatches() and not remote.calls
+
+
+async def test_cleanup_failure_keeps_the_original_uncertain_dispatch_trace(
+    db, monkeypatch, caplog
+):
+    from unittest.mock import AsyncMock
+
+    from app.domain.workbench.capabilities import digest
+
+    sid, _, key, token, remote = await prepared(db)
+    send = AsyncMock(side_effect=RuntimeError("private-upstream-error"))
+    monkeypatch.setattr(remote, "call", send)
+    async with db() as session:
+        repo = WorkbenchRepository(session)
+        monkeypatch.setattr(
+            repo,
+            "release_upstream",
+            AsyncMock(side_effect=TimeoutError("private-lease-error")),
+        )
+        svc = service(repo, remote)
+        request = await request_call(svc, sid, token, key, {"to": "one@example.test"})
+        call = await repo.capability_call(OWNER, request["call_id"])
+        original = await svc.actions.decide(OWNER, call["id"], approval(call))
+        assert original["status"] == "unknown"
+        checked = await svc.delivery.dispatch_approved(OWNER, call["id"])
+        assert checked["status"] == "unknown"
+        send.assert_awaited_once()
+        ref = digest(str(call["id"]))[:16]
+        assert any(ref in m and "RuntimeError" in m for m in caplog.messages)
+        assert any(ref in m and "TimeoutError" in m for m in caplog.messages)
+        assert "private-" not in caplog.text
+
+
+async def test_unavailable_poll_store_preserves_both_causes_and_original_call(caplog):
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from app.application.workbench.approval_recovery import ApprovalRecovery
+    from app.domain.workbench.capabilities import digest
+
+    row = {"id": "dispatch-id", "owner_actor_id": "private-owner"}
+    dispatch = AsyncMock(side_effect=RuntimeError("private-first"))
+    poll = AsyncMock(side_effect=OSError("private-second"))
+
+    @asynccontextmanager
+    async def stores():
+        yield SimpleNamespace(
+            record_call_poll=poll, pending_dispatches=AsyncMock(return_value=[row])
+        )
+
+    recovery = ApprovalRecovery(stores)
+    await recovery.scan(
+        lambda _: SimpleNamespace(delivery=SimpleNamespace(dispatch_approved=dispatch))
+    )
+    await recovery.drain()
+    dispatch.assert_awaited_once_with("private-owner", "dispatch-id")
+    poll.assert_awaited_once_with(row, "dispatch_check:RuntimeError", 15)
+    assert digest(row["id"])[:16] in caplog.text
+    assert "RuntimeError" in caplog.text and "OSError" in caplog.text
+    assert "private-" not in caplog.text

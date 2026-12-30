@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from app.application.ports.workbench import WorkbenchStore
-from app.domain.workbench.capabilities import CapabilityOutcomeUnknown
+from app.domain.workbench.capabilities import CapabilityOutcomeUnknown, call_trace
 from app.domain.workbench.upstream_capacity import CALL_SECONDS, Reservation, Upstream
 
 log = logging.getLogger(__name__)
@@ -49,4 +49,8 @@ async def upstream_slot(
                 await repo.release_upstream(owner, call_id)
         except Exception as exc:
             # Expiry frees capacity only. It never clears the original dispatch.
-            log.warning("upstream_slot_release_deferred type=%s", type(exc).__name__)
+            log.warning(
+                "upstream_slot_release_deferred call=%s type=%s",
+                call_trace(str(call_id)),
+                type(exc).__name__,
+            )
