@@ -109,6 +109,7 @@ def test_unknown_result_does_not_reissue_even_after_restore_or_stop():
     k = i.fingerprint()
     actual = success(i)
     unknown = Receipt(
+        currency="CNY",
         receipt="timeout",
         action=k,
         path=i.path,
@@ -146,6 +147,7 @@ def test_retry_only_after_explicit_no_effect_and_fresh_approval():
     e, j, a, i = sent()
     k = i.fingerprint()
     negative = Receipt(
+        currency="CNY",
         receipt="negative",
         action=k,
         path=i.path,
@@ -334,6 +336,7 @@ def test_rejected_semantic_judgment_is_not_available_even_with_a_valid_citation(
 def test_fee_and_attempt_are_not_reusable_on_a_different_order():
     e, j, a, i = sent()
     negative = Receipt(
+        currency="CNY",
         receipt="charged",
         action=i.fingerprint(),
         path=i.path,
@@ -460,7 +463,7 @@ def test_failed_parallel_path_preserves_only_promised_independent_work(
             left.checks[0],
             right.checks[0].model_copy(update={"independent": independent}),
         ),
-        limits=model.Limits(cost=20),
+        limits=model.Limits(currency="CNY", cost=40),
         calls=tuple(
             model.Call(
                 key=m.version.method, method=m.version, inputs=(binding("order"),)
@@ -475,10 +478,23 @@ def test_failed_parallel_path_preserves_only_promised_independent_work(
     j = supply(e, j, a, value("order", 2))
     before = e.inspect(j, a, 1)
     assert len(before.ready) == 2
+    (same,) = a.capacity.quotas
+    for change, reason in [
+        ({"cost": 19}, "budget"),
+        ({"attempts": 1}, "attempts_capacity"),
+        ({"quotas": (same.model_copy(update={"attempts": 1}),)}, "resource_capacity"),
+    ]:
+        restricted = a.model_copy(
+            update={"capacity": a.capacity.model_copy(update=change)}
+        )
+        refused_batch = e.inspect(j, restricted, 1)
+        assert not refused_batch.ready and not refused_batch.approval
+        assert list(refused_batch.waiting.values()).count(reason) == 2
     first_key = next(k for k, m in before.ready.items() if m.method == left.version)
     j, dispatch = e.dispatch(j, first_key, a, 1, expected=j.revision)
     assert dispatch
     refused = Receipt(
+        currency="CNY",
         action=first_key,
         path=dispatch.invocation.path,
         implementation=dispatch.invocation.implementation,
@@ -547,3 +563,40 @@ def test_instance_guard_keeps_evidence_without_treating_missing_as_false(
             result.selected()
     else:
         assert result.selected() == (state == "met")
+
+
+def test_environment_revision_is_rechecked_and_currency_never_inferred():
+    e, j, a, inv = ready()
+    assert e.demand.attempts == 2 and e.demand.size.cost == 20
+    for decision, why in [
+        ({"currency": "USD"}, "currency"),
+        ({"quotas": ()}, "resource_capacity"),
+        ({"cost": 9}, "budget"),
+        ({"attempts": 0}, "attempts_capacity"),
+    ]:
+        changed = a.model_copy(
+            update={"capacity": a.capacity.model_copy(update=decision)}
+        )
+        report = e.inspect(j, changed, 2)
+        assert report.waiting["root"] == why and not report.ready
+        with pytest.raises(Refused, match="not_ready"):
+            e.dispatch(j, inv.fingerprint(), changed, 2, expected=j.revision)
+    assert j.charges() == (0, 0)
+    with pytest.raises(Refused, match="commission_mismatch"):
+        e.start(j.commission.model_copy(update={"currency": "USD"}))
+    j, intent = e.dispatch(j, inv.fingerprint(), a, 3, expected=j.revision)
+    assert intent and intent.capacity_revision == a.capacity.revision
+    with pytest.raises(Refused, match="charge_currency"):
+        e.record(
+            j, success(inv).model_copy(update={"currency": "USD"}), expected=j.revision
+        )
+    assert j.charges() == (0, 10)
+    j = e.record(j, success(inv), expected=j.revision)
+    assert j.charges() == (3, 0)
+
+
+def test_old_expert_protocol_cannot_be_accepted_under_a_new_pin():
+    d = admitted()
+    old = d.model_copy(update={"schema_version": "sunmoon.expert.1"})
+    with pytest.raises(ValueError, match="schema_version"):
+        Engine(old.model_dump_json().encode(), registered_digest=old.fingerprint())

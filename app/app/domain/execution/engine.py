@@ -50,7 +50,7 @@ class Engine:
         definition = decode(Definition, wire)
         if definition.fingerprint() != registered_digest:
             raise Refused("registration_mismatch")
-        review(definition)
+        self.demand = review(definition)
         self.methods = {m.version: m for m in definition.methods}
         self.root = self.methods[definition.root]
         self.pin = registered_digest
@@ -60,6 +60,7 @@ class Engine:
             c.definition != self.pin
             or c.version != self.root.version
             or c.purpose != self.root.purpose
+            or c.currency != self.root.limits.currency
         ):
             raise Refused("commission_mismatch")
         return Journal(commission=c)
@@ -148,7 +149,11 @@ class Engine:
             and p.expires > now
         )
         intent = Dispatch(
-            invocation=inv, authorization=a.authorization, approvals=ids, at=now
+            invocation=inv,
+            capacity_revision=a.capacity.revision,
+            authorization=a.authorization,
+            approvals=ids,
+            at=now,
         )
         return j.model_copy(
             update={"revision": expected + 1, "dispatches": (*j.dispatches, intent)}
@@ -173,6 +178,8 @@ class Engine:
             inv.implementation,
         ):
             raise Refused("foreign_result")
+        if inv.currency != r.currency:
+            raise Refused("charge_currency")
         old = next(
             (item for item in reversed(j.receipts) if item.action == r.action), None
         )

@@ -4,6 +4,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import Field, model_validator
 
+from app.domain.method_contract.capacity import Capacity
 from app.domain.method_contract.model import (
     Closed,
     Digest,
@@ -36,6 +37,7 @@ class Access(Closed, frozen=True):
     commission: Key
     owner: Key
     authorization: Key
+    capacity: Capacity
     versions: tuple[Version, ...]
     rights: tuple[Right, ...]
     allowed_inputs: tuple[Key, ...]
@@ -70,6 +72,7 @@ class Invocation(Closed, frozen=True):
     required: tuple[Right, ...]
     approvals: tuple[Key, ...]
     reserve: Fee
+    currency: Key
 
 
 class Approval(Closed, frozen=True):
@@ -82,6 +85,7 @@ class Approval(Closed, frozen=True):
 
 class Dispatch(Closed, frozen=True):
     invocation: Invocation
+    capacity_revision: Key
     authorization: Key
     approvals: tuple[Key, ...]
     at: Instant
@@ -106,6 +110,7 @@ class Receipt(Closed, frozen=True):
     attempt: int = Field(ge=1, le=3)
     implementation: Version
     outcome: Literal["unknown", "successful", "failed", "no_effect"]
+    currency: Key
     charge: Fee | None = None
     artifact: Digest | None = None
     inventory: tuple[Citation, ...] = Field(default=(), max_length=4096)

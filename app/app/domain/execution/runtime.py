@@ -1,7 +1,9 @@
 """Rebuild the ready frontier from an admitted definition and accepted facts only."""
 
+from collections import Counter
 from dataclasses import dataclass, field
 
+from app.domain.method_contract.capacity import resources
 from app.domain.method_contract.model import Call, Method, Port, Version
 from app.domain.method_contract.values import Value, verify_value
 
@@ -45,6 +47,7 @@ class Frame:
     inputs: dict[str, Argument]
     approvals: tuple[str, ...]
     causes: tuple[str, ...]
+    enclosing_batch: int = 0
 
 
 class Run:
@@ -58,7 +61,12 @@ class Run:
         self.commission = journal.commission
         self.token = self.commission.fingerprint()
         self.limit = min(
-            self.commission.limit, methods[self.commission.version].limits.cost
+            self.commission.limit,
+            methods[self.commission.version].limits.cost,
+            access.capacity.cost,
+        )
+        self.loads = Counter(
+            r for d in journal.dispatches for r in resources(d.invocation.required)
         )
         self.sent = {d.invocation.path: d.invocation for d in journal.dispatches}
         self.receipts = {r.action: r for r in journal.receipts}
@@ -117,6 +125,7 @@ class Run:
             if port.key not in inputs:
                 self.out.waiting[f"root:{port.key}"] = "input_or_access"
         values = self.visit(Frame("root", method, inputs, (), ()))
+        self.check_frontier()
         done = len(values) == len(method.outputs) and not self.out.waiting
         for check in method.checks:
             arg = values.get(check.output)
@@ -191,6 +200,42 @@ class Run:
         self.accepted[proof] = product
         return Argument(value=value, origins=(proof,), uses=verdict.permitted)
 
+    def capacity_shortage(self, f: Frame) -> str | None:
+        # Count prior attempts including unknown effects. A changed envelope
+        # restricts new sends only. The journal still accepts the original bill.
+        capacity = self.auth.capacity
+        if capacity.currency != self.commission.currency:
+            return "currency"
+        largest = max(
+            [f.enclosing_batch]
+            + [len(f.inputs[p.key].value.rows) for p in f.method.inputs if p.batch]
+        )
+        if largest > capacity.max_batch:
+            return "batch_capacity"
+        return None
+
+    def check_frontier(self) -> None:
+        """Avoid starting an arbitrary prefix when simultaneous work exceeds a limit."""
+        active = (*self.out.ready.values(), *self.out.approval.values())
+        if not active:
+            return
+        capacity = self.auth.capacity
+        extra = sum(inv.reserve for inv in active)
+        need = Counter(r for inv in active for r in resources(inv.required))
+        short = set(
+            capacity.exceeded(Counter({r: self.loads[r] + n for r, n in need.items()}))
+        )
+        common = None
+        if len(self.log.dispatches) + len(active) > capacity.attempts:
+            common = "attempts_capacity"
+        elif self.out.paid + self.out.reserved + extra > self.limit:
+            common = "budget"
+        for upcoming in (self.out.ready, self.out.approval):
+            for key, inv in tuple(upcoming.items()):
+                if common or not short.isdisjoint(resources(inv.required)):
+                    self.out.waiting[inv.path] = common or "resource_capacity"
+                    del upcoming[key]
+
     def leaf(self, f: Frame) -> dict[str, Argument]:
         m = f.method
         assert m.tool
@@ -215,7 +260,8 @@ class Run:
             dependencies=f.causes,
             required=m.rights,
             approvals=approval_rules,
-            reserve=m.limits.cost,
+            reserve=m.reserve,
+            currency=m.limits.currency,
         )
         action = inv.fingerprint()
         if sent and not retry and sent != inv:
@@ -234,8 +280,8 @@ class Run:
                 and a.authorization == self.auth.authorization
                 and a.expires > self.now
             }
-            if self.out.paid + self.out.reserved + inv.reserve > self.limit:
-                self.out.waiting[f.path] = "budget"
+            if shortage := self.capacity_shortage(f):
+                self.out.waiting[f.path] = shortage
             elif not set(inv.approvals) <= valid:
                 self.out.approval[action] = inv
                 self.out.waiting[f.path] = "approval"
@@ -314,7 +360,9 @@ class Run:
         }
         approvals = tuple(dict.fromkeys((*f.approvals, *f.method.approvals)))
         if c.each is None:
-            return self.visit(Frame(path, child, args, approvals, tuple(causes)))
+            return self.visit(
+                Frame(path, child, args, approvals, tuple(causes), f.enclosing_batch)
+            )
         column = args[c.each]
         items: dict[str, list[tuple[str, Argument]]] = {
             p.key: [] for p in child.outputs
@@ -330,6 +378,7 @@ class Run:
                     {**args, c.each: element},
                     approvals,
                     tuple(causes),
+                    max(f.enclosing_batch, len(column.value.rows)),
                 )
             )
             if f"{path}[{row.identity}]" in self.terminal:

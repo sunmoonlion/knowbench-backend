@@ -63,7 +63,8 @@ def admitted(*, multiple: bool = False) -> Definition:
         inputs=(source,),
         outputs=outputs,
         tool=version("ledger.reader"),
-        limits=Limits(cost=10),
+        limits=Limits(currency="CNY", cost=20),
+        attempt_cost=10,
         checks=tuple(
             Check(
                 output=p.key,
@@ -82,7 +83,7 @@ def admitted(*, multiple: bool = False) -> Definition:
         revision="demo", terms=tuple(p.meaning.terms[0] for p in (source, *outputs))
     )
     return Definition(
-        schema_version="sunmoon.expert.1",
+        schema_version="sunmoon.expert.2",
         root=m.version,
         methods=(m,),
         vocabulary=vocab,
@@ -102,7 +103,18 @@ def start(
         currency="CNY",
         limit=limit,
     )
+    from app.domain.method_contract.capacity import Capacity, Quota
+
+    resources = dict.fromkeys(r.resource for m in d.methods for r in m.rights)
     access = Access(
+        capacity=Capacity(
+            revision="bench-v1",
+            currency=c.currency,
+            cost=10000,
+            max_batch=100,
+            attempts=300,
+            quotas=tuple(Quota(resource=r, attempts=300) for r in resources),
+        ),
         commission=identity,
         owner="buyer",
         authorization="epoch",
@@ -123,6 +135,7 @@ def supply(e: Engine, j: Journal, a: Access, v: Value) -> Journal:
 
 def success(inv: Invocation, *, charge: int | None = 3) -> Receipt:
     return Receipt(
+        currency=inv.currency,
         receipt=inv.fingerprint(),
         action=inv.fingerprint(),
         path=inv.path,

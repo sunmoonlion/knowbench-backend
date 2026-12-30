@@ -230,6 +230,7 @@ class Agreement(Closed, frozen=True):
 
 
 class Limits(Closed, frozen=True):
+    currency: Key
     depth: int = Field(default=16, ge=1, le=16)
     nodes: int = Field(default=1000, ge=1, le=1000)
     leaves: int = Field(default=100, ge=1, le=100)
@@ -253,6 +254,11 @@ class Method(Closed, frozen=True):
     reusable: bool = False
     correct_once: bool = False
     max_attempts: int = Field(default=1, ge=1, le=3)
+    attempt_cost: Fee | None = None
+
+    @property
+    def reserve(self) -> int:
+        return self.attempt_cost if self.attempt_cost is not None else self.limits.cost
 
     @model_validator(mode="after")
     def complete(self) -> Self:
@@ -263,6 +269,8 @@ class Method(Closed, frozen=True):
         distinct(tuple(c.output for c in self.checks))
         if {c.output for c in self.checks} != {p.key for p in self.outputs}:
             raise ValueError("each output needs exactly one acceptance rule")
+        if (self.max_attempts > 1) != (self.attempt_cost is not None):
+            raise ValueError("retry policy must specify a per-attempt reservation")
         if self.tool is None:
             if self.max_attempts != 1 or self.correct_once:
                 raise ValueError("only tools can authorize retries")
@@ -282,7 +290,7 @@ class Method(Closed, frozen=True):
 
 
 class Definition(Closed, frozen=True):
-    schema_version: Literal["sunmoon.expert.1"]
+    schema_version: Literal["sunmoon.expert.2"]
     root: Version
     methods: tuple[Method, ...] = Field(min_length=1, max_length=1000)
     vocabulary: Vocabulary
