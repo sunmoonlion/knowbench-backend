@@ -16,6 +16,10 @@ from app.domain.workbench.mcp_services import verify_operations
 from app.domain.workbench.tool_operations import OperationCatalog
 
 
+class EvidenceExpired(ValueError):
+    """The evidence expired before any rule was inserted."""
+
+
 async def lock_service(db, spec):
     # Also taken by deployment changes. Readers at dispatch lock the deployment row.
     await db.execute(
@@ -47,7 +51,7 @@ async def file_rules(db, spec, batch: Filing, *, check=False):
     if not check:
         await lock_service(db, spec)
         if any(rule.expires_at <= datetime.now(UTC) for rule in batch.rules):
-            raise ValueError("Review evidence expired")
+            raise EvidenceExpired("Review evidence expired")
         await db.execute(
             text("""INSERT INTO workbench_mcp_operation_rules
             (service_id,environment,revision,config_digest,native_name,rule_digest,evidence)
