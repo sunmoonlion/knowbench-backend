@@ -69,6 +69,8 @@ class Semantics:
             return Verdict("incompatible", "different_role")
         if not set(dst.evidence) <= set(src.evidence):
             return Verdict("incompatible", "insufficient_evidence")
+        if dst.reading and (not src.reading or not src.reading.supports(dst.reading)):
+            return Verdict("incompatible", "knowledge_use")
         offered = dimensions(src)
         for key, required in dimensions(dst).items():
             if key not in offered:

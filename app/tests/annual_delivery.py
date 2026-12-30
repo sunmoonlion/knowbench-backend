@@ -5,6 +5,7 @@ from decimal import Decimal
 from commission_example import candidate, start, success, supply, value, verify, version
 from jsonschema import Draft202012Validator
 
+from app.domain.execution.editions import CatalogReply, Edition, ReadGrant, ReadRequest
 from app.domain.execution.engine import Refused
 from app.domain.execution.records import Candidate, Citation
 from app.domain.method_contract.model import Definition
@@ -28,8 +29,56 @@ def check_annual(definition: Definition) -> None:
         ("2024", "12.00", "13.00"),
     ):
         cells = []
+        source = version("report." + year)
+        query = ReadRequest(
+            commission=j.commission.fingerprint(),
+            method=read.method,
+            direction="output",
+            port="years",
+            column="revenue",
+            source=source.method,
+            scope=j.inputs[0].fingerprint(),
+            object_id=year,
+            period=year,
+            mode="as_of",
+            at=1,
+            timezone="Asia/Shanghai",
+        )
+        disclosure = Edition(
+            version=source,
+            initial=True,
+            disclosed=0,
+            discovered=1,
+            effective=0,
+            obtained=1,
+            formats=("table", "pages"),
+            locations=("revenue", "cost"),
+        )
+        facts = CatalogReply(
+            request=query.fingerprint(),
+            evidence="d" * 64,
+            checked=1,
+            complete=True,
+            editions=(disclosure,),
+        )
+        grant = ReadGrant(
+            receipt="grant." + year,
+            request=query.fingerprint(),
+            beneficiary=a.owner,
+            purpose=j.commission.purpose,
+            version=source,
+            formats=disclosure.formats,
+            locations=disclosure.locations,
+            expires=90,
+        )
+        a = a.model_copy(update={"reads": (*a.reads, grant)})
+        j = engine.pin_reading(
+            j, query, facts, "use." + year, a, 1, expected=j.revision
+        )
         for field, raw in (("revenue", amount), ("cost", cost)):
-            e = Evidence(kind="line", source=version("report." + year), location=field)
+            e = Evidence(
+                kind="line", source=source, location=field, reading="use." + year
+            )
             cells.append(Cell(column=field, value=raw, evidence=(e,)))
             citations.append(Citation(key="years", row=year, column=field, evidence=e))
         rows.append(Row(identity=year, cells=tuple(cells)))
@@ -65,8 +114,20 @@ def check_annual(definition: Definition) -> None:
     j = verify(engine, j, a, next(iter(view.checks)))
     action, calc = next(iter(engine.inspect(j, a, 1).ready.items()))
     assert calc.method.method == "calculate" and calc.arguments[0].value == table
+    without_one = a.model_copy(update={"reads": a.reads[1:]})
+    assert not engine.inspect(j, without_one, 1).ready
+    j = engine.restore(
+        j.model_dump_json().encode(),
+        expected_digest=j.fingerprint(),
+        commission=j.commission,
+    )
     j, intent = engine.dispatch(j, action, a, 1, expected=j.revision)
     assert intent
+    assert {(u.object_id, u.column, u.location, u.grant) for u in intent.reads} == {
+        (y, f, f, "grant." + y)
+        for y in ("2023", "2024", "2025")
+        for f in ("revenue", "cost")
+    }
     total = sum(
         Decimal(str(row.cells[0].value)) - Decimal(str(row.cells[1].value))
         for row in calc.arguments[0].value.rows

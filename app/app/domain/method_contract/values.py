@@ -15,6 +15,7 @@ class Evidence(Closed, frozen=True):
     kind: Key
     source: Version
     location: Key
+    reading: Key | None = None
 
 
 class Tag(Closed, frozen=True):
@@ -94,6 +95,18 @@ def _context(
         raise ValueError(f"{at}.facet")
     if not set(m.evidence) <= {e.kind for e in refs}:
         raise ValueError(f"{at}.evidence")
+    if m.reading:
+        uses = [r for r in refs if r.kind == m.reading.kind]
+        if any(
+            not r.reading
+            or (m.reading.source and r.source.method != m.reading.source)
+            or (
+                m.reading.fixed_revision
+                and r.source.revision != m.reading.fixed_revision
+            )
+            for r in uses
+        ):
+            raise ValueError(f"{at}.reading")
 
 
 def verify_value(p: Port, v: Value, *, origin: bool = False) -> None:

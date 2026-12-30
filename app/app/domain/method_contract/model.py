@@ -72,17 +72,62 @@ class Facet(Closed, frozen=True):
     allowed: tuple[Key, ...] = Field(min_length=1, max_length=64)
 
 
+type SelectionMode = Literal["fixed", "as_of", "latest", "subscription"]
+
+
+class ReadingPolicy(Closed, frozen=True):
+    """Capabilities and requirements of a knowledge use, without instance facts."""
+
+    kind: Key
+    modes: tuple[SelectionMode, ...] = Field(min_length=1, max_length=4)
+    formats: tuple[Key, ...] = Field(min_length=1, max_length=32)
+    source: Key | None = None
+    fixed_revision: Key | None = None
+    initial_only: bool = False
+    max_age_seconds: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def defined(self) -> Self:
+        distinct(self.modes)
+        distinct(self.formats)
+        if ("latest" in self.modes) != (self.max_age_seconds is not None):
+            raise ValueError("latest requires an explicit freshness bound")
+        if self.fixed_revision and (not self.source or self.modes != ("fixed",)):
+            raise ValueError("pin an exact source and revision together")
+        return self
+
+    def supports(self, need: Self) -> bool:
+        return (
+            self.kind == need.kind
+            and set(need.modes) <= set(self.modes)
+            and set(need.formats) <= set(self.formats)
+            and (not need.source or self.source == need.source)
+            and (not need.initial_only or self.initial_only)
+            and self.fixed_revision == need.fixed_revision
+            and (
+                need.max_age_seconds is None
+                or (
+                    self.max_age_seconds is not None
+                    and self.max_age_seconds <= need.max_age_seconds
+                )
+            )
+        )
+
+
 class Meaning(Closed, frozen=True):
     terms: tuple[Term, ...] = Field(min_length=1, max_length=32)
     role: Key | None = None
     unit: Key | None = None
     facets: tuple[Facet, ...] = Field(default=(), max_length=32)
     evidence: tuple[Key, ...] = Field(default=(), max_length=32)
+    reading: ReadingPolicy | None = None
 
     @model_validator(mode="after")
     def unique(self) -> Self:
         distinct(self.terms)
         distinct(self.evidence)
+        if self.reading and self.reading.kind not in self.evidence:
+            raise ValueError("a knowledge use requires its citation")
         distinct(tuple(f.dimension for f in self.facets))
         for f in self.facets:
             distinct(f.allowed)

@@ -11,7 +11,9 @@ from app.domain.method_contract.values import verify_value
 from app.domain.method_contract.wire import decode
 
 from .changes import RECOMPUTE, preview
+from .editions import CatalogReply, ReadRequest, Unavailable
 from .extraction import InvalidExtraction, verify_candidate
+from .readings import Readings, resolve
 from .records import (
     Access,
     Amendment,
@@ -33,7 +35,7 @@ from .records import (
     Verdict,
 )
 from .reuse import verified
-from .runtime import Frontier, Run, visible
+from .runtime import Frontier, Run
 
 
 class Refused(ValueError):
@@ -95,6 +97,42 @@ class Engine:
             raise Refused("wrong_commission")
         return Run(self.methods, j, a, now).evaluate()
 
+    def pin_reading(
+        self,
+        j: Journal,
+        request: ReadRequest,
+        facts: CatalogReply,
+        receipt: str,
+        a: Access,
+        now: int,
+        *,
+        expected: int,
+    ) -> Journal:
+        """Record a trusted source check once. Never fetch, subscribe or purchase."""
+        self._check(j, expected)
+        method = self.methods.get(request.method)
+        if (
+            not method
+            or a.owner != j.commission.owner
+            or a.commission != j.commission.identity
+        ):
+            raise Refused("wrong_read_request")
+        for previous in j.readings:
+            if previous.receipt == receipt:
+                if (
+                    previous.request == request
+                    and previous.catalog == facts.fingerprint()
+                ):
+                    return j
+                raise Refused("conflicting_receipt")
+        try:
+            selected = resolve(j, method, request, facts, receipt, a, now)
+        except Unavailable as exc:
+            raise Refused(str(exc)) from exc
+        return j.model_copy(
+            update={"revision": expected + 1, "readings": (*j.readings, selected)}
+        )
+
     def supply(
         self, j: Journal, value: Input, a: Access, now: int, *, expected: int
     ) -> Journal:
@@ -109,7 +147,7 @@ class Engine:
             or now < 0
             or j.commission.owner != a.owner
             or j.commission.identity != a.commission
-            or not visible(value.value, a)
+            or not Readings(j, a, now).visible(value.value, port)
             or port.key not in a.allowed_inputs
             or any(item.value.key == port.key for item in j.inputs)
         ):
@@ -138,6 +176,7 @@ class Engine:
         previous = {i.value.key: i for i in j.input_history}
         known = {i.receipt for i in j.input_history}
         seen: set[str] = set()
+        reads = Readings(j, a, now)
         for item in replacements:
             key = item.value.key
             if (
@@ -145,8 +184,8 @@ class Engine:
                 or key in seen
                 or item.receipt in known
                 or key not in a.allowed_inputs
-                or not visible(item.value, a)
-                or not visible(previous[key].value, a)
+                or not reads.visible(item.value, ports[key])
+                or not reads.visible(previous[key].value, ports[key])
                 or previous[key].value == item.value
             ):
                 raise Refused("invalid_replacement")
@@ -216,6 +255,7 @@ class Engine:
             invocation=inv,
             capacity_revision=a.capacity.revision,
             recomputable=inv.implementation in a.recomputable,
+            reads=Readings(j, a, now).uses(inv),
             authorization=a.authorization,
             approvals=ids,
             at=now,

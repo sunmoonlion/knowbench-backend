@@ -13,6 +13,7 @@ from .intents import intent
 from .output import ReturnRequest
 from .provenance import read_inputs
 from .purpose import still_needed
+from .readings import Readings
 from .records import Access, Argument, Examination, Input, Invocation, Journal, Product
 
 
@@ -39,14 +40,6 @@ class Frontier:
     signed: bool = False
 
 
-def visible(v: Value, access: Access) -> bool:
-    refs = [e for row in v.rows for e in row.evidence]
-    refs.extend(e for row in v.rows for c in row.cells for e in c.evidence)
-    if v.coverage:
-        refs.append(v.coverage)
-    return not any(e.source in access.denied_sources for e in refs)
-
-
 @dataclass(frozen=True)
 class Frame:
     path: str
@@ -55,6 +48,7 @@ class Frame:
     approvals: tuple[str, ...]
     causes: tuple[str, ...]
     enclosing_batch: int = 0
+    member: str | None = None
 
 
 class Run:
@@ -69,6 +63,7 @@ class Run:
     ):
         self.methods = methods
         self.log = journal
+        self.reads = Readings(journal, access, now)
         self.inputs = (*journal.input_history, *additions)
         self.planned: dict[str, Invocation] = {}
         self.auth = access
@@ -136,10 +131,11 @@ class Run:
                 self.out.waiting[inv.path] = "charge_discrepancy"
                 return self.out
         method = self.methods[self.commission.version]
+        ports = {p.key: p for p in method.inputs}
         inputs = {
             key: arg
             for key, arg in read_inputs(self.inputs).items()
-            if key in a.allowed_inputs and visible(arg.value, a)
+            if key in a.allowed_inputs and self.reads.visible(arg.value, ports[key])
         }
         for port in method.inputs:
             if port.key not in inputs:
@@ -200,6 +196,13 @@ class Run:
         ):
             self.out.waiting[f.path] = "method_access"
             return {}
+        if any(
+            p.key in f.inputs
+            and not self.reads.visible(f.inputs[p.key].value, p, f.member)
+            for p in f.method.inputs
+        ):
+            self.out.waiting[f.path] = "knowledge_unavailable"
+            return {}
         if f.method.tool:
             if len(f.inputs) != len(f.method.inputs):
                 self.out.waiting[f.path] = "input"
@@ -234,7 +237,7 @@ class Run:
         except ValueError:
             self.out.waiting[at] = "invalid_result"
             return None
-        if not visible(value, self.auth):
+        if not self.reads.visible(value, p, f.member):
             self.out.waiting[at] = "source_revoked"
             return None
         check = Examination(
@@ -342,7 +345,8 @@ class Run:
             self.out.waiting[f.path] = receipt.outcome if receipt else "await_receipt"
             return {}
         if any(
-            c.evidence.source in self.auth.denied_sources for c in receipt.inventory
+            not self.reads.eligible(c.evidence, c.row or f.member)
+            for c in receipt.inventory
         ):
             self.out.waiting[f.path] = "source_revoked"
             return {}
@@ -409,7 +413,15 @@ class Run:
         approvals = tuple(dict.fromkeys((*f.approvals, *f.method.approvals)))
         if c.each is None:
             return self.visit(
-                Frame(path, child, args, approvals, tuple(causes), f.enclosing_batch)
+                Frame(
+                    path,
+                    child,
+                    args,
+                    approvals,
+                    tuple(causes),
+                    f.enclosing_batch,
+                    f.member,
+                )
             )
         column = args[c.each]
         items: dict[str, list[tuple[str, Argument]]] = {
@@ -428,6 +440,7 @@ class Run:
                     approvals,
                     tuple(causes),
                     max(f.enclosing_batch, len(column.value.rows)),
+                    row.identity,
                 )
             )
             member_path = f"{path}[{row.identity}]"

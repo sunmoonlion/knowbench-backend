@@ -16,6 +16,8 @@ from app.domain.method_contract.model import (
 )
 from app.domain.method_contract.values import Evidence, Value
 
+from .editions import ReadGrant, Reading, ReadUse
+
 Path = Annotated[str, Field(min_length=1, max_length=4096)]
 Instant = Annotated[int, Field(ge=0)]
 type Use = Literal["bind", "branch", "return", "deliver"]
@@ -52,6 +54,7 @@ class Access(Closed, frozen=True):
     # or send is not a grant to repeat an operation.
     recomputable: tuple[Version, ...] = ()
     may_amend: bool = False
+    reads: tuple[ReadGrant, ...] = ()
 
 
 class Slice(Closed, frozen=True):
@@ -137,6 +140,7 @@ class Dispatch(Closed, frozen=True):
     invocation: Invocation
     capacity_revision: Key
     recomputable: bool
+    reads: tuple[ReadUse, ...]
     authorization: Key
     approvals: tuple[Key, ...]
     at: Instant
@@ -286,6 +290,7 @@ class Journal(Closed, frozen=True):
     revision: int = Field(default=0, ge=0)
     inputs: tuple[Input, ...] = ()
     amendments: tuple[Amendment, ...] = ()
+    readings: tuple[Reading, ...] = ()
     controls: tuple[Control, ...] = ()
     approvals: tuple[Approval, ...] = ()
     dispatches: tuple[Dispatch, ...] = ()
