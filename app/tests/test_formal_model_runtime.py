@@ -6,8 +6,8 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from app.application.workbench.engine.inventory import verify_probe_inventory
 from app.application.workbench.runner import Runner, SandboxLink
-from app.application.workbench.runtime_tools import verify_probe_inventory
 from app.domain.workbench.formal_model import PROBE_SERVER, PROBE_TOOL, FormalProbeGuard
 
 
@@ -160,6 +160,11 @@ async def test_probe_requires_exact_handshake_version_before_configuration(versi
     link = object.__new__(SandboxLink)
     client = AsyncMock()
     client.server_info = version or {}
+    link.live_threads = set()
+    link.search_scopes = {}
+    link.provider = "test"
+    link.capability_config = {}
+    link.active_turns = {}
     link.ensure_connected = AsyncMock(return_value=client)
     with pytest.raises(RuntimeError, match="version"):
         await link.configure_formal_probe("thread", model="unit-model")

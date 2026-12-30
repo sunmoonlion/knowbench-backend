@@ -424,6 +424,33 @@ class ProjectSessions:
             {"id": session_id},
         )
 
+    async def unused_thread(
+        self, session_id: str, command_id: str, thread_id: str
+    ) -> bool:
+        """A missing empty shell may be replaced only for its first unsent question."""
+        return bool(
+            await self.session.scalar(
+                text("""
+            SELECT EXISTS (
+                SELECT 1 FROM workbench_sessions s
+                JOIN workbench_turn_requests r ON r.session_id=s.id AND r.owner_actor_id=s.owner_actor_id
+                WHERE s.id=:sid AND s.thread_id=:thread AND s.wheel='user'
+                  AND s.active_task_id IS NULL AND s.archived_at IS NULL
+                  AND s.kind IN ('chat','work') AND s.state_version=r.session_revision
+                  AND r.command_id=:command
+                  AND NOT EXISTS (SELECT 1 FROM workbench_turn_requests prev
+                      WHERE prev.session_id=s.id AND prev.command_id<>r.command_id)
+                  AND NOT EXISTS (SELECT 1 FROM workbench_tasks WHERE session_id=s.id)
+                  AND NOT EXISTS (SELECT 1 FROM workbench_interactions WHERE session_id=s.id)
+                  AND NOT EXISTS (SELECT 1 FROM workbench_session_events e WHERE e.session_id=s.id
+                      AND e.cursor<>r.cursor AND (e.event_type LIKE 'turn/%' OR e.event_type LIKE 'item/%'
+                      OR e.event_type='command/verification_required'))
+            )
+        """),
+                {"sid": session_id, "thread": thread_id, "command": command_id},
+            )
+        )
+
     async def set_session_thread(self, session_id: str, thread_id: str) -> None:
         if (
             not isinstance(thread_id, str)

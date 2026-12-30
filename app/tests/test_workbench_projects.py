@@ -4,6 +4,11 @@ from __future__ import annotations
 
 import pytest
 
+from app.application.workbench.engine.policy import (
+    orchestrator_cwd,
+    thread_settings,
+    turn_settings,
+)
 from app.domain.workbench.errors import ProjectPathInvalid
 from app.domain.workbench.projects import (
     ConversationKind,
@@ -14,11 +19,8 @@ from app.domain.workbench.projects import (
     is_windows_root,
     mode_note,
     mode_of,
-    orchestrator_cwd,
     project_dir,
     split_under_roots,
-    thread_settings,
-    turn_settings,
 )
 
 

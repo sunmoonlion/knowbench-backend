@@ -10,12 +10,12 @@ from typing import TYPE_CHECKING
 
 from app.application.workbench import collaboration_runtime
 from app.application.workbench.default_agent import Assignment
+from app.application.workbench.engine.threads import read_original
 from app.domain.workbench.ai_roles import INTERACTOR
 from app.domain.workbench.engine_release import CODEX_VERSION
 from app.domain.workbench.native_target import target_agrees
 from app.domain.workbench.turn_history import (
     OriginalReply,
-    original_reply,
     reasoning_id,
 )
 
@@ -201,11 +201,8 @@ async def _read(runner: Runner, ticket: dict) -> OriginalReply | None:
     try:
         async with asyncio.timeout(6):
             await client.connect()
-            result = await client.request(
-                "thread/read", {"threadId": thread, "includeTurns": True}, timeout=4
-            )
-            return original_reply(
-                result,
+            return await read_original(
+                client,
                 thread_id=thread,
                 request_id=ticket["request_id"],
                 question=ticket["payload"]["text"],

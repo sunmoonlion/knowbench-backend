@@ -72,6 +72,7 @@ async def test_api_turn_replay_and_worker_use_same_bound_agent(db, monkeypatch, 
             return await routes.start_turn(
                 sid,
                 routes.StartTurn(
+                    resources=routes.MessageResources(mode="session"),
                     text="hello",
                     request_id="original-turn",
                     model_choice=await default_choice(
@@ -387,6 +388,7 @@ async def test_conversation_uses_the_accepted_model_and_checks_its_connection(
             await routes.start_turn(
                 sid,
                 routes.StartTurn(
+                    resources=routes.MessageResources(mode="session"),
                     text="hello",
                     request_id=key,
                     model_choice=routes.TurnChoice(

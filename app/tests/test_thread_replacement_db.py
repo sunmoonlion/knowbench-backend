@@ -59,6 +59,14 @@ async def test_old_stop_and_completion_never_follow_replaced_thread(db, complete
             assert await turn_completed(db, sid)
         await link.client.close()
         host.wipe()
+        # Explicitly restore a different thread to exercise a reused native id.
+        # Losing the original store can no longer cause this switch on its own.
+        restored = str(uuid4())
+        host.disk.add(restored)
+        async with db() as conn:
+            repo = WorkbenchRepository(conn)
+            async with repo.transaction():
+                await repo.set_session_thread(sid, restored)
         await start("new")
         async with db() as conn:
             repo = WorkbenchRepository(conn)
@@ -160,3 +168,54 @@ async def test_tool_requires_acceptance_on_the_observed_thread(db, completed):
         )
         assert invocation.thread_id == thread
         assert not remote.calls and not await repo.capability_calls(OWNER, sid)
+
+
+@pytest.mark.parametrize("completed", [False, True])
+async def test_missing_history_never_silently_changes_thread(db, completed):
+    host = RestartedServer()
+    await host.start()
+    runner, sb, sid, original = await _started(db, host)
+    try:
+
+        async def send(request):
+            async with db() as conn:
+                await platform_turn(
+                    SessionService(WorkbenchRepository(conn)),
+                    sid,
+                    OWNER,
+                    "question",
+                    request,
+                )
+            assert await runner.run_once() == 1
+
+        await send("first")
+        link = runner.links[sb]
+        if completed:
+            await link.on_notification(
+                "turn/completed",
+                {"threadId": original, "turn": {"id": "one", "status": "completed"}},
+            )
+            assert await turn_completed(db, sid)
+        await link.client.close()
+        host.wipe()
+        await send("followup")
+        async with db() as conn:
+            repo = WorkbenchRepository(conn)
+            service = SessionService(repo)
+            assert (await repo.get_session(sid))["thread_id"] == original
+            assert (await service.lookup_turn(OWNER, "followup"))[
+                "status"
+            ] == "cancelled"
+            events = await repo.list_events(session_id=sid)
+            assert [
+                e["payload"]["reason"] for e in events if e["type"] == "turn/cancelled"
+            ] == ["history_unavailable"]
+            assert any(
+                e["type"] == "turn/accepted" and e["payload"]["request_id"] == "first"
+                for e in events
+            )
+        assert sum(m["method"] == "turn/start" for m in host.requests) == 1
+        assert sum(m["method"] == "thread/start" for m in host.requests) == 1
+    finally:
+        await _close(runner)
+        await host.close()

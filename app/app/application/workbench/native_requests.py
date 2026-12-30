@@ -422,9 +422,16 @@ async def _ask(
         where=where,
         summary=summary,
     )
-    if codex == "decline" and note and thread_id:
+    turn_id = params.get("turnId")
+    if (
+        codex == "decline"
+        and note
+        and thread_id
+        and isinstance(turn_id, str)
+        and turn_id
+    ):
         # 「拒绝，并告诉它怎么改」= decline + turn/steer（approval.md「改得不对」）
-        await link._steer(client, thread_id, note)
+        await link._steer(client, thread_id, turn_id, note)
 
 
 async def approval(

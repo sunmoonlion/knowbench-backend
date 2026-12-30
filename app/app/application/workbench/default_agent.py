@@ -9,6 +9,8 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.application.ports.workbench import AppServerConnection
+from app.application.workbench.engine import turns
 from app.domain.workbench.ai_roles import (
     DEFAULT_MODEL,
     REVIEWER,
@@ -208,17 +210,21 @@ class DefaultAgent:
 
     assignment: Assignment
 
-    async def start_turn(self, client, thread_id, payload, capabilities, settings):
-        return await client.request(
-            "turn/start",
-            {
-                "threadId": thread_id,
-                "input": [*capabilities, {"type": "text", "text": payload["text"]}],
-                "clientUserMessageId": payload.get("request_id"),
-                **settings,
-            },
-            timeout=120,
-        )
+    async def start_turn(
+        self,
+        client: AppServerConnection,
+        thread_id: str,
+        message: turns.Submission,
+        associate: Callable[[str], None],
+    ) -> dict | None:
+        route = self.assignment.planned_model
+        if (
+            not message.request_id
+            or route is None
+            or message.access.model != route.model
+        ):
+            raise RoleUnavailable()
+        return await turns.submit(client, thread_id, message, associate)
 
     async def drive(
         self, task_id: str, runtime: Callable[[str], Awaitable[str]]

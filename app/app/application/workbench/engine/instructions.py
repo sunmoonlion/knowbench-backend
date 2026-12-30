@@ -4,6 +4,7 @@ import asyncio
 import json
 
 from app.application.ports.workbench import AppServerConnection
+from app.application.workbench.engine.turns import start_receipt
 from app.application.workbench.turn import merge_turn_messages
 from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.formal_model import PROBE_PASSIVE_ITEMS
@@ -40,11 +41,12 @@ async def run_instruction_turn(
 
     def observe_turn(reply):
         nonlocal turn_id
-        if not target_agrees(reply, thread_id=thread_id):
+        if not thread_id or turn_id is not None:
+            raise CapabilityError("Unexpected instruction turn identity")
+        receipt = start_receipt(reply, thread_id)
+        if receipt is None:
             raise CapabilityError("Instruction turn target changed")
-        turn_id = reply["turn"]["id"]
-        if not isinstance(turn_id, str) or not 0 < len(turn_id) <= 128:
-            raise CapabilityError("Instruction turn identity is missing")
+        turn_id = receipt["id"]
 
     async def notice(method, params):
         nonlocal failed
@@ -149,6 +151,8 @@ async def run_instruction_turn(
         )
         if failed:
             raise CapabilityError("Unexpected instruction worker activity")
+        if turn_id is None:
+            raise CapabilityError("Instruction turn identity is missing")
         await bind_turn(turn_id)
         await asyncio.wait_for(completed.wait(), timeout=180)
         if failed:

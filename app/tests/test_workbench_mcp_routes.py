@@ -314,7 +314,8 @@ async def test_a_result_too_large_for_the_model_is_refused_in_words(
     served, db, monkeypatch
 ):  # noqa: F811
     """工具结果大过模型一次看得到的上限：不交出去让 Codex 从中间省掉，明说太大、换小一点的读法（待办账 137）。"""
-    from app.domain.workbench.projects import THREAD_CONFIG, TOOL_RESULT_MAX_BYTES
+    from app.application.workbench.engine.policy import THREAD_CONFIG
+    from app.domain.workbench.projects import TOOL_RESULT_MAX_BYTES
     from app.interfaces.mcp import workbench_mcp
 
     assert THREAD_CONFIG["tool_output_token_limit"] * 4 > TOOL_RESULT_MAX_BYTES

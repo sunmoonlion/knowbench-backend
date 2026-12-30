@@ -40,6 +40,10 @@ from app.application.workbench.catalog import retirement_code
 from app.application.workbench.conversation_start import PreparedStart, prepare_start
 from app.application.workbench.default_agent import Assignment
 from app.application.workbench.deliverable_check import DeliverableCheck
+from app.application.workbench.engine import threads, turns
+from app.application.workbench.engine.policy import (
+    TurnAccess,
+)
 from app.application.workbench.execution_evidence import tool_snapshot, with_family
 from app.application.workbench.expert_data import data_session_note
 from app.application.workbench.ledger import Ledger
@@ -87,11 +91,8 @@ from app.domain.workbench.native_registry import (
     native_event_payload,
 )
 from app.domain.workbench.native_target import (
-    pinned_runtime,
     target_agrees,
-    thread_agrees,
     thread_id_of,
-    thread_route_agrees,
 )
 from app.domain.workbench.packs import SEALED_INPUT
 from app.domain.workbench.pricing import (
@@ -105,13 +106,10 @@ from app.domain.workbench.pricing import (
     usage_since_receipts,
 )
 from app.domain.workbench.projects import (
-    THREAD_CONFIG,
     ExecutionScene,
     link_online,
     mode_note,
     mode_of,
-    thread_settings,
-    turn_settings,
 )
 from app.domain.workbench.resource_context import SEARCH, Prompt
 from app.domain.workbench.scheduling import LOOKUP_PROFILE
@@ -160,34 +158,6 @@ def event_kind(method: str) -> str:
     return "other"
 
 
-# app-server 说"这条线程没了"的两种文案：内存里没有（turn/start）与盘上没有 rollout（thread/resume，
-# Codex 0.155 thread-store/local/read_thread.rs）。KIND 14：只认前者，后者没走兜底，命令直接失败
-_THREAD_GONE = ("thread not found", "no rollout found")
-
-
-def thread_gone(exc: AppServerError) -> bool:
-    msg = str(exc).lower()
-    return any(k in msg for k in _THREAD_GONE)
-
-
-def _start_receipt(result: object, thread_id: str) -> dict[str, Any] | None:
-    # Codex may omit the thread on this RPC. Any echoed id must agree with
-    # the request, including on bridges that include it on both levels.
-    if (
-        not isinstance(result, dict)
-        or not target_agrees(result, thread_id=thread_id)
-        or result.get("threadId", thread_id) != thread_id
-    ):
-        return None
-    turn = result.get("turn")
-    if not isinstance(turn, dict) or turn.get("threadId", thread_id) != thread_id:
-        return None
-    tid = turn.get("id")
-    if not isinstance(tid, str) or not tid.strip() or result.get("turnId", tid) != tid:
-        return None
-    return turn
-
-
 def _unsent_turn(
     message: str = "模型连接或沙箱已变化，未启动模型。请重新核对本次选择。",
 ) -> TurnResult:
@@ -207,7 +177,7 @@ def _unsent_turn(
 class TurnPlan:
     """这一轮怎么发：四样设置，以及这一轮属于哪种情形。"""
 
-    settings: dict[str, Any] = field(default_factory=dict)
+    access: TurnAccess = field(default_factory=TurnAccess)
     mode: str | None = None
     directory: str | None = None
     session_id: str | None = None
@@ -237,7 +207,7 @@ class TurnPlan:
                 await require_probe_route(repo, probe_task, session, assignment, linked)
         return replace(
             self,
-            settings={**self.settings, "model": route.model},
+            access=replace(self.access, model=route.model),
             duty=role.instruction,
         )
 
@@ -304,6 +274,16 @@ class SandboxLink:
         # thread_id -> {"note": 用户附的话, "source": user / timeout}
         self.user_stops: dict[str, dict[str, Any]] = {}
 
+    def associate_user_start(
+        self, client: AppServerConnection, thread: str, turn: str
+    ) -> None:
+        # A permission request can follow the reply without a turn/started
+        # notification. A late reply must not revive an already observed turn.
+        if self.client is not client or (thread, turn) in self._observed_turns:
+            return
+        self._remember_turn(thread, turn)
+        self.active_turns.setdefault(thread, turn)
+
     def _remember_turn(self, thread: str, turn: str) -> None:
         key = thread, turn
         self._observed_turns[key] = None
@@ -337,6 +317,7 @@ class SandboxLink:
             if self.client is not None:
                 await self.client.close()
             self.live_threads.clear()
+            self.active_turns.clear()
             self.search_scopes.clear()
             self.capability_config.clear()
             self.capability_scopes.clear()
@@ -393,84 +374,49 @@ class SandboxLink:
         self, thread_id: str, *, control_only: bool = False
     ) -> None:
         """让对面的 app-server 装载这个线程：新进程从盘上 resume；已在跑的线程 resume 等于重新加入，无副作用。
-        rollout 不在了（换过持久卷等）会抛 AppServerError（thread not found），由调用方决定要不要另起线程。"""
+        只有引擎明确指出这条线程不存在时，才抛出 MissingThread。"""
         if thread_id in self.live_threads:
             return
         client = await self.ensure_connected()
-        resumed = await client.request(
-            "thread/resume",
-            {"threadId": thread_id, "config": dict(THREAD_CONFIG)},
-            timeout=60,
-        )
-        if not thread_agrees(resumed, thread_id):
-            raise RuntimeError("Sandbox resumed an unexpected thread")
-        # An exact interrupt must survive a provider change. A control-only
-        # resume with a mismatched route must never authorize the next turn.
-        matches = thread_route_agrees(resumed, provider=self.provider)
-        if matches:
-            self.remember_model(thread_id, resumed)
-            self.live_threads.add(thread_id)
+        state = await threads.resume(client, thread_id, self.provider)
+        if state.route_matches:
+            self.accept_thread(state)
         elif not control_only:
             raise RoleUnavailable()
-        # 还在跑的那一轮（上一任 runner 开的）：记下来，接手时才停得下它（0034 §三.2）
-        for turn in ((resumed or {}).get("thread") or {}).get("turns") or []:
-            if turn.get("status") == "inProgress" and turn.get("id"):
-                self.active_turns[thread_id] = str(turn["id"])
-                self._remember_turn(thread_id, str(turn["id"]))
-        log.info("thread resumed sandbox=%s thread=%s", self.sandbox_id, thread_id)
+        if state.running:
+            self.active_turns[thread_id] = state.running
+            self._remember_turn(thread_id, state.running)
+
+    def accept_thread(self, state: threads.Thread) -> None:
+        if not state.route_matches:
+            raise RoleUnavailable()
+        if state.model:
+            self.models[state.id] = state.model
+        self.live_threads.add(state.id)
 
     async def configure_search_scope(
         self, thread_id: str, *, restricted: bool, supplied_directory: bool = False
     ) -> None:
-        """Apply stage-only native search settings before spending a model turn.
-
-        Codex 0.155.1 ignores config overrides when resuming a loaded thread.
-        Detach this runner from an idle thread, then resume the same durable
-        history with overrides. The runner owns the sandbox connection lease.
-        Never archive, delete, fork, interrupt a turn or edit global config.
-        This sequence is probed against the pinned binary with a real MCP server.
-        """
+        """Change tools only on an idle thread covered by this runner's lease."""
         scope = (restricted, supplied_directory)
         if self.search_scopes.get(thread_id) == scope:
             return
         client = await self.ensure_connected()
-        state = await client.request(
-            "thread/read", {"threadId": thread_id, "includeTurns": False}, timeout=10
-        )
-        self.require_idle(thread_id, state)
+        await threads.require_idle(client, thread_id, self.active_turns)
         self.search_scopes.pop(thread_id, None)
-        detached = await client.request(
-            "thread/unsubscribe", {"threadId": thread_id}, timeout=10
-        )
         self.live_threads.discard(thread_id)
-        if (detached or {}).get("status") not in ("unsubscribed", "notLoaded"):
-            raise RuntimeError("stage tool subscription could not be released")
-        # Resume serializes the transition on this thread. Do not poll the
-        # loaded-thread cache: with MCP it can retain IDs after unsubscribe.
-        config = {**THREAD_CONFIG, **self.capability_config.get(thread_id, {})}
-        if supplied_directory:
-            # Matching and sketching consume the host's authorized snapshot.
-            # The legacy discovery server accepts a different task contract.
-            config.update(disabled_mcp_config())
-            config.update(disabled_mcp_config("sunmoon_workbench"))
-        if restricted:
-            config["web_search"] = "disabled"
-        resumed = await client.request(
-            "thread/resume", {"threadId": thread_id, "config": config}, timeout=60
+        state = await threads.select_tools(
+            client,
+            thread_id,
+            self.provider,
+            self.capability_config.get(thread_id, {}),
+            restricted=restricted,
+            supplied_directory=supplied_directory,
         )
-        if not thread_agrees(resumed, thread_id):
-            raise RuntimeError("stage tools resumed an unexpected thread")
-        if not thread_route_agrees(resumed, provider=self.provider):
-            raise RoleUnavailable()
-        self.remember_model(thread_id, resumed)
-        self.live_threads.add(thread_id)
+        self.accept_thread(state)
         self.search_scopes[thread_id] = scope
 
     async def configure_formal_probe(self, thread_id: str, *, model: str) -> None:
-        from app.application.workbench.runtime_tools import (
-            thread_inventory,
-            verify_probe_inventory,
-        )
         from app.domain.workbench.formal_model import (
             PROBE_CONFIG,
             PROBE_ISOLATION,
@@ -479,80 +425,18 @@ class SandboxLink:
         )
 
         client = await self.ensure_connected()
-        if not pinned_runtime(getattr(client, "server_info", None)):
-            raise RuntimeError("Unverified Codex version for candidate isolation")
-        state = await client.request(
-            "thread/read", {"threadId": thread_id, "includeTurns": False}, timeout=10
-        )
-        thread = (state or {}).get("thread") or {}
-        if (
-            not thread_agrees(state, thread_id)
-            or (thread.get("status") or {}).get("type") != "idle"
-        ):
-            raise RuntimeError("Cannot verify idle model probe thread")
-        features = await client.request("experimentalFeature/list", {}, timeout=10)
-        if not isinstance(features, dict) or features.get("nextCursor"):
-            raise RuntimeError("Cannot verify model probe startup features")
-        actual = {row["name"]: row.get("enabled") for row in features.get("data", [])}
-        required = ("multi_agent", "multi_agent_v2", "goals")
-        if any(actual.get(name) is not False for name in required):
-            raise RuntimeError("Sandbox startup permits extra autonomous tools")
-        configuration = await client.request("config/read", {}, timeout=10)
-        config_data = (configuration or {}).get("config")
-        if not isinstance(config_data, dict) or not isinstance(
-            config_data.get("mcp_servers", {}), dict
-        ):
-            raise RuntimeError("Cannot verify configured MCP servers")
-        servers = set(config_data.get("mcp_servers", {}))
-        servers.update(row["name"] for row in await thread_inventory(client, thread_id))
-        config = {
-            **THREAD_CONFIG,
-            **PROBE_CONFIG,
-            **{
-                f"mcp_servers.{name}.enabled": False
-                for name in servers
-                if name != PROBE_SERVER
-            },
-            **self.capability_config.get(thread_id, {}),
-        }
-        if "mcp_servers." + PROBE_SERVER not in config:
-            raise RuntimeError("No authenticated candidate tool scope")
-        detached = await client.request(
-            "thread/unsubscribe", {"threadId": thread_id}, timeout=10
-        )
         self.live_threads.discard(thread_id)
         self.search_scopes.pop(thread_id, None)
-        if (detached or {}).get("status") not in ("unsubscribed", "notLoaded"):
-            raise RuntimeError("Candidate thread could not be released")
-        resumed = await client.request(
-            "thread/resume",
-            {"threadId": thread_id, "config": config, "model": model},
-            timeout=60,
+        proof = await threads.isolate_probe(
+            client,
+            thread_id,
+            self.provider,
+            model,
+            self.capability_config.get(thread_id, {}),
+            self.active_turns,
         )
-        if not thread_agrees(resumed, thread_id):
-            raise RuntimeError("Candidate configuration resumed another thread")
-        if not thread_route_agrees(
-            resumed, provider=self.provider, initial_model=model
-        ):
-            raise RouteWithheld()
-        self.remember_model(thread_id, resumed)
-        self.live_threads.add(thread_id)
-        inventory = await thread_inventory(client, thread_id)
-        verify_probe_inventory(inventory)
-        safe_inventory = [
-            {
-                "name": row["name"],
-                "tools": [
-                    {"name": tool["name"], "inputSchema": tool.get("inputSchema")}
-                    for tool in row["tools"].values()
-                ],
-                "resources": [],
-                "resourceTemplates": [],
-                "runtimeStatus": row.get("runtimeStatus"),
-                "toolsError": row.get("toolsError"),
-            }
-            for row in inventory
-        ]
+        self.accept_thread(proof.loaded)
+        safe_inventory = proof.inventory
         async with self.runner.stores() as repo, repo.transaction():
             session = await repo.get_session_by_thread(thread_id)
             if session is None:
@@ -584,10 +468,8 @@ class SandboxLink:
                         "isolation": {
                             "version": PROBE_ISOLATION,
                             "tools": [PROBE_TOOL],
-                            "startup_features": {
-                                name: actual[name] for name in required
-                            },
-                            "disabled_servers": sorted(servers - {PROBE_SERVER}),
+                            "startup_features": proof.features,
+                            "disabled_servers": proof.disabled,
                             "codex_version": CODEX_VERSION,
                             "inventory": safe_inventory,
                             "applied_config": dict(PROBE_CONFIG),
@@ -599,18 +481,6 @@ class SandboxLink:
                         },
                     },
                 },
-            )
-
-    def require_idle(self, thread_id: str, state: Any) -> None:
-        thread = (state or {}).get("thread")
-        if (
-            not isinstance(thread, dict)
-            or not thread_agrees(state, thread_id)
-            or (thread.get("status") or {}).get("type") != "idle"
-            or thread_id in self.active_turns
-        ):
-            raise RuntimeError(
-                "cannot change stage tools during an active or unknown turn"
             )
 
     async def record_capability_turn(
@@ -675,10 +545,7 @@ class SandboxLink:
         # Check before issuing/rotating a scope. Repeated commands must not revoke
         # the token of an existing turn, even if stage configuration was cached.
         client = await self.ensure_connected()
-        state = await client.request(
-            "thread/read", {"threadId": thread_id, "includeTurns": False}, timeout=10
-        )
-        self.require_idle(thread_id, state)
+        await threads.require_idle(client, thread_id, self.active_turns)
         async with self.runner.stores() as repo:
             session = await repo.get_session_by_thread(thread_id)
             if session is None:
@@ -863,31 +730,16 @@ class SandboxLink:
         if plan.duty:
             note = f"{note}\n\n[Current duty] {plan.duty}"
         client = await self.ensure_connected()
-        injected = True
         unsupported = False
         try:
-            await client.request(
-                "thread/inject_items",
-                {
-                    "threadId": thread_id,
-                    "items": [
-                        {
-                            "type": "message",
-                            "role": "developer",
-                            "content": [{"type": "input_text", "text": note}],
-                        }
-                    ],
-                },
-                timeout=30,
-            )
-        except AppServerError as exc:
+            injected = await threads.inject_note(client, thread_id, note)
+            unsupported = not injected
+        except AppServerError:
             injected = False
-            unsupported = exc.error.get("code") == -32601
             log.warning(
-                "mode note not injected sandbox=%s thread=%s: %s",
+                "mode note not injected sandbox=%s thread=%s",
                 self.sandbox_id,
                 thread_id,
-                exc,
             )
         if injected or (unsupported and not plan.duty):
             self.announced[thread_id] = signature
@@ -1272,11 +1124,7 @@ class SandboxLink:
             if expected_attempt is not None:
                 attempt = await repo.get_attempt(expected_attempt[1])
                 if attempt["step_id"] == PLAN_STEP:
-                    plan.settings.update(
-                        environments=[],
-                        sandboxPolicy={"type": "readOnly", "networkAccess": False},
-                        approvalPolicy="never",
-                    )
+                    plan = replace(plan, access=plan.access.without_device())
         assignment = None
         try:
             if task:
@@ -1309,9 +1157,9 @@ class SandboxLink:
                 )
                 prepared_scope = self.capability_scopes.get(thread_id)
             if probe:
-                await self.configure_formal_probe(
-                    thread_id, model=plan.settings["model"]
-                )
+                if not plan.access.model:
+                    raise RoleUnavailable()
+                await self.configure_formal_probe(thread_id, model=plan.access.model)
             else:
                 await self.configure_search_scope(
                     thread_id,
@@ -1392,23 +1240,21 @@ class SandboxLink:
             else None
         )
 
-        def register_turn(result: object) -> None:
+        def register_turn(identity: str) -> None:
             nonlocal turn_id
-            turn = _start_receipt(result, thread_id)
-            if turn is not None:
-                turn_id = str(turn["id"])
-                if waiter["compute_guard"] is not None:
-                    waiter["idle_guard"] = StepProgressGuard(
-                        loop.time() - self.waited(thread_id)
-                    )
-                self.turn_waiters[thread_id, turn_id] = waiter
-                self.active_turns[thread_id] = turn_id
-                self._remember_turn(thread_id, turn_id)
+            turn_id = identity
+            if waiter["compute_guard"] is not None:
+                waiter["idle_guard"] = StepProgressGuard(
+                    loop.time() - self.waited(thread_id)
+                )
+            self.turn_waiters[thread_id, identity] = waiter
+            self.active_turns[thread_id] = identity
+            self._remember_turn(thread_id, identity)
 
         # The next turn may select another model on the same connection. Use
         # the requested model for estimates until Codex confirms the actual one.
-        if plan.settings.get("model"):
-            self.models[thread_id] = plan.settings["model"]
+        if plan.access.model:
+            self.models[thread_id] = plan.access.model
         if expected_attempt:
             from app.application.workbench.commission_control import (
                 ScheduleChanged,
@@ -1430,15 +1276,11 @@ class SandboxLink:
         # Register on the reply frame itself: the same socket can already have
         # queued the final text, usage and completion while the caller is asleep.
         try:
-            await client.request(
-                "turn/start",
-                {
-                    "threadId": thread_id,
-                    "input": [*capability_inputs, {"type": "text", "text": text}],
-                    **plan.settings,
-                },
-                timeout=120,
-                on_result=register_turn,
+            await turns.submit(
+                client,
+                thread_id,
+                turns.Submission(text, plan.access, capability_inputs),
+                register_turn,
             )
             if not turn_id:
                 return TurnResult(
@@ -1573,23 +1415,9 @@ class SandboxLink:
         """Read live metadata: omitted/paginated turns never prove a stop."""
         client = await self.ensure_connected()
         try:
-            read = await client.request(
-                "thread/read",
-                {"threadId": thread_id, "includeTurns": False},
-                timeout=30,
-            )
+            return await threads.running(client, thread_id, control=True)
         except (OSError, RuntimeError, ValueError, WorkbenchError):
             return None
-        thread = read.get("thread") if isinstance(read, dict) else None
-        if not isinstance(thread, dict) or not thread_agrees(read, thread_id):
-            return None
-        status_object = thread.get("status")
-        status = status_object.get("type") if isinstance(status_object, dict) else None
-        if status == "idle":
-            return False
-        if status == "active":
-            return True
-        return None
 
     async def interrupt(self, thread_id: str | None, turn_id: str | None) -> str | None:
         """Never infer the target from a mutable thread."""
@@ -1599,9 +1427,7 @@ class SandboxLink:
         await self.ensure_thread(thread_id, control_only=True)
         if self.active_turns.get(thread_id) not in (turn_id, None):
             raise StaleStateVersion("A different turn is running")
-        await client.request(
-            "turn/interrupt", {"threadId": thread_id, "turnId": turn_id}, timeout=30
-        )
+        await turns.interrupt(client, thread_id, turn_id)
         return turn_id
 
     # ---- MCP 询问（elicitation）：Codex 在调 MCP 工具前向客户端要一次确认（user verification）----
@@ -1904,19 +1730,15 @@ class SandboxLink:
                 )
 
     async def _steer(
-        self, client: AppServerConnection, thread_id: str, text: str
+        self, client: AppServerConnection, thread_id: str, turn_id: str, text: str
     ) -> None:
         try:
             await asyncio.sleep(0.2)
-            await client.request(
-                "turn/steer",
-                {"threadId": thread_id, "input": [{"type": "text", "text": text}]},
-                timeout=30,
-            )
-        except Exception:  # noqa: BLE001
-            log.exception("turn/steer failed thread=%s", thread_id)
+            if self.client is client and self.active_turns.get(thread_id) == turn_id:
+                await turns.steer(client, thread_id, turn_id, text)
+        except (OSError, RuntimeError, WorkbenchError) as exc:
+            log.warning("Original turn guidance not confirmed (%s)", type(exc).__name__)
 
-    # ---- Codex 反过来问用户（request_user_input）：澄清，不是审批（approval.md）----
     async def _on_user_input(self, rid: Any, params: dict[str, Any]) -> None:
         client = self.client
         assert client is not None
@@ -2767,6 +2589,7 @@ class Runner:
                             RouteWithheld,
                             operation_needs.ContinuationWithheld,
                             InventoryWithheld,
+                            threads.HistoryRequired,
                         ),
                     )
                     and cmd["kind"] == "turn.start"
@@ -2775,11 +2598,22 @@ class Runner:
                     refusal = exc.reason
                 if isinstance(exc, InventoryWithheld):
                     refusal = "resource_budget"
+                if isinstance(exc, threads.HistoryRequired):
+                    refusal = "history_unavailable"
                 if not withheld:
-                    log.exception(
-                        "command failed id=%s kind=%s", cmd["id"], cmd["kind"]
+                    # The engine can echo prompts, private paths or a provider
+                    # response in an error. Persist the failure class only.
+                    error = (
+                        exc.code
+                        if isinstance(exc, WorkbenchError)
+                        else type(exc).__name__
                     )
-                    error = f"{type(exc).__name__}: {exc}"[:2000]
+                    log.error(
+                        "command failed id=%s kind=%s cause=%s",
+                        cmd["id"],
+                        cmd["kind"],
+                        error,
+                    )
                 uncertain = cmd["kind"] in (
                     "turn.start",
                     "turn.interrupt",
@@ -2806,8 +2640,8 @@ class Runner:
                                 "command_id": cmd["id"],
                                 "reason": "continuation_blocked"
                                 if cmd["payload"].get("operation_need")
-                                else "resource_budget"
-                                if refusal == "resource_budget"
+                                else refusal
+                                if refusal in {"resource_budget", "history_unavailable"}
                                 else "model_selection_changed",
                             },
                         )
@@ -2856,13 +2690,18 @@ class Runner:
             return
         # Once turn/start is attempted a lost response always needs the original receipt.
         payload, session_id = cmd["payload"], cmd["session_id"]
-        result = await start.agent.start_turn(
-            start.client, start.thread_id, payload, start.inputs, start.settings
+        turn = await start.agent.start_turn(
+            start.client,
+            start.thread_id,
+            turns.Submission(
+                payload["text"], start.access, start.inputs, payload["request_id"]
+            ),
+            lambda turn_id: start.link.associate_user_start(
+                start.client, start.thread_id, turn_id
+            ),
         )
-        turn = _start_receipt(result, start.thread_id)
         if turn is None:
             raise RuntimeError("Turn start requires original receipt verification")
-        start.link._remember_turn(start.thread_id, turn["id"])
         async with self.stores() as repo:
             async with repo.transaction():
                 current = await repo.get_session(session_id, for_update=True)
@@ -3152,11 +2991,6 @@ class Runner:
 
             if task and is_formal_model(task):
                 return TurnPlan(
-                    settings={
-                        "environments": [],
-                        "sandboxPolicy": {"type": "readOnly", "networkAccess": False},
-                        "approvalPolicy": "never",
-                    },
                     mode="chat",
                     directory=None,
                     session_id=str(session["id"]),
@@ -3173,14 +3007,6 @@ class Runner:
                     else "[workbench] Sealed method incubation turn. Use only the explicitly supplied contract material; do not read project files, user memories, or external data."
                 )
                 return TurnPlan(
-                    settings=turn_settings(
-                        "chat",
-                        directory=None,
-                        environment_key=None,
-                        environment_online=False,
-                        scene=ExecutionScene.CONVERSATION,
-                        approval="never",
-                    ),
                     mode="chat",
                     directory=None,
                     session_id=str(session["id"]),
@@ -3211,7 +3037,7 @@ class Runner:
             )
         remembered = "\n\n".join(n for n in (remembered, chosen) if n) or None
         return TurnPlan(
-            settings=turn_settings(
+            access=TurnAccess(
                 kind,
                 approval=session.get("native_approval"),
                 test_round=test_round,
@@ -3244,17 +3070,11 @@ class Runner:
         env_key = self.environment_key
         try:
             client = await link.ensure_connected()
-            # environment/knowfeed 会按 Codex 的恢复机制连接，不执行用户命令、不调模型。
-            await client.request(
-                "environment/info", {"environmentId": env_key}, timeout=10
-            )
-            status = await client.request(
-                "environment/status", {"environmentId": env_key}, timeout=5
-            )
+            ready = await threads.environment_ready(client, env_key)
         except (AppServerError, ConnectionError, TimeoutError):
             # 下次机器对账再探测；Task 保持 WAITING，避免制造失败的模型重试。
             return
-        if not isinstance(status, dict) or status.get("status") != "ready":
+        if not ready:
             return
         async with self.stores() as repo:
             resumed = await Ledger(repo).resume_environment(
@@ -3352,22 +3172,31 @@ class Runner:
             await asyncio.wait(tasks, timeout=timeout)
 
     async def _ensure_session_thread(
-        self, link: SandboxLink, client: AppServerConnection, session: dict[str, Any]
+        self,
+        link: SandboxLink,
+        client: AppServerConnection,
+        session: dict[str, Any],
+        command: dict,
     ) -> dict[str, Any]:
-        """发 turn 前保证会话的线程在对面装载着；rollout 丢了就另起一条并换掉会话记的线程号。"""
+        """A fresh thread may replace only an empty shell, never lost work."""
         thread_id = session["thread_id"]
         try:
             await link.ensure_thread(thread_id)
             return session
-        except AppServerError as exc:
-            if not thread_gone(exc):
-                raise
-        log.warning(
-            "thread %s gone on sandbox %s; starting a new one",
-            thread_id,
-            link.sandbox_id,
+        except threads.MissingThread:
+            async with self.stores() as repo, repo.transaction():
+                await repo.require_dispatch(command)
+                if not await repo.unused_thread(
+                    str(session["id"]), str(command["id"]), thread_id
+                ):
+                    raise threads.HistoryRequired() from None
+        await self._start_thread(
+            link,
+            client,
+            session,
+            replaced=thread_id,
+            replacement_command=str(command["id"]),
         )
-        await self._start_thread(link, client, session, replaced=thread_id)
         async with self.stores() as repo:
             return await repo.get_session(str(session["id"]))
 
@@ -3378,6 +3207,7 @@ class Runner:
         session: dict[str, Any],
         *,
         replaced: str | None = None,
+        replacement_command: str | None = None,
     ) -> None:
         async with self.stores() as repo:
             task = (
@@ -3403,54 +3233,26 @@ class Runner:
             if approved.provider != link.provider:
                 raise RouteWithheld()
             initial_model = approved.model
-        if lookup or probe:
-            params = thread_settings(
-                "chat",
-                directory=None,
-                environment_key=None,
-                approval="never",
-                model=initial_model,
-            )
-        else:
-            params = thread_settings(
-                session["kind"],
-                directory=session.get("project_root"),
-                environment_key=self.environment_key
-                if session.get("project_root")
-                else None,
-                approval=session.get("native_approval"),
-                model=initial_model,
-            )
-        params.update(
-            modelProvider=link.provider,
-            allowProviderModelFallback=False,
+        private = lookup or probe
+        directory = None if private else session.get("project_root")
+        environment = self.environment_key if directory else None
+        opened = await threads.open_thread(
+            client,
+            kind="chat" if private else session["kind"],
+            directory=directory,
+            environment=environment,
+            approval="never" if private else session.get("native_approval"),
+            model=initial_model,
+            provider=link.provider,
         )
-        params["config"] = {
-            **params.get("config", {}),
-            **disabled_mcp_config(),
-        }
-        try:
-            result = await client.request("thread/start", params, timeout=60)
-        except AppServerError as exc:
-            raise RuntimeError(f"thread/start rejected: {exc}") from exc
-        thread_id = ((result or {}).get("thread") or {}).get("id")
-        if (
-            not isinstance(thread_id, str)
-            or not thread_id.strip()
-            or not thread_agrees(result, thread_id)
-        ):
-            raise RuntimeError("thread/start returned no thread id")
-        if not thread_route_agrees(
-            result, provider=link.provider, initial_model=initial_model
-        ):
-            raise RoleUnavailable()
+        thread_id = opened.id
         sid = link.bind_session(session)
         if link.threads.get(thread_id, sid) != sid:
             raise RuntimeError("Thread belongs to another session")
         payload: dict[str, Any] = {
             "thread_id": thread_id,
-            "environment": self.environment_key if params["environments"] else None,
-            "model": link.reported_model(result),
+            "environment": environment,
+            "model": opened.model,
         }
         if replaced:
             payload["replaced_thread_id"] = replaced
@@ -3464,6 +3266,12 @@ class Runner:
                     or link.bind_session(current) != sid
                 ):
                     raise StaleStateVersion("Session changed while starting its thread")
+                if replaced and (
+                    not replacement_command
+                    or thread_id == replaced
+                    or not await repo.unused_thread(sid, replacement_command, replaced)
+                ):
+                    raise threads.HistoryRequired()
                 await repo.set_session_thread(sid, thread_id)
                 ev = await repo.append_event(
                     session_id=str(session["id"]),
@@ -3472,10 +3280,9 @@ class Runner:
                     payload=payload,
                 )
             link.threads[thread_id] = sid
-            link.live_threads.add(thread_id)
+            link.accept_thread(opened)
             link.search_scopes[thread_id] = (False, False)
             link.capability_config[thread_id] = disabled_mcp_config()
-            link.remember_model(thread_id, result)
             await self.publisher.publish(
                 self.publisher.session_channel(str(session["id"])), ev
             )

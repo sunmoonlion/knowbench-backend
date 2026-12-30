@@ -16,14 +16,14 @@ from app.application.ports.workbench import (
 )
 from app.application.workbench.budget_decisions import wait_for_budget
 from app.application.workbench.default_agent import verify_instruction_duty
-from app.application.workbench.instruction_requests import (
-    InstructionRequests,
-    issue_instruction_ticket,
-)
-from app.application.workbench.instruction_turn import (
+from app.application.workbench.engine.instructions import (
     InstructionOutputError,
     read_instruction_turn,
     run_instruction_turn,
+)
+from app.application.workbench.instruction_requests import (
+    InstructionRequests,
+    issue_instruction_ticket,
 )
 from app.application.workbench.ledger import Ledger
 from app.application.workbench.provisioning import (

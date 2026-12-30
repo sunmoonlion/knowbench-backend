@@ -13,6 +13,7 @@ from app.application.workbench import (
     turn_recovery,
 )
 from app.application.workbench.default_agent import DefaultAgent
+from app.application.workbench.engine.policy import TurnAccess
 from app.application.workbench.execution_evidence import tool_snapshot
 from app.application.workbench.runtime_tools import (
     mounted_session_tools,
@@ -43,7 +44,7 @@ class PreparedStart:
     client: AppServerConnection
     thread_id: str
     inputs: list[dict[str, Any]]
-    settings: dict[str, Any]
+    access: TurnAccess
     scope: str | None
     tools: list[str] | None
     mounted: list[str] | None
@@ -69,7 +70,7 @@ async def prepare_start(
         except (OSError, RuntimeError, ValueError, WorkbenchError) as exc:
             raise operation_needs.ContinuationWithheld("sandbox") from exc
     else:
-        session = await runner._ensure_session_thread(link, client, session)
+        session = await runner._ensure_session_thread(link, client, session, cmd)
     if session["wheel"] != payload["by"]:
         raise RuntimeError(
             f"wheel is held by {session['wheel']}; turn by {payload['by']} refused"
@@ -87,7 +88,9 @@ async def prepare_start(
         prompt=Prompt(
             route.provider,
             route.model,
-            wire_bytes([payload["text"], plan.duty, plan.facts, plan.settings]),
+            wire_bytes(
+                [payload["text"], plan.duty, plan.facts, plan.access.parameters()]
+            ),
         ),
         **({"continuation": continuation} if continuation else {"binding": binding}),
     )
@@ -101,7 +104,7 @@ async def prepare_start(
         restricted = True
     await link.configure_search_scope(session["thread_id"], restricted=restricted)
     mounted = await mounted_session_tools(client, session["thread_id"], execution_tools)
-    link.models[session["thread_id"]] = plan.settings["model"]
+    link.models[session["thread_id"]] = route.model
     async with runner.stores() as repo, repo.transaction():
         current = await repo.get_session(session_id, for_update=True)
         if (
@@ -169,22 +172,13 @@ async def prepare_start(
                     tools=execution_tools,
                 ),
             )
-    settings = plan.settings
-    if restricted:
-        # Explicit narrowing also closes project execution for this message.
-        settings = {
-            **{k: v for k, v in settings.items() if k != "cwd"},
-            "environments": [],
-            "sandboxPolicy": {"type": "readOnly", "networkAccess": False},
-            "approvalPolicy": "never",
-        }
     return PreparedStart(
         agent=agent,
         link=link,
         client=client,
         thread_id=session["thread_id"],
         inputs=capability_inputs,
-        settings=settings,
+        access=plan.access.without_device() if restricted else plan.access,
         scope=prepared_scope,
         tools=execution_tools,
         mounted=mounted,

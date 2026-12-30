@@ -6,37 +6,14 @@ availability. No reload, model call, grant change or business confirmation here.
 
 from __future__ import annotations
 
-from typing import Any
-
 from app.application.ports.workbench import AppServerConnection, WorkbenchStore
 from app.application.workbench.catalog import SNAPSHOT_SOURCES
+from app.application.workbench.engine.inventory import thread_inventory
 from app.application.workbench.execution_plan import execution_for_task
 from app.application.workbench.method_tools import SERVER
 from app.domain.workbench.knowbots import EXPERT_DATA_TOOLS
 from app.domain.workbench.method_plan import PLAN_STEP
 from app.domain.workbench.states import TaskState, Wheel
-
-
-async def thread_inventory(
-    client: AppServerConnection, thread_id: str
-) -> list[dict[str, Any]]:
-    """Read a complete inventory; truncated/error responses never mean empty."""
-    rows, cursor, seen = [], None, set()
-    for _ in range(8):
-        params = {"threadId": thread_id, "limit": 100}
-        if cursor:
-            params["cursor"] = cursor
-        reply = await client.request("mcpServerStatus/list", params, timeout=10)
-        if not isinstance(reply, dict) or not isinstance(reply.get("data"), list):
-            raise RuntimeError("Thread tool inventory is unavailable")
-        rows.extend(reply["data"])
-        cursor = reply.get("nextCursor")
-        if cursor is None:
-            return rows
-        if not isinstance(cursor, str) or not cursor or cursor in seen:
-            break
-        seen.add(cursor)
-    raise RuntimeError("Thread tool inventory is incomplete")
 
 
 async def mounted_session_tools(
@@ -49,11 +26,6 @@ async def mounted_session_tools(
         rows = await thread_inventory(client, thread_id)
     except Exception:
         # The user may still have a conversation. Never infer a successful mount.
-        return None
-    if any(
-        not isinstance(row, dict) or not isinstance(row.get("name"), str)
-        for row in rows
-    ):
         return None
     servers = [row for row in rows if row["name"] == "sunmoon_capabilities"]
     if len(servers) != 1:
@@ -74,38 +46,6 @@ async def mounted_session_tools(
             return None
         seen.add(name)
     return sorted(seen)
-
-
-def verify_probe_inventory(rows):
-    from app.domain.workbench.formal_model import PROBE_SERVER, PROBE_TOOL
-
-    found = False
-    for server in rows:
-        if not isinstance(server, dict) or not isinstance(server.get("name"), str):
-            raise RuntimeError("Invalid candidate tool inventory")
-        tools = server.get("tools")
-        if not isinstance(tools, dict):
-            raise RuntimeError("Unverified tool inventory")
-        if server["name"] != PROBE_SERVER:
-            if tools or server.get("resources") or server.get("resourceTemplates"):
-                raise RuntimeError("Another MCP server remains enabled")
-            continue
-        if (
-            found
-            or server.get("toolsError")
-            or server.get("runtimeStatus") not in (None, "connected")
-        ):
-            raise RuntimeError("Candidate tool server is not ready")
-        found = True
-        if (
-            {t.get("name") for t in tools.values()} != {PROBE_TOOL}
-            or len(tools) != 1
-            or server.get("resources")
-            or server.get("resourceTemplates")
-        ):
-            raise RuntimeError("Candidate tool scope was not isolated")
-    if not found:
-        raise RuntimeError("Candidate tool is not mounted")
 
 
 async def declared_data_tools(repo: WorkbenchStore, thread_id: str) -> frozenset[str]:
@@ -142,45 +82,30 @@ async def unavailable_data_tools(
     """Bounded, thread-scoped discovery. Never leak RPC bodies or credentials."""
     if not required:
         return None
-    cursor = None
-    seen: set[str] = set()
     try:
-        for _ in range(4):
-            params: dict[str, Any] = {
-                "threadId": thread_id,
-                "detail": "toolsAndAuthOnly",
-                "limit": 100,
-            }
-            if cursor:
-                params["cursor"] = cursor
-            reply = await client.request("mcpServerStatus/list", params, timeout=10)
-            if not isinstance(reply, dict) or not isinstance(reply.get("data"), list):
-                break
-            for server in reply["data"]:
-                if not isinstance(server, dict) or server.get("name") != SERVER:
-                    continue
-                if server.get("toolsError") or server.get("runtimeStatus") not in (
-                    None,
-                    "connected",
-                ):
-                    return "数据读工具发现失败，已停止本步骤；请在服务修复并刷新线程工具后重新执行。"
-                tools = server.get("tools")
-                if not isinstance(tools, dict):
-                    break
-                names = {
-                    tool["name"]
-                    for tool in tools.values()
-                    if isinstance(tool, dict) and isinstance(tool.get("name"), str)
-                }
-                missing = sorted(required - names)
-                if not missing:
-                    return None
-                return "数据读工具未挂载，已停止本步骤：" + ", ".join(missing)
-            cursor = reply.get("nextCursor")
-            if not isinstance(cursor, str) or not cursor or cursor in seen:
-                break
-            seen.add(cursor)
-    except Exception:
-        # An unavailable discovery service is a platform fault, not missing data.
-        pass
+        rows = await thread_inventory(client, thread_id, tools_only=True)
+    except (RuntimeError, OSError, TimeoutError, ValueError):
+        rows = []
+    for server in rows:
+        if server["name"] != SERVER:
+            continue
+        if server.get("toolsError") or server.get("runtimeStatus") not in (
+            None,
+            "connected",
+        ):
+            return "数据读工具发现失败，已停止本步骤；请在服务修复并刷新线程工具后重新执行。"
+        tools = server.get("tools")
+        if not isinstance(tools, dict):
+            break
+        names = {
+            tool["name"]
+            for tool in tools.values()
+            if isinstance(tool, dict) and isinstance(tool.get("name"), str)
+        }
+        if len(names) != len(tools):
+            break
+        missing = sorted(required - names)
+        if not missing:
+            return None
+        return "数据读工具未挂载，已停止本步骤：" + ", ".join(missing)
     return "无法核实本线程的数据读工具，已停止本步骤；这不代表用户没有数据。"

@@ -1,6 +1,6 @@
 import pytest
 
-from app.application.workbench.instruction_turn import (
+from app.application.workbench.engine.instructions import (
     InstructionOutputError,
     instruction_output,
 )
@@ -31,7 +31,7 @@ def test_invalid_final_returns_only_a_bounded_code(parts, code):
 
 @pytest.mark.parametrize("fault", ["page", "turn", "item", None])
 async def test_recovery_checks_all_explicit_instruction_targets(fault):
-    from app.application.workbench.instruction_turn import read_instruction_turn
+    from app.application.workbench.engine.instructions import read_instruction_turn
     from app.domain.workbench.capabilities import CapabilityError
 
     item = {"type": "agentMessage", "text": '{"answer":"original"}'}
@@ -75,7 +75,7 @@ async def test_recovery_checks_all_explicit_instruction_targets(fault):
 async def test_instruction_worker_cannot_change_a_captured_target(case):
     from unittest.mock import AsyncMock
 
-    from app.application.workbench.instruction_turn import run_instruction_turn
+    from app.application.workbench.engine.instructions import run_instruction_turn
     from app.domain.workbench.capabilities import CapabilityError
 
     take, bind, reject = AsyncMock(return_value=True), AsyncMock(), AsyncMock()

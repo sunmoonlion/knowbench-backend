@@ -22,8 +22,16 @@ async def test_acceptance_and_queue(db, monkeypatch, retry):
             routes.SessionService(WorkbenchRepository(s)), OWNER, sid
         )
     body = routes.StartTurn(
-        text="比较两份测试记录", request_id="same-first-turn", model_choice=proof
+        resources=routes.MessageResources(mode="session"),
+        text="比较两份测试记录",
+        request_id="same-first-turn",
+        model_choice=proof,
     )
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError) as missing:
+        routes.StartTurn.model_validate(body.model_dump(exclude={"resources"}))
+    assert [item["loc"] for item in missing.value.errors()] == [("resources",)]
     monkeypatch.setattr(routes, "ensure_data_session", AsyncMock())
     monkeypatch.setattr(routes, "knowbase_v2", lambda: None)
     monkeypatch.setattr(routes, "publish_commands_wakeup", AsyncMock())
@@ -58,7 +66,10 @@ async def test_acceptance_and_queue(db, monkeypatch, retry):
         assert stale.value.status_code == 409
 
         body = routes.StartTurn(
-            text="different request", request_id=body.request_id, model_choice=proof
+            resources=routes.MessageResources(mode="session"),
+            text="different request",
+            request_id=body.request_id,
+            model_choice=proof,
         )
         with pytest.raises(AppException) as changed:
             await submit()

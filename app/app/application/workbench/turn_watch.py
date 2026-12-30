@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from app.application.ports.workbench import AppServerConnection
+from app.application.workbench.engine import turns
 from app.application.workbench.method_tools import bind_turn
 from app.domain.workbench.compute_progress import MISSING_TASK_MESSAGE
 from app.domain.workbench.errors import WorkbenchError
@@ -51,11 +52,7 @@ class TurnWatch:
         # Set the flag before I/O. Even a lost reply must not trigger a second send.
         self._interrupt_sent = True
         try:
-            await self.client.request(
-                "turn/interrupt",
-                {"threadId": self.thread_id, "turnId": self.turn_id},
-                timeout=30,
-            )
+            await turns.interrupt(self.client, self.thread_id, self.turn_id)
         except (OSError, RuntimeError, ValueError, WorkbenchError) as exc:
             log.warning("Method interrupt unconfirmed (%s)", type(exc).__name__)
             return False

@@ -751,9 +751,7 @@ async def test_turn_refused_when_task_runtime_holds_wheel(db):
             repo = WorkbenchRepository(s)
             events = await repo.list_events(session_id=sid)
             failed = [e for e in events if e["type"] == "command/failed"]
-            assert (
-                failed and "wheel is held by runtime" in failed[0]["payload"]["error"]
-            )
+            assert failed and failed[0]["payload"]["error"] == "wheel_held_by_other"
             r = await s.execute(
                 __import__("sqlalchemy").text(
                     # 交接后没人推的委托，对账会补一条 task.drive（0034），这里只看起线和那一轮
@@ -2601,7 +2599,8 @@ async def test_stop_has_one_operation_and_waits_only_for_its_start_ack(
         entered.set()
         await proceed.wait()
         if phase == "sent":
-            return {"turn": {"id": "target", "status": "inProgress"}}
+            args[-1]("target")
+            return {"id": "target", "status": "inProgress"}
         return []
 
     pending = None
