@@ -30,8 +30,7 @@ publisher confirm / 可路由不等于 Worker 成功执行，更不等于领域�
 
 API、Scheduler 分别用独立 broker 用户，只 write 精确任务交换机，不授 configure/read。
 Worker 要消费及再次发布任务，还要使用本 vhost 的 Celery 控制/回复/事件资源。
-Migration 不需要 broker 用户。模板父仓 `k8s-deployment/runtime_broker_policy.py` 是
-纯 topology/permissions 编译器；凭据和用户创建不在其输出中。
+Migration 不需要 broker 用户。消息拓扑与权限声明由 sunmoonun 的 GitOps 配置维护。
 
 Worker 获得队列 read 后也具有 purge 能力，read/write 组合也可能允许重新绑定；本策略
 不是 Worker 内部防篡改或按消息内容授权。pidbox 权限不能区分 inspect 与 shutdown，

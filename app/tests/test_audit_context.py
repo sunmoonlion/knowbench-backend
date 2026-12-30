@@ -31,12 +31,3 @@ def test_unsafe_values_are_dropped_and_a_correlation_id_is_always_present() -> N
     assert uuid.UUID(context.correlation_id)
     assert context.operation_id is None and context.reason is None
     assert uuid.UUID(from_headers(Headers({})).correlation_id)
-
-
-def test_the_old_import_path_of_durable_tasks_still_resolves() -> None:
-    """Deployment integration scripts import it; remove with them, not before."""
-    import app.application.services.durable_tasks as old
-    import app.infrastructure.messaging.durable_tasks as new
-
-    for name in old.__all__:
-        assert getattr(old, name) is getattr(new, name)

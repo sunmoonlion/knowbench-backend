@@ -3,6 +3,7 @@
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from unittest.mock import AsyncMock, Mock
 from uuid import UUID, uuid4
 
 import pytest
@@ -11,6 +12,7 @@ from test_capabilities_db import OWNER, TOOLS, URL
 from test_formal_host_calls_db import FORMAL_OPERATION
 from test_formal_method_admission_db import frozen, validation_request
 
+from app.application.workbench.formal_methods import FormalMethods
 from app.application.workbench.formal_orchestration_admission import verify_sealed_plan
 from app.domain.workbench.capabilities import CapabilityError, digest
 from app.domain.workbench.formal_execution import FormalTaskSnapshot
@@ -301,6 +303,35 @@ def verify(root, request, evidence, resolved):
         resolved,
         operations=OperationCatalog((FORMAL_OPERATION,)),
     )
+
+
+@pytest.mark.parametrize("conflict", ["cycle", "digest"])
+async def test_intake_checks_even_unselected_dependencies_before_execution(
+    conflict, monkeypatch
+):
+    root, _, _, resolved = shape()
+    leaf = next(iter(resolved.values()))
+    definition = root.draft.definition
+    graph = definition.procedure
+    current = graph.steps[0]
+    if conflict == "cycle":
+        extra = root.reference
+        message = "Cyclic formal method dependency"
+    else:
+        extra = leaf.reference.model_copy(update={"digest": "sha256:" + "0" * 64})
+        message = "One frozen version has conflicting digests"
+    step = current.model_copy(update={"candidates": (leaf.reference, extra)})
+    changed = graph.model_copy(update={"steps": (step,)})
+    methods = FormalMethods(Mock())
+    lookup = AsyncMock(return_value=(leaf, None))
+    monkeypatch.setattr(methods, "dependency", lookup)
+    with pytest.raises(CapabilityError, match=message):
+        await methods._compile(
+            OWNER,
+            root.reference.method_id,
+            definition.model_copy(update={"procedure": changed}),
+        )
+    lookup.assert_awaited_once()
 
 
 def test_historical_expiry_and_exact_pins_survive_without_execution_rows():

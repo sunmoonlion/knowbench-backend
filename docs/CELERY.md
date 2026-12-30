@@ -6,4 +6,4 @@ Worker 不是独立源码项目。API 将 Agent run/恢复输入与 Outbox 同�
 
 Agent 保留 PostgreSQL 会话级执行租约、epoch、取消与副作用回执。每个 Agent Celery 任务结束（成功或失败）都关闭本任务的 PG/Redis 池，避免与通用任务交替运行时跨事件循环复用连接。旧直接 graph 入口拒绝执行，旧 producer 方法已删除。迁移/恢复边界见 [公共可靠投递](durable-delivery-luna.md)。
 
-新 K8s 资源由 `tpl-app/k8s-deployment` 的统一运行角色模型生成。旧 Research/Knowbench Worker 只属于 v1 回滚拓扑，在 R5/R7 门禁前保留，但不得作为新源码或新部署生成器。
+运行角色由 sunmoonun 的 GitOps 配置维护。

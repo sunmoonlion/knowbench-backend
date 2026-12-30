@@ -101,11 +101,6 @@ forbidden_modules = [
     "app.tasks",
     "app.cli",
 ]
-# 旧账的放行清单：只减不增，还掉一条删一条。
-ignore_imports = [
-    # 模板带来的（三个后端一样）：可靠投递的旧路径，只为部署目录里的集成测试留着。账本 H15。
-    "app.application.services.durable_tasks -> app.infrastructure.messaging.durable_tasks",
-]
 
 [[tool.importlinter.contracts]]
 id = "interface-surfaces-independent"
