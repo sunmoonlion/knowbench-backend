@@ -13,6 +13,7 @@ from test_workbench_ledger_db import db as db  # noqa: F401
 
 from app.application.workbench.machines import MachineSync
 from app.application.workbench.project_service import ProjectService
+from app.domain.workbench.engine_release import CODEX_VERSION, LINK_VERSION
 from app.infrastructure.workbench.repository import (
     SqlWorkbenchStores,
     WorkbenchRepository,
@@ -31,8 +32,8 @@ class Relay:
 
 def agent(name, roots):
     return {
-        "codex": "0.155.1",
-        "software": "0.2.0",
+        "codex": CODEX_VERSION,
+        "software": LINK_VERSION,
         "since": 1,
         "machine": {"name": name, "roots": roots, "ceiling": CEILING},
     }

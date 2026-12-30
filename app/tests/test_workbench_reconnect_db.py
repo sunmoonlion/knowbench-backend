@@ -283,6 +283,12 @@ async def test_only_original_device_can_queue_reconnect(db, other):
     await sync.sync_once()
     assert await commands(db, "task.reconnect") == []
     connected["machine"]["device_id"] = DEV_A
+    # The original machine alone cannot authorize a reconnect on an old release.
+    current = connected["software"]
+    connected["software"] = "0.2.0"
+    await sync.sync_once()
+    assert not await commands(db, "task.reconnect")
+    connected["software"] = current
     await sync.sync_once()
     await sync.sync_once()
     probes = await commands(db, "task.reconnect")
