@@ -93,6 +93,8 @@ class CatalogReply(Closed, frozen=True):
     request: Digest
     evidence: Digest
     checked: Moment
+    # Last instant continuously evidenced for the whole request, or unknown.
+    covered_through: Moment | None
     complete: bool
     editions: tuple[Edition, ...] = Field(max_length=512)
     delivery: DeliveryFact | None = None
@@ -116,6 +118,7 @@ class Reading(Closed, frozen=True):
     edition: Edition
     selected_at: Moment
     checked: Moment
+    covered_through: Moment | None
     authority: Key
     evidence: Digest
     catalog: Digest
@@ -129,11 +132,12 @@ class Unavailable(ValueError):
 def _current(q: ReadRequest, facts: CatalogReply, rule: ReadingPolicy) -> list[Edition]:
     if not facts.complete:
         raise Unavailable("coverage_incomplete")
+    through = facts.covered_through
     if q.mode == "latest":
         assert rule.max_age_seconds is not None
-        if facts.checked + rule.max_age_seconds < q.at:
+        if through is None or through + rule.max_age_seconds < q.at:
             raise Unavailable("freshness_unknown")
-    elif facts.checked < q.at:
+    elif through is None or through < q.at:
         raise Unavailable("cutoff_not_checked")
     eligible = []
     for item in facts.editions:
@@ -161,6 +165,8 @@ def select(
         or facts.request != q.fingerprint()
     ):
         raise Unavailable("wrong_selection")
+    if facts.covered_through is not None and facts.covered_through > facts.checked:
+        raise Unavailable("invalid_catalog")
     if len({e.version for e in facts.editions}) != len(facts.editions) or any(
         e.version.method != q.source or e.discovered > facts.checked
         for e in facts.editions

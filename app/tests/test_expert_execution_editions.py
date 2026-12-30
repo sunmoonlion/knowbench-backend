@@ -2,6 +2,7 @@
 
 import pytest
 from commission_example import admitted, start, success
+from pydantic import ValidationError
 
 from app.domain.execution.editions import (
     CatalogReply,
@@ -10,6 +11,8 @@ from app.domain.execution.editions import (
     Edition,
     ReadGrant,
     ReadRequest,
+    Unavailable,
+    select,
 )
 from app.domain.execution.engine import Refused
 from app.domain.execution.records import Input
@@ -84,6 +87,7 @@ def arrange(mode="latest", at=40, *, identity="first", original=False):
     fact = CatalogReply(
         request=req.fingerprint(),
         checked=40,
+        covered_through=40 if mode in ("latest", "as_of") else None,
         complete=True,
         evidence="c" * 64,
         editions=versions,
@@ -140,6 +144,7 @@ def test_selection_handles_late_discovery_and_preserves_the_exact_receipt(
     e, j, a, q, facts = arrange(mode, at)
     j = e.pin_reading(j, q, facts, "use", a, 40, expected=j.revision)
     assert j.readings[0].edition.version.revision == expected
+    assert j.readings[0].covered_through == facts.covered_through
     assert j.readings[0].request.at == at and j.readings[0].selected_at == 40
     assert e.pin_reading(j, q, facts, "use", a, 42, expected=j.revision) == j
     with pytest.raises(Refused, match="original_selection_pinned"):
@@ -168,6 +173,61 @@ def test_selection_handles_late_discovery_and_preserves_the_exact_receipt(
     assert e.inspect(j, a, 71).paid == 3 and len(j.dispatches) == 1
 
 
+@pytest.mark.parametrize(
+    ("mode", "at", "covered_through", "error"),
+    [
+        ("latest", 40, None, "freshness_unknown"),
+        ("latest", 40, 34, "freshness_unknown"),
+        ("as_of", 35, None, "cutoff_not_checked"),
+        ("as_of", 35, 34, "cutoff_not_checked"),
+        ("latest", 40, 41, "invalid_catalog"),
+    ],
+)
+def test_recent_check_does_not_prove_coverage(mode, at, covered_through, error):
+    e, j, a, q, facts = arrange(mode, at)
+    reply = facts.model_copy(update={"covered_through": covered_through})
+    with pytest.raises(Refused, match=error):
+        e.pin_reading(j, q, reply, "use", a, 42, expected=0)
+    assert not j.readings
+
+
+@pytest.mark.parametrize(("mode", "at"), [("latest", 40), ("as_of", 35)])
+def test_exact_coverage_boundary_is_pinned_to_the_original_receipt(mode, at):
+    e, j, a, q, facts = arrange(mode, at)
+    boundary = facts.model_copy(update={"covered_through": 35})
+    j = e.pin_reading(j, q, boundary, "use", a, 42, expected=0)
+    j = e.restore(
+        j.model_dump_json().encode(),
+        expected_digest=j.fingerprint(),
+        commission=j.commission,
+    )
+    (reading,) = j.readings
+    assert (reading.covered_through, reading.checked, reading.selected_at) == (
+        35,
+        40,
+        42,
+    )
+    assert e.pin_reading(j, q, boundary, "use", a, 50, expected=j.revision) == j
+    with pytest.raises(Refused, match="conflicting_receipt"):
+        e.pin_reading(j, q, facts, "use", a, 50, expected=j.revision)
+
+
+def test_zero_tolerance_requires_coverage_through_the_requested_instant():
+    *_, q, facts = arrange()
+    policy = ReadingPolicy(
+        kind="report", modes=("latest",), formats=("page",), max_age_seconds=0
+    )
+    with pytest.raises(Unavailable, match="freshness_unknown"):
+        select(q, facts.model_copy(update={"covered_through": 39}), policy, 40)
+    assert select(q, facts, policy, 40).version.revision == "two"
+
+
+def test_check_time_alone_is_not_a_catalog_contract():
+    *_, facts = arrange()
+    with pytest.raises(ValidationError, match="covered_through"):
+        CatalogReply.model_validate(facts.model_dump(exclude={"covered_through"}))
+
+
 def test_first_disclosure_cannot_be_replaced_by_an_amended_edition():
     e, j, a, q, facts = arrange(original=True)
     j = e.pin_reading(j, q, facts, "use", a, 40, expected=j.revision)
@@ -185,7 +245,7 @@ def test_catalog_freshness_coverage_and_use_entitlement_do_not_replace_each_othe
     e, j, a, q, facts = arrange()
     revised = edition("two")
     for delta, error in [
-        ({"checked": 32}, "freshness_unknown"),
+        ({"checked": 32, "covered_through": 32}, "freshness_unknown"),
         ({"complete": False}, "coverage_incomplete"),
         ({"request": "1" * 64}, "wrong_selection"),
         (

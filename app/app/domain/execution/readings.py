@@ -92,6 +92,7 @@ def resolve(
         edition=selected,
         selected_at=now,
         checked=facts.checked,
+        covered_through=facts.covered_through,
         authority=grant.receipt,
         catalog=facts.fingerprint(),
         evidence=facts.evidence,

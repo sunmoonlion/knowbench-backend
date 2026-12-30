@@ -60,6 +60,7 @@ def check_annual(definition: Definition) -> None:
             request=query.fingerprint(),
             evidence="d" * 64,
             checked=1,
+            covered_through=1,
             complete=True,
             editions=(disclosure,),
         )
