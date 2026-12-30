@@ -19,6 +19,7 @@ def transport_remote(monkeypatch, url, outcome):
             return httpx.Response(
                 200,
                 json={
+                    "jsonrpc": "2.0",
                     "id": message["id"],
                     "result": {"protocolVersion": "2025-06-18"},
                 },
@@ -43,10 +44,44 @@ def transport_remote(monkeypatch, url, outcome):
             return httpx.Response(200, content=b"not json")
         if outcome == "wrong_id":
             return httpx.Response(200, json={"id": 999, "result": {}})
+        if outcome == "ambiguous":
+            return httpx.Response(
+                200,
+                content=(
+                    b'{"jsonrpc":"2.0","id":3,"result":{"content":[],'
+                    b'"isError":true,"isError":false}}'
+                ),
+            )
+        if outcome == "broken_event":
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=b'data: {"jsonrpc":"2.0","id":3,"result":{"content":[],"structuredContent":[]}}\n\n',
+            )
+        invalid = {
+            "missing_content": {},
+            "bad_flag": {"content": [], "isError": 0},
+            "bad_block": {"content": [{"type": "text", "text": None}]},
+        }
+        if outcome in invalid:
+            return httpx.Response(
+                200,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": message["id"],
+                    "result": invalid[outcome],
+                },
+            )
+        if outcome == "wrong_protocol":
+            return httpx.Response(
+                200,
+                json={"jsonrpc": "1.0", "id": message["id"], "result": {"content": []}},
+            )
         if outcome == "protocol_error":
             return httpx.Response(
                 200,
                 json={
+                    "jsonrpc": "2.0",
                     "id": message["id"],
                     "error": {"code": -32602, "message": "Invalid arguments"},
                 },
@@ -54,6 +89,7 @@ def transport_remote(monkeypatch, url, outcome):
         return httpx.Response(
             200,
             json={
+                "jsonrpc": "2.0",
                 "id": message["id"],
                 "result": {
                     "content": [{"type": "text", "text": "explicit result"}],

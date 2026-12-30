@@ -8,6 +8,7 @@ from typing import Literal
 from pydantic import StrictBool
 
 from app.domain.workbench.formal_method_execution_generated import bounded_json
+from app.domain.workbench.json_document import parse_document
 from app.domain.workbench.script_contract_generated import (
     CapturedOutput,
     InputFile,
@@ -16,13 +17,6 @@ from app.domain.workbench.script_contract_generated import (
     ScriptResult,
     inputs_fingerprint,
 )
-
-
-def unique_output_object(pairs):
-    obj = dict(pairs)
-    if len(obj) != len(pairs):
-        raise ValueError("Ambiguous duplicate output field")
-    return obj
 
 
 def argument_bytes(arguments: dict) -> bytes:
@@ -154,7 +148,7 @@ def script_outputs(receipt: dict, *, stdout_delivery=False, archived=False) -> d
     if len(raw) > 64000:
         raise OutputError("incomplete", "Script result exceeds the formal output limit")
     try:
-        value = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_output_object)
+        value = parse_document(raw.decode("utf-8"))
         bounded_json(value)
     except UnicodeError as exc:
         raise OutputError("encoding", "Script output is not valid UTF-8") from exc

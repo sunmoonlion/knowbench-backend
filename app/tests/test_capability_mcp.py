@@ -86,7 +86,11 @@ async def test_streaming_reply_returns_before_connection_closes_and_pins_dns(
             return httpx.Response(
                 200,
                 headers={"Mcp-Session-Id": "session-test"},
-                json={"id": message["id"], "result": {"protocolVersion": "2025-06-18"}},
+                json={
+                    "jsonrpc": "2.0",
+                    "id": message["id"],
+                    "result": {"protocolVersion": "2025-06-18"},
+                },
             )
         if message["method"].startswith("notifications/"):
             return httpx.Response(202)

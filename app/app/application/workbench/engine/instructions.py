@@ -16,12 +16,12 @@ from app.domain.workbench.capabilities import CapabilityError
 from app.domain.workbench.formal_method_execution_generated import bounded_json
 from app.domain.workbench.formal_model import PROBE_PASSIVE_ITEMS
 from app.domain.workbench.instruction_requests import instruction_guidance
+from app.domain.workbench.json_document import parse_document
 from app.domain.workbench.native_target import (
     target_agrees,
     thread_agrees,
     thread_route_agrees,
 )
-from app.domain.workbench.script_io import unique_output_object
 
 
 class InstructionConnector(Protocol):
@@ -50,7 +50,7 @@ def instruction_output(parts: Sequence[object]) -> dict[str, Any]:
             raise InstructionOutputError("instruction_final_invalid")
         text.append(part)
     try:
-        result = json.loads("".join(text), object_pairs_hook=unique_output_object)
+        result = parse_document("".join(text))
         bounded_json(result)
     except (ValueError, RecursionError):
         raise InstructionOutputError("instruction_final_invalid_json") from None

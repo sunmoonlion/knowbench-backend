@@ -1,6 +1,5 @@
 """A private editor snapshot can be incomplete. Only validated programs can run."""
 
-import json
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -8,6 +7,7 @@ from pydantic import AwareDatetime, Field, StrictBool, field_validator, model_va
 
 from app.domain.workbench.errors import WorkbenchError
 from app.domain.workbench.formal_method_generated import Digest, Strict
+from app.domain.workbench.json_document import parse_document
 from app.domain.workbench.method_capabilities import ProgramCaller
 from app.domain.workbench.program_controls import ProgramTarget
 from app.domain.workbench.registry_sources import (
@@ -52,13 +52,6 @@ ProgramSource = RegisteredSource | DraftSource
 class IncompleteProgram(WorkbenchError):
     code = "invalid_request"
     http_status = 422
-
-
-def _unique(pairs):
-    fields = dict(pairs)
-    if len(fields) != len(pairs):
-        raise ValueError("Duplicate interface field")
-    return fields
 
 
 EditableDetail = Literal[
@@ -169,12 +162,8 @@ class ProgramFields(CandidateText):
                     program_contract=dict(
                         caller_limit=self.caller_limit,
                         purpose=self.purpose,
-                        input_schema=json.loads(
-                            self.input_schema, object_pairs_hook=_unique
-                        ),
-                        output_schema=json.loads(
-                            self.output_schema, object_pairs_hook=_unique
-                        ),
+                        input_schema=parse_document(self.input_schema),
+                        output_schema=parse_document(self.output_schema),
                         entrypoint=self._entrypoint(self.launch),
                         alternatives=[
                             self._entrypoint(entry) for entry in self.alternatives

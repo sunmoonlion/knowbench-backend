@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
-import json
 import socket
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -26,6 +25,7 @@ from app.domain.workbench.mcp_refresh import (
     MAX_LISTING_TOOLS,
 )
 from app.domain.workbench.tool_registry import ToolRegistration
+from app.infrastructure.workbench.mcp_response import decode_message, result_for
 
 MAX_BYTES = 1024 * 1024
 MAX_CURSOR = 4096
@@ -150,34 +150,15 @@ class RemoteMcp:
                                         if line.startswith(b"data:")
                                     )
                                     if value:
-                                        candidate = json.loads(value)
-                                        if (
-                                            isinstance(candidate, dict)
-                                            and candidate.get("id") == sequence
-                                        ):
+                                        candidate = decode_message(value)
+                                        if candidate.get("id") == sequence:
                                             reply = candidate
                                             break
                                 if reply is not None:
                                     break
                         if not sse:
-                            reply = json.loads(data)
-                        if not isinstance(reply, dict) or reply.get("id") != sequence:
-                            raise CapabilityError("MCP returned an invalid response")
-                        if "error" in reply:
-                            error = reply["error"]
-                            if (
-                                "result" in reply
-                                or not isinstance(error, dict)
-                                or type(error.get("code")) is not int
-                                or not isinstance(error.get("message"), str)
-                            ):
-                                raise CapabilityError("MCP returned an invalid error")
-                            # A correlated protocol response is an explicit result,
-                            # unlike a proxy HTTP error or an incomplete response.
-                            return {"isError": True, "content": [], "error": error}
-                        if not isinstance(reply.get("result"), dict):
-                            raise CapabilityError("MCP returned an invalid result")
-                        return reply["result"]
+                            reply = decode_message(data)
+                        return result_for(reply, sequence, method)
                 except (
                     httpx.ConnectError,
                     httpx.ConnectTimeout,
